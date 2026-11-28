@@ -175,6 +175,7 @@ class Artifacts:
         if not found:
             raise CarasLabDBError("artifactNotFound", f"No artifact with id {old_artifact_id}.")
         _only_keys(overrides, tuple(found[0]), "overrides")
+        overrides = {k: V.column_value(k, v, "overrides") for k, v in overrides.items()}
         values = self._artifact_successor(found[0])
         values.update(overrides)
         # The new row and its carried-forward tags commit together or not at all.

@@ -9,9 +9,11 @@
 # the PG* environment (see r/caraslabdb/tests/testthat/helper-db.R). Without
 # it only the tests that need no database run.
 #
-# Exits 1 when a test fails, and also when CARASLABDB_TEST_DB is set and a
-# test was skipped: in CI a skipped database test would otherwise look like
-# a passing one.
+# Exits 1 when a test fails or warns, and also when CARASLABDB_TEST_DB is set
+# and a test was skipped: in CI a skipped database test would otherwise look
+# like a passing one. A warning the tests do not expect is a defect too: the
+# first run with RPostgres passed every test while a refused statement left
+# its result object open on the connection, and only the warnings said so.
 
 library(testthat)
 
@@ -22,8 +24,10 @@ results <- as.data.frame(test_dir(folder, package = "caraslabdb", load_package =
                                   reporter = "check", stop_on_failure = FALSE))
 failed <- sum(results$failed) + sum(results$error)
 skipped <- sum(results$skipped)
+warned <- sum(results$warning)
 with_database <- nzchar(Sys.getenv("CARASLABDB_TEST_DB", ""))
-cat(sprintf("run_r_client_tests: %d tests, %d failed, %d skipped%s\n", nrow(results), failed,
-            skipped, if (with_database) "" else " (no database: CARASLABDB_TEST_DB not set)"))
-if (failed > 0 || (with_database && skipped > 0)) quit(status = 1)
+cat(sprintf("run_r_client_tests: %d tests, %d failed, %d warnings, %d skipped%s\n",
+            nrow(results), failed, warned, skipped,
+            if (with_database) "" else " (no database: CARASLABDB_TEST_DB not set)"))
+if (failed > 0 || warned > 0 || (with_database && skipped > 0)) quit(status = 1)
 cat("run_r_client_tests: OK\n")

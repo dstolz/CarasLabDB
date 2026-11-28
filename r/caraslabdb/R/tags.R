@@ -223,7 +223,7 @@ CarasLabDB$set("public", "set_tag", function(kind, entity_id, tag, note = NULL,
     caras_stop("tagNamespaceNotFound", "Tag namespace ", namespace, " does not exist (tag ",
                tag, ").")
   }
-  if (!identical(found$cardinality[1], "single")) {
+  if (!same_text(found$cardinality[1], "single")) {
     caras_stop("notSingleValued", "set_tag replaces the one current value of a ",
                "single-valued namespace, but namespace ", namespace,
                " is multi-valued. Use add_tag / remove_tag for ", tag, ".")

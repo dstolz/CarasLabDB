@@ -37,8 +37,9 @@
 #' A number is sent as the shortest decimal that reads back as the same
 #' double (71.9 is stored as 71.9). A timestamp is a `POSIXct`, sent with
 #' microseconds. A jsonb value is a list (encoded by this package) or
-#' [json_text()] (sent as written). `NULL` and `NA` mean "not given": the
-#' column is left to its default.
+#' [json_text()] (sent as written); an empty `list()` is the empty object.
+#' `NULL` and `NA` mean "not given": the column is left to its default. Text
+#' is not taken for a timestamp, nor a fraction for a whole-number column.
 #'
 #' @section Errors:
 #' This client raises conditions of class `CarasLabDBError` and
@@ -194,18 +195,18 @@ CarasLabDB <- R6::R6Class(
         caras_stop("transactionInProgress", "Another transaction is in progress on this ",
                    "connection. Commit or roll it back first.")
       }
-      private$run("BEGIN TRANSACTION READ ONLY")
       private$in_transaction <- TRUE
       on.exit({
         private$in_transaction <- FALSE
         try(private$run("ROLLBACK"), silent = TRUE)
       }, add = TRUE)
+      private$run("BEGIN TRANSACTION READ ONLY")
       private$run("SET LOCAL statement_timeout = '60s'")
       rows <- private$fetch(sql, private$given(params))
       # Both settings last only as long as the transaction they were made
       # in; if the statement ended it, this says so.
       state <- private$fetch("SELECT current_setting('transaction_read_only') AS read_only")
-      if (!identical(state$read_only[1], "on")) {
+      if (!same_text(state$read_only[1], "on")) {
         caras_stop("notReadOnly", "The statement did not run inside the read-only ",
                    "transaction, so its result is withheld. Anything it changed has ",
                    "been rolled back.")
@@ -226,6 +227,7 @@ CarasLabDB <- R6::R6Class(
   private = list(
     owns_connection = TRUE,
     in_transaction = FALSE,
+    probes = 0,
     closed = FALSE,
 
     finalize = function() {
@@ -254,11 +256,23 @@ CarasLabDB <- R6::R6Class(
       # The text first: where a caller builds it while binding its
       # parameters, the parameters are complete only once it exists.
       force(sql)
-      if (length(params)) {
-        private$quiet(sender(self$connection, sql, params = unname(as.list(params))))
-      } else {
-        private$quiet(sender(self$connection, sql))
+      if (!length(params)) return(private$quiet(sender(self$connection, sql)))
+      params <- unname(as.list(params))
+      if (!inherits(self$connection, "PqConnection")) {
+        # A driver without dbBind takes the parameters with the statement.
+        return(private$quiet(sender(self$connection, sql, params = params)))
       }
+      # RPostgres: prepare, then bind. Binding is what executes the
+      # statement, and when the database refuses it there the result object
+      # has to be cleared here, because the caller never receives it. Left
+      # open, it makes the next statement on the connection warn "Closing
+      # open result set, cancelling previous query".
+      result <- sender(self$connection, sql)
+      bound <- FALSE
+      on.exit(if (!bound) try(DBI::dbClearResult(result), silent = TRUE), add = TRUE)
+      DBI::dbBind(result, params)
+      bound <- TRUE
+      result
     },
 
     # The parameters a caller gave to run_query / run_command, as the text
@@ -305,6 +319,10 @@ CarasLabDB <- R6::R6Class(
                           as.integer((seconds %% 3600) %/% 60), as.integer(seconds %% 60))
           text[is.na(seconds)] <- NA_character_
           rows[[j]] <- text
+        } else if (inherits(column, "integer64")) {
+          # A connection handed over may read bigint as integer64; this
+          # client's own connections read it as double, and so does this.
+          rows[[j]] <- as.double(column)
         } else if (is.character(column) && !identical(class(column), "character")) {
           rows[[j]] <- as.character(unclass(column))
         }
@@ -313,11 +331,18 @@ CarasLabDB <- R6::R6Class(
     },
 
     # Whether the connection is inside a transaction this object did not
-    # open: in one, the transaction's start lies before this statement's.
+    # open. A setting made "local" lasts as long as the transaction it is
+    # made in: outside one that is the statement itself, so only inside a
+    # transaction is it still there for the next statement. (Comparing
+    # transaction_timestamp() with statement_timestamp() does not work: a
+    # prepared statement's Bind and Execute each count as a statement.)
     foreign_transaction = function() {
       if (private$owns_connection) return(FALSE)
-      isTRUE(private$fetch(
-        "SELECT transaction_timestamp() <> statement_timestamp() AS open")$open[1])
+      private$probes <- private$probes + 1
+      marker <- paste0("probe-", Sys.getpid(), "-", private$probes)
+      private$fetch("SELECT set_config('caraslabdb.probe', $1, true) AS value", list(marker))
+      found <- private$fetch("SELECT current_setting('caraslabdb.probe', true) AS value")
+      same_text(found$value[1], marker)
     },
 
     # Run CODE() as one transaction: committed on success, rolled back on
@@ -331,13 +356,15 @@ CarasLabDB <- R6::R6Class(
         caras_stop("transactionInProgress", "Another transaction is in progress on this ",
                    "connection. Commit or roll it back first.")
       }
-      private$run("BEGIN")
-      private$in_transaction <- TRUE
+      # Registered before BEGIN is sent, so that an error or an interrupt at
+      # any point from here on leaves no transaction open and no flag set.
       committed <- FALSE
+      private$in_transaction <- TRUE
       on.exit({
         private$in_transaction <- FALSE
         if (!committed) try(private$run("ROLLBACK"), silent = TRUE)
       }, add = TRUE)
+      private$run("BEGIN")
       out <- code()
       private$run("COMMIT")
       committed <- TRUE

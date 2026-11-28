@@ -571,6 +571,10 @@ class Events:
         # Override keys become column names, so they must be columns the row has.
         _only_keys(event_overrides, tuple(old_event), "event_overrides")
         _only_keys(detail_overrides, tuple(old_detail), "detail_overrides")
+        event_overrides = {k: V.column_value(k, v, "event_overrides")
+                           for k, v in event_overrides.items()}
+        detail_overrides = {k: V.column_value(k, v, "detail_overrides")
+                            for k, v in detail_overrides.items()}
 
         # The new base event: every column carried forward except the ones
         # regenerated for the new row, then the overrides.
@@ -658,7 +662,8 @@ class Events:
 
         detail = dict(detail or {})
         _only_keys(detail, columns, "detail")
-        detail = {k: v for k, v in detail.items() if V.is_provided(V.plain(v))}
+        detail = {k: V.column_value(k, v, "detail") for k, v in detail.items()
+                  if V.is_provided(V.plain(v))}
         if event_type == "analysis":
             V.check_member(detail.get("status"), ("running", "succeeded", "failed"),
                            "detail.status")
@@ -678,7 +683,8 @@ class Events:
         files, replaces = [], []
         for index, item in enumerate(outputs, start=1):
             _only_keys(item, _OUTPUT_COLUMNS + ("replaces",), "outputs")
-            row = {k: v for k, v in item.items() if V.is_provided(V.plain(v))}
+            row = {k: V.column_value(k, v, "outputs") for k, v in item.items()
+                   if V.is_provided(V.plain(v))}
             for required in ("storage_root_id", "relative_path", "checksum"):
                 if required not in row:
                     raise V.invalid(f"outputs[{index}] has no {required}.")

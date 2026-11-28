@@ -77,7 +77,11 @@ Other constructor arguments, the same in both: `schema`, `use_active_views`,
 `connect_timeout`, `statement_timeout`, `lock_timeout` (seconds),
 `time_zone`, and `connection` to hand over a connection that is already
 open (a psycopg connection in autocommit mode; a DBI connection that is not
-inside a transaction).
+inside a transaction). While a transaction of the connection's owner is
+open, a write of several statements and `run_read_only_query` are refused
+(`transactionInProgress`) rather than committed or rolled back with it. The
+R client returns `bigint` as a double whatever the connection was opened
+with.
 
 ## 3. One naming rule
 
@@ -225,19 +229,35 @@ formats a value into SQL text, and the names that do go into the text
 
 - **Numbers keep their digits.** A float is sent as the shortest decimal
   that reads back as the same double, as the MATLAB class does: `71.9` is
-  stored as `71.9`, not `71.900000000000006`. A Python `Decimal` is stored
-  digit for digit (`Decimal("71.900")` as `71.900`). NaN means "not given";
-  an infinite number is refused (`nonFiniteValue`).
+  stored as `71.9`, not `71.900000000000006`, and a whole number as a whole
+  number (`72.0` as `72`). A Python `Decimal` is stored digit for digit
+  (`Decimal("71.900")` as `71.900`). NaN means "not given"; an infinite
+  number is refused (`nonFiniteValue`). R decides which text reads back by
+  exact decimal arithmetic, not with `as.numeric()`, which is not correctly
+  rounded; a double that lies exactly half-way to a shorter decimal (`1e23`
+  is one) is written with all 17 digits, which is the same number.
 - **Times are instants.** They are sent with microseconds and their UTC
   offset. Python refuses a `datetime` without a time zone (`unzonedTime`)
   rather than guessing one: use `datetime.now().astimezone()` or give a
   `tzinfo`. (The MATLAB class reads an unzoned datetime as local time; an R
-  `POSIXct` is always an instant.) Text is not accepted for a timestamp.
+  `POSIXct` is always an instant, and a `POSIXlt` is taken as the `POSIXct`
+  it stands for.) Text is not accepted for a timestamp.
+- **A column named by the caller is held to its kind.** The overrides of a
+  correction (`event_overrides`, `detail_overrides`, `overrides`) and the
+  `detail` and `outputs` of `record_event` name columns. There, too, a
+  column whose name ends in `_at` takes a date-time and never text, and the
+  whole-number columns (`n_channels`, `trials_completed`, `size_bytes`,
+  `storage_root_id`, `form_version`) take a whole number: PostgreSQL would
+  read the text in the session's time zone and round `64.5` to `65` without
+  a word. Anything else is `invalidValue`, before a statement is sent.
 - **JSON.** A dict or list (Python) or a named list (R) is encoded by the
   client, numbers with every digit. `JsonText` / `json_text` sends JSON text
   as written, like `CarasLabDB.jsonText`: use it for a document read from a
   file. In R a named list is a JSON object and an unnamed one an array; a
-  vector of length one is a scalar (`I(x)` makes it an array).
+  vector of length one is a scalar (`I(x)` makes it an array). An empty
+  `list()` given for a JSON column is the empty object `{}` (the schema's
+  JSON columns hold objects), not "not given"; inside a document it is `[]`,
+  and `setNames(list(), character())` is `{}` there.
 - **Not given** means the column is left out of the INSERT, so the database
   default or NULL applies. To set a column to NULL in a correction, give
   `None` / `NA` in the overrides; in an update use `clear=`.
@@ -304,6 +324,9 @@ are `CarasLabDBWarning` (Python) and conditions of class
 | `normalizeTag`, `displayTag`, `normalizeVariableName` | arrays | one value | vectors |
 | Progress while hashing a file | `ProgressFcn=` | `progress=` | none |
 | A connection handed over | Database Toolbox connection | psycopg, in autocommit mode | DBI, not inside a transaction |
+| Text for an `_at` column in overrides or `recordEvent`'s Detail | sent as text; the database reads it in the session's zone | refused (`invalidValue`) | refused (`invalidValue`) |
+| A fraction for a whole-number column there | sent; the database rounds it | refused (`invalidValue`) | refused (`invalidValue`) |
+| Two result columns of one name (`run_query`) | as the Database Toolbox returns them | refused (`duplicateColumns`) | as DBI returns them |
 
 `run_read_only_query` refuses a text that holds several commands in both
 clients (the statement is sent as one prepared statement), which the MATLAB

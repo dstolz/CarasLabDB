@@ -47,7 +47,7 @@ class Base:
         # The schema name is the one identifier that comes from a caller and
         # is put into every statement, so it is held to a plain lower-case
         # identifier before it is ever used.
-        if not isinstance(schema, str) or not _SCHEMA_RE.match(schema):
+        if not isinstance(schema, str) or not _SCHEMA_RE.fullmatch(schema):
             raise CarasLabDBError(
                 "invalidSchema",
                 "schema must be a plain lower-case identifier (a-z, 0-9 and _, "
@@ -203,6 +203,14 @@ class Base:
     @staticmethod
     def _rows(cursor) -> Rows:
         columns = [d.name for d in (cursor.description or ())]
+        repeated = sorted({name for name in columns if columns.count(name) > 1})
+        if repeated:
+            # A row is a dict: the second column of a name would replace the
+            # first, and the result would be short a column without a word.
+            raise CarasLabDBError(
+                "duplicateColumns",
+                "The statement returns more than one column named "
+                + ", ".join(repeated) + "; give each a name of its own (AS ...).")
         return Rows(cursor.fetchall() if cursor.description else (), columns)
 
     def _fetch(self, sql: str, params: Any = None) -> Rows:
