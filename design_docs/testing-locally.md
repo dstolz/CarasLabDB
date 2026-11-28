@@ -882,6 +882,10 @@ Work through it by hand. Nothing in CI drives the page in a browser.
       a reload, and *Latest weight* at the top of the form shows `55 g ·
       78.6% of baseline`. Record a later weight of `66` in MATLAB's
       husbandry grid and reopen the subject: the card is no longer coloured.
+      On a database where `baseline weight` was defined without units
+      (`setVariable("subject", id, "baseline weight", 70)` before anything
+      else), the card still colours, and says *the baseline has no units:
+      taken as g*.
 - [ ] `checkIntegrity()` in MATLAB (or `SELECT * FROM lab.fn_check_integrity()`)
       reports no `observation_invalid`.
 

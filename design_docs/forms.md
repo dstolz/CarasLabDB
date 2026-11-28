@@ -241,11 +241,15 @@ percentage says the same in words.
   one would put it on the wrong side of 80 or 85 (84.96%, never 85.0% beside
   *below 85%*).
 - Weights and baselines are compared only in `g` or `kg` (kg converted
-  exactly). A baseline in other units or without units, or none, leaves the
-  card uncoloured and the line says why.
+  exactly). A baseline without units is taken as grams, as MATLAB's
+  husbandry grid and `labclient.SubjectCache` take it, and the card and the
+  top of the form say so (*the baseline has no units: taken as g*). A
+  baseline in other units, or none, leaves the card uncoloured and the line
+  says why.
 - MATLAB's daily husbandry grid (Ctrl+H) colours a typed weight by the same
   rule, with the same colours and percentage (`CarasLabDBApp.weightBand`).
-  It takes a baseline in g or without units, not in kg.
+  It takes a baseline in g (also written `gram` or `grams`) or without
+  units, not in kg.
 
 ## 3. Building a template
 

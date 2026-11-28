@@ -154,7 +154,9 @@ data. It has nine parts:
   must keep: the comparison and the percentage are exact (decimal text as
   BigInt, never a JavaScript float); a percentage shown never sits on the
   other side of 80 or 85 from the exact value; only `g` / `kg` are
-  compared, anything else is said, not guessed; the server returns the
+  compared, a baseline without units is taken as g (as the husbandry grid
+  and `SubjectCache` take it) and the page says so, anything else is said,
+  not guessed; the server returns the
   text stored and does no arithmetic. The MATLAB husbandry grid colours a
   typed weight by the same rule (`CarasLabDBApp.weightBand`, BigDecimal):
   keep the two in step.
