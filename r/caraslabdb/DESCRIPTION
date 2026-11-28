@@ -1,0 +1,35 @@
+Package: caraslabdb
+Title: Read and Write the Caras Lab Metadata Database
+Version: 0.1.0
+Author: The CarasLabDB authors
+Maintainer: The CarasLabDB authors <dstolz@users.noreply.github.com>
+Description: A client for the Caras Lab metadata database (PostgreSQL schema
+    'lab'): the R counterpart of the MATLAB class 'CarasLabDB'. It reads the
+    append-only event log, artifacts, tags and variables into data frames and
+    writes through the same paths as the MATLAB class and the Python client
+    (corrections by superseding rows, 'lab.fn_tag', 'lab.fn_set_variable',
+    'lab.fn_retract').
+License: BSD_3_clause + file LICENSE
+Encoding: UTF-8
+Depends: R (>= 4.1)
+Imports:
+    DBI (>= 1.1.0),
+    digest,
+    jsonlite,
+    R6,
+    RPostgres (>= 1.4.0),
+    tools,
+    utils
+Suggests:
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
+Collate:
+    'errors.R'
+    'values.R'
+    'client.R'
+    'reference.R'
+    'events.R'
+    'artifacts.R'
+    'tags.R'
+    'variables.R'
+    'scans.R'
