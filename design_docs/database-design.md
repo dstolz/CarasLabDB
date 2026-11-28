@@ -545,6 +545,22 @@ note every entry has is the reserved text variable `entry note`; it can be
 changed later (`lab.fn_set_entry_note`) without a correction, and every
 earlier text stays in the log.
 
+**Its tags are ordinary tags on the event** (§3.7). A template version can
+list tags (`definition.tags`) that every entry made on it is given, and the
+client can send tags chosen for the one entry (`p_tags`). Both are written
+through `lab.fn_tag`, into the append-only `tag_assignment` log; there is no
+tag column on the entry. Two rules are narrower than `lab.fn_tag`'s, and
+`lab.fn_entry_tag_problems` is their one definition: a chosen tag must
+already exist (an entry registers nothing, also not in an open namespace;
+new tags are made where forms are designed, by `lab.fn_publish_form` or
+`lab.fn_register_tag`), and a second tag in a single-valued namespace is
+refused rather than replacing the first, so that a chosen tag cannot
+displace the form's own. `lab.fn_set_entry_tags` changes an entry's chosen
+tags afterwards without a correction; it never removes a tag of the entry's
+form. A tag of the form retired since is left off new entries, as a retired
+tag cannot be assigned. `lab.fn_tag_problem` is the check that the tags in
+a definition could be put on an event at all.
+
 **Values are kept as typed.** `lab.fn_record_observation` takes each value as
 the text the user typed (a JSON string; a JSON number is refused) and
 accepts a number only in the form `numeric` gives back unchanged, so `1.50`
@@ -562,13 +578,15 @@ problems as JSON in `DETAIL`; correcting an entry that has already been
 corrected is `CLB03`.
 
 **Write and read functions.** `lab.fn_publish_form` (defines the fields'
-variables, appends a version unless the definition is unchanged),
-`lab.fn_add_subject_form`, `lab.fn_record_observation` (an entry or its
-correction, in one transaction: the correction keeps the subject form and
-version, sets changed values, unsets cleared ones, carries tags),
-`lab.fn_set_entry_note`; `lab.observation_active` (active entries with their
-values as stored text, and `entry_id`, the id of the first version, which
-corrections keep) and `lab.fn_subject_project_columns` (the column order of
+variables, registers the template's tags, appends a version unless the
+definition is unchanged), `lab.fn_add_subject_form`,
+`lab.fn_record_observation` (an entry or its correction, in one
+transaction: a new entry gets its form's tags and the chosen ones; the
+correction keeps the subject form and version, sets changed values, unsets
+cleared ones, carries tags and, given tags of its own, is set to them),
+`lab.fn_set_entry_note`, `lab.fn_set_entry_tags`; `lab.observation_active`
+(active entries with their values as stored text, their current `tags`,
+and `entry_id`, the id of the first version, which corrections keep) and `lab.fn_subject_project_columns` (the column order of
 a subject's CSV for a project). All run with the caller's privileges.
 
 ### 3.10 Searching listed directories
@@ -1013,12 +1031,14 @@ the `event_active` /
 correction-chain helpers (`fn_event_current()`, `fn_artifact_current()`,
 `fn_event_versions()`, `fn_artifact_versions()`), the tag functions (`fn_tag()`,
 `fn_register_tag()`, `fn_tag_match()`, `fn_find_by_tags()`,
-`fn_canonical_tag()`, `fn_tag_filter_problems()`), the variable functions
+`fn_canonical_tag()`, `fn_tag_filter_problems()`, `fn_tag_problem()`), the variable functions
 (`fn_set_variable()`, `fn_unset_variable()`, `fn_define_variable()`,
 `fn_variable_number()`, `fn_variable_text()`, `fn_canonical_variable()`,
 `fn_carry_variables()`), the form functions (`fn_publish_form()`,
 `fn_add_subject_form()`, `fn_record_observation()`, `fn_set_entry_note()`,
-`fn_form_definition_problems()`, `fn_observation_problems()`,
+`fn_set_entry_tags()`, `fn_form_definition_problems()`,
+`fn_observation_problems()`, `fn_entry_tag_problems()`, `fn_form_tags()`,
+`fn_canonical_tags()`,
 `fn_subject_project_columns()`, `fn_event_original()`), the schedule functions
 (`fn_scan_status()`, `fn_scan_due()`, `fn_scan_window_open()`),
 `fn_current_person()`,

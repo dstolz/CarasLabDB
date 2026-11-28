@@ -263,6 +263,35 @@ td.note-cell { white-space: pre-wrap; max-width: 320px; }
 .plot-table td, .plot-table th { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .plot-table thead th { position: sticky; top: 0; background: var(--card); text-transform: none; letter-spacing: 0; }
 
+/* tags (forms.js, "tags"): chosen tags as chips beside the box that lists
+   the vocabulary */
+.tag-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.tag-chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.chip.tag { display: inline-flex; align-items: center; gap: 2px; margin: 0; white-space: nowrap; }
+/* a tag that cannot be taken off here: the form's own, or one of an immutable namespace */
+.chip.tag.locked { background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong); color: var(--muted); }
+.chip.tag.retired { text-decoration: line-through; }
+.chip-x { background: none; border: none; min-height: 0; padding: 0 0 0 4px; line-height: 1; font-size: 15px; color: var(--muted); }
+.chip-x:hover { color: var(--negative); filter: none; }
+.tag-row .suggest { flex: 1 1 200px; }
+.tag-input { width: 100%; }
+.tag-picker .msg { font-size: 12.5px; color: var(--negative); margin-top: 2px; min-height: 0; }
+.tag-picker .msg.warn { color: var(--warn); }
+.tag-picker .results li.note { cursor: default; font-size: 12.5px; }
+.tag-picker .results li.note:hover { background: none; }
+td.tag-cell { max-width: 260px; }
+/* an entry's actions stay on one line, so that a row is as tall as its data */
+.row-actions { flex-wrap: nowrap; gap: 6px; }
+.row-actions button { min-height: 28px; padding: 3px 9px; white-space: nowrap; }
+.row-actions button.link { padding: 0 2px; }
+td.tag-cell .chip.tag { margin: 0 4px 4px 0; }
+.tag-groups { margin-top: 10px; display: grid; gap: 8px; }
+.tag-group .tag-chips { margin-top: 3px; }
+.tag-new input { width: 100%; }
+dialog .tag-picker { margin: 8px 0 4px; }
+/* the list of a picker in a dialog is not cut off by the dialog's edge */
+dialog:has(.tag-picker) { overflow: visible; }
+
 /* builder */
 .builder-field { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; background: var(--bg); }
 .builder-field .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }

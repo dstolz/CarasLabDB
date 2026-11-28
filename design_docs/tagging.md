@@ -170,6 +170,13 @@ VALUES ('probe_site', 'Recording site of the probe', 'immutable', 'single', true
 UPDATE lab.tag SET retired_at = now() WHERE tag = 'stage:curated';
 ```
 
+`lab.fn_tag_problem(kind, tag)` says what stops a tag from being put on an
+entity of that kind, whichever entity, or returns `NULL`: its spelling, a
+namespace that does not exist or does not apply to the kind, a retired tag,
+a new value in a closed namespace. It registers nothing. It is for a client
+that offers or stores a tag before assigning it (the tags of a form
+template); `fn_tag` and the policy trigger remain what enforces the rules.
+
 `lab.fn_register_tag(tag, description, by)` registers a tag without applying
 it and returns the canonical spelling, under the same open/closed rule as
 `fn_tag`. When no person is given, `applied_by` is filled by the database
@@ -380,6 +387,24 @@ A   = db.getArtifacts(Tags="stage:sorted", AnyTags=["topic:*", "pilot"]);
 tools `get_events`, `get_artifacts`, `get_subjects`, `get_sessions` and
 `get_projects` also take `tags` / `any_tags` / `none_tags`. There is no write
 tool; tag through MATLAB or SQL. See [mcp-server.md](mcp-server.md) §3.
+
+**Forms page (`web/forms/`).** An entry on a form is an event, and carries
+tags like any other ([forms.md](forms.md) §2.2). A template lists the tags
+every entry made on it is given, and the person filling in chooses further
+ones. Two rules are narrower there than in `lab.fn_tag`, and the database
+holds to both (`lab.fn_entry_tag_problems`):
+
+* **An entry takes existing tags only.** Choosing a tag while filling in
+  never registers one, also not in an open namespace. New tags are made on
+  the Templates tab (its tag list, or a template's own tags, registered when
+  the template is published).
+* **A second tag in a single-valued namespace is refused**, where `fn_tag`
+  would replace the first in a mutable namespace: a tag chosen for an entry
+  must not silently displace the one its form puts on every entry.
+
+The tags are written through `lab.fn_tag` all the same, so the policy
+trigger, the log and `applied_login` are the usual ones. `lab.fn_set_entry_tags`
+changes an entry's tags later, without a correction.
 
 **Dashboards.** Current tags are derived client-side from the exported log
 (`tagAssignments`) the same way `lab.tag_current` derives them. Tags show as

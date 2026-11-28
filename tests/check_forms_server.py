@@ -16,9 +16,11 @@ in two projects, entries, a replay and a conflicting replay, a correction, a
 note change and a withdrawal. After each change it compares the subject's
 CSV with the file expected from the database, byte for byte, and it checks
 what happens when the file is locked (as Excel locks it) and when someone
-has edited it. Last it reads the plot's series (one field over the sessions
+has edited it. It reads the plot's series (one field over the sessions
 of a subject, the other subjects on the template, the mean) and compares
-them with the entries it made. Exits non-zero on the first problem.
+them with the entries it made. Last come the tags: a template's own, given
+to every entry; the tags chosen for an entry, which must exist already; and
+changing an entry's tags. Exits non-zero on the first problem.
 """
 import csv
 import decimal
@@ -250,7 +252,7 @@ def expected_csv(project_id):
                "ORDER BY column_no", (subject, project_id))
     rows = sql("""SELECT oa.entry_id, oa.event_id, oa.form_name, oa.form_version, oa.session_label,
                          oa.occurred_at, oa.recorded_at, p.full_name, oa.recorded_login,
-                         oa.supersedes IS NOT NULL, oa.note, oa.field_values::text
+                         oa.supersedes IS NOT NULL, oa.note, oa.field_values::text, oa.tags
                   FROM lab.observation_active oa LEFT JOIN lab.person p ON p.person_id = oa.recorded_by
                   WHERE oa.subject_id = %s AND oa.project_id = %s
                   ORDER BY oa.occurred_at, oa.entry_id""", (subject, project_id))
@@ -261,7 +263,9 @@ def expected_csv(project_id):
         vals = json.loads(r[11])
         w.writerow([str(r[0]), str(r[1]), subject, pname, r[2], str(r[3]), r[4],
                     r[5].isoformat(), r[6].isoformat(), r[7] or "", r[8] or "",
-                    "yes" if r[9] else "no", r[10] or ""] + [vals.get(v, "") for v, _ in cols])
+                    "yes" if r[9] else "no", r[10] or "",
+                    "; ".join(t[4:] if t.startswith("tag:") else t for t in r[12])]
+                   + [vals.get(v, "") for v, _ in cols])
     rel = "%s/%s.csv" % (csv_export.sanitize_component(pname), csv_export.sanitize_component(subject))
     return rel, b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8")
 
@@ -556,6 +560,159 @@ for values, places, want in ((["1", "2", "2"], 2, "1.67"), (["0.125"], 2, "0.13"
     got = server.mean_text([D(v) for v in values], places)
     check(got == want, "mean_text(%r, %d) gave %s, not %s" % (values[:3], places, got, want))
 
+# --------------------------------------------------------------------------
+# Tags: a template's own, given to every entry; the tags chosen for an
+# entry, from the existing ones only; changing an entry's tags.
+# --------------------------------------------------------------------------
+def quote(text):
+    return urllib.request.quote(text, safe="")
+
+
+def registered(text):
+    return ok("GET", "/api/tag/check?tag=" + quote(text))["is_registered"]
+
+
+def entry_tags(subject_form, event_id):
+    found = [e for e in ok("GET", "/api/entries?subject_form=" + subject_form)["entries"]
+             if str(e["event_id"]) == event_id]
+    check(len(found) == 1, "entry %s is not listed" % event_id)
+    return found[0]["tags"]
+
+
+t_always, t_design, t_flag, t_other = ("fc_always_" + tag, "fc_designed_" + tag,
+                                       "fc_flag_" + tag, "fc_other_" + tag)
+vocab = ok("GET", "/api/tags")
+check(any(t["tag"] == "qc:pass" and t["cardinality"] == "single" and not t["retired"]
+          for t in vocab["tags"])
+      and not any(t["namespace"] in ("stage", "cohort") for t in vocab["tags"])
+      and any(n["namespace"] == "tag" and n["open_vocabulary"] for n in vocab["namespaces"])
+      and any(n["namespace"] == "qc" and not n["open_vocabulary"] for n in vocab["namespaces"]),
+      "the tags for entries are not listed with their namespaces' policy: %r" % vocab["namespaces"])
+
+# A tag is spelled as the database spells it, and what is wrong with one is
+# said; nothing is rewritten and the check registers nothing.
+out = ok("GET", "/api/tag/check?tag=" + quote("  " + t_flag.upper() + " "))
+check(out == {"tag": "tag:" + t_flag, "display": t_flag, "problem": None, "is_registered": False},
+      "tag/check does not give the canonical tag: %r" % out)
+for text, pattern in (("hardware issue", "without spaces"), ("cohort:a", "not to event"),
+                      ("qc:fc_no_such_value", "closed vocabulary"), ("nosuch_" + tag + ":x", "does not exist")):
+    out = ok("GET", "/api/tag/check?tag=" + quote(text))
+    check(pattern in (out["problem"] or ""), "tag/check accepts %r: %r" % (text, out))
+
+# New tags are made where forms are designed: in the tag list ...
+out = ok("POST", "/api/tag/register", {"tag": " " + t_flag.upper()})
+check(out == {"tag": "tag:" + t_flag, "display": t_flag, "is_new": True}, "tag/register: %r" % out)
+check(ok("POST", "/api/tag/register", {"tag": t_flag})["is_new"] is False,
+      "registering a tag twice made it twice")
+ok("POST", "/api/tag/register", {"tag": t_other})
+ok("POST", "/api/tag/register", {"tag": t_always})
+for text in ("two words", "qc:fc_no_such_value", "cohort:fc_" + tag):
+    status, out, _ = call("POST", "/api/tag/register", {"tag": text})
+    check(status == 422 and not registered(text), "tag %r was registered: %s %r" % (text, status, out))
+check(sql("SELECT created_by FROM lab.tag WHERE tag = %s", ("tag:" + t_flag,))[0][0] == person,
+      "a tag made on the page does not name who made it")
+
+# ... or as a tag of a template, registered when the template is published.
+form3 = "fc tagged " + tag
+tagged = {"format": 1, "tags": ["tag:" + t_always, "tag:" + t_design],
+          "sections": [{"fields": [{"widget": "number", "variable": depth, "units": "um"}]}]}
+out = ok("POST", "/api/form/validate", {"definition": dict(tagged, tags=["two words", t_always])})
+check([p["path"] for p in out["problems"]] == ["tag 1 (two words)", "tag 2 (%s)" % t_always]
+      and "without spaces" in out["problems"][0]["problem"]
+      and 'write the tag as "tag:%s"' % t_always in out["problems"][1]["problem"],
+      "a template's tags are not checked: %r" % out)
+status, out, _ = call("POST", "/api/form/publish", {"name": form3, "definition":
+                                                    dict(tagged, tags=["qc:pass", "qc:fail"])})
+check(status == 422 and "allows one tag on an entry" in out["error"],
+      "a template with two tags of a single-valued namespace was published: %s %r" % (status, out))
+check(not registered(t_design), "the template's new tag exists before it is published")
+check(ok("POST", "/api/form/publish", {"name": form3, "label": "FC tagged",
+                                       "definition": tagged})["version"] == 1,
+      "the template with tags was not published")
+check(registered(t_design) and ok("GET", "/api/form?name=" + quote(form3))["definition"] == tagged,
+      "publishing did not register the template's new tag, or the tags do not come back")
+sft = ok("POST", "/api/subject-form/add", {"subject_id": subject, "form_name": form3})
+sft = sft["subject_form_id"]
+
+# An entry gets the template's tags and the ones chosen for it.
+g1, g2, g3, g4 = (str(uuid.uuid4()) for _ in range(4))
+tagged_entry = {"event_id": g1, "subject_form_id": sft, "occurred_at": "2026-11-22T14:30:00Z",
+                "session_label": "tagged", "values": {depth: "1600"},
+                "tags": [t_flag.upper(), ""]}
+out = ok("POST", "/api/entry/submit", tagged_entry)
+check(out["outcome"] == "inserted" and out["csv"]["status"] == "written",
+      "an entry with tags was not stored: %r" % out)
+check(entry_tags(sft, g1) == ["tag:" + t_always, "tag:" + t_design, "tag:" + t_flag],
+      "the entry does not have its template's tags and its own: %r" % entry_tags(sft, g1))
+check(sql("SELECT array_agg(tag ORDER BY tag), bool_and(applied_login = %s), bool_and(applied_by = %s) "
+          "FROM lab.tag_assignment WHERE event_id = %s", (member, person, g1))[0]
+      == (["tag:" + t_always, "tag:" + t_design, "tag:" + t_flag], True, True),
+      "the entry's tags do not carry the member's login and person")
+rel1, got = check_csv(p1, "after an entry with tags")
+rows = {r["Event ID"]: r for r in csv.DictReader(io.StringIO(got.decode("utf-8-sig")))}
+check(rows[g1]["Tags"] == "; ".join([t_always, t_design, t_flag]) and rows[e3]["Tags"] == "",
+      "the CSV's Tags column is wrong: %r" % rows[g1]["Tags"])
+check(ok("POST", "/api/entry/submit", dict(tagged_entry, tags=[t_flag]))["outcome"] == "existing",
+      "the same entry with the same tags, spelled otherwise, is not 'existing'")
+status, out, _ = call("POST", "/api/entry/submit", dict(tagged_entry, tags=[t_other]))
+check(status == 409 and out["code"] == "CLB01", "the same entry with other tags is not a conflict")
+
+# A tag that does not exist is refused, and is not made on the way; so are
+# a tag that cannot be put on an entry and a second one where one is allowed.
+t_never = "fc_never_" + tag
+for tags, pattern in (([t_never], "an entry takes existing tags only"),
+                      (["topic:" + t_never], "does not exist"), (["two words"], "without spaces"),
+                      (["cohort:a"], "not to event"), (["qc:pass", "qc:fail"], "allows one tag")):
+    status, out, _ = call("POST", "/api/entry/submit",
+                          dict(tagged_entry, event_id=str(uuid.uuid4()), tags=tags))
+    check(status == 422 and out["code"] == "CLB02" and out["problems"]
+          and all(p["field"] == "tags" for p in out["problems"])
+          and any(pattern in p["problem"] for p in out["problems"]),
+          "an entry with the tags %r is not refused for them: %s %r" % (tags, status, out))
+check(not registered(t_never) and not registered("topic:" + t_never),
+      "a refused entry registered its tag")
+status, out, _ = call("POST", "/api/entry/submit",
+                      dict(tagged_entry, event_id=str(uuid.uuid4()), tags=t_flag))
+check(status == 400, "tags that are not a list are accepted: %s %r" % (status, out))
+check(len(ok("GET", "/api/entries?subject_form=" + sft)["entries"]) == 1,
+      "a refused entry was stored")
+
+# An entry's tags are changed without a correction; the template's stay.
+out = ok("POST", "/api/entry/tags", {"event_id": g1, "tags": [t_other]})
+check(out["outcome"] == "changed" and out["csv"]["status"] == "written", "entry/tags: %r" % out)
+check(entry_tags(sft, g1) == ["tag:" + t_always, "tag:" + t_design, "tag:" + t_other],
+      "the entry's tags were not changed: %r" % entry_tags(sft, g1))
+rel1, got = check_csv(p1, "after a change of tags")
+check(ok("POST", "/api/entry/tags", {"event_id": g1, "tags": [t_other]})["outcome"] == "unchanged",
+      "the same tags again changed something")
+status, out, _ = call("POST", "/api/entry/tags", {"event_id": g1, "tags": [t_never]})
+check(status == 422 and out["problems"][0]["field"] == "tags" and not registered(t_never),
+      "entry/tags took a tag that does not exist: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/entry/tags", {"event_id": g1})
+check(status == 400, "entry/tags without tags is accepted: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/entry/tags", {"event_id": str(uuid.uuid4()), "tags": []})
+check(status == 404, "entry/tags for no entry is not 404: %s %r" % (status, out))
+
+# A correction sent with tags has those and the template's; sent without,
+# it has its entry's.
+ok("POST", "/api/entry/submit", dict(tagged_entry, event_id=g2, supersedes=g1, tags=[t_flag],
+                                     values={depth: "1601"}))
+check(entry_tags(sft, g2) == ["tag:" + t_always, "tag:" + t_design, "tag:" + t_flag],
+      "the correction's tags are not the ones sent: %r" % entry_tags(sft, g2))
+corrected = {k: v for k, v in tagged_entry.items() if k != "tags"}
+ok("POST", "/api/entry/submit", dict(corrected, event_id=g3, supersedes=g2, values={depth: "1602"}))
+check(entry_tags(sft, g3) == ["tag:" + t_always, "tag:" + t_design, "tag:" + t_flag],
+      "a correction sent without tags did not keep its entry's: %r" % entry_tags(sft, g3))
+status, out, _ = call("POST", "/api/entry/tags", {"event_id": g2, "tags": []})
+check(status == 422 and "corrected" in out["error"], "the tags of a corrected entry were changed")
+# An entry sent without tags (an older page, or one that could not list
+# them) still gets its template's.
+ok("POST", "/api/entry/submit", dict(corrected, event_id=g4, occurred_at="2026-11-23T14:30:00Z",
+                                     session_label="untagged"))
+check(entry_tags(sft, g4) == ["tag:" + t_always, "tag:" + t_design],
+      "an entry sent without tags did not get its template's: %r" % entry_tags(sft, g4))
+check_csv(p1, "after the corrections with tags")
+
 # Sign-out ends the session.
 ok("POST", "/api/logout", {})
 status, _, _ = call("GET", "/api/forms")
@@ -568,4 +725,4 @@ sql("UPDATE lab.person SET db_login = NULL WHERE person_id = %s", (person,))
 sql("DROP ROLE %s" % member)
 sql("DROP ROLE %s" % reader)
 print("check_forms_server: OK (sign-in, templates, subject forms, entries, corrections, notes, "
-      "withdrawal, the CSV files and the plot's series)")
+      "withdrawal, the CSV files, the plot's series and the tags)")

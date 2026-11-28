@@ -787,6 +787,17 @@ Work through it by hand. Nothing in CI drives the page in a browser.
       the current values, and *history* lists both notes.
 - [ ] Open the CSV in Excel and save an entry: the page says the file is
       waiting; close Excel and within a minute the file is rewritten.
+- [ ] Tags: Templates → *Tags*: type `Hardware Issue`; it is refused with
+      the reason and *Use hardware_issue* is offered; choose it and *Add
+      tag*. Edit a template, add an existing tag and a new one under *Tags
+      on every entry*, publish, and use *Use vN* on a subject's form. Enter
+      data: the form's tags are in the *Tags* field, outlined; the box
+      lists the existing tags, `hard` + Enter chooses `hardware_issue`, and
+      text that matches no tag adds nothing and says where a tag is made.
+      Save: the entry's row shows the tags and the CSV has them under
+      `Tags`. *Tags* on the row takes one off and adds another without a
+      correction; *Correct* brings the tags back into the form. In MATLAB,
+      `db.getEvents(Tags="hardware_issue")` finds the entry.
 - [ ] Plot: with three or more entries on a form, *Plot over sessions*
       draws the number field, one point per entry in order of session time,
       and the point's box shows the value exactly as typed. Save another

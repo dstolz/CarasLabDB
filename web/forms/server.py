@@ -5,7 +5,9 @@ Serves the page (forms.html, forms.js, forms.css) and a JSON API under
 /api/ that reads and writes the lab database through the SQL functions made
 for it: lab.fn_publish_form (templates), lab.fn_add_subject_form (a template
 put to use for a subject in a project), lab.fn_record_observation (an entry,
-or its correction), lab.fn_set_entry_note and lab.fn_retract. After every
+or its correction), lab.fn_set_entry_note, lab.fn_set_entry_tags and
+lab.fn_retract. An entry takes existing tags only; a new tag is registered
+where forms are designed (a template's own tags, or /api/tag/register). After every
 change to a subject's entries it regenerates that subject's CSV for the
 project (csv_export.py) under --csv-root. /api/series is the read behind the
 page's plot: one field over the sessions of a subject, and of the other
@@ -76,6 +78,7 @@ ZONED = re.compile(r"(Z|[+-][0-9]{2}(:?[0-9]{2})?)$")
 CONNECT_TIMEOUT = 10
 STATEMENT_TIMEOUT_MS = 30000
 LIST_LIMIT = 50
+TAG_LIMIT = 5000
 # The most entries one plot reads. A request for more is refused, never cut
 # short: a mean over part of the subjects would be a wrong number.
 SERIES_LIMIT = 20000
@@ -268,6 +271,29 @@ WHERE name <> 'entry note'
   AND (%s = '' OR name ILIKE '%%' || %s || '%%' OR label ILIKE '%%' || %s || '%%')
 ORDER BY retired_at IS NOT NULL, name LIMIT %s
 """
+# The tags that can be put on an entry (an event), retired ones marked, with
+# the policy of their namespace; and the namespaces themselves, for the
+# places where a new tag may be made.
+SQL_TAGS = """
+SELECT t.tag, t.namespace, t.value,
+       CASE WHEN t.namespace = 'tag' THEN t.value ELSE t.tag END AS display,
+       t.description, t.retired_at IS NOT NULL AS retired,
+       n.mutability, n.cardinality
+FROM lab.tag t JOIN lab.tag_namespace n ON n.namespace = t.namespace
+WHERE 'event' = ANY (n.applies_to)
+ORDER BY t.namespace <> 'tag', t.namespace, t.value
+LIMIT %s
+"""
+SQL_TAG_NAMESPACES = """
+SELECT n.namespace, n.description, n.mutability, n.cardinality, n.open_vocabulary
+FROM lab.tag_namespace n
+WHERE 'event' = ANY (n.applies_to)
+ORDER BY n.namespace <> 'tag', n.namespace
+"""
+SQL_TAG_CHECK = """
+SELECT lab.fn_canonical_tag(%s) AS tag, lab.fn_tag_problem('event', %s) AS problem,
+       EXISTS (SELECT 1 FROM lab.tag t WHERE t.tag = lab.fn_canonical_tag(%s)) AS is_registered
+"""
 SQL_SUBJECT_SEARCH = """
 SELECT s.subject_id, p.name AS project, sp.common_name AS species, s.sex,
        sc.is_endpointed
@@ -340,7 +366,7 @@ WHERE e.subject_id = %s ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 1
 SQL_ENTRIES = """
 SELECT oa.event_id, oa.entry_id, oa.supersedes, oa.form_name, oa.form_version, oa.session_label,
        oa.occurred_at, oa.recorded_at, oa.recorded_login, per.full_name AS entered_by,
-       oa.field_values::text AS field_values, oa.note, oa.subject_form_id
+       oa.field_values::text AS field_values, oa.note, oa.subject_form_id, oa.tags
 FROM lab.observation_active oa
 LEFT JOIN lab.person per ON per.person_id = oa.recorded_by
 WHERE oa.subject_form_id = %s
@@ -874,6 +900,20 @@ def make_handler(app):
     def opt(body, key, kind=str):
         return None if body.get(key) is None else need(body, key, kind)
 
+    def tag_list(body, required):
+        """body["tags"] as a list of texts; None when absent and not REQUIRED."""
+        tags = body.get("tags")
+        if tags is None and not required:
+            return None
+        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+            raise ApiError(400, "tags must be a list of tags, each as text.")
+        return tags
+
+    def tag_check(conn, text):
+        r = app.one(conn, SQL_TAG_CHECK, [text, text, text])
+        r["display"] = csv_export.display_tag(r["tag"] or "")
+        return r
+
     def as_uuid(text, what):
         try:
             return str(uuid.UUID(text))
@@ -981,6 +1021,28 @@ def make_handler(app):
     def r_variables(h, s, body, extra):
         q = (body.get("q") or "").strip()
         return {"variables": app.rows(s.conn, SQL_VARIABLE_SEARCH, [q, q, q, LIST_LIMIT])}
+
+    @with_conn
+    def r_tags(h, s, body, extra):
+        return {"tags": app.rows(s.conn, SQL_TAGS, [TAG_LIMIT]),
+                "namespaces": app.rows(s.conn, SQL_TAG_NAMESPACES)}
+
+    @with_conn
+    def r_tag_check(h, s, body, extra):
+        return tag_check(s.conn, need(body, "tag"))
+
+    @writes
+    def r_tag_register(h, s, body, extra):
+        text = need(body, "tag")
+        with s.conn.transaction():
+            checked = tag_check(s.conn, text)
+            if checked["problem"]:
+                raise ApiError(422, checked["problem"])
+            if not checked["is_registered"]:
+                app.one(s.conn, "SELECT lab.fn_register_tag(%s, %s, lab.fn_current_person()) AS t",
+                        [text, (opt(body, "description") or "").strip() or None])
+        return {"tag": checked["tag"], "display": checked["display"],
+                "is_new": not checked["is_registered"]}
 
     @with_conn
     def r_subjects(h, s, body, extra):
@@ -1104,6 +1166,7 @@ def make_handler(app):
             raise ApiError(400, "occurred_at must carry its UTC offset (Z or +hh:mm), so that "
                                 "it is not read in another time zone.")
         supersedes = opt(body, "supersedes")
+        tags = tag_list(body, False)
         attributes = {"client": "caraslabdb-forms"}
         entered_at = opt(body, "entered_at")
         if entered_at:
@@ -1112,11 +1175,12 @@ def make_handler(app):
             outcome = app.one(s.conn, """
                 SELECT lab.fn_record_observation(
                     %s::uuid, %s::uuid, %s::timestamptz, %s, %s::jsonb, %s,
-                    p_supersedes => %s::uuid, p_attributes => %s::jsonb) AS outcome""",
+                    p_supersedes => %s::uuid, p_attributes => %s::jsonb,
+                    p_tags => %s::text[]) AS outcome""",
                 [eid, sfid, occurred_at, need(body, "session_label"),
                  json.dumps(values), opt(body, "note"),
                  as_uuid(supersedes, "supersedes") if supersedes else None,
-                 json.dumps(attributes)])["outcome"]
+                 json.dumps(attributes), tags])["outcome"]
             key = app.one(s.conn, SQL_ENTRY_KEY, [eid])
         csv_status = app.csv_for(s.conn, key["subject_id"], key["project_id"])
         return {"event_id": eid, "outcome": outcome, "csv": csv_status}
@@ -1131,6 +1195,20 @@ def make_handler(app):
             outcome = app.one(s.conn, "SELECT lab.fn_set_entry_note(%s::uuid, %s) AS o",
                               [eid, note])["o"]
             key = app.one(s.conn, SQL_ENTRY_KEY, [eid])
+        csv_status = app.csv_for(s.conn, key["subject_id"], key["project_id"]) \
+            if outcome != "unchanged" else {"status": "unchanged"}
+        return {"event_id": eid, "outcome": outcome, "csv": csv_status}
+
+    @writes
+    def r_entry_tags(h, s, body, extra):
+        eid = as_uuid(need(body, "event_id"), "event_id")
+        tags = tag_list(body, True)
+        with s.conn.transaction():
+            key = app.one(s.conn, SQL_ENTRY_KEY, [eid])
+            if key is None:
+                raise ApiError(404, "That entry does not exist.")
+            outcome = app.one(s.conn, "SELECT lab.fn_set_entry_tags(%s::uuid, %s::text[]) AS o",
+                              [eid, tags])["o"]
         csv_status = app.csv_for(s.conn, key["subject_id"], key["project_id"]) \
             if outcome != "unchanged" else {"status": "unchanged"}
         return {"event_id": eid, "outcome": outcome, "csv": csv_status}
@@ -1157,6 +1235,9 @@ def make_handler(app):
         ("GET", "/api/forms"): r_forms,
         ("GET", "/api/form"): r_form,
         ("GET", "/api/variables"): r_variables,
+        ("GET", "/api/tags"): r_tags,
+        ("GET", "/api/tag/check"): r_tag_check,
+        ("POST", "/api/tag/register"): r_tag_register,
         ("GET", "/api/subjects"): r_subjects,
         ("GET", "/api/projects"): r_projects,
         ("GET", "/api/subject"): r_subject,
@@ -1172,6 +1253,7 @@ def make_handler(app):
         ("POST", "/api/entry/check"): r_entry_check,
         ("POST", "/api/entry/submit"): r_entry_submit,
         ("POST", "/api/entry/note"): r_entry_note,
+        ("POST", "/api/entry/tags"): r_entry_tags,
         ("POST", "/api/entry/withdraw"): r_entry_withdraw,
     }
     return Handler

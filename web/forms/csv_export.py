@@ -56,8 +56,16 @@ MOVED_DIR = "_moved"
 META_COLUMNS = (
     "Entry ID", "Event ID", "Subject", "Project", "Form", "Form version",
     "Session label", "Session time", "Recorded at", "Entered by", "Login",
-    "Corrected", "Note",
+    "Corrected", "Note", "Tags",
 )
+TAG_SEPARATOR = "; "
+
+
+def display_tag(tag):
+    """A tag as it is shown: a bare tag without its reserved "tag:" namespace
+    (the display_tag of lab.tag_current)."""
+    return tag[4:] if tag.startswith("tag:") else tag
+
 
 _WINDOWS_RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re.IGNORECASE)
 _BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -129,7 +137,7 @@ SQL_ENTRIES = """
 SELECT oa.entry_id, oa.event_id, oa.subject_id, oa.form_name, oa.form_version,
        oa.session_label, oa.occurred_at, oa.recorded_at, per.full_name AS entered_by,
        oa.recorded_login, oa.supersedes IS NOT NULL AS corrected, oa.note,
-       oa.field_values::text AS field_values
+       oa.field_values::text AS field_values, oa.tags
 FROM lab.observation_active oa
 LEFT JOIN lab.person per ON per.person_id = oa.recorded_by
 WHERE oa.subject_id = %s AND oa.project_id = %s
@@ -165,6 +173,7 @@ def read_subject_project(conn, subject_id, project_id, time_zone):
                 "Session label": r[5], "Session time": r[6], "Recorded at": r[7],
                 "Entered by": r[8] or "", "Login": r[9] or "",
                 "Corrected": "yes" if r[10] else "no", "Note": r[11] or "",
+                "Tags": TAG_SEPARATOR.join(display_tag(t) for t in r[13]),
                 "values": json.loads(r[12]),
             })
     return project_name, columns, rows
