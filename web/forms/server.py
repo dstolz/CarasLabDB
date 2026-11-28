@@ -430,6 +430,41 @@ FROM lab.variable_value vv LEFT JOIN lab.person per ON per.person_id = vv.set_by
 WHERE vv.entity_kind = 'subject' AND vv.subject_id = %s AND vv.variable = %s
 ORDER BY vv.value_id DESC
 """
+# The subject's latest weight on record (design_docs/forms.md §2.3), which the
+# subject's card compares with its baseline weight: the newest by session time
+# (then event id, as lab.subject_current breaks ties) of its active husbandry
+# weights (weight_g, grams) and of the values of its active form entries in
+# the field their template version marks "body_weight", in that variable's
+# units. The value is the text stored; an entry without a value in that field
+# is not a weight.
+SQL_LATEST_WEIGHT = """
+SELECT w.source, w.event_id, w.occurred_at, w.value, w.units, w.form_name, w.form_label,
+       w.session_label, w.variable
+FROM (
+    SELECT 'husbandry'::text AS source, e.event_id, e.occurred_at, h.weight_g::text AS value,
+           'g'::text AS units, NULL::text AS form_name, NULL::text AS form_label,
+           NULL::text AS session_label, NULL::text AS variable
+    FROM lab.husbandry_event h
+    JOIN lab.event_active e ON e.event_id = h.event_id
+    WHERE e.subject_id = %s AND h.weight_g IS NOT NULL
+    UNION ALL
+    SELECT 'form', oa.event_id, oa.occurred_at, oa.field_values ->> bw.variable, v.units,
+           oa.form_name, f.label, oa.session_label, bw.variable
+    FROM lab.observation_active oa
+    JOIN lab.form_version fv ON fv.form_name = oa.form_name AND fv.version = oa.form_version
+    JOIN lab.form f ON f.name = oa.form_name
+    CROSS JOIN LATERAL (
+        SELECT fl.value ->> 'variable' AS variable
+        FROM jsonb_array_elements(fv.definition -> 'sections') sec(value)
+        CROSS JOIN LATERAL jsonb_array_elements(sec.value -> 'fields') fl(value)
+        WHERE fl.value -> 'body_weight' = 'true'::jsonb
+    ) bw
+    LEFT JOIN lab.variable v ON v.name = bw.variable
+    WHERE oa.subject_id = %s AND oa.field_values ? bw.variable
+) w
+ORDER BY w.occurred_at DESC, w.event_id DESC
+LIMIT 1
+"""
 # The lock lab.fn_variable_value_policy takes for one (entity, variable): a
 # writer that holds it is the only one adding a value for that pair, so a
 # check of the latest value and the write after it are one step.
@@ -677,6 +712,7 @@ class App:
             "subject_form": sf,
             "form": bundle,
             "subject": subject,
+            "latest_weight": self.latest_weight(conn, sf["subject_id"]),
             "members": self.rows(conn, SQL_MEMBERS, [sf["project_id"]]),
             "subject_tags": [r["display_tag"] for r in
                              self.rows(conn, SQL_SUBJECT_TAGS, [sf["subject_id"]])],
@@ -769,6 +805,10 @@ class App:
             r["field_values"] = json.loads(r["field_values"])
             out.append(r)
         return out
+
+    def latest_weight(self, conn, subject_id):
+        """The subject's latest weight on record (SQL_LATEST_WEIGHT), or None."""
+        return self.one(conn, SQL_LATEST_WEIGHT, [subject_id, subject_id])
 
     def baseline(self, conn, subject_id):
         """The subject's baseline weight: the variable's definition (None when
@@ -1114,7 +1154,8 @@ def make_handler(app):
         if subject is None:
             raise ApiError(404, "There is no subject %s." % sid)
         return {"subject": subject, "subject_forms": app.rows(s.conn, SQL_SUBJECT_FORMS, [sid]),
-                "baseline": app.baseline(s.conn, sid)}
+                "baseline": app.baseline(s.conn, sid),
+                "latest_weight": app.latest_weight(s.conn, sid)}
 
     @with_conn
     def r_baseline(h, s, body, extra):

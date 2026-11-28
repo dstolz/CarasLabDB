@@ -871,6 +871,17 @@ Work through it by hand. Nothing in CI drives the page in a browser.
       with the note. With the dialog open, set the baseline from MATLAB
       (`setVariable("subject", id, "baseline weight", 70)`), then save in
       the dialog: it refuses and shows `70`.
+- [ ] Weight against the baseline: build a template with a number field in
+      `g` and tick *Body weight* (ticking it on a second field unticks the
+      first); add it to a subject whose baseline is `70`. In the weight
+      box, type `59.5`: the card shows *85.0% of baseline* and no colour;
+      `59.49`: orange, *84.99%*, *below 85% of baseline*; `56`: red, *80.0%*,
+      *80% of baseline or lower*; `1e3` or an empty box: back to the latest
+      on record. Set the session time before the latest weight on record:
+      the card ignores the typed value. Save `55`: the card stays red after
+      a reload, and *Latest weight* at the top of the form shows `55 g ·
+      78.6% of baseline`. Record a later weight of `66` in MATLAB's
+      husbandry grid and reopen the subject: the card is no longer coloured.
 - [ ] `checkIntegrity()` in MATLAB (or `SELECT * FROM lab.fn_check_integrity()`)
       reports no `observation_invalid`.
 

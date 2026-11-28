@@ -8,6 +8,8 @@
   --radius: 10px;
   /* the plot's marks (checked for colour-vision deficiency on --card, light and dark) */
   --plot-self: #4C72B0; --plot-mean: #c8581a; --plot-other: #8d96a8;
+  /* the subject's card when its weight is low against its baseline */
+  --weight-low: #ea6a0c; --weight-low-bg: #ffedd5; --weight-low-text: #1d2433; --weight-critical-text: #ffffff;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -18,6 +20,7 @@
     --warn: #f0c060; --warn-bg: #3a2f14; --error-bg: #3d1f1d; --ok-bg: #173323;
     --field-bg: #121a27; --chip: #243045; --shadow: none;
     --plot-self: #6d98df; --plot-mean: #e0803f; --plot-other: #6c7890;
+    --weight-low: #fb923c; --weight-low-bg: #3b2b12; --weight-low-text: #111722; --weight-critical-text: #111722;
     color-scheme: dark;
   }
 }
@@ -28,6 +31,7 @@
   --warn: #f0c060; --warn-bg: #3a2f14; --error-bg: #3d1f1d; --ok-bg: #173323;
   --field-bg: #121a27; --chip: #243045; --shadow: none;
   --plot-self: #6d98df; --plot-mean: #e0803f; --plot-other: #6c7890;
+  --weight-low: #fb923c; --weight-low-bg: #3b2b12; --weight-low-text: #111722; --weight-critical-text: #111722;
   color-scheme: dark;
 }
 
@@ -148,7 +152,14 @@ td.note-cell { white-space: pre-wrap; max-width: 320px; }
 .sf.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .sf .title { font-weight: 600; }
 /* the subject's baseline weight (forms.js, "baseline weight") */
-.baseline-line { margin: 2px 0 12px; }
+.baseline-line { margin: 2px 0 4px; }
+/* its latest weight against the baseline (forms.js, "weight against
+   baseline"): orange below 85%, red at 80% or lower */
+.weight-line { margin: 0 0 12px; }
+.card.weight-low { border: 2px solid var(--weight-low); background: var(--weight-low-bg); }
+.card.weight-critical { border: 2px solid var(--negative); background: var(--error-bg); }
+.chip.weight-low { background: var(--weight-low); color: var(--weight-low-text); font-weight: 600; margin: 0; }
+.chip.weight-critical { background: var(--negative); color: var(--weight-critical-text); font-weight: 600; margin: 0; }
 .baseline-history { max-height: 260px; overflow: auto; }
 
 /* the entry form */

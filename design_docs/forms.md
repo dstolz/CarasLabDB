@@ -44,12 +44,15 @@ recorded under that login.
 1. **Subject.** Type part of its id in the subject box (Ctrl+K), then choose
    it with the arrow keys and Enter. The subject's forms appear, grouped by
    project, under its **baseline weight**, which can be changed there
-   (§2.3). The page opens the form you used last, or the only one.
+   (§2.3), and its latest weight. The card turns orange when that weight is
+   below 85% of the baseline and red at 80% or lower (§2.3). The page opens
+   the form you used last, or the only one.
 2. **No form yet?** Pick a template under *Add a form from a template*. Pick
    the project (the subject's own is preselected), then press *Add*.
 3. **The top of the form** shows what the template's designer chose: the
    project, the subject's species, sex, age at the session, latest weight
-   and % of its baseline, chosen variables, the previous entry, and so on.
+   on record and % of its baseline (§2.3), chosen variables, the previous
+   entry, and so on.
    A subject with an endpoint event is flagged in red whatever the template
    says.
 4. **Session date and time** starts at *now*, in your time zone. The
@@ -210,6 +213,37 @@ for every form and project of the subject.
   or `lab.fn_unset_variable`). A variable that is retired, holds text, or
   does not apply to subjects cannot be set here; the dialog says which.
 
+**The weight against the baseline.** Under the baseline the card shows the
+subject's latest weight, when and where it was recorded, and its % of the
+current baseline. The card turns **orange** while that weight is **below
+85%** of the baseline and **red** at **80% or lower**; a label beside the
+percentage says the same in words.
+
+- *Latest* is the newest by session time (then event id) of:
+  - the weights on record: every husbandry weight (`weight_g`, from MATLAB's
+    husbandry grid or a rig) and every value of the field a template marks
+    as the **body weight** (§3) in an active entry (corrected and withdrawn
+    entries do not count, nor does an entry with that field empty);
+  - entries of the subject waiting in this browser's outbox (§7), shown as
+    *not sent yet*;
+  - the value being typed in the open form's body-weight field, shown as
+    *being entered (not saved)*, as soon as it is a value the form would
+    save and its session time is not before the latest on record. A
+    correction's value replaces the entry it corrects. Clearing the box, or
+    leaving the form, goes back to the latest on record.
+- The comparison uses the baseline as it is now, as the top of the form
+  does: a weight recorded before the baseline was changed is compared with
+  the new one.
+- It is exact: the weight and the baseline are compared as the decimal text
+  stored, never through floating point. 59.5 g against 70 g is exactly 85%
+  and stays uncoloured; 56 g is exactly 80% and is red. The percentage is
+  shown to one decimal, rounded half away from zero, with more decimals when
+  one would put it on the wrong side of 80 or 85 (84.96%, never 85.0% beside
+  *below 85%*).
+- Weights and baselines are compared only in `g` or `kg` (kg converted
+  exactly). A baseline in other units or without units, or none, leaves the
+  card uncoloured and the line says why.
+
 ## 3. Building a template
 
 *Templates → New template* (or *Edit*, or *Copy*).
@@ -243,6 +277,7 @@ for every form and project of the subject.
   | Help | a line of help under the field |
   | Required | the entry cannot be saved without it |
   | Show the previous entry's value | under the field, while filling in |
+  | Body weight (compared with the baseline) | number and whole-number fields in `g` or `kg`: this field is the subject's weight, which colours the subject's card (§2.3). One field of a template at most; ticking one unticks the others |
 
   *+ Instruction* adds a paragraph of instructions, and a *Heading* widget
   adds a heading. Neither stores anything.
@@ -456,6 +491,8 @@ downloaded file. Both are planned.
                "fields": [{"widget": "number", "variable": "probe depth", "label": "Probe depth",
                            "units": "um", "required": true, "min": "0", "max": "6000",
                            "help": "Below the pia", "show_previous": true},
+                          {"widget": "number", "variable": "weight", "units": "g",
+                           "body_weight": true},
                           {"widget": "choice", "variable": "hemisphere",
                            "options": [{"value": "L", "label": "Left"}, {"value": "R", "label": "Right"}]},
                           {"widget": "instruction", "text": "Check the headcap before connecting."}]}],
@@ -465,8 +502,11 @@ downloaded file. Both are planned.
 - `header` items are `{"item": ...}` or `{"variable", "source", "label"?}`.
   Source is `subject`, `project` or `previous_entry`.
 - Field keys are `widget`, `variable`, `label`, `units`, `required`, `min`,
-  `max`, `options`, `help`, `show_previous`, and `text` (headings and
-  instructions only).
+  `max`, `options`, `help`, `show_previous`, `body_weight`, and `text`
+  (headings and instructions only).
+- `body_weight: true` marks the field that is the subject's body weight
+  (§2.3): a `number` or `integer` field with `units` `g` or `kg`, one field
+  of a definition at most. It applies to the entries made on that version.
 - `min` and `max` are strings, so they keep their exact digits.
 - `tags` (optional) are the tags every entry made on the version is given.
   Each is written as the database spells it (`tag:perceptual_learning` for
@@ -579,6 +619,13 @@ that is neither a number nor a choice, and `compare` on a choice, are
   `set` or `unset`; `latest_value_id`: the id of the newest, or `null`;
 - `problem`: why the page cannot set it (retired, holds text, does not
   apply to subjects), or `null`.
+
+`api/subject` and `api/context` also carry `latest_weight`, the subject's
+latest weight on record (§2.3), or `null`: `source` (`husbandry` or
+`form`), `event_id`, `occurred_at`, `value` (the text stored), `units`
+(`g` for a husbandry weight, else the variable's units) and, for a form,
+`form_name`, `form_label`, `session_label` and `variable`. The page
+compares it with the baseline; the server does no arithmetic on it.
 
 `POST api/baseline` takes `subject_id`, `value` (text), `note` (optional)
 and `expect_value_id`: the `latest_value_id` the page showed, `null` when it

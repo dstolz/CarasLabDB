@@ -161,6 +161,7 @@
     templates: [],
     builder: null,
     projects: null,
+    typedWeight: null,   // {subject_id, read()}: the form's body-weight field, while it is open
   };
 
   // ---------------------------------------------------------------- toasts
@@ -280,6 +281,7 @@
     if (flushing || !S.session) return { sent: 0, waiting: 0, results: {} };
     flushing = true;
     const results = {};
+    let subjectSent = false; // an entry of the subject shown (not QUIET's): its card's latest weight is read again
     const run = async () => {
       let sent = 0, waiting = 0;
       for (const item of await obAll()) {
@@ -289,6 +291,7 @@
           const out = await api("POST", path, item.payload);
           await obDelete(item.id);
           sent++;
+          if (item.id !== quiet && item.kind === "entry" && S.subject && item.summary && item.summary.subject_id === S.subject.subject.subject_id) subjectSent = true;
           results[item.id] = out;
           if (item.id !== quiet) noteCsv(out.csv);
         } catch (e) {
@@ -311,6 +314,7 @@
       flushing = false;
       await refreshOutboxCount();
       scheduleRetry();
+      if (subjectSent) reloadSubject();
     }
   }
   async function scheduleRetry() {
@@ -323,6 +327,8 @@
   async function refreshOutboxCount() {
     const items = await obAll();
     OB.pendingCount = items.length;
+    OB.items = items;
+    paintWeight();
     const c = $("outbox-count");
     c.textContent = String(items.length);
     c.classList.toggle("has", items.length > 0);
@@ -440,7 +446,7 @@
       S.subject = await api("GET", "api/subject" + q({ subject: id }));
     } catch (e) { toast(e.message, "error"); return; }
     lsSet("caraslab-forms-subject", id);
-    S.sfId = null; S.ctx = null; S.edit = null;
+    S.sfId = null; S.ctx = null; S.edit = null; S.typedWeight = null;
     renderSubject();
     $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true;
     // Open the form used last for this subject, or its only one.
@@ -459,12 +465,13 @@
     const p = clear($("subject-panel"));
     p.hidden = false;
     const s = S.subject.subject;
-    const card = el("div", { class: "card" });
+    const card = el("div", { class: "card", id: "subject-card" });
     card.appendChild(el("div", { class: "row between gap" },
       el("h2", { text: s.subject_id }),
       el("span", { class: "muted", text: [s.species, s.sex !== "U" ? (s.sex === "F" ? "female" : "male") : "sex unknown", "project " + s.project].filter(Boolean).join(" · ") })));
     if (s.is_endpointed) card.appendChild(el("div", { class: "alert error", text: `This subject has an endpoint event (${fmtDateTime(s.endpoint_at)}). Check that you have the right animal.` }));
     if (S.subject.baseline) card.appendChild(baselineLine());
+    card.appendChild(el("div", { class: "row gap weight-line", id: "weight-line" }));
     const forms = S.subject.subject_forms;
     if (forms.length) {
       const list = el("div", { class: "sf-list" });
@@ -488,6 +495,7 @@
     }
     card.appendChild(addFormRow());
     p.appendChild(card);
+    paintWeight();
   }
 
   function addFormRow() {
@@ -528,7 +536,7 @@
   async function setSubjectFormRetired(f, retired) {
     try {
       await api("POST", "api/subject-form/update", { subject_form_id: String(f.subject_form_id), retired });
-      if (retired && S.sfId === String(f.subject_form_id)) { S.sfId = null; $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true; }
+      if (retired && S.sfId === String(f.subject_form_id)) { S.sfId = null; S.typedWeight = null; $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true; }
       await reloadSubject();
     } catch (e) { toast(e.message, "error"); }
   }
@@ -586,7 +594,8 @@
         clear(now);
         now.appendChild(el("p", null, el("strong", { text: cur ? `Now: ${withUnits(cur.value, cur.units)}` : "No baseline weight is set." }),
           cur ? el("span", { class: "muted", text: `, set ${fmtDateTime(cur.set_at)}${whoSet(cur) ? " by " + whoSet(cur) : ""}${cur.note ? " (" + cur.note + ")" : ""}` }) : null));
-        now.appendChild(el("p", { class: "small muted", text: subj.latest_weight_g != null ? `Latest weight: ${subj.latest_weight_g} g, ${fmtDateTime(subj.latest_weight_at)}.` : "No weight recorded." }));
+        const lw = S.subject.latest_weight;
+        now.appendChild(el("p", { class: "small muted", text: lw ? `Latest weight: ${withUnits(lw.value, lw.units)}, ${fmtDateTime(lw.occurred_at)} (${weightSource(lw)}).` : "No weight recorded." }));
         if (b.problem) now.appendChild(el("div", { class: "alert error", text: b.problem }));
         unitsText.textContent = b.units ? ` (${b.units})` : " (no units)";
         value.disabled = note.disabled = save.disabled = !!b.problem;
@@ -639,6 +648,110 @@
     toast(`Baseline weight of ${sid} set to ${withUnits(out.baseline.current.value, out.baseline.current.units)}.`);
   }
 
+  // -------------------------------------------- weight against baseline
+  // The subject's card is orange while its latest weight is below 85% of
+  // its current baseline weight, and red at 80% or lower (forms.md §2.3).
+  // The latest weight is the newest, by session time, of: the latest on
+  // record (api/subject's latest_weight: husbandry weights and the values of
+  // the field a template marks body_weight), entries of the subject waiting
+  // in the outbox, and the value typed in the open form's body-weight field
+  // (once it is a value the form would save). A candidate that corrects the
+  // one on record replaces it; at the same time, the typed value wins, then
+  // a waiting entry. Weights and baselines are compared only in g or kg,
+  // and exactly: on the decimal text, as whole numbers (BigInt), never as
+  // JavaScript floats.
+  const WEIGHT_LOW = 85n, WEIGHT_CRITICAL = 80n;
+  const DEC_RE = /^-?[0-9]+(\.[0-9]+)?$/;
+  const pow10 = (k) => 10n ** BigInt(k);
+  // A decimal text as [its digits as a BigInt, its places]: "52.40" -> [5240n, 2].
+  function decParts(t) {
+    const neg = t[0] === "-", u = neg ? t.slice(1) : t, dot = u.indexOf(".");
+    const n = BigInt(dot < 0 ? u : u.slice(0, dot) + u.slice(dot + 1));
+    return [neg ? -n : n, dot < 0 ? 0 : u.length - dot - 1];
+  }
+  // A weight in grams as [n, places] (n / 10^places g), or null when its
+  // text is not a decimal or its units are not g or kg.
+  function grams(value, units) {
+    if (typeof value !== "string" || !DEC_RE.test(value) || (units !== "g" && units !== "kg")) return null;
+    const [n, p] = decParts(value);
+    return [units === "kg" ? n * 1000n : n, p];
+  }
+  // The sign of 100 * w / b - pct, for a baseline b more than 0.
+  function cmpPercent(w, b, pct) {
+    const lhs = 100n * w[0] * pow10(b[1]), rhs = pct * b[0] * pow10(w[1]);
+    return lhs < rhs ? -1 : lhs > rhs ? 1 : 0;
+  }
+  const bandOf = (below80, below85) => (below80 ? "critical" : below85 ? "low" : "ok");
+  // 100 * w / b as text, rounded half away from zero to one decimal, or to
+  // as many more as it takes to be on the same side of 80 and 85 as the
+  // exact value: 84.96 is shown 84.96, never 85.0 beside "below 85%".
+  function percentText(w, b, band) {
+    const den = b[0] * pow10(w[1]);
+    for (let k = 1; ; k++) {
+      const num = 100n * w[0] * pow10(b[1]) * pow10(k);
+      const mag = ((num < 0n ? -num : num) * 2n + den) / (2n * den);
+      const q = num < 0n ? -mag : mag, unit = pow10(k);
+      if (bandOf(q <= WEIGHT_CRITICAL * unit, q < WEIGHT_LOW * unit) === band || k >= 30) {
+        const digits = mag.toString().padStart(k + 1, "0");
+        return (q < 0n ? "-" : "") + digits.slice(0, -k) + "." + digits.slice(-k);
+      }
+    }
+  }
+  // How a weight stands against the baseline B (a variable_current row, or
+  // null): {band: "critical" | "low" | "ok", pct} when they can be
+  // compared, else {why}.
+  function weightAgainst(value, units, b) {
+    if (!b) return { why: "no baseline weight to compare with" };
+    const bg = grams(b.value, b.units);
+    if (!bg) return { why: b.units === "g" || b.units === "kg" ? `the baseline weight ${b.value} is not a number` : `the baseline weight is ${b.units ? "in " + b.units : "without units"}, not in g or kg` };
+    if (bg[0] <= 0n) return { why: "the baseline weight is not more than 0" };
+    const w = grams(value, units);
+    if (!w) return { why: units === "g" || units === "kg" ? `${value} is not a number` : `the weight is ${units ? "in " + units : "without units"}, not in g or kg` };
+    const band = bandOf(cmpPercent(w, bg, WEIGHT_CRITICAL) <= 0, cmpPercent(w, bg, WEIGHT_LOW) < 0);
+    return { band, pct: percentText(w, bg, band) };
+  }
+  function weightSource(r) { return r.source === "form" ? `${r.form_label || r.form_name}, ${r.session_label}` : "husbandry"; }
+  // The subject's latest weight: {value, units, at, state, what}, or null.
+  function latestWeight() {
+    const sid = S.subject.subject.subject_id, rec = S.subject.latest_weight;
+    const cands = [];
+    if (rec) cands.push({ value: rec.value, units: rec.units, at: Date.parse(rec.occurred_at), rank: 0, state: "record", what: `${fmtDateTime(rec.occurred_at)}, ${weightSource(rec)}` });
+    let corrected = false;
+    for (const it of OB.items || []) {
+      const w = it.kind === "entry" && it.state === "waiting" && it.summary && it.summary.subject_id === sid ? it.summary.weight : null;
+      if (!w) continue;
+      if (rec && it.payload.supersedes === String(rec.event_id)) corrected = true;
+      cands.push({ value: w.value, units: w.units, at: Date.parse(it.payload.occurred_at), rank: 1, state: "unsent", what: `${fmtDateTime(it.payload.occurred_at)}, ${it.summary.form}, ${it.summary.session_label}` });
+    }
+    const t = S.typedWeight && S.typedWeight.subject_id === sid && !$("entry-panel").hidden ? S.typedWeight.read() : null;
+    if (t) {
+      if (rec && t.supersedes === String(rec.event_id)) corrected = true;
+      cands.push({ value: t.value, units: t.units, at: t.at, rank: 2, state: "typed", what: fmtDateTime(new Date(t.at)) });
+    }
+    const live = cands.filter((c) => !(corrected && c.state === "record"));
+    live.sort((a, b) => b.at - a.at || b.rank - a.rank);
+    return live[0] || null;
+  }
+  // Colour the subject's card, and say why, from latestWeight().
+  function paintWeight() {
+    const card = $("subject-card"), line = $("weight-line");
+    if (!card || !line || !S.subject) return;
+    const w = latestWeight();
+    const b = S.subject.baseline && S.subject.baseline.current;
+    const cmp = w ? weightAgainst(w.value, w.units, b) : null;
+    card.classList.toggle("weight-low", !!cmp && cmp.band === "low");
+    card.classList.toggle("weight-critical", !!cmp && cmp.band === "critical");
+    clear(line);
+    if (!w) { line.appendChild(el("span", { class: "muted", text: "Latest weight" })); line.appendChild(el("span", { text: "none recorded" })); return; }
+    line.appendChild(el("span", { class: "muted", text: { record: "Latest weight", unsent: "Latest weight (not sent yet)", typed: "Weight being entered (not saved)" }[w.state] }));
+    line.appendChild(el("strong", { text: withUnits(w.value, w.units) }));
+    line.appendChild(el("span", { class: "small muted", text: w.what }));
+    if (cmp.why) { line.appendChild(el("span", { class: "small muted", text: `· not compared: ${cmp.why}` })); return; }
+    line.appendChild(el("span", { text: `${cmp.pct}% of baseline` }));
+    if (cmp.band === "critical") line.appendChild(el("span", { class: "chip weight-critical", text: `${WEIGHT_CRITICAL}% of baseline or lower` }));
+    else if (cmp.band === "low") line.appendChild(el("span", { class: "chip weight-low", text: `below ${WEIGHT_LOW}% of baseline` }));
+  }
+
   // ----------------------------------------------------- the entry form
   async function selectSubjectForm(id) {
     S.sfId = id;
@@ -646,6 +759,7 @@
     renderSubject();
     try {
       S.ctx = await api("GET", "api/context" + q({ subject_form: id }));
+      if (S.subject && S.subject.subject.subject_id === S.ctx.subject.subject_id) S.subject.latest_weight = S.ctx.latest_weight;
     } catch (e) {
       if (!(e instanceof NetError)) toast(e.message, "error");
       if (!S.ctx || String(S.ctx.subject_form.subject_form_id) !== id) return;
@@ -689,14 +803,11 @@
       case "subject_notes": return ["Subject notes", s.notes || "—"];
       case "tags": return ["Subject tags", c.subject_tags.join(", ") || "none"];
       case "latest_weight": {
-        if (s.latest_weight_g == null) return ["Latest weight", "none recorded"];
-        let extra = "";
-        const b = c.subject_variables["baseline weight"];
-        if (b && (b.units === "g" || b.units === "kg")) {
-          const base = parseFloat(b.value) * (b.units === "kg" ? 1000 : 1);
-          if (base > 0) extra = ` · ${Math.round(100 * parseFloat(s.latest_weight_g) / base)}% of baseline ${b.value} ${b.units}`;
-        }
-        return ["Latest weight", `${s.latest_weight_g} g${extra}`, fmtDateTime(s.latest_weight_at)];
+        const w = c.latest_weight;
+        if (!w) return ["Latest weight", "none recorded"];
+        const b = c.subject_variables[BASELINE];
+        const cmp = weightAgainst(w.value, w.units, b);
+        return ["Latest weight", withUnits(w.value, w.units) + (cmp.pct ? ` · ${cmp.pct}% of baseline ${withUnits(b.value, b.units)}` : ""), `${fmtDateTime(w.occurred_at)}, ${weightSource(w)}`];
       }
       case "endpoint": return ["Endpoint", s.is_endpointed ? "endpointed " + fmtDateTime(s.endpoint_at) : "none"];
       case "last_surgery": {
@@ -913,6 +1024,20 @@
       const old = card.querySelector(".header-card");
       if (old) old.replaceWith(renderHeaderCard(def));
     }
+    // The body-weight field (forms.md §2.3): the subject's card follows a
+    // value typed there once it is one the form would save.
+    const bw = controls.find((x) => x.f.body_weight);
+    S.typedWeight = bw ? {
+      subject_id: c.subject.subject_id,
+      read: () => {
+        const v = bw.ctl.get();
+        if (!v || valueProblem(bw.f, v)) return null;
+        return { value: v, units: bw.ctl.units, at: currentOccurredDate().getTime(), supersedes: ed.mode === "correct" ? String(ed.entry.event_id) : null };
+      },
+    } : null;
+    if (bw) bw.ctl.input.addEventListener("input", paintWeight);
+    occurred.addEventListener("input", paintWeight);
+    paintWeight();
     const first = controls[0];
     if (first && ed.mode === "new") setTimeout(() => (first.ctl.input.querySelector ? (first.ctl.input.querySelector("input") || first.ctl.input) : first.ctl.input).focus(), 0);
   }
@@ -959,7 +1084,9 @@
     saveBtn.disabled = true;
     status.textContent = "Saving…";
     try {
-      await enqueue("entry", payload, { subject_id: S.ctx.subject.subject_id, form: sf.form_label, project: sf.project, session_label: lab, version: bundle.version });
+      const bwc = controls.find((x) => x.f.body_weight);
+      const weight = bwc && values[bwc.f.variable] != null ? { value: values[bwc.f.variable], units: bwc.ctl.units } : null;
+      await enqueue("entry", payload, { subject_id: S.ctx.subject.subject_id, form: sf.form_label, project: sf.project, session_label: lab, version: bundle.version, weight });
     } catch (e) {
       saveBtn.disabled = false; status.textContent = "";
       toast("The entry could not be kept in this browser (" + e.message + "); it was not saved.", "error");
@@ -1943,6 +2070,7 @@
         if (f.widget === "choice") x.options = (f.options || []).map((o) => (o.label && o.label.trim() && o.label.trim() !== o.value ? { value: o.value, label: o.label.trim() } : { value: o.value }));
         if (f.help && f.help.trim()) x.help = f.help.trim();
         if (f.show_previous) x.show_previous = true;
+        if ((f.widget === "number" || f.widget === "integer") && f.body_weight) x.body_weight = true;
         return x;
       });
       return sec;
@@ -2093,7 +2221,18 @@
     req.addEventListener("change", () => { f.required = req.checked; changed(); });
     const prev = el("input", { type: "checkbox", checked: !!f.show_previous });
     prev.addEventListener("change", () => { f.show_previous = prev.checked; changed(); });
-    box.appendChild(el("div", { class: "row gap" }, el("label", { class: "row gap" }, req, "Required"), el("label", { class: "row gap" }, prev, "Show the previous entry's value")));
+    let weight = null;
+    if (f.widget === "number" || f.widget === "integer") {
+      // one field of a template is the body weight: marking one unmarks the others
+      weight = el("input", { type: "checkbox", checked: !!f.body_weight });
+      weight.addEventListener("change", () => {
+        if (weight.checked) for (const s2 of b.def.sections) for (const g of s2.fields) if (g !== f) delete g.body_weight;
+        if (weight.checked) f.body_weight = true; else delete f.body_weight;
+        renderBuilder();
+      });
+    }
+    box.appendChild(el("div", { class: "row gap" }, el("label", { class: "row gap" }, req, "Required"), el("label", { class: "row gap" }, prev, "Show the previous entry's value"),
+      weight ? el("label", { class: "row gap", title: "The subject's card turns orange below 85% of its baseline weight and red at 80% or lower. Units g or kg." }, weight, "Body weight (compared with the baseline)") : null));
     return box;
   }
 

@@ -143,6 +143,19 @@ data. It has nine parts:
   compared under the lock `fn_variable_value_policy` takes; it needs the
   server (no outbox); and the form being filled in is not redrawn, only its
   header.
+  **Weight against the baseline** (`forms.md` §2.3; `latest_weight` in
+  `api/subject` / `api/context`, the "weight against baseline" section of
+  `forms.js`): the subject's card is orange below 85% of the current
+  baseline and red at 80% or lower. The weight is the newest by session
+  time of the husbandry weights and the values of the field a template
+  version marks `"body_weight": true` (one `number`/`integer` field in `g`
+  or `kg`, held by `fn_form_definition_problems`), of the subject's waiting
+  outbox entries and of the value typed in the open form. Rules a change
+  must keep: the comparison and the percentage are exact (decimal text as
+  BigInt, never a JavaScript float); a percentage shown never sits on the
+  other side of 80 or 85 from the exact value; only `g` / `kg` are
+  compared, anything else is said, not guessed; the server returns the
+  text stored and does no arithmetic.
 - **`mcp-server/`** — a Python **read-only** Model Context Protocol server
   (`src/caraslabdb_mcp/`) that gives an LLM agent typed `get*` tools mirroring
   `@CarasLabDB`'s read surface (reference tables, subjects/sessions, events and

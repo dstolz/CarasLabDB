@@ -3822,12 +3822,17 @@ $$;
 --                              "label": "Probe depth", "units": "um",
 --                              "required": true, "min": "0", "max": "6000",
 --                              "help": "...", "show_previous": true},
+--                             {"widget": "number", "variable": "weight", "units": "g",
+--                              "body_weight": true},
 --                             {"widget": "choice", "variable": "hemisphere",
 --                              "options": [{"value": "L"}, {"value": "R", "label": "Right"}]},
 --                             {"widget": "instruction", "text": "..."}]}],
 --    "tags":     ["topic:perceptual_learning", "tag:baseline_training"]}
 --
--- design_docs/forms.md describes every key. "tags" are the tags every entry
+-- design_docs/forms.md describes every key. "body_weight": true marks the one
+-- field (number or whole number, units g or kg) that is the subject's body
+-- weight, which the forms page compares with its baseline weight; at most one
+-- field of a definition is marked. "tags" are the tags every entry
 -- made on the version is given (lab.fn_record_observation): each written
 -- canonically and one that could be put on an event (lab.fn_tag_problem),
 -- none twice, and one at most of a single-valued namespace. With p_strict a
@@ -3848,7 +3853,8 @@ DECLARE
                                           'date_of_birth','age','source','subject_notes','tags',
                                           'latest_weight','endpoint','last_surgery','last_entry'];
     c_field_keys constant text[] := ARRAY['widget','variable','label','units','required','min',
-                                          'max','options','help','show_previous','text'];
+                                          'max','options','help','show_previous','text',
+                                          'body_weight'];
     v_n      integer := 0;
     v_sec    jsonb;
     v_si     bigint;
@@ -3874,6 +3880,7 @@ DECLARE
     v_msg    text;
     v_tseen  text[] := '{}';
     v_nsseen text[] := '{}';
+    v_bw     text;
 BEGIN
     IF p_def IS NULL OR jsonb_typeof(p_def) <> 'object' THEN
         v_n := v_n + 1; ord := v_n; path := 'definition';
@@ -3948,7 +3955,7 @@ BEGIN
                     problem := format('%s must be text (a JSON string)', v_key); RETURN NEXT;
                 END IF;
             END LOOP;
-            FOREACH v_key IN ARRAY ARRAY['required', 'show_previous'] LOOP
+            FOREACH v_key IN ARRAY ARRAY['required', 'show_previous', 'body_weight'] LOOP
                 IF v_fld ? v_key AND jsonb_typeof(v_fld->v_key) <> 'boolean' THEN
                     v_n := v_n + 1; ord := v_n; path := v_p;
                     problem := format('%s must be true or false', v_key); RETURN NEXT;
@@ -3962,7 +3969,7 @@ BEGIN
                     problem := format('a %s needs its text', v_widget); RETURN NEXT;
                 END IF;
                 FOREACH v_key IN ARRAY ARRAY['variable', 'units', 'required', 'min', 'max',
-                                             'options', 'show_previous'] LOOP
+                                             'options', 'show_previous', 'body_weight'] LOOP
                     IF v_fld ? v_key THEN
                         v_n := v_n + 1; ord := v_n; path := v_p;
                         problem := format('a %s takes no %s', v_widget, v_key); RETURN NEXT;
@@ -4040,6 +4047,27 @@ BEGIN
                AND (v_fld->>'min')::numeric > (v_fld->>'max')::numeric THEN
                 v_n := v_n + 1; ord := v_n; path := v_p;
                 problem := 'min is greater than max'; RETURN NEXT;
+            END IF;
+            -- The subject's body weight: one field, a number in g or kg.
+            IF v_fld->'body_weight' = 'true'::jsonb THEN
+                IF v_type <> 'number' THEN
+                    v_n := v_n + 1; ord := v_n; path := v_p;
+                    problem := format('a %s field cannot be the body weight; only a number or '
+                                      'whole-number field can', v_widget);
+                    RETURN NEXT;
+                ELSIF (v_fld->>'units') IS DISTINCT FROM 'g'
+                      AND (v_fld->>'units') IS DISTINCT FROM 'kg' THEN
+                    v_n := v_n + 1; ord := v_n; path := v_p;
+                    problem := 'the body weight field needs units g or kg'; RETURN NEXT;
+                END IF;
+                IF v_bw IS NOT NULL THEN
+                    v_n := v_n + 1; ord := v_n; path := v_p;
+                    problem := format('%s is already the body weight; only one field can be',
+                                      v_bw);
+                    RETURN NEXT;
+                ELSE
+                    v_bw := v_p;
+                END IF;
             END IF;
 
             IF v_widget = 'choice' THEN
