@@ -1,9 +1,10 @@
-# Schema, privilege, live-dashboard, verifier and MCP server checks
-# against every supported PostgreSQL major version (job `tests`); the MATLAB
-# files parsed with Octave (`matlab-syntax`); the toolboxes' calls into
-# +labclient (`consumers`); and the MATLAB tests of tests/matlab/ in MATLAB,
-# against a PostgreSQL service (`matlab`; design_docs/testing-locally.md §2.7
-# is how to run those on a workstation).
+# Schema, privilege, live-dashboard, verifier, MCP server and Python client
+# checks against every supported PostgreSQL major version (job `tests`); the
+# R client with RPostgres (`r-client`); the MATLAB files parsed with Octave
+# (`matlab-syntax`); the toolboxes' calls into +labclient (`consumers`); and
+# the MATLAB tests of tests/matlab/ in MATLAB, against a PostgreSQL service
+# (`matlab`; design_docs/testing-locally.md §2.7 is how to run those on a
+# workstation).
 
 name: tests
 on:
@@ -49,10 +50,15 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q postgresql-client
           python -m pip install --upgrade pip
-          python -m pip install -e "mcp-server[test]" "ruff==0.15.20"
+          python -m pip install -e "mcp-server[test]" -e "python[test]" "ruff==0.15.20"
 
       - name: Lint Python
-        run: ruff check mcp-server web/live web/forms tests tools
+        run: ruff check mcp-server web/live web/forms tests tools python examples
+
+      # Text only: every public method of the MATLAB class is in the Python
+      # and the R client under the same name, with the same arguments.
+      - name: The MATLAB, Python and R clients have the same methods
+        run: python tests/check_clients.py
 
       - name: Apply schema.sql to a fresh database
         run: |
@@ -106,6 +112,21 @@ jobs:
           CARASLABDB_TEST_DB: lab_test
         run: python -m pytest -q mcp-server/tests
 
+      # Commits rows and creates a throw-away login in lab_rw, so it runs as
+      # the superuser on a database of its own with the grants. A skipped
+      # test fails the step: without the database every test of the client
+      # itself would be skipped and the step would still be green.
+      - name: Python client, end to end
+        run: |
+          createdb lab_pyclient
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_pyclient -f design_docs/schema.sql -f design_docs/grants.sql
+          set -o pipefail
+          CARASLABDB_TEST_DB=lab_pyclient python -m pytest -q -rs python/tests | tee pyclient.log
+          if grep -q -i "skipped" pyclient.log; then
+            echo "A test of the Python client was skipped."
+            exit 1
+          fi
+
       - name: Live dashboard export has the expected shape
         env:
           PGDATABASE: lab_test   # holds the rows the MCP tests seeded
@@ -117,6 +138,59 @@ jobs:
           # The generator writes CRLF; the repository stores LF.
           sed -i 's/\r$//' web/live/lab-dashboard-live.html
           git diff --exit-code web/live/lab-dashboard-live.html
+
+  # The R client (r/caraslabdb) with the driver it is written for, RPostgres,
+  # against a PostgreSQL service: the package is installed and its testthat
+  # suite run by tests/run_r_client_tests.R, which fails the job when a test
+  # fails or a database test was skipped. Creates a throw-away login, so it
+  # connects as the superuser to a database of its own.
+  r-client:
+    name: R client (RPostgres)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 20
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the psql client
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-client
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          working-directory: r/caraslabdb
+          extra-packages: any::testthat
+
+      - name: Install the package
+        run: R CMD INSTALL r/caraslabdb
+
+      - name: Apply schema.sql and grants.sql to a fresh database
+        run: |
+          createdb lab_rclient
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_rclient -f design_docs/schema.sql -f design_docs/grants.sql
+
+      - name: R client tests
+        env:
+          CARASLABDB_TEST_DB: lab_rclient
+        run: Rscript tests/run_r_client_tests.R
 
   # Octave cannot run this code (no string type, datetime, table, Database
   # Toolbox or matlab.unittest). It can parse it, so this is a syntax check

@@ -601,19 +601,19 @@ record_event_columns <- function(event_type) {
 #' The file is read in pieces, so a recording of any size fits in memory.
 #' The result is the form `lab.artifact.checksum` stores.
 #'
-#' @param path The file.
+#' @param file_path The file.
 #' @param algo `"sha256"` (the default, 64 characters) or `"md5"` (32).
 #' @return The checksum.
 #' @export
-file_checksum <- function(path, algo = "sha256") {
+file_checksum <- function(file_path, algo = "sha256") {
   if (!is.character(algo) || length(algo) != 1L || !(algo %in% c("sha256", "md5"))) {
     invalid("algo must be one of: sha256, md5 (got '", paste(format(algo), collapse = ", "), "').")
   }
-  if (!is.character(path) || length(path) != 1L || is.na(path) || !file.exists(path) ||
-        dir.exists(path)) {
-    caras_stop("fileNotFound", "No file at ", paste(format(path), collapse = ", "), ".")
+  if (!is.character(file_path) || length(file_path) != 1L || is.na(file_path) ||
+        !file.exists(file_path) || dir.exists(file_path)) {
+    caras_stop("fileNotFound", "No file at ", paste(format(file_path), collapse = ", "), ".")
   }
-  digest::digest(path, algo = algo, file = TRUE, serialize = FALSE)
+  digest::digest(file_path, algo = algo, file = TRUE, serialize = FALSE)
 }
 
 # An absolute path without following symbolic links (as the Python client

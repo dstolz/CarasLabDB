@@ -67,8 +67,7 @@ class Events:
         _set(base, "attributes", attributes)
         _set(base, "supersedes", V.check_uuid(supersedes, "supersedes"))
         _set(base, "recorded_by", self._by(recorded_by, "recorded_by"))
-        if V.is_provided(recorded_at):
-            base["recorded_at"] = V.zoned(recorded_at, "recorded_at")
+        _set(base, "recorded_at", V.as_time(recorded_at, "recorded_at"))
         return base
 
     def _insert_event(self, base: dict, table: str, detail: dict, *,
@@ -398,10 +397,8 @@ class Events:
         _set(detail, "code_version", V.as_text(code_version, "code_version"))
         _set(detail, "parameters", parameters)
         _set(detail, "environment", environment)
-        if V.is_provided(started_at):
-            detail["started_at"] = V.zoned(started_at, "started_at")
-        if V.is_provided(finished_at):
-            detail["finished_at"] = V.zoned(finished_at, "finished_at")
+        _set(detail, "started_at", V.as_time(started_at, "started_at"))
+        _set(detail, "finished_at", V.as_time(finished_at, "finished_at"))
         _set(detail, "status", status)
         return self._insert_event(base, "analysis_event", detail, carry_inputs=carry_inputs)
 

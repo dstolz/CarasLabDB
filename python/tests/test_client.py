@@ -2,6 +2,8 @@
 
 import datetime
 import decimal
+import pathlib
+import runpy
 import uuid
 import warnings
 
@@ -13,6 +15,9 @@ from caraslabdb import CarasLabDB, CarasLabDBWarning, JsonText, Rows
 from conftest import TEST_DB, World, connect, raises, sha, unique, when
 
 pytestmark = pytest.mark.skipif(not TEST_DB, reason="CARASLABDB_TEST_DB not set")
+
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
 
 
 def new_id():
@@ -311,7 +316,20 @@ def test_a_time_without_a_zone_writes_nothing(world):
     with raises("nonFiniteValue"):
         db.add_husbandry_event(subject_id=world.subject, measure="weight",
                                weight_g=float("inf"), occurred_at=when())
+    # Text is not a time: it would be read in whatever zone the session has.
+    for call, argument in ((db.add_husbandry_event, "occurred_at"),
+                           (db.add_husbandry_event, "recorded_at")):
+        args = dict(subject_id=world.subject, measure="weight", occurred_at=when())
+        args[argument] = "2026-07-02 10:00:00"
+        with raises("invalidValue"):
+            call(**args)
+    with raises("invalidValue"):
+        db.add_session(subject_id=world.subject, label="s9", storage_root_id=world.root,
+                       relative_path=f"{world.subject}/s9", started_at="2026-07-02 10:00")
+    with raises("unzonedTime"):
+        db.update_session(world.session, ended_at=datetime.datetime(2026, 7, 2, 11))
     assert len(db.get_events(subject_id=world.subject)) == before
+    assert db.get_sessions(subject_id=world.subject).column("label") == ["s1"]
 
 
 def test_a_caller_minted_event_id(world):
@@ -1334,3 +1352,9 @@ def test_integrity_report_and_frames(world):
     assert str(events["occurred_at"].dtype).startswith("datetime64")
     assert events["occurred_at"][0] == pd.Timestamp(when())
     assert len(db.get_events(event_id=new_id()).to_frame().columns) == len(events.columns)
+
+
+def test_the_demo_script_runs(monkeypatch, capsys):
+    monkeypatch.setenv("PGDATABASE", TEST_DB)
+    runpy.run_path(str(REPO / "examples" / "caraslabdb_demo.py"), run_name="__main__")
+    assert "demo finished for subject G-" in capsys.readouterr().out

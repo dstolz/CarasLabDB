@@ -184,8 +184,8 @@ class Reference:
                   "storage_root_id": V.as_integer(storage_root_id, "storage_root_id"),
                   "relative_path": V.as_text(relative_path, "relative_path")}
         _set(values, "session_id", V.check_uuid(session_id, "session_id"))
-        _set(values, "started_at", started_at)
-        _set(values, "ended_at", ended_at)
+        _set(values, "started_at", V.as_time(started_at, "started_at"))
+        _set(values, "ended_at", V.as_time(ended_at, "ended_at"))
         _set(values, "rig", V.as_text(rig, "rig"))
         _set(values, "notes", V.as_text(notes, "notes"))
         _set(values, "created_by", self._by(created_by, "created_by"))
@@ -235,8 +235,8 @@ class Reference:
         _set(values, "label", V.as_text(label, "label"))
         _set(values, "storage_root_id", V.as_integer(storage_root_id, "storage_root_id"))
         _set(values, "relative_path", V.as_text(relative_path, "relative_path"))
-        _set(values, "started_at", started_at)
-        _set(values, "ended_at", ended_at)
+        _set(values, "started_at", V.as_time(started_at, "started_at"))
+        _set(values, "ended_at", V.as_time(ended_at, "ended_at"))
         _set(values, "rig", V.as_text(rig, "rig"))
         _set(values, "notes", V.as_text(notes, "notes"))
         _apply_clear(values, clear, ("started_at", "ended_at", "rig", "notes"))

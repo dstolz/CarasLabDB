@@ -278,7 +278,7 @@ class Artifacts:
             raise V.invalid("artifact_id and status are required.")
         _set(values, "observed_checksum", V.as_text(observed_checksum, "observed_checksum"))
         _set(values, "verified_by", self._by(verified_by, "verified_by"))
-        _set(values, "verified_at", verified_at)
+        _set(values, "verified_at", V.as_time(verified_at, "verified_at"))
         return self._insert_returning("artifact_verification", values, "verification_id")
 
     def get_artifact_verifications(self, *, artifact_id: str | None = None,

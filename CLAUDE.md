@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this repo is
 
 A metadata/provenance system for the Caras Lab's extracellular electrophysiology
-data. It has seven parts:
+data. It has nine parts:
 
 - **`design_docs/schema.sql`** — the canonical PostgreSQL 14+ DDL (schema `lab`).
   This is the single source of truth for the data model; nothing else should
@@ -27,6 +27,12 @@ data. It has seven parts:
 - **`@CarasLabDB/`** — a MATLAB class-folder wrapper (`CarasLabDB` class) that
   connects to that database and exposes typed insert/retrieve methods for
   every table.
+- **`python/`** and **`r/caraslabdb/`** — the same interface for Python (package
+  `caraslabdb`, class `CarasLabDB`, psycopg 3) and for R (package
+  `caraslabdb`, an R6 class `CarasLabDB`, DBI with RPostgres): every public
+  method of the MATLAB class under its name in `snake_case`, with the same
+  arguments, sending the MATLAB class's SQL. `design_docs/python-r-clients.md`
+  is the guide; the rules are under "The Python and R clients" below.
 - **`web/lab-dashboard.html`** — a standalone HTML/JS dashboard that
   visualizes the schema's data model with seeded synthetic data
   (`window.LAB_DATA`, generated in-page by a mulberry32 PRNG). It has no
@@ -400,8 +406,10 @@ row; the seeded version in `schema.sql` bumped (a fresh install and an
 upgraded database must give identical `pg_dump --schema-only` output — so a
 column added to an existing table goes last in its `CREATE TABLE`, where
 `ALTER TABLE ADD COLUMN` puts it, and a `SELECT *` view over that table is
-re-created in the migration); `CarasLabDB.SchemaVersionExpected` and the MCP
-server's `db.SCHEMA_VERSION` bumped; and a CI check that the migrations
+re-created in the migration); `CarasLabDB.SchemaVersionExpected`, the MCP
+server's `db.SCHEMA_VERSION` and the Python and R clients'
+`SCHEMA_VERSION_EXPECTED` / `schema_version_expected` bumped; and a CI check
+that the migrations
 reproduce a fresh install. Function and view bodies in a migration must be
 byte-identical to `schema.sql`.
 
@@ -672,6 +680,85 @@ See `examples/carasLabDB_demo.m` for the intended usage flow end-to-end
 analysis event consuming it → retrieval → supersede correction). It's a
 walkthrough script, not an automated test, and assumes a reachable database.
 
+## The Python and R clients (`python/`, `r/caraslabdb/`)
+
+Two more clients of the same schema, for the lab's Python and R users. They
+add no table, function or privilege. `python/src/caraslabdb/` is a class
+`CarasLabDB` assembled from mixins (`_base.py` connection and SQL plumbing,
+`_reference.py`, `_events.py`, `_artifacts.py`, `_tags.py`, `_variables.py`,
+`_scans.py`; `_values.py` the helpers that need no database, `_rows.py` the
+result type). `r/caraslabdb/R/` is an R6 class defined in `client.R`, its
+methods added with `CarasLabDB$set(...)` in the other files, which
+`DESCRIPTION` lists under `Collate` (a new file goes there). Rules a change
+must keep:
+
+- **One surface, three languages.** A public method of `@CarasLabDB` is in
+  both clients under its name in `snake_case` with its arguments in
+  `snake_case`, the positional ones first and in the MATLAB order.
+  `tests/check_clients.py` reads the three sources as text and fails
+  otherwise; an intended difference is listed there with its reason
+  (`ONLY_MATLAB`, `RENAMED`, `EXTRA`), never left to drift. A method added
+  to the MATLAB class is added to both clients in the same change, and the
+  reverse. Where MATLAB returns several outputs or a struct, both clients
+  return one dict / named list with the same keys in `snake_case`.
+- **The SQL is the MATLAB class's.** Port a statement, do not redesign it:
+  the same views, the same `ORDER BY` (total, so a limit is stable), the same
+  write path (`lab.fn_tag`, `fn_set_variable`, `fn_unset_variable`,
+  `fn_define_variable`, `fn_retract`), `starts_with` never `LIKE`, `applies_to`
+  as comma-separated text, `mtime_ns` as text.
+- **Values are bound, never formatted into SQL.** Python: `_values.bind`
+  (psycopg `%s`); R: `binder()` / `bind_value` (`$n`, every parameter sent as
+  text with the cast it needs). Identifiers in a statement are the package's
+  own; a name that comes from a caller (an override key, a `record_event`
+  detail or output key, `clear=`) is checked against the row's columns or a
+  fixed list first (`_only_keys` / `only_names`, `check_identifier`).
+- **Nothing loses digits on the way in.** A float is sent as the shortest
+  decimal that reads back as the same double (`Decimal(repr(x))`;
+  `number_text`), a timestamp with microseconds and its offset (`time_text`
+  in R). A Python `datetime` without a zone is refused (`unzonedTime`), text
+  is not a timestamp argument. JSON is encoded by the clients' own encoders
+  (`json_encode`), which keep every digit; `JsonText` / `json_text` send
+  text as written. A correction carries columns as the text PostgreSQL
+  prints (`_rows_as_text` / `rows_as_text`, values wrapped as `Text` /
+  `as_stored`), exactly like `pRowsAsText`.
+- **What a read returns.** Python: `Rows` (list of dicts with `columns`),
+  uuid as `str`, `numeric` as `Decimal`, jsonb parsed with fractions as
+  `Decimal` (loaders registered on the client's cursors only, never on a
+  connection it was given). `Rows.to_frame` types each column itself: letting
+  pandas infer from an object column passes whole numbers through float64
+  when a NULL is among them. R: a data frame, `bigint` as double
+  (`bigint = "numeric"`), jsonb as JSON text, driver-specific classes removed
+  (`tidy`).
+- **Transactions.** Every write of more than one statement runs in
+  `_transaction()` (Python, `connection.transaction()`) or
+  `private$transact()` (R, `BEGIN` / `COMMIT`, rollback on any exit). A
+  connection handed to the client must be in autocommit mode (Python) or
+  outside a transaction (R); the client refuses otherwise rather than commit
+  somebody else's work.
+- **R evaluates arguments lazily.** `private$send` forces the SQL text before
+  it looks at the parameters, because a caller may build the text while
+  binding them; keep that, and prefer building the text into a variable
+  before the call.
+- **Errors.** What a client refuses itself carries the MATLAB identifier
+  without the `CarasLabDB:` prefix (`CarasLabDBError.identifier`; an R
+  condition of class `CarasLabDB_<identifier>`). A database error is never
+  wrapped or caught and continued.
+- **The R driver.** The client is written against DBI and supports RPostgres
+  (CI). Its tests can also run through a connection opened by RPostgreSQL
+  (`CARASLABDB_TEST_DRIVER=RPostgreSQL`), which is how they are run on a
+  computer that has only the Ubuntu packages; that driver cannot bind NULL
+  and does not refuse several commands in one text, so nothing may depend on
+  it. This repository's development container has no access to CRAN.
+
+Tests: `python/tests` (pytest) and `r/caraslabdb/tests/testthat` (testthat;
+`tests/run_r_client_tests.R` runs them against the installed package). In
+both, the tests of values need no database and the rest need
+`CARASLABDB_TEST_DB`, a scratch database with `schema.sql` and `grants.sql`,
+as a superuser; they commit their rows under random names. Assertions about
+what was stored read it back as text in SQL (`weight_g::text`), not through
+the client. `examples/caraslabdb_demo.py` and `examples/caraslabdb_demo.R`
+are the walkthroughs, and each suite runs its own.
+
 ## MATLAB coding conventions (enforced, not optional)
 
 - Target **MATLAB R2024b or later** (developed on R2025a; the database-free code and GUI were checked on R2024b).
@@ -705,7 +792,13 @@ roles and backdates its own run rows), runs `lab_data.sql` and checks the JSON
 shape, checks that the live dashboard page is up to date with its generator,
 runs the forms server end to end against its own database
 (`tests/check_forms_server.py`, as the superuser: it creates throw-away
-logins), and runs the MCP server's pytest suite. The `matlab` job runs
+logins), runs the MCP server's pytest suite, checks that the three clients
+have the same methods (`tests/check_clients.py`, text only) and runs the
+Python client's tests against its own database (`python/tests`; a skipped
+test fails the step). The `r-client` job installs `r/caraslabdb` with
+RPostgres and runs its tests against a PostgreSQL 16 service
+(`tests/run_r_client_tests.R`, which fails on a failed or skipped test). The
+`matlab` job runs
 `tests/matlab/` in MATLAB R2024b, R2025a and the latest release on Linux
 (`matlab-actions`, free for a public repository) against a PostgreSQL
 service, under Xvfb for the GUI tests; `tests/run_matlab_tests.m` is its
@@ -770,6 +863,16 @@ to exercise the code:
 - **MCP server**: `cd mcp-server && pip install -e .[test] && python -m pytest
   tests` (set `CARASLABDB_TEST_DB` to a scratch database to include the
   integration tests)
+- **Python client**: `pip install -e "python[test]"`, then `python
+  tests/check_clients.py` (prints `check_clients: OK`) and, on a database of
+  its own with `schema.sql` and `grants.sql`, as a superuser,
+  `CARASLABDB_TEST_DB=lab_pyclient python -m pytest python/tests` (it commits
+  rows and creates a throw-away login). `python examples/caraslabdb_demo.py`
+  walks through the main paths against the `PG*` database.
+- **R client**: `R CMD INSTALL r/caraslabdb` (needs DBI, RPostgres, R6,
+  jsonlite, digest), then `CARASLABDB_TEST_DB=lab_rclient Rscript
+  tests/run_r_client_tests.R` on a database of its own, as a superuser
+  (prints `run_r_client_tests: OK`).
 - **MATLAB tests**: `runtests("tests/matlab")` — `TagTests` (tags,
   corrections, transactions, the demo script), `VariableTests` (variables,
   retraction, husbandry batch, file registration), `ScanDirectoryTests` (the

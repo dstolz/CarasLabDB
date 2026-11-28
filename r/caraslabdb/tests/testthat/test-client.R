@@ -1321,5 +1321,49 @@ test_that("the integrity report and empty results keep their columns", {
   none <- db$get_events(event_id = new_id())
   expect_equal(nrow(none), 0)
   expect_equal(names(none), names(db$get_events(subject_id = w$subject)))
-  expect_s3_class(db$get_events(subject_id = w$subject)$occurred_at, "POSIXct")
+})
+
+test_that("columns come back as the R types the guide lists", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  recording <- w$recording(duration_s = 1800.5, hardware_config = list(gain = 0.195))
+  artifact <- w$artifact(recording, "raw.dat", size_bytes = 12000000000)
+  db$update_subject(w$subject, date_of_birth = as.Date("2026-01-05"))
+  event <- db$get_event_detail(event_id = recording)
+  expect_type(event$event_id, "character")                  # uuid
+  expect_identical(class(event$event_id), "character")
+  expect_s3_class(event$occurred_at, "POSIXct")             # timestamptz
+  expect_type(event$n_channels, "integer")                  # integer
+  expect_type(event$duration_s, "double")                   # numeric
+  expect_equal(event$duration_s, 1800.5)
+  expect_identical(class(event$hardware_config), "character")   # jsonb, as JSON text
+  expect_identical(class(event$attributes), "character")
+  expect_true(is.na(event$probe_id) && is.character(event$probe_id))
+  file <- db$get_artifacts(artifact_id = artifact)
+  expect_type(file$size_bytes, "double")                    # bigint
+  expect_equal(file$size_bytes, 12000000000)
+  expect_type(file$storage_root_id, "integer")              # smallint
+  subject <- db$get_subjects(subject_id = w$subject)
+  expect_s3_class(subject$date_of_birth, "Date")            # date
+  expect_type(db$get_projects(project_id = w$project)$is_active, "logical")
+  tagged <- db$set_tag("artifact", artifact, "stage:raw")
+  expect_type(tagged$assignment_id, "double")
+  expect_type(db$get_entity_tags("artifact", artifact)$assignment_id, "double")
+})
+
+test_that("the demo script runs", {
+  skip_without_db()
+  skip_if(other_driver, "the demo opens its own connection, with RPostgres")
+  folder <- normalizePath(testthat::test_path(), mustWork = FALSE)
+  demo <- NULL
+  for (i in 1:8) {
+    candidate <- file.path(folder, "examples", "caraslabdb_demo.R")
+    if (file.exists(candidate)) demo <- candidate
+    folder <- dirname(folder)
+  }
+  skip_if(is.null(demo), "not inside a checkout of the repository")
+  withr::local_envvar(PGDATABASE = test_db)
+  output <- utils::capture.output(source(demo, local = new.env()))
+  expect_true(any(grepl("demo finished for subject G-", output, fixed = TRUE)))
 })

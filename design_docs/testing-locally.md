@@ -485,6 +485,57 @@ written by scipy, its `.rhd` headers are built by the tests), and the Task
 Scheduler definitions. It never drives a clock option of the tool: a sighting
 is made old by inserting a backdated run.
 
+### 1.6 Test the Python and R clients
+
+The Python client (`python/`) and the R client (`r/caraslabdb/`) have the
+MATLAB class's methods ([python-r-clients.md](python-r-clients.md)). Three
+checks, the first without a database:
+
+```sh
+python tests/check_clients.py          # check_clients: OK (98 methods, in MATLAB, Python and R)
+```
+
+It reads the three sources as text and fails when a public method of the
+MATLAB class is missing from the Python or the R client, or takes other
+arguments there. A method added to `@CarasLabDB` therefore has to be added
+to both clients (or listed in that script with the reason it is not).
+
+The clients' own tests write to the database they are given, so each gets a
+scratch database with the schema and the grants, and a superuser login (one
+test creates a throw-away login in `lab_rw` and drops it):
+
+```sh
+createdb lab_pyclient
+psql -X -q -v ON_ERROR_STOP=1 -d lab_pyclient -f design_docs/schema.sql -f design_docs/grants.sql
+pip install -e "python[test]"
+CARASLABDB_TEST_DB=lab_pyclient python -m pytest python/tests
+
+createdb lab_rclient
+psql -X -q -v ON_ERROR_STOP=1 -d lab_rclient -f design_docs/schema.sql -f design_docs/grants.sql
+R CMD INSTALL r/caraslabdb             # needs DBI, RPostgres, R6, jsonlite, digest
+CARASLABDB_TEST_DB=lab_rclient Rscript tests/run_r_client_tests.R
+```
+
+Without `CARASLABDB_TEST_DB` only the tests that need no database run
+(values, tags, names, JSON, checksums). With it, both suites call every
+method: each event type, artifacts and files registered from a path,
+lineage, verifications, dispositions and moves, corrections (values carried
+exactly, inputs, files and tags taken over), `record_event` sent twice,
+tags and their filters, variables, retraction, the husbandry batch, the
+scan-directory methods as the owner and as a member of `lab_rw`, the
+read-only query, and the walkthroughs `examples/caraslabdb_demo.py` and
+`examples/caraslabdb_demo.R`. They compare what was stored as text
+(`weight_g::text`, timestamps to the microsecond, JSON), not what the client
+reads back.
+
+CI runs the Python suite on every PostgreSQL version and the R suite with
+RPostgres on PostgreSQL 16, both on Linux. Neither has been run on Windows
+or macOS: check `add_artifact_from_file` there by hand, as
+[python-r-clients.md](python-r-clients.md) §9 describes. The R tests can also
+run through a connection opened by the RPostgreSQL package
+(`CARASLABDB_TEST_DRIVER=RPostgreSQL`), for a computer without RPostgres;
+CI does not use that.
+
 ---
 
 ## 2. Test the MATLAB interface (`@CarasLabDB`)
@@ -804,6 +855,8 @@ Run top to bottom against `lab_test` before you deploy to a server:
       passes on a fresh scratch database (§1.4).
 - [ ] Backup, `--check` and restore succeed, and `check_verify_artifacts.py` /
       `check_lab_data.py` print OK (§1.5).
+- [ ] `check_clients.py` prints OK, and the Python and R clients' tests pass
+      against their scratch databases (§1.6).
 - [ ] MATLAB `ver` / `Database_Toolbox` / `exist('postgresql')` all check out.
 - [ ] `CarasLabDB(...)` connects to `localhost`/`lab_test` and `isOpen()`.
 - [ ] `carasLabDB_demo.m` runs end-to-end; lineage and supersede work.

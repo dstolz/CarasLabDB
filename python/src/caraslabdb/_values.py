@@ -322,6 +322,11 @@ def zoned(value: Any, what: str) -> datetime.datetime:
     return value
 
 
+def as_time(value: Any, what: str) -> datetime.datetime | None:
+    """An instant for a timestamptz argument: None when not given, else a zoned datetime."""
+    return zoned(value, what) if is_provided(plain(value)) else None
+
+
 def as_date(value: Any, what: str) -> datetime.date | None:
     """A calendar date for a date column: a date, a datetime's date part, or ISO text."""
     value = plain(value)
@@ -554,7 +559,7 @@ def record_event_columns(event_type: str) -> tuple[str, ...]:
 # Files
 # ---------------------------------------------------------------------------
 
-def file_checksum(path: str | os.PathLike, *, algo: str = "sha256",
+def file_checksum(file_path: str | os.PathLike, *, algo: str = "sha256",
                   progress: Callable[[int], None] | None = None) -> str:
     """Checksum of a file's contents as lower-case hex.
 
@@ -567,11 +572,11 @@ def file_checksum(path: str | os.PathLike, *, algo: str = "sha256",
     """
     if algo not in ("sha256", "md5"):
         raise invalid(f"algo must be one of: sha256, md5 (got '{algo}').")
-    if not os.path.isfile(path):
-        raise CarasLabDBError("fileNotFound", f"No file at {path}.")
+    if not os.path.isfile(file_path):
+        raise CarasLabDBError("fileNotFound", f"No file at {file_path}.")
     digester = hashlib.new(algo)
     read = 0
-    with open(path, "rb") as handle:
+    with open(file_path, "rb") as handle:
         while True:
             chunk = handle.read(8 * 2**20)
             if not chunk:
