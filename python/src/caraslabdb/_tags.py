@@ -62,7 +62,7 @@ class Tags:
         assigned, the database freezes mutability and cardinality and lets
         applies_to only grow.
         """
-        if not isinstance(namespace, str) or not V._TAG_NAMESPACE_RE.match(namespace):
+        if not isinstance(namespace, str) or not V._TAG_NAMESPACE_RE.fullmatch(namespace):
             raise V.invalid(
                 f"namespace '{namespace}' must be a lower-case letter followed by at most 31 "
                 "of a-z, 0-9 and _.")

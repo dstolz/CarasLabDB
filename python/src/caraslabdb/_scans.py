@@ -31,7 +31,7 @@ def _scan_window(start: Any, end: Any) -> tuple[str | None, str | None]:
         return None, None
     start, end = start.strip(), end.strip()
     for name, value in (("window_start", start), ("window_end", end)):
-        if not _WINDOW_RE.match(value):
+        if not _WINDOW_RE.fullmatch(value):
             raise CarasLabDBError(
                 "invalidWindow",
                 f"{name} must be a time of day written HH:mm, 00:00 to 23:59 (got '{value}').")

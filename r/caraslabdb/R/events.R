@@ -10,7 +10,7 @@ OUTPUT_COLUMNS <- c("artifact_id", "storage_root_id", "relative_path", "checksum
 # is edited, the rest kept as written. A member that is there already is an
 # error: only record_event sets it.
 add_json_member <- function(attributes, name, value, as_array) {
-  if (is.null(attributes)) attributes <- list()
+  if (!is_provided(attributes)) attributes <- list()
   if (inherits(attributes, "caraslabdb_json")) {
     return(json_with_member(attributes, name, value, array = as_array))
   }
@@ -481,11 +481,16 @@ CarasLabDB$set("public", "supersede_event", function(
   if (is_provided(occurred_at)) base <- put(base, "occurred_at", as_time(occurred_at, "occurred_at"))
   if (is_provided(notes)) base <- put(base, "notes", as_text(notes, "notes"))
   base <- set_if(base, "recorded_by", private$by(NULL))
-  for (name in names(event_overrides)) base <- put(base, name, event_overrides[[name]])
+  for (name in names(event_overrides)) {
+    base <- put(base, name, column_value(name, event_overrides[[name]], "event_overrides"))
+  }
   base <- put(base, "supersedes", old_id)        # always the row being replaced
 
   detail <- old_detail[!(names(old_detail) %in% c("event_id", "event_type"))]
-  for (name in names(detail_overrides)) detail <- put(detail, name, detail_overrides[[name]])
+  for (name in names(detail_overrides)) {
+    detail <- put(detail, name, column_value(name, detail_overrides[[name]],
+                                             "detail_overrides"))
+  }
   private$insert_event(base, table, detail, carry_inputs)
 })
 
@@ -553,7 +558,7 @@ CarasLabDB$set("public", "record_event", function(
   event_id <- check_uuid(event_id, "event_id")
   if (is.null(event_id)) invalid("event_id is required: the caller mints the event's id.")
   cleaned <- if (is.character(digest) && length(digest) == 1L && !is.na(digest)) {
-    tolower(trimws(digest))
+    tolower(trimws(as.character(digest)))
   } else {
     ""
   }
@@ -566,6 +571,10 @@ CarasLabDB$set("public", "record_event", function(
   if (!is.list(detail)) invalid("detail must be a named list.")
   only_names(detail, columns, "detail")
   detail <- detail[vapply(detail, is_provided, logical(1))]
+  # Held to the column's kind; a POSIXlt time becomes the POSIXct it is.
+  for (name in names(detail)) {
+    detail <- put(detail, name, column_value(name, detail[[name]], "detail"))
+  }
   if (event_type == "analysis") {
     check_member(detail$status, c("running", "succeeded", "failed"), "detail$status")
   }
@@ -587,6 +596,7 @@ CarasLabDB$set("public", "record_event", function(
     index <- length(files) + 1L
     only_names(item, c(OUTPUT_COLUMNS, "replaces"), "outputs")
     row <- item[vapply(item, is_provided, logical(1))]
+    for (name in names(row)) row <- put(row, name, column_value(name, row[[name]], "outputs"))
     for (needed in c("storage_root_id", "relative_path", "checksum")) {
       if (!(needed %in% names(row))) invalid("outputs[[", index, "]] has no ", needed, ".")
     }
@@ -637,7 +647,7 @@ CarasLabDB$set("private", "record_event_rows", function(
            "FROM ", private$t("event"), " WHERE event_id = $1::uuid"), list(event_id))
   if (nrow(found)) {
     stored <- found$client_digest[1]
-    if (!identical(stored, digest)) {
+    if (!same_text(stored, digest)) {
       caras_stop("idConflict", "Event ", event_id, " is in the database already as a ",
                  "different record (digest '", stored, "', not ", digest,
                  "). Nothing was written.")
@@ -710,7 +720,7 @@ CarasLabDB$set("private", "record_event_rows", function(
     latest <- private$fetch(
       paste0("SELECT disposition FROM ", private$t("artifact_disposition_latest"),
              " WHERE artifact_id = $1::uuid"), list(out$output_ids[k]))
-    if (nrow(latest) && !identical(latest$disposition[1], "restored")) {
+    if (nrow(latest) && !same_text(latest$disposition[1], "restored")) {
       values <- list(artifact_id = out$output_ids[k], disposition = "restored",
                      occurred_at = done_at)
       private$insert("artifact_disposition", set_if(values, "recorded_by", by))
@@ -718,7 +728,7 @@ CarasLabDB$set("private", "record_event_rows", function(
   }
   for (k in seq_len(count)) {
     replaced <- replaces[k]
-    if (is.na(replaced) || identical(replaced, out$output_ids[k])) next
+    if (is.na(replaced) || same_text(replaced, out$output_ids[k])) next
     if (skip_missing) {
       there <- private$fetch(paste0("SELECT 1 AS present FROM ", private$t("artifact"),
                                     " WHERE artifact_id = $1::uuid"), list(replaced))

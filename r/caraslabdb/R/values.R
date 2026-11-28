@@ -47,12 +47,23 @@ VARIABLE_RE <- "^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$"
 
 # Whether a value is to be written (rather than left to the default / NULL).
 # NULL, a zero-length vector and a single NA (NA, NA_character_, NaN, a
-# missing date) all mean "not given".
+# missing date) all mean "not given". A list is a JSON value, also when it
+# is empty: list() is the empty object, not a missing one.
 is_provided <- function(x) {
-  if (is.null(x) || length(x) == 0L) return(FALSE)
+  if (is.null(x)) return(FALSE)
   if (inherits(x, "POSIXlt")) x <- as.POSIXct(x)       # a list underneath
-  if (is.list(x) || inherits(x, c("caraslabdb_json", "caraslabdb_text"))) return(TRUE)
+  if (is.list(x)) return(TRUE)
+  if (length(x) == 0L) return(FALSE)
+  if (inherits(x, c("caraslabdb_json", "caraslabdb_text"))) return(TRUE)
   !(length(x) == 1L && is.na(x))
+}
+
+# Whether two values are the same single piece of text. Not identical():
+# that is FALSE for equal strings as soon as one of them carries a name
+# (digests["run1"], sapply's results), and a correct call would be refused.
+same_text <- function(a, b) {
+  length(a) == 1L && length(b) == 1L && !is.na(a) && !is.na(b) &&
+    as.character(a) == as.character(b)
 }
 
 # NAME = VALUE added to the list VALUES only if VALUE is provided, so that
@@ -82,7 +93,7 @@ as_text <- function(x, what) {
   if (!is_provided(x)) return(NULL)
   if (is.factor(x)) x <- as.character(x)
   if (!is.character(x)) invalid(what, " must be text, not ", class(x)[1], ".")
-  unclass(scalar(x, what))
+  as.character(scalar(x, what))             # without names or other attributes
 }
 
 as_integer <- function(x, what, minimum = NULL) {
@@ -113,7 +124,7 @@ as_number <- function(x, what) {
 as_flag <- function(x, what) {
   if (!is_provided(x)) return(NULL)
   if (!is.logical(x)) invalid(what, " must be TRUE or FALSE, not ", class(x)[1], ".")
-  scalar(x, what)
+  as.logical(scalar(x, what))
 }
 
 # A calendar date for a date column: a Date, the date part of a date-time
@@ -158,7 +169,7 @@ check_uuid <- function(x, what) {
     invalid(what, " must be a uuid (8-4-4-4-12 hexadecimal digits), not '",
             paste(format(x), collapse = ", "), "'.")
   }
-  tolower(unclass(x))
+  tolower(as.character(x))
 }
 
 # A column name that is safe to put into a statement, or an error.
@@ -191,6 +202,30 @@ detail_table <- function(event_type) {
   paste0(event_type, "_event")
 }
 
+# Columns that hold an instant, by the schema's naming rule: every column
+# whose name ends in "_at" is a timestamptz.
+is_time_column <- function(name) endsWith(name, "_at")
+
+# Columns that hold a whole number and can be named by a caller (an
+# override, a record_event detail or output). PostgreSQL would round a
+# fraction sent to one of them without a word.
+WHOLE_NUMBER_COLUMNS <- c("n_channels", "trials_completed", "form_version", "size_bytes",
+                          "storage_root_id")
+
+# A value a caller gave for a column by its name, held to the column's kind.
+# The named arguments of the add_* methods are checked one by one; this is
+# the same check where the column arrives as a name (overrides of a
+# correction, record_event's detail and outputs). An instant must be a
+# date-time -- text would be read in whatever zone the session has -- and a
+# whole-number column takes a whole number.
+column_value <- function(name, value, what) {
+  if (inherits(value, "caraslabdb_text") || !is_provided(value)) return(value)
+  label <- paste0(what, "$", name)
+  if (is_time_column(name)) return(as_time(value, label))
+  if (name %in% WHOLE_NUMBER_COLUMNS) return(as_integer(value, label))
+  value
+}
+
 # Refuse a name that is not one of ALLOWED: names become column names.
 only_names <- function(x, allowed, what) {
   given <- names(x)
@@ -212,19 +247,117 @@ only_names <- function(x, allowed, what) {
 
 # A finite number as the shortest decimal that reads back as the same
 # double: 71.9 as "71.9", never "71.900000000000006". A numeric column
-# stores that text digit for digit.
+# stores that text digit for digit, and PostgreSQL reads it back as the same
+# double.
+#
+# Whether a text reads back as the double is decided here by exact decimal
+# arithmetic (reads_back), not by asking R to parse it: as.numeric() is not
+# correctly rounded, and takes some 16-digit texts for a double they are not
+# the nearest decimal of. PostgreSQL, which rounds correctly, would then
+# store the neighbouring double. With 17 significant digits there is nothing
+# to decide: they always identify one double.
 number_text <- function(x) {
   if (x == floor(x) && abs(x) < 2^53) return(sprintf("%.0f", x))
-  for (digits in 15:17) {
-    text <- sprintf("%.*g", digits, x)
-    if (as.numeric(text) == x) return(text)
+  if (exact_printf()) {
+    for (digits in 15:16) {
+      text <- sprintf("%.*g", digits, x)
+      if (reads_back(text, x)) return(text)
+    }
   }
-  text        # 17 significant digits always identify a double
+  sprintf("%.17g", x)
+}
+
+# Whether this platform's sprintf prints a double's decimal expansion
+# exactly, which reads_back relies on. Where it does not, number_text falls
+# back to 17 significant digits for every fraction.
+exact_printf <- local({
+  known <- NULL
+  function() {
+    if (is.null(known)) {
+      known <<- identical(sprintf("%.55f", 0.1),
+                          "0.1000000000000000055511151231257827021181583404541015625") &&
+        identical(sprintf("%.0f", 2^70), "1180591620717411303424") &&
+        identical(sprintf("%.17g", 0.1 + 0.2), "0.30000000000000004")
+    }
+    known
+  }
+})
+
+# Sum of two non-negative whole numbers given as vectors of decimal digits.
+big_add <- function(a, b) {
+  n <- max(length(a), length(b)) + 1L
+  total <- c(integer(n - length(a)), a) + c(integer(n - length(b)), b)
+  for (i in n:2) {
+    if (total[i] > 9L) {
+      total[i] <- total[i] - 10L
+      total[i - 1L] <- total[i - 1L] + 1L
+    }
+  }
+  total
+}
+
+# -1, 0 or 1 as the whole number a is below, equal to or above b.
+big_compare <- function(a, b) {
+  n <- max(length(a), length(b))
+  difference <- c(integer(n - length(a)), a) - c(integer(n - length(b)), b)
+  first <- which(difference != 0L)
+  if (length(first)) sign(difference[first[1]]) else 0L
+}
+
+# Whether the decimal TEXT (as sprintf("%.*g") writes it) is nearer to the
+# double X than to either of X's neighbours, so that a correctly rounding
+# reader -- PostgreSQL -- gets X from it. Exact: X and its neighbours are
+# written out in full (a double is a finite decimal), and 2 * TEXT is
+# compared with the sums X + neighbour, i.e. TEXT with the two midpoints. A
+# text exactly on a midpoint counts as not reading back.
+reads_back <- function(text, x) {
+  value <- abs(x)
+  if (!is.finite(value) || value == 0) return(FALSE)
+  exponent <- floor(log2(value))
+  if (2^exponent > value) exponent <- exponent - 1
+  if (exponent < 1023 && 2^(exponent + 1) <= value) exponent <- exponent + 1
+  exponent <- max(exponent, -1022)              # below it the spacing stays 2^-1074
+  spacing <- 2^(exponent - 52)
+  above <- value + spacing
+  # Just below a power of two the doubles are twice as dense.
+  below <- if (value == 2^exponent && exponent > -1022) value - spacing / 2 else value - spacing
+  if (!is.finite(above)) return(FALSE)
+  # Every one of the three is a whole multiple of 2^(exponent - 53), which
+  # has this many decimal places.
+  places <- max(0, 53 - exponent)
+  digits_of <- function(number) {
+    printed <- sub(".", "", sprintf("%.*f", places, number), fixed = TRUE)
+    as.integer(strsplit(printed, "", fixed = TRUE)[[1]])
+  }
+  parts <- regmatches(text, regexec("^-?([0-9]+)(?:\\.([0-9]+))?(?:e([+-][0-9]+))?$", text,
+                                    perl = TRUE))[[1]]
+  if (length(parts) != 4L) return(FALSE)
+  mantissa <- paste0(parts[2], parts[3])
+  # Decimal places of the text once its exponent is written out.
+  text_places <- nchar(parts[3]) - (if (nzchar(parts[4])) as.integer(parts[4]) else 0L)
+  if (text_places > places) {
+    # More places than the double has: only trailing zeros can be dropped.
+    extra <- text_places - places
+    if (extra >= nchar(mantissa) ||
+          grepl("[1-9]", substring(mantissa, nchar(mantissa) - extra + 1L))) {
+      return(FALSE)
+    }
+    mantissa <- substring(mantissa, 1L, nchar(mantissa) - extra)
+    text_places <- places
+  }
+  candidate <- as.integer(strsplit(paste0(mantissa, strrep("0", places - text_places)), "",
+                                   fixed = TRUE)[[1]])
+  here <- digits_of(value)
+  twice <- big_add(candidate, candidate)
+  big_compare(big_add(digits_of(below), here), twice) < 0L &&
+    big_compare(twice, big_add(here, digits_of(above))) < 0L
 }
 
 # An instant as text with microseconds and an explicit UTC offset.
 # timestamptz stores microseconds; a POSIXct holds a few more binary digits
-# than that, so the value is rounded to the microsecond it stands for.
+# than that, so the value is rounded to the microsecond it stands for. The
+# fields are written one by one, so the text does not depend on how the
+# platform formats a year.
 time_text <- function(x) {
   seconds <- as.numeric(x)
   whole <- floor(seconds)
@@ -233,9 +366,13 @@ time_text <- function(x) {
     whole <- whole + 1
     micro <- 0
   }
-  stamp <- format(as.POSIXct(whole, origin = "1970-01-01", tz = "UTC"),
-                  "%Y-%m-%d %H:%M:%S", tz = "UTC")
-  paste0(stamp, sprintf(".%06d", as.integer(micro)), "+00")
+  fields <- as.POSIXlt(as.POSIXct(whole, origin = "1970-01-01", tz = "UTC"), tz = "UTC")
+  year <- fields$year + 1900
+  if (is.na(year) || year < 1 || year > 9999) {
+    invalid("A date-time must be in the years 1 to 9999 (got year ", year, ").")
+  }
+  sprintf("%04d-%02d-%02d %02d:%02d:%02d.%06d+00", as.integer(year), fields$mon + 1L,
+          fields$mday, fields$hour, fields$min, as.integer(fields$sec), as.integer(micro))
 }
 
 # ---------------------------------------------------------------------------
@@ -410,7 +547,11 @@ bind_value <- function(x, what = "value") {
                                        cast = "::jsonb"))
   # Before the test for a list: a POSIXlt is one.
   if (inherits(x, "POSIXlt")) x <- as.POSIXct(x)
-  if (is.list(x)) return(list(text = json_encode(x), cast = "::jsonb"))
+  if (is.list(x)) {
+    # An empty list is the empty object: R cannot tell {} from [], and the
+    # jsonb columns of the schema hold objects.
+    return(list(text = if (length(x)) json_encode(x) else "{}", cast = "::jsonb"))
+  }
   if (is.factor(x)) x <- as.character(x)
   if (length(x) != 1L) {
     caras_stop("scalarExpected", what, " must be one value, not ", length(x), ".")

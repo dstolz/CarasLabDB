@@ -298,6 +298,47 @@ test_that("values are stored exactly as given", {
   expect_equal(w$text(paste0("SELECT to_char(occurred_at AT TIME ZONE 'UTC', ",
                              "'YYYY-MM-DD HH24:MI:SS.US') AS v FROM lab.event ",
                              "WHERE event_id = $1"), again), "2026-07-02 14:30:00.123456")
+  # A whole number is stored as one.
+  expect_equal(w$text(paste("SELECT weight_g::text AS v", detail), again), "70")
+})
+
+test_that("the database reads a number's text as the double it was", {
+  skip_without_db()
+  db <- connect()
+  # The bits of the double PostgreSQL makes of the text this client sends.
+  bits_stored <- function(x) {
+    db$run_query("SELECT encode(float8send($1::float8), 'hex') AS v", list(x))$v[1]
+  }
+  # The first four are doubles for which R's as.numeric() takes a shorter
+  # text back that PostgreSQL reads as the neighbouring double.
+  for (bits in c("401df00615680000", "41b2628e324788be", "371a41a5bb685298",
+                 "6a89d03359bffa98", "44b52d02c7e14af6", "436ed2208d7c9890",
+                 "4051f9999999999a", "3fd3333333333334", "0010000000000000",
+                 "7fefffffffffffff", "0000000000000001", "c35dedc9cd614ab8")) {
+    x <- readBin(as.raw(strtoi(substring(bits, seq(1, 15, 2), seq(2, 16, 2)), 16L)),
+                 "double", n = 1, size = 8, endian = "big")
+    expect_equal(bits_stored(x), bits)
+  }
+})
+
+test_that("an empty list is the empty JSON object", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  event <- w$analysis(environment = list(), attributes = list())
+  detail <- "FROM lab.analysis_event WHERE event_id = $1"
+  expect_equal(w$text(paste("SELECT environment::text AS v", detail), event), "{}")
+  expect_equal(w$text("SELECT attributes::text AS v FROM lab.event WHERE event_id = $1", event),
+               "{}")
+  # Not given at all, the column is left to the database.
+  plain <- w$analysis()
+  expect_true(w$text(paste("SELECT environment IS NULL AS v", detail), plain))
+  # In a correction it empties the column; NA sets it to NULL.
+  filled <- w$analysis(parameters = list(fs = 30000), environment = list(host = "rig1"))
+  emptied <- db$supersede_event(filled, detail_overrides = list(parameters = list(),
+                                                                environment = NA))
+  expect_equal(w$text(paste("SELECT parameters::text AS v", detail), emptied), "{}")
+  expect_true(w$text(paste("SELECT environment IS NULL AS v", detail), emptied))
 })
 
 test_that("an event is written whole or not at all", {
@@ -549,6 +590,15 @@ test_that("a superseding event carries every value exactly", {
   expect_caras(db$supersede_event(moved, event_overrides = list(supersedes = old)),
                "supersedesNotOverridable")
   expect_caras(db$supersede_event(moved, detail_overrides = list(weight = 70)), "invalidValue")
+  # An instant is a date-time, never text the session would have to read.
+  for (bad in list("2026-07-02 09:00", 20260702)) {
+    expect_caras(db$supersede_event(moved, event_overrides = list(recorded_at = bad)),
+                 "invalidValue")
+  }
+  stamped <- db$supersede_event(moved,
+                                event_overrides = list(recorded_at = as.POSIXlt(when(12))))
+  expect_true(same_instant(db$get_events(event_id = stamped)$recorded_at, when(12)))
+  moved <- stamped
   expect_caras(db$supersede_event(moved, detail_overrides = list(notes = "x")), "invalidValue")
   bad <- list("x")
   names(bad) <- "notes; DROP TABLE lab.event"
@@ -635,6 +685,11 @@ test_that("an artifact is corrected by a superseding row", {
   expect_caras(db$supersede_artifact(new, overrides = list(supersedes = old)),
                "supersedesNotOverridable")
   expect_caras(db$supersede_artifact(new, overrides = list(rol = "raw")), "invalidValue")
+  # PostgreSQL would round a fraction to a whole number of bytes without a word.
+  expect_caras(db$supersede_artifact(new, overrides = list(size_bytes = 10.5)), "invalidValue")
+  expect_caras(db$supersede_artifact(new, overrides = list(created_at = "2026-07-02 09:00")),
+               "invalidValue")
+  expect_equal(db$get_artifacts(artifact_id = new)$artifact_id, new)
   expect_caras(db$supersede_artifact(new_id()), "artifactNotFound")
   # supersedes = on add_artifact carries the tags too.
   third <- db$add_artifact(produced_by_event_id = recording, storage_root_id = w$root,
@@ -1068,6 +1123,42 @@ test_that("record_event is safe to send again", {
   expect_caras(send_record(w, event, sha("another record"), inputs = inputs, outputs = files),
                "idConflict")
   expect_equal(counts(), before)
+  # Values that carry names (digests["run 1"], sapply's results) are the same values.
+  named <- send_record(w, c(id = event), c("run 1" = digest),
+                       inputs = list(list(artifact_id = c(raw = raw), role = "raw")),
+                       outputs = files)
+  expect_equal(named$outcome, "existing")
+  expect_equal(counts(), before)
+})
+
+test_that("record_event takes its times as date-times of either class", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  path <- paste0(w$subject, "/s1/extract.mat")
+  file <- function(content, ...) {
+    c(list(storage_root_id = w$root, relative_path = path, checksum = sha(content)), list(...))
+  }
+  first <- send_record(w, new_id(), sha("lt 1"), outputs = list(file("v1")))
+  # finished_at as POSIXlt: the replaced file is gone as of then, not as of
+  # the event's occurred_at (11:00).
+  event <- new_id()
+  second <- send_record(w, event, sha("lt 2"),
+                        detail = list(finished_at = as.POSIXlt(when(11, 45, 250000))),
+                        outputs = list(file("v2", replaces = c(old = first$output_ids))))
+  expect_equal(second$outcome, "inserted")
+  expect_equal(w$text(paste0("SELECT to_char(finished_at AT TIME ZONE 'UTC', ",
+                             "'YYYY-MM-DD HH24:MI:SS.US') AS v FROM lab.analysis_event ",
+                             "WHERE event_id = $1"), event), "2026-07-02 15:45:00.250000")
+  gone <- db$get_artifact_dispositions(artifact_id = first$output_ids, latest_per_file = TRUE)
+  expect_equal(c(gone$disposition, gone$successor_artifact_id),
+               c("replaced", second$output_ids))
+  expect_true(same_instant(gone$occurred_at, when(11, 45, 250000)))
+  # attributes = NA is "not given", as it is everywhere else.
+  third <- new_id()
+  expect_equal(send_record(w, third, sha("lt 3"), attributes = NA)$outcome, "inserted")
+  expect_equal(db$get_events(event_id = third)$attributes,
+               paste0('{"client_digest": "', sha("lt 3"), '"}'))
 })
 
 test_that("record_event records what became of replaced files", {
@@ -1151,6 +1242,10 @@ test_that("record_event checks everything before it writes", {
     list(outputs = list(output, utils::modifyList(output, list(checksum = sha("c"))))),
     list(missing_inputs = "ignore"),
     list(attributes = list(client_digest = "mine")),
+    list(detail = list(started_at = "2026-07-02 10:00")),
+    list(detail = list(finished_at = 20260702)),
+    list(outputs = list(c(output, list(size_bytes = 5.5)))),
+    list(outputs = list(c(output, list(created_at = "2026-07-02 10:00")))),
     list(attributes = "{}"),
     list(inputs = list(list(artifact_id = same), list(artifact_id = toupper(same)))))
   for (bad in bad_calls) {
@@ -1161,6 +1256,11 @@ test_that("record_event checks everything before it writes", {
                "invalidValue")
   expect_caras(db$record_event("surgery", event_id = new_id(), digest = sha("d"),
                                occurred_at = when()), "invalidValue")
+  for (detail in list(list(n_channels = 4.5), list(n_channels = "4"))) {
+    expect_caras(db$record_event("recording", event_id = new_id(), digest = sha("d"),
+                                 occurred_at = when(), session_id = w$session,
+                                 detail = detail), "invalidValue")
+  }
   expect_equal(w$count("event"), before)
 
   details <- list(recording = list(modality = "ephys", n_channels = 4),
@@ -1306,6 +1406,74 @@ test_that("a read-only query cannot write", {
   expect_equal(db$run_query("SHOW transaction_read_only")$transaction_read_only, "off")
   db$update_subject(w$subject, notes = "still writable")
   expect_equal(db$get_subjects(subject_id = w$subject)$notes, "still writable")
+})
+
+test_that("a statement the database refuses leaves nothing open on the connection", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  warned <- character()
+  quietly <- function(code) {
+    withCallingHandlers(code, warning = function(w) {
+      warned <<- c(warned, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+  }
+  # Refused when it is executed, inside a transaction of several statements ...
+  quietly(expect_db_error(db$add_husbandry_event(subject_id = w$subject, occurred_at = when(),
+                                                 measure = "weight", weight_g = -1)))
+  quietly(expect_equal(nrow(db$get_subjects(subject_id = w$subject)), 1))
+  # ... as one statement on its own ...
+  quietly(expect_db_error(db$add_tag("subject", w$subject, "stage:raw")))
+  quietly(expect_equal(nrow(db$get_entity_tags("subject", w$subject)), 0))
+  # ... and a read refused at execution.
+  quietly(expect_db_error(db$run_query("SELECT 1 / $1::int AS x", list(0))))
+  quietly(expect_equal(db$run_query("SELECT $1::int AS x", list(7))$x, 7))
+  quietly(db$disconnect())
+  expect_equal(warned, character())
+})
+
+test_that("a connection handed over is never used inside its owner's transaction", {
+  skip_without_db()
+  w <- new_world()
+  # Opened with the driver's own defaults, not this client's.
+  connection <- if (other_driver) {
+    DBI::dbConnect(RPostgreSQL::PostgreSQL(), dbname = test_db)
+  } else {
+    DBI::dbConnect(RPostgres::Postgres(), dbname = test_db)
+  }
+  withr::defer(try(DBI::dbDisconnect(connection), silent = TRUE))
+  db <- CarasLabDB$new(connection = connection, person_id = w$person)
+  weigh <- function(grams) {
+    db$add_husbandry_event(subject_id = w$subject, occurred_at = when(), measure = "weight",
+                           weight_g = grams)
+  }
+  weights <- function() {
+    db$run_query(paste0("SELECT h.weight_g::text AS v FROM lab.husbandry_event h ",
+                        "JOIN lab.event e USING (event_id) WHERE e.subject_id = $1 ",
+                        "ORDER BY h.weight_g"), list(w$subject))$v
+  }
+  # A write of several statements is a transaction of the client's own ...
+  weigh(70.5)
+  expect_equal(weights(), "70.5")
+  # ... and inside the owner's it is refused, rather than committed with it
+  # (a write) or rolled back with it (a read-only query).
+  DBI::dbBegin(connection)
+  expect_caras(weigh(71), "transactionInProgress")
+  expect_caras(db$run_read_only_query("SELECT 1 AS n"), "transactionInProgress")
+  DBI::dbRollback(connection)
+  expect_equal(weights(), "70.5")
+  weigh(71.5)
+  expect_equal(weights(), c("70.5", "71.5"))
+  expect_equal(db$run_read_only_query("SELECT 1 AS n")$n, 1)
+  # bigint is a double here whatever the connection's driver reads it as.
+  file <- db$add_artifact(produced_by_event_id = w$recording(), storage_root_id = w$root,
+                          relative_path = paste0(w$subject, "/s1/big.dat"),
+                          checksum = sha(paste(w$subject, "big")), session_id = w$session,
+                          size_bytes = 2^40 + 1)
+  row <- db$get_artifacts(artifact_id = file)
+  expect_type(row$size_bytes, "double")
+  expect_equal(row$size_bytes, 2^40 + 1)
 })
 
 test_that("the integrity report and empty results keep their columns", {

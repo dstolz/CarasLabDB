@@ -53,6 +53,7 @@ _RECORD_EVENT_COLUMNS = {
     "husbandry": ("measure", "weight_g", "water_ml", "health_status"),
 }
 
+# Used with fullmatch: "$" alone also matches before a trailing newline.
 _IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 _TAG_NAMESPACE_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -134,7 +135,7 @@ def json_encode(value: Any) -> str:
         return str(int(value))
     if isinstance(value, decimal.Decimal):
         text = str(value)
-        if not value.is_finite() or not _JSON_NUMBER_RE.match(text):
+        if not value.is_finite() or not _JSON_NUMBER_RE.fullmatch(text):
             raise CarasLabDBError("invalidJson", f"{text} cannot be written as a JSON number.")
         return text
     if isinstance(value, numbers.Real):
@@ -202,7 +203,7 @@ class JsonText:
         character for character. The text must be an object that does not
         have the member already.
         """
-        if not _IDENTIFIER_RE.match(name):
+        if not _IDENTIFIER_RE.fullmatch(name):
             raise invalid(f"A member name must be a lower-case identifier, not '{name}'.")
         if array:
             if isinstance(value, str) or not all(isinstance(v, str) for v in value):
@@ -288,9 +289,7 @@ def bind(value: Any, what: str = "value") -> tuple[str, list]:
         if not math.isfinite(number):
             raise CarasLabDBError(
                 "nonFiniteValue", f"Cannot write a non-finite number ({number}) as {what}.")
-        # The shortest decimal that reads back as the same double, sent as
-        # numeric: 71.9 is stored as 71.9, in a numeric column as in float8.
-        return "%s", [decimal.Decimal(repr(number))]
+        return "%s", [exact_number(number)]
     if isinstance(value, datetime.datetime):
         return "%s", [zoned(value, what)]
     if isinstance(value, datetime.date):
@@ -300,6 +299,53 @@ def bind(value: Any, what: str = "value") -> tuple[str, list]:
     if isinstance(value, str):
         return "%s", [value]
     raise invalid(f"{what} is a {type(value).__name__}, which this client cannot write.")
+
+
+def exact_number(number: float) -> int | decimal.Decimal:
+    """A finite float as the number PostgreSQL is to store, digit for digit.
+
+    The shortest decimal that reads back as the same double, sent as
+    numeric: 71.9 is stored as 71.9, in a numeric column as in float8. A
+    float that is a whole number is sent as that whole number (72.0 as 72,
+    as the MATLAB class and the R client send it): a float has no trailing
+    zeros to keep, and a column read from a spreadsheet is float as soon as
+    one cell is empty. A decimal.Decimal is never passed through here; it
+    keeps the digits it has.
+    """
+    if number == math.floor(number) and abs(number) < 2**53:
+        return int(number)
+    return decimal.Decimal(repr(number))
+
+
+# Columns that hold an instant, by the schema's naming rule: every column
+# whose name ends in "_at" is a timestamptz.
+def is_time_column(name: str) -> bool:
+    return name.endswith("_at")
+
+
+# Columns that hold a whole number and can be named by a caller (an
+# override, a record_event detail or output). PostgreSQL would round a
+# fraction sent to one of them without a word.
+WHOLE_NUMBER_COLUMNS = frozenset(
+    {"n_channels", "trials_completed", "form_version", "size_bytes", "storage_root_id"})
+
+
+def column_value(name: str, value: Any, what: str) -> Any:
+    """A value a caller gave for a column by its name, held to the column's kind.
+
+    The named arguments of the add_* methods are checked one by one; this is
+    the same check where the column arrives as a key (overrides of a
+    correction, record_event's detail and outputs). An instant must be a
+    datetime with its zone -- text would be read in whatever zone the
+    session has -- and a whole-number column takes a whole number.
+    """
+    if isinstance(value, Text) or not is_provided(plain(value)):
+        return value
+    if is_time_column(name):
+        return zoned(value, f"{what}.{name}")
+    if name in WHOLE_NUMBER_COLUMNS:
+        return as_integer(value, f"{what}.{name}")
+    return value
 
 
 def zoned(value: Any, what: str) -> datetime.datetime:
@@ -410,7 +456,7 @@ def check_uuid(value: Any, what: str) -> str | None:
         return None
     if isinstance(value, uuid.UUID):
         return str(value)
-    if not isinstance(value, str) or not _UUID_RE.match(value):
+    if not isinstance(value, str) or not _UUID_RE.fullmatch(value):
         raise invalid(
             f"{what} must be a uuid (8-4-4-4-12 hexadecimal digits), not '{value}'.")
     return value.lower()
@@ -418,7 +464,7 @@ def check_uuid(value: Any, what: str) -> str | None:
 
 def check_identifier(name: Any, what: str) -> str:
     """A column name that is safe to put into a statement, or an error."""
-    if not isinstance(name, str) or not _IDENTIFIER_RE.match(name):
+    if not isinstance(name, str) or not _IDENTIFIER_RE.fullmatch(name):
         raise invalid(f"{what} must be a database column name, not {name!r}.")
     return name
 
@@ -476,12 +522,12 @@ def parse_tag(tag: str, *, allow_wildcard: bool = False) -> tuple[str, str]:
         namespace, value = text.split(":", 1)
     else:
         namespace, value = "tag", text
-    if not _TAG_NAMESPACE_RE.match(namespace):
+    if not _TAG_NAMESPACE_RE.fullmatch(namespace):
         raise CarasLabDBError(
             "invalidTag",
             f"Invalid tag '{tag}': the namespace '{namespace}' must be a lower-case letter "
             "followed by at most 31 of a-z, 0-9 and _.")
-    if not (allow_wildcard and value == "*") and not _TAG_VALUE_RE.match(value):
+    if not (allow_wildcard and value == "*") and not _TAG_VALUE_RE.fullmatch(value):
         raise CarasLabDBError(
             "invalidTag",
             f"Invalid tag '{tag}': the value '{value}' must start with a-z or 0-9 and "
@@ -537,7 +583,7 @@ def normalize_variable_name(name: str) -> str:
         raise CarasLabDBError(
             "invalidVariableName", "A variable name is required (got <missing>).")
     text = _WHITESPACE_RE.sub(" ", name.lower()).strip(" ")
-    if len(text) > 63 or not _VARIABLE_RE.match(text):
+    if len(text) > 63 or not _VARIABLE_RE.fullmatch(text):
         raise CarasLabDBError(
             "invalidVariableName",
             f"Invalid variable name '{name}': use words of a-z, 0-9, _ and -, separated by "

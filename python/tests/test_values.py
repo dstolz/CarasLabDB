@@ -160,8 +160,16 @@ def test_bind_leaves_out_what_is_not_given():
 def test_bind_numbers_keep_their_digits():
     assert V.bind(71.9) == ("%s", [decimal.Decimal("71.9")])
     assert V.bind(0.1 + 0.2) == ("%s", [decimal.Decimal("0.30000000000000004")])
-    assert V.bind(1.2e10) == ("%s", [decimal.Decimal("12000000000.0")])
     assert V.bind(64) == ("%s", [64])
+    # A float that is a whole number is that whole number: 72.0 is stored as
+    # 72, as the MATLAB class and the R client store it, not as 72.0.
+    for whole, expected in ((72.0, 72), (1.2e10, 12000000000), (-3.0, -3), (0.0, 0),
+                            (2.0**52, 2**52)):
+        placeholder, (bound,) = V.bind(whole)
+        assert type(bound) is int and bound == expected
+    assert V.bind(1e22) == ("%s", [decimal.Decimal("1e+22")])        # beyond 2**53: as printed
+    assert V.bind(decimal.Decimal("72.0")) == ("%s", [decimal.Decimal("72.0")])
+    assert str(V.bind(decimal.Decimal("72.0"))[1][0]) == "72.0"       # a Decimal keeps its digits
     assert V.bind(True) == ("%s", [True])
     assert V.bind(decimal.Decimal("1.50")) == ("%s", [decimal.Decimal("1.50")])
     for bad in (float("inf"), float("-inf"), decimal.Decimal("Infinity")):
@@ -194,6 +202,43 @@ def test_numpy_and_pandas_scalars_are_taken_as_python_values():
     with raises("unzonedTime"):
         V.bind(pd.Timestamp("2026-07-02T10:00:00"))
     assert V.json_encode({"a": np.array([1, 2]), "b": np.float64(0.5)}) == '{"a": [1, 2], "b": 0.5}'
+
+
+def test_a_trailing_newline_does_not_pass_validation():
+    # "$" alone also matches before a final newline; the checks use fullmatch.
+    uuid_text = "0190d7a4-7c4a-7b1e-9d3c-0123456789ab"
+    with raises("invalidValue"):
+        V.check_uuid(uuid_text + "\n", "id")
+    with raises("invalidValue"):
+        V.check_identifier("weight_g\n", "column")
+    for bad in ("stage:raw\n", "stage\n:raw", "pilot\n"):
+        with raises("invalidTag"):
+            normalize_tag(bad)
+    with raises("invalidVariableName"):
+        normalize_variable_name("probe depth\x0b\x1c")
+    with raises("invalidJson"):
+        V.json_encode({"x": decimal.Decimal("sNaN")})
+
+
+def test_a_column_named_by_the_caller_is_held_to_its_kind():
+    zone = zoneinfo.ZoneInfo("America/New_York")
+    t = datetime.datetime(2026, 7, 2, 10, 0, tzinfo=zone)
+    assert V.column_value("started_at", t, "detail") == t
+    assert V.column_value("notes", "2026-07-02 10:00", "overrides") == "2026-07-02 10:00"
+    assert V.column_value("n_channels", 64.0, "detail") == 64
+    assert V.column_value("occurred_at", None, "overrides") is None
+    carried = V.Text("2026-07-02 14:00:00+00")
+    assert V.column_value("occurred_at", carried, "overrides") is carried
+    for name in ("occurred_at", "recorded_at", "started_at", "finished_at", "created_at"):
+        with raises("invalidValue"):            # text would be read in the session's zone
+            V.column_value(name, "2026-07-02 10:00", "overrides")
+        with raises("unzonedTime"):
+            V.column_value(name, datetime.datetime(2026, 7, 2, 10, 0), "overrides")
+    for name in sorted(V.WHOLE_NUMBER_COLUMNS):
+        with raises("invalidValue"):            # PostgreSQL would round it
+            V.column_value(name, 64.5, "detail")
+        with raises("invalidValue"):
+            V.column_value(name, "64", "detail")
 
 
 def test_typed_arguments():
@@ -287,5 +332,13 @@ def test_rows_to_frame_keeps_exact_values():
     assert str(frame["ok"].dtype) == "boolean"
     floats = rows.to_frame(decimal_as_float=True)
     assert floats["w"][0] == 71.9 and str(floats["w"].dtype).lower().startswith("float")
+    # ... which leaves the whole-number columns whole.
+    assert str(floats["n"].dtype) == "Int64" and int(floats["n"][0]) == big
+    # NaN is a value and NULL is not one; a float8 column keeps them apart.
+    nan = float("nan")
+    only_nan = Rows([{"f": 0.5}, {"f": nan}], ["f"]).to_frame()
+    assert str(only_nan["f"].dtype) == "float64" and only_nan["f"][1] != only_nan["f"][1]
+    both = Rows([{"f": 0.5}, {"f": nan}, {"f": None}], ["f"]).to_frame()
+    assert both["f"][2] is None and both["f"][1] != both["f"][1] and both["f"][0] == 0.5
     empty = Rows([], ["a", "b"]).to_frame()
     assert list(empty.columns) == ["a", "b"] and len(empty) == 0

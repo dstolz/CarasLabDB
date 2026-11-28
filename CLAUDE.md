@@ -786,11 +786,20 @@ must keep:
   text with the cast it needs). Identifiers in a statement are the package's
   own; a name that comes from a caller (an override key, a `record_event`
   detail or output key, `clear=`) is checked against the row's columns or a
-  fixed list first (`_only_keys` / `only_names`, `check_identifier`).
+  fixed list first (`_only_keys` / `only_names`, `check_identifier`), and
+  its value is held to the column's kind (`column_value` in both: a column
+  ending in `_at` takes a date-time, never text, which the session's zone
+  would read; `WHOLE_NUMBER_COLUMNS` take a whole number, which PostgreSQL
+  would otherwise round). Text carried from the database (`Text` /
+  `as_stored`) passes as it is.
 - **Nothing loses digits on the way in.** A float is sent as the shortest
   decimal that reads back as the same double (`Decimal(repr(x))`;
-  `number_text`), a timestamp with microseconds and its offset (`time_text`
-  in R). A Python `datetime` without a zone is refused (`unzonedTime`), text
+  `number_text`), a whole one as a whole number (`exact_number`; `72`, not
+  `72.0`), a timestamp with microseconds and its offset (`time_text`
+  in R). R's `number_text` decides "reads back" by exact decimal arithmetic
+  (`reads_back`), never with `as.numeric()`, which is not correctly rounded
+  and accepts texts PostgreSQL reads as the neighbouring double; a tie is
+  written with 17 digits. A Python `datetime` without a zone is refused (`unzonedTime`), text
   is not a timestamp argument. JSON is encoded by the clients' own encoders
   (`json_encode`), which keep every digit; `JsonText` / `json_text` send
   text as written. A correction carries columns as the text PostgreSQL
@@ -809,11 +818,26 @@ must keep:
   `private$transact()` (R, `BEGIN` / `COMMIT`, rollback on any exit). A
   connection handed to the client must be in autocommit mode (Python) or
   outside a transaction (R); the client refuses otherwise rather than commit
-  somebody else's work.
+  somebody else's work. R finds out with a setting made local to the
+  transaction (`foreign_transaction`): `transaction_timestamp() <>
+  statement_timestamp()` is true for every prepared statement and must not
+  come back.
+- **R values may carry names.** `digests["run1"]` is not `identical()` to
+  the same text without a name: compare text with `same_text`, and let the
+  typed-argument helpers (`as_text`, `check_uuid`) drop names. An empty
+  `list()` given for a JSON column is `{}`, not "not given" (`is_provided`,
+  `bind_value`), as an empty dict is in Python.
 - **R evaluates arguments lazily.** `private$send` forces the SQL text before
   it looks at the parameters, because a caller may build the text while
   binding them; keep that, and prefer building the text into a variable
   before the call.
+- **A refused statement must leave nothing open.** With RPostgres a
+  statement with parameters is prepared and then bound (`private$send`);
+  binding executes it, and when the database refuses it there the result
+  object is cleared before the error is passed on. Without that the next
+  statement on the connection warns "Closing open result set, cancelling
+  previous query". Every statement goes through `private$fetch` /
+  `private$run`, never straight to DBI.
 - **Errors.** What a client refuses itself carries the MATLAB identifier
   without the `CarasLabDB:` prefix (`CarasLabDBError.identifier`; an R
   condition of class `CarasLabDB_<identifier>`). A database error is never
@@ -872,7 +896,8 @@ have the same methods (`tests/check_clients.py`, text only) and runs the
 Python client's tests against its own database (`python/tests`; a skipped
 test fails the step). The `r-client` job installs `r/caraslabdb` with
 RPostgres and runs its tests against a PostgreSQL 16 service
-(`tests/run_r_client_tests.R`, which fails on a failed or skipped test). The
+(`tests/run_r_client_tests.R`, which fails on a failed or skipped test and
+on a warning no test expects). The
 `matlab` job runs
 `tests/matlab/` in MATLAB R2024b, R2025a and the latest release on Linux
 (`matlab-actions`, free for a public repository) against a PostgreSQL

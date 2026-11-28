@@ -16,7 +16,8 @@ def _series(pd: Any, values: list, decimal_as_float: bool) -> Any:
     """
     present = [v for v in values if v is not None]
     kinds = {type(v) for v in present}
-    if decimal_as_float and kinds and kinds <= {decimal.Decimal, int, float}:
+    if decimal_as_float and decimal.Decimal in kinds and kinds <= {decimal.Decimal, int, float}:
+        # Only a column that holds decimals: whole numbers stay Int64.
         values = [None if v is None else float(v) for v in values]
         kinds = {float}
     try:
@@ -27,6 +28,12 @@ def _series(pd: Any, values: list, decimal_as_float: bool) -> Any:
         if kinds == {int}:
             return pd.Series(pd.array(values, dtype="Int64"))
         if kinds == {float}:
+            if any(v != v for v in present):
+                # The nullable type has one "missing" for NaN and NULL alike.
+                # Keep them apart: plain float64 when there is no NULL, the
+                # values themselves when there are both.
+                return pd.Series(values, dtype=object if len(present) < len(values)
+                                 else "float64")
             return pd.Series(pd.array(values, dtype="Float64"))
         if kinds == {str}:
             return pd.Series(pd.array(values, dtype="string"))

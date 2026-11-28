@@ -90,8 +90,10 @@ A \code{get_*} method returns a data frame: a uuid is its text, a jsonb value
 its JSON text, a timestamp a \code{POSIXct}, \code{numeric} and \code{bigint}
 columns doubles. On the way in, a number is sent as the shortest decimal that
 reads back as the same double, a \code{POSIXct} with its microseconds, a
-named list as JSON (\code{\link{json_text}} sends JSON text as written), and
-\code{NULL} or \code{NA} mean "not given".
+named list as JSON (\code{\link{json_text}} sends JSON text as written; an
+empty \code{list()} is the empty object), and \code{NULL} or \code{NA} mean
+"not given". Text is not taken for a timestamp, nor a fraction for a
+whole-number column.
 }
 \section{Errors}{
 The client's own errors are conditions of class \code{CarasLabDBError} and

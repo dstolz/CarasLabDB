@@ -140,7 +140,9 @@ CarasLabDB$set("public", "supersede_artifact", function(old_artifact_id, overrid
   if (!length(found)) caras_stop("artifactNotFound", "No artifact with id ", old_artifact_id, ".")
   only_names(overrides, names(found[[1]]), "overrides")
   values <- private$artifact_successor(found[[1]])
-  for (name in names(overrides)) values <- put(values, name, overrides[[name]])
+  for (name in names(overrides)) {
+    values <- put(values, name, column_value(name, overrides[[name]], "overrides"))
+  }
   # The new row and its carried-forward tags commit together or not at all.
   private$transact(function() private$insert_artifact(values))
 })
@@ -380,14 +382,14 @@ CarasLabDB$set("public", "record_artifact_move", function(
     old <- found[[1]]
     old_checksum <- stored_text(old$checksum)
     if (as.numeric(stored_text(old$storage_root_id)) == storage_root_id &&
-          identical(stored_text(old$relative_path), relative_path)) {
+          same_text(stored_text(old$relative_path), relative_path)) {
       invalid(relative_path, " is the path artifact ", artifact_id,
               " already has: a move is to another path.")
     }
     observed <- NULL
     if (checked) {
       observed <- tolower(trimws(as_text(observed_checksum, "observed_checksum")))
-      if (!identical(observed, old_checksum)) {
+      if (!same_text(observed, old_checksum)) {
         caras_stop("checksumMismatch", "The file at ", relative_path, " has checksum ",
                    observed, ", not the ", old_checksum, " of artifact ", artifact_id,
                    ": it is not the same bytes, so it is not where that file moved.")

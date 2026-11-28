@@ -91,6 +91,52 @@ test_that("numbers are written with the digits that read back as the same double
   expect_equal(bind_value(as.Date("2026-07-02")), list(text = "2026-07-02", cast = "::date"))
 })
 
+# The double with this bit pattern (16 hexadecimal digits, sign bit first).
+from_bits <- function(bits) {
+  bytes <- strtoi(substring(bits, seq(1, 15, 2), seq(2, 16, 2)), 16L)
+  readBin(as.raw(bytes), "double", n = 1, size = 8, endian = "big")
+}
+
+test_that("a number's text is one a correctly rounding reader takes back", {
+  skip_if_not(exact_printf(), "sprintf does not print exact expansions on this platform")
+  # Each text was checked with Python's float(), which rounds correctly, to
+  # read back as the double with these bits. For the first seven R's
+  # as.numeric() also takes a 16-digit text back as that double, which a
+  # correct reader (PostgreSQL) reads as its neighbour. The next two lie
+  # exactly half-way to a shorter decimal; they are written with all digits
+  # rather than rely on how a reader breaks the tie.
+  cases <- c(
+    "401df00615680000" = "7.4843982071615756",
+    "41b2628e324788be" = "308448818.27943027",
+    "8899371b3fae5d0a" = "-3.0546911145238222e-267",
+    "805d20761ce681c2" = "-6.4809286289985844e-307",
+    "371a41a5bb685298" = "2.9434481770460528e-43",
+    "6a89d03359bffa98" = "1.6186401787565889e+205",
+    "5dad11b4eeaf2e8e" = "1.7723951196184829e+143",
+    "44b52d02c7e14af6" = "9.999999999999999e+22",
+    "436ed2208d7c9890" = "69402292446872704",
+    "4051f9999999999a" = "71.9",
+    "3fd3333333333334" = "0.30000000000000004",
+    "3fd5555555555555" = "0.3333333333333333",
+    "3e7ad7f29abcaf48" = "1e-07",
+    "40fe240c9fbe76c9" = "123456.789",
+    "43b0000000000000" = "1.152921504606847e+18",
+    "0010000000000000" = "2.2250738585072014e-308",
+    "7fefffffffffffff" = "1.7976931348623157e+308",
+    "4480f0cf064dd592" = "1e+22",
+    "4340000000000000" = "9007199254740992",
+    "4011666666666666" = "4.35",
+    "3f0a36e2eb1c432d" = "5e-05",
+    "430c6bf526340004" = "1000000000000000.5",
+    "0000000000000001" = "4.94065645841247e-324",
+    "3ff0000000000001" = "1.0000000000000002")
+  for (bits in names(cases)) expect_equal(number_text(from_bits(bits)), cases[[bits]])
+  expect_identical(from_bits("4051f9999999999a"), 71.9)
+  # A whole number is written without a fraction or an exponent.
+  expect_equal(number_text(72), "72")
+  expect_equal(number_text(-3e15), "-3000000000000000")
+})
+
 test_that("a timestamp is sent with its microseconds and a UTC offset", {
   t <- as.POSIXct("2026-07-02 10:00:00", tz = "America/New_York") + 0.123456
   expect_equal(time_text(t), "2026-07-02 14:00:00.123456+00")
@@ -101,6 +147,10 @@ test_that("a timestamp is sent with its microseconds and a UTC offset", {
   expect_equal(time_text(as.POSIXct("1969-12-31 23:59:59.5", tz = "UTC")),
                "1969-12-31 23:59:59.500000+00")
   expect_equal(bind_value(as.POSIXlt(t))$text, "2026-07-02 14:00:00.123456+00")
+  # Every field has its width, also in a year before 1000.
+  expect_equal(time_text(as.POSIXct("0999-03-04 05:06:07", tz = "UTC")),
+               "0999-03-04 05:06:07.000000+00")
+  expect_caras(time_text(as.POSIXct("9999-12-31 23:59:59", tz = "UTC") + 1), "invalidValue")
   expect_caras(as_time("2026-07-02 10:00", "occurred_at"), "invalidValue")
   expect_null(as_time(NULL, "occurred_at"))
   expect_null(as_time(as.POSIXct(NA), "occurred_at"))
@@ -140,6 +190,11 @@ test_that("a list is encoded as JSON with every digit", {
   expect_equal(json_encode(list(inner = json_text('{"x": 1.50}'))), '{"inner": {"x": 1.50}}')
   expect_true(jsonlite::validate(json_encode(list(s = "tab\there \001 back\\slash"))))
   expect_equal(bind_value(list(a = 1))$cast, "::jsonb")
+  # A list given for a JSON column is a value, also when it is empty: the
+  # empty object, not "nothing given".
+  expect_true(is_provided(list()))
+  expect_equal(bind_value(list()), list(text = "{}", cast = "::jsonb"))
+  expect_equal(bind_value(list(a = list()))$text, '{"a": []}')
   for (bad in list(list(x = NaN), list(x = Inf), list(1, b = 2), list(f = sum))) {
     expect_caras(json_encode(bad), "invalidJson")
   }
@@ -166,10 +221,48 @@ test_that("typed arguments are checked", {
   expect_caras(only_names(list(a = 1, b = 2), "a", "overrides"), "invalidValue")
   expect_caras(only_names(list(1), "a", "overrides"), "invalidValue")
   expect_equal(array_literal(c("stage:raw", 'a"b\\c')), '{"stage:raw","a\\"b\\\\c"}')
-  for (given in list("", 0, FALSE, list(a = 1))) expect_true(is_provided(given))
+  for (given in list("", 0, FALSE, list(a = 1), list())) expect_true(is_provided(given))
   for (missing in list(NULL, NA, NaN, NA_character_, character(), as.Date(NA))) {
     expect_false(is_provided(missing))
   }
+})
+
+test_that("a value that carries a name is the same value", {
+  # digests["run1"], sapply() and unlist() give values with names.
+  id <- "0190d7a4-7c4a-7b1e-9d3c-0123456789ab"
+  expect_identical(as_text(c(run1 = "abc"), "digest"), "abc")
+  expect_identical(check_uuid(c(first = toupper(id)), "id"), id)
+  expect_identical(as_flag(c(a = TRUE), "flag"), TRUE)
+  expect_true(same_text(c(run1 = "abc"), "abc"))
+  expect_true(same_text(as_stored("abc"), "abc"))
+  for (other in list("abd", NA_character_, character(), NULL, c("abc", "abc"))) {
+    expect_false(same_text(other, "abc"))
+  }
+})
+
+test_that("a column named by the caller is held to its kind", {
+  t <- as.POSIXct("2026-07-02 10:00:00", tz = "America/New_York") + 0.25
+  held <- column_value("finished_at", as.POSIXlt(t), "detail")
+  expect_s3_class(held, "POSIXct")
+  expect_equal(time_text(held), "2026-07-02 14:00:00.250000+00")
+  expect_equal(column_value("occurred_at", t, "event_overrides"), t)
+  for (name in c("occurred_at", "recorded_at", "started_at", "finished_at", "created_at")) {
+    expect_caras(column_value(name, "2026-07-02 10:00", "detail"), "invalidValue")
+    expect_caras(column_value(name, 20260702, "detail"), "invalidValue")
+  }
+  for (name in WHOLE_NUMBER_COLUMNS) {
+    expect_equal(column_value(name, 64, "detail"), 64)
+    expect_caras(column_value(name, 64.5, "detail"), "invalidValue")
+    expect_caras(column_value(name, "64", "detail"), "invalidValue")
+  }
+  # Another column is passed on as given; so is text taken from the database
+  # and a value that means "set to NULL".
+  expect_equal(column_value("weight_g", 64.5, "detail"), 64.5)
+  expect_equal(column_value("notes", "2026-07-02 10:00", "detail"), "2026-07-02 10:00")
+  stored <- as_stored("2026-07-02 14:00:00.25+00")
+  expect_identical(column_value("occurred_at", stored, "detail"), stored)
+  expect_null(column_value("finished_at", NULL, "detail"))
+  expect_true(is.na(column_value("n_channels", NA, "detail")))
 })
 
 test_that("file checksums match known hashes", {

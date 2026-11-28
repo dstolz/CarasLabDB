@@ -41,7 +41,7 @@ def _value_argument(name: str, value: Any) -> tuple[str, Any]:
                 "invalidVariableValue",
                 f"Variable '{name}' needs a finite number; NaN and Inf are not stored. "
                 "Use unset_variable to clear a value.")
-        return "p_number", decimal.Decimal(repr(number))
+        return "p_number", V.exact_number(number)
     if isinstance(value, str):
         if not value.strip():
             raise CarasLabDBError(

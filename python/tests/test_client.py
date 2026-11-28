@@ -302,6 +302,18 @@ def test_values_are_stored_exactly_as_given(world):
     exact = db.add_husbandry_event(subject_id=world.subject, occurred_at=moment,
                                    measure="weight", weight_g=decimal.Decimal("70.250"))
     assert world.text(f"SELECT weight_g::text AS v {detail}", [exact]) == "70.250"
+    # A float that is a whole number is stored as the whole number, as the
+    # MATLAB class and the R client store it.
+    whole = db.add_husbandry_event(subject_id=world.subject, occurred_at=moment,
+                                   measure="weight", weight_g=72.0, water_ml=3)
+    assert world.text(f"SELECT weight_g::text || '/' || water_ml::text AS v {detail}",
+                      [whole]) == "72/3"
+    recording = world.recording(sample_rate_hz=30000.0, duration_s=1800.0)
+    assert world.text("SELECT sample_rate_hz::text || '/' || duration_s::text AS v "
+                      "FROM lab.recording_event WHERE event_id = %s", [recording]) == "30000/1800"
+    name = unique("whole ")
+    db.set_variable("session", world.session, name, 1200.0)
+    assert db.get_variable_values(name)[0]["value"] == "1200"
 
 
 def test_a_time_without_a_zone_writes_nothing(world):
@@ -397,12 +409,15 @@ def test_husbandry_batch(world):
 
 def test_husbandry_batch_from_a_data_frame(world):
     pd = pytest.importorskip("pandas")
-    frame = pd.DataFrame({"subject_id": [world.subject, world.subject],
-                          "weight_g": [71.9, float("nan")],
-                          "health_status": [None, "alert"]})
+    frame = pd.DataFrame({"subject_id": [world.subject, world.subject, world.subject],
+                          "weight_g": [71.9, float("nan"), 72],      # a float64 column
+                          "health_status": [None, "alert", None]})
     ids = world.db.add_husbandry_batch(frame, measure="health_check")
     rows = [world.db.get_event_detail(event_id=i)[0] for i in ids]
-    assert [r["weight_g"] for r in rows] == [decimal.Decimal("71.9"), None]
+    assert [r["weight_g"] for r in rows] == [decimal.Decimal("71.9"), None, 72]
+    assert world.text("SELECT weight_g::text AS v FROM lab.husbandry_event WHERE event_id = %s",
+                      [ids[2]]) == "72"
+    rows = rows[:2]
     assert [r["health_status"] for r in rows] == [None, "alert"]
     assert {r["measure"] for r in rows} == {"health_check"}
 
@@ -577,6 +592,25 @@ def test_supersede_event_carries_every_value_exactly(world):
 
     with raises("supersedesNotOverridable"):
         db.supersede_event(moved, event_overrides={"supersedes": old})
+    # An override is held to its column's kind: text is not an instant (it
+    # would be read in the session's zone), and a whole-number column is not
+    # rounded for the caller.
+    for bad, identifier in (
+            (dict(event_overrides={"occurred_at": "2026-07-02 10:00"}), "invalidValue"),
+            (dict(event_overrides={"occurred_at": datetime.datetime(2026, 7, 2, 10)}),
+             "unzonedTime"),
+            (dict(event_overrides={"recorded_at": "2026-07-02 10:00:00+00"}), "invalidValue")):
+        with raises(identifier):
+            db.supersede_event(moved, **bad)
+    recording = world.recording()
+    with raises("invalidValue"):
+        db.supersede_event(recording, detail_overrides={"n_channels": 64.5})
+    file = world.artifact(recording, "kinds.dat", size_bytes=10)
+    with raises("invalidValue"):
+        db.supersede_artifact(file, overrides={"size_bytes": 10.5})
+    with raises("invalidValue"):
+        db.supersede_artifact(file, overrides={"created_at": "2026-07-02"})
+    assert db.get_events(event_id=recording) and db.get_artifacts(artifact_id=file)
     for bad in (dict(detail_overrides={"weight": 70}),
                 dict(event_overrides={"notes; DROP TABLE lab.event": "x"}),
                 dict(detail_overrides={"notes": "x"})):
@@ -586,7 +620,8 @@ def test_supersede_event_carries_every_value_exactly(world):
         db.supersede_event(new_id())
     with pytest.raises(psycopg.Error):          # only the current version can be corrected
         db.supersede_event(old)
-    assert db.get_events(subject_id=world.subject).column("event_id") == [moved]
+    assert db.get_events(subject_id=world.subject, event_type="husbandry").column(
+        "event_id") == [moved]
 
 
 def test_a_correction_takes_over_the_events_provenance(world):
@@ -1201,6 +1236,13 @@ def test_record_event_checks_before_it_writes(world):
         record(world, new_id(), sha("d"), occurred_at=datetime.datetime(2026, 7, 2, 10))
     with raises("unzonedTime"):
         record(world, new_id(), sha("d"), detail={"started_at": datetime.datetime(2026, 7, 2)})
+    with raises("invalidValue"):                    # text is not an instant
+        record(world, new_id(), sha("d"), detail={"finished_at": "2026-07-02 10:05"})
+    with raises("invalidValue"):                    # a size is a whole number of bytes
+        record(world, new_id(), sha("d"), outputs=[dict(output, size_bytes=10.5)])
+    with raises("invalidValue"):
+        db.record_event("recording", event_id=new_id(), digest=sha("d"), occurred_at=when(),
+                        session_id=world.session, detail={"n_channels": 4.5})
     with raises("invalidValue"):
         db.record_event("surgery", event_id=new_id(), digest=sha("d"), occurred_at=when())
     assert db.run_query("SELECT count(*) AS n FROM lab.event")[0]["n"] == before
@@ -1318,6 +1360,13 @@ def test_scan_logs_are_read_as_stored(world):
 # Raw SQL and the integrity report
 # ---------------------------------------------------------------------------
 
+def test_a_result_with_two_columns_of_one_name_is_refused(db):
+    with raises("duplicateColumns") as info:
+        db.run_query("SELECT 1 AS a, 2 AS a, 3 AS b")
+    assert " a;" in str(info.value)
+    assert db.run_query("SELECT 1 AS a, 2 AS b")[0] == {"a": 1, "b": 2}
+
+
 def test_read_only_query(world):
     db = world.db
     rows = db.run_read_only_query("SELECT subject_id FROM lab.subject WHERE subject_id = %s",
@@ -1331,6 +1380,9 @@ def test_read_only_query(world):
     assert db.get_subjects(subject_id=world.subject)[0]["notes"] is None
     assert db.connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
     assert db.run_query("SHOW transaction_read_only")[0]["transaction_read_only"] == "off"
+    with raises("notReadOnly"):                     # a statement that ends the transaction
+        db.run_read_only_query("COMMIT")
+    assert db.connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
     db.update_subject(world.subject, notes="still writable")
     with db.connection.transaction():
         with raises("transactionInProgress"):
