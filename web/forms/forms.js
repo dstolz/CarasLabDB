@@ -622,7 +622,54 @@
     return out;
   }
 
-  // Build one field's input. Returns {node, get(), set(v), focus(), input}
+  // ---------------------------------------------------------- layout
+  // The fields of a section are laid out in a grid of columns
+  // (forms.css, .fields), in the template's order, row by row; never
+  // reordered to fill gaps. How many columns a field takes follows from
+  // what it is: a number, whole number, date, time, date and time or yes/no
+  // one; one-line text two; several-line text the whole row; a choice as
+  // many as its options need. A long label widens a one-column field. Where
+  // there is room for one column only, every field takes the whole row.
+  const usesList = (f) => f.widget === "choice" && (f.options || []).length > 5;
+  const optionText = (o) => o.label || o.value || "";
+  function fieldSpan(f, labelText) {
+    if (f.widget === "longtext") return "full";
+    let span = 1;
+    if (f.widget === "text") span = 2;
+    else if (usesList(f)) span = Math.max(...f.options.map((o) => optionText(o).length)) > 28 ? 2 : 1;
+    else if (f.widget === "choice") {
+      // a radio button and the gaps around it take about five characters
+      const chars = (f.options || []).reduce((n, o) => n + optionText(o).length + 5, 0);
+      span = chars <= 30 ? 1 : chars <= 64 ? 2 : "full";
+    }
+    if (span === 1 && labelText.length > 32) span = 2;
+    return span;
+  }
+  // One field of a .fields grid: its label, its control, and the lines
+  // under it (help, previous value, message). They are always three, the
+  // three rows of the grid the field occupies, so that labels and controls
+  // line up across a row.
+  function fieldBox(span, labelNode, control, ...below) {
+    return el("div", { class: `field span-${span}` }, labelNode, control, el("div", { class: "fbelow" }, ...below));
+  }
+
+  // A message that appears when a field is left can make its row taller
+  // and move the fields under it. When the field is left by pressing on
+  // another control, the message waits until the press is over (and its
+  // click has landed), so the control never moves away under the pointer.
+  const afterPress = { down: false, queue: [] };
+  function runAfterPress() { afterPress.queue.splice(0).forEach((fn) => fn()); }
+  function pressOver() { afterPress.down = false; setTimeout(runAfterPress, 0); }
+  document.addEventListener("pointerdown", () => { afterPress.down = true; }, true);
+  document.addEventListener("pointerup", pressOver, true);
+  document.addEventListener("pointercancel", pressOver, true);
+  function whenPressOver(fn) {
+    if (!afterPress.down) { fn(); return; }
+    afterPress.queue.push(fn);
+    setTimeout(runAfterPress, 1500); // a press whose release is never seen
+  }
+
+  // Build one field's input. Returns {input, get(), set(v), units}
   function fieldControl(f, idBase, variables) {
     const def = variables[f.variable] || {};
     const units = f.units || def.units;
@@ -643,7 +690,7 @@
       input = el("input", { type: "datetime-local", id: idBase });
       get = () => (input.value ? withOffset(input.value) : "");
       set = (v) => { const d = v ? new Date(v) : null; input.value = d && !isNaN(d) ? localInputValue(d) : ""; };
-    } else if (f.widget === "choice" && (f.options || []).length > 5) {
+    } else if (usesList(f)) {
       input = el("select", { id: idBase }, el("option", { value: "", text: "—" }), ...(f.options || []).map((o) => el("option", { value: o.value, text: o.label || o.value })));
       get = () => input.value; set = (v) => { input.value = v || ""; };
     } else { // choice with few options, or yes/no: radio buttons, one click
@@ -693,48 +740,54 @@
     occurred.addEventListener("input", () => { if (!labelEdited) label.value = defaultLabel(occurred.value); checkDup(); refreshHeader(); });
     label.addEventListener("input", () => { labelEdited = true; checkDup(); });
     checkDup();
-    card.appendChild(el("div", { class: "session-row" },
-      el("div", { class: "field" }, el("label", { class: "flabel", for: "f-occurred", text: "Session date and time" }), occurred, el("div", { class: "help", text: ZONE ? "In your time zone, " + ZONE + "." : "In your time zone." })),
-      el("div", { class: "field" }, el("label", { class: "flabel", for: "f-label", text: "Session label" }), label, el("div", { class: "help", text: "Free text; follows the date and time until you change it." }), dupMsg)));
+    card.appendChild(el("div", { class: "fields form-section" },
+      fieldBox(2, el("label", { class: "flabel", for: "f-occurred", text: "Session date and time" }), occurred, el("div", { class: "help", text: ZONE ? "In your time zone, " + ZONE + "." : "In your time zone." })),
+      fieldBox(2, el("label", { class: "flabel", for: "f-label", text: "Session label" }), label, el("div", { class: "help", text: "Free text; follows the date and time until you change it." }), dupMsg)));
 
-    // the fields
+    // the fields, one grid per section
     const controls = [];
     const prev = c.previous_entry && c.previous_entry.form_name === sf.form_name ? c.previous_entry : null;
     let n = 0;
     for (const sec of def.sections || []) {
-      if (sec.title) card.appendChild(el("h3", { text: sec.title }));
+      const grid = el("div", { class: "fields" });
+      card.appendChild(el("section", { class: "form-section" }, sec.title ? el("h3", { text: sec.title }) : null, grid));
       for (const f of sec.fields || []) {
-        if (f.widget === "heading") { card.appendChild(el("h3", { text: f.text })); continue; }
-        if (f.widget === "instruction") { card.appendChild(el("div", { class: "instruction", text: f.text })); continue; }
+        if (f.widget === "heading") { grid.appendChild(el("h4", { class: "fields-heading span-full", text: f.text })); continue; }
+        if (f.widget === "instruction") { grid.appendChild(el("div", { class: "instruction span-full", text: f.text })); continue; }
         const id = "f-" + (n++);
         const ctl = fieldControl(f, id, bundle.variables);
         const vdef = bundle.variables[f.variable] || {};
         const msg = el("div", { class: "msg" });
-        const wrap = el("div", { class: "field" },
-          el(ctl.input.tagName === "DIV" ? "span" : "label", { class: "flabel", for: ctl.input.tagName === "DIV" ? null : id },
-            (f.label || vdef.label || f.variable) + (ctl.units ? ` (${ctl.units})` : ""), f.required ? el("span", { class: "req", text: "*", title: "required" }) : null),
+        const text = (f.label || vdef.label || f.variable) + (ctl.units ? ` (${ctl.units})` : "");
+        const group = ctl.input.tagName === "DIV";
+        if (group) ctl.input.setAttribute("aria-labelledby", id + "-l");
+        const wrap = fieldBox(fieldSpan(f, text),
+          el(group ? "span" : "label", { class: "flabel", for: group ? null : id, id: group ? id + "-l" : null },
+            text, f.required ? el("span", { class: "req", text: "*", title: "required" }) : null),
           ctl.input,
           f.help ? el("div", { class: "help", text: f.help }) : null,
           f.show_previous && prev && prev.field_values[f.variable] != null ? el("div", { class: "prev", text: `Previous: ${prev.field_values[f.variable]}${ctl.units ? " " + ctl.units : ""} (${prev.session_label})` }) : null,
           msg);
         if (ed.mode === "correct") ctl.set(ed.entry.field_values[f.variable]);
-        const onChange = () => { const v = ctl.get(); msg.textContent = v && v.trim() ? (valueProblem(f, v) || "") : ""; markInvalid(ctl.input, !!msg.textContent); };
+        const check = () => { const v = ctl.get(); msg.textContent = v && v.trim() ? (valueProblem(f, v) || "") : ""; markInvalid(ctl.input, !!msg.textContent); };
+        const onChange = () => whenPressOver(check);
         ctl.input.addEventListener("change", onChange);
         ctl.input.addEventListener("blur", onChange, true);
         controls.push({ f, ctl, msg });
-        card.appendChild(wrap);
+        grid.appendChild(wrap);
       }
     }
 
     // note
     const note = el("textarea", { id: "f-note", rows: 3 });
     if (ed.mode === "correct") note.value = ed.entry.note || "";
-    card.appendChild(el("div", { class: "field" }, el("label", { class: "flabel", for: "f-note", text: "Note" }), note, el("div", { class: "help", text: "Anything else about this session. It can be changed later without correcting the entry." })));
+    card.appendChild(el("div", { class: "fields form-section" },
+      fieldBox("full", el("label", { class: "flabel", for: "f-note", text: "Note" }), note, el("div", { class: "help", text: "Anything else about this session. It can be changed later without correcting the entry." }))));
 
     const saveBtn = el("button", { type: "button", class: "primary", text: ed.mode === "correct" ? "Save correction (Ctrl+S)" : "Save (Ctrl+S)" });
     const status = el("span", { class: "small muted" });
     saveBtn.addEventListener("click", () => saveEntry(controls, occurred, label, note, saveBtn, status));
-    card.appendChild(el("div", { class: "actions" }, saveBtn,
+    card.appendChild(el("div", { class: "actions entry-actions" }, saveBtn,
       ed.mode === "correct" ? el("button", { type: "button", onclick: () => { S.edit = { mode: "new", entry: null, bundle: S.ctx.form }; renderEntry(); }, text: "Cancel correction" }) : el("button", { type: "button", onclick: () => renderEntry(), text: "Clear" }),
       status));
     p.appendChild(card);
@@ -753,6 +806,9 @@
 
   async function saveEntry(controls, occurred, label, note, saveBtn, status) {
     if (!S.session) { toast("Sign in first.", "error"); return; }
+    // a field's check held back by the press on Save runs now, so that it
+    // cannot replace the messages set below
+    runAfterPress();
     const ed = S.edit, bundle = ed.bundle;
     let firstBad = null;
     const values = {};
@@ -1228,19 +1284,23 @@
     if (def.header) box.appendChild(el("div", { class: "header-card" }, def.header.map((h) => el("div", { class: "header-item" },
       el("div", { class: "k", text: h.item ? INFO_ITEMS[h.item] || h.item : (h.label || h.variable || "(variable)") + (h.source === "previous_entry" ? " (previous entry)" : h.source === "project" ? " (project)" : "") }),
       el("div", { class: "v muted", text: "…" })))));
-    box.appendChild(el("div", { class: "session-row" }, el("div", { class: "field" }, el("span", { class: "flabel", text: "Session date and time" }), el("input", { type: "datetime-local" })), el("div", { class: "field" }, el("span", { class: "flabel", text: "Session label" }), el("input", { type: "text" }))));
+    box.appendChild(el("div", { class: "fields form-section" },
+      fieldBox(2, el("span", { class: "flabel", text: "Session date and time" }), el("input", { type: "datetime-local" })),
+      fieldBox(2, el("span", { class: "flabel", text: "Session label" }), el("input", { type: "text" }))));
     let n = 0;
     for (const sec of def.sections) {
-      if (sec.title) box.appendChild(el("h3", { text: sec.title }));
+      const grid = el("div", { class: "fields" });
+      box.appendChild(el("section", { class: "form-section" }, sec.title ? el("h3", { text: sec.title }) : null, grid));
       for (const f of sec.fields) {
-        if (f.widget === "heading") { box.appendChild(el("h3", { text: f.text })); continue; }
-        if (f.widget === "instruction") { box.appendChild(el("div", { class: "instruction", text: f.text })); continue; }
+        if (f.widget === "heading") { grid.appendChild(el("h4", { class: "fields-heading span-full", text: f.text })); continue; }
+        if (f.widget === "instruction") { grid.appendChild(el("div", { class: "instruction span-full", text: f.text })); continue; }
         const ctl = fieldControl(f, "pv-" + (n++), b.variables);
         const v = b.variables[f.variable] || {};
-        box.appendChild(el("div", { class: "field" }, el("span", { class: "flabel" }, (f.label || v.label || f.variable || "(field)") + (ctl.units ? ` (${ctl.units})` : ""), f.required ? el("span", { class: "req", text: "*" }) : null), ctl.input, f.help ? el("div", { class: "help", text: f.help }) : null));
+        const text = (f.label || v.label || f.variable || "(field)") + (ctl.units ? ` (${ctl.units})` : "");
+        grid.appendChild(fieldBox(fieldSpan(f, text), el("span", { class: "flabel" }, text, f.required ? el("span", { class: "req", text: "*" }) : null), ctl.input, f.help ? el("div", { class: "help", text: f.help }) : null));
       }
     }
-    box.appendChild(el("div", { class: "field" }, el("span", { class: "flabel", text: "Note" }), el("textarea", { rows: 2 })));
+    box.appendChild(el("div", { class: "fields form-section" }, fieldBox("full", el("span", { class: "flabel", text: "Note" }), el("textarea", { rows: 2 }))));
   }
 
   async function publishTemplate() {

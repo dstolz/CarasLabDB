@@ -55,10 +55,13 @@ recorded under that login.
    A label already used on this form is pointed out.
 5. Fill in the fields. Required fields are marked `*`. A field can show
    the previous entry's value under it. Mistakes are shown when you leave
-   the field: a number must be written plainly, see §5.
+   the field: a number must be written plainly, see §5. Fields sit side by
+   side in columns, in the template's order, left to right and then down;
+   Tab follows the same order (§3, *Layout*).
 6. Write a **note** if you want one. It can be changed later.
 7. **Save** (Ctrl+S). The entry goes to the database. If the server cannot
-   be reached, the page keeps it (§7) and says so.
+   be reached, the page keeps it (§7) and says so. The Save button stays
+   at the bottom of the window while the form is longer than the window.
 
 Under the form, **Entries on this form** lists the entries, newest first.
 Each has these actions:
@@ -121,6 +124,25 @@ close, and Ctrl+? to list them all.
 | Date | date picker | `YYYY-MM-DD` |
 | Time | time picker | `HH:MM` |
 | Date and time | date and time picker | `YYYY-MM-DDTHH:MM±hh:mm`, with the offset of the time chosen |
+
+**Layout.** The page arranges the fields itself; a template has no layout
+setting. Each section's fields fill a grid of columns at least 220 pixels
+wide (four across on a wide screen, one on a phone; the builder's preview
+is narrower and usually shows two), in the template's order, row by row. A field is never moved
+ahead of an earlier one to fill a gap, so the order you give is the order
+people fill in. How wide a field is follows from its widget:
+
+| Width | Widgets |
+|---|---|
+| one column | Number, Whole number, Date, Time, Date and time, Yes / no; a Choice shown as a list (more than 5 options) |
+| two columns | Text (one line); a list whose longest option is more than 28 characters; a one-column field whose label (with units) is more than 32 characters |
+| one, two or all columns | a Choice shown as buttons (up to 5 options): as many as its options' labels need |
+| the whole row | Text (several lines), Heading, Instruction, and the note |
+
+Where only one column fits, every field takes the whole row. The labels
+and boxes of the fields in one row line up, whatever the length of their
+labels. Put the fields that belong together next to each other in the
+list, and start a new section where a new group begins.
 
 **Checks** lists every problem as you build; the server checks too. When
 there are none, **Publish** (Ctrl+S) stores version 1, or the next version

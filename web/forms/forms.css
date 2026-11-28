@@ -29,6 +29,9 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
+/* a field reached with Tab is scrolled clear of the sticky top bar and of
+   the form's sticky Save bar */
+html { scroll-padding: 64px 0 72px; }
 body {
   background: var(--bg); color: var(--text);
   font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -142,16 +145,39 @@ td.note-cell { white-space: pre-wrap; max-width: 320px; }
 .sf .title { font-weight: 600; }
 
 /* the entry form */
-.header-card { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px 16px; margin-bottom: 4px; }
+.header-card {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr)); gap: 6px 16px;
+  margin: 10px 0 4px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+}
 .header-item .k { font-size: 11.5px; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); }
 .header-item .v { font-weight: 550; overflow-wrap: anywhere; }
 .alert { padding: 8px 12px; border-radius: 8px; margin: 8px 0; background: var(--warn-bg); color: var(--warn); font-weight: 600; }
 .alert.error { background: var(--error-bg); color: var(--negative); }
 .alert.ok { background: var(--ok-bg); color: var(--positive); }
-.session-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
-@media (max-width: 640px) { .session-row { grid-template-columns: minmax(0, 1fr); } }
-.field { margin-bottom: 6px; }
-.field > .flabel { font-weight: 600; display: block; margin-bottom: 4px; }
+/* Fields sit in a grid of columns, in the template's order, row by row; a
+   field takes one column, two (.span-2) or the whole row (.span-full), as
+   forms.js (fieldSpan) decides. A column is at least 220px wide, so the
+   number of columns follows the width of the form, down to one, where
+   every field takes the whole row. Each field is three rows of the grid --
+   its label, its control, the lines under it -- shared (subgrid) with the
+   other fields of its row, so labels and controls line up across a row
+   however long a label is. */
+.form-section { margin-top: 16px; }
+.form-section > h3 { margin: 0 0 10px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }
+.fields {
+  container-type: inline-size;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  column-gap: 18px; row-gap: 0; align-items: start;
+}
+.field { min-width: 0; }
+.fields > .field { grid-row: span 3; display: grid; grid-template-rows: subgrid; }
+.fields > .span-full { grid-column: 1 / -1; }
+/* two columns exist from 2 x 220px + the 18px gap */
+@container (min-width: 458px) { .fields > .span-2 { grid-column: span 2; } }
+.field > .flabel { font-weight: 600; display: block; margin: 0 0 4px; align-self: end; }
+.field > .fbelow { padding-bottom: 8px; min-width: 0; overflow-wrap: anywhere; }
+.fields > .fields-heading { font-size: 14px; margin: 6px 0 8px; }
+.fields > .instruction { margin: 2px 0 12px; }
 .field .req { color: var(--negative); margin-left: 2px; }
 .field .help { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
 .field .prev { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
@@ -160,12 +186,21 @@ td.note-cell { white-space: pre-wrap; max-width: 320px; }
 .field .msg { font-size: 12.5px; color: var(--negative); margin-top: 2px; min-height: 1.4em; }
 .field .msg.warn { color: var(--warn); }
 .field input[type="text"], .field input[type="date"], .field input[type="time"],
-.field input[type="datetime-local"], .field select, .field textarea { width: 100%; max-width: 520px; }
-.choices { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 4px 0; border: 1px solid transparent; border-radius: 7px; }
+.field input[type="datetime-local"], .field select, .field textarea { width: 100%; align-self: start; }
+.choices {
+  display: flex; flex-wrap: wrap; align-items: center; align-self: start; gap: 6px 14px;
+  min-height: 34px; padding: 4px 0; border: 1px solid transparent; border-radius: 7px;
+}
 .choices label { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; margin: 0; cursor: pointer; }
 .choices input { min-height: 0; margin: 0; }
 .instruction { padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 4px; margin-bottom: 12px; white-space: pre-wrap; }
 .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+/* Save stays in view at the bottom of the window while the form is longer
+   than the window. */
+.entry-actions {
+  position: sticky; bottom: 0; z-index: 2; margin: 12px -16px -16px; padding: 10px 16px;
+  background: var(--card); border-top: 1px solid var(--border); border-radius: 0 0 var(--radius) var(--radius);
+}
 
 /* builder */
 .builder-field { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; background: var(--bg); }

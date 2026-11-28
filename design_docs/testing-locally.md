@@ -771,6 +771,14 @@ Work through it by hand. Nothing in CI drives the page in a browser.
       `C:\temp\forms-csv\<project>\<subject>.csv` has the row, with the
       number exactly as typed (`1350.50`).
 - [ ] Type `1e3` in the number field: it is refused with the reason.
+- [ ] Layout, in a full-width window: numbers, dates, times and yes/no sit
+      four to a row in the template's order, one-line text takes two
+      columns, several-line text and the note the whole row, and the labels
+      and boxes of one row line up. Narrow the window to phone width: one
+      field per row. Type `1e3` in a number field and then click a radio
+      button in the row below: the button is chosen although the message
+      makes the row taller. On a form longer than the window, Save stays at
+      the bottom of the window.
 - [ ] Stop the server, then save an entry. The page says the server cannot
       be reached and the *Unsent* tab counts 1. Start the server again, and
       within two minutes, or at once with *Send now*, the count drops to 0
