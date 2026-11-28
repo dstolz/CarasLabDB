@@ -129,8 +129,12 @@ by nobody:
       being edited, Save commits it before the summary. The summary lists
       every row; after Save there is exactly one husbandry event per filled
       row, with the chosen date and time in local time. With a subject's
-      `baseline weight` variable at 80 and a weight of 60 at an 85% threshold,
-      the cell turns amber and the summary says "BELOW 85%".
+      `baseline weight` variable at 70.0: a weight of `59.5` is not coloured
+      (exactly 85%), `59.49` turns orange and the summary says "84.99% of
+      baseline 70.0 g, BELOW 85%", `56` turns red (exactly 80%) and the
+      summary says "80.0% of baseline 70.0 g, 80% OF BASELINE OR LOWER".
+      The count under the table names the orange and red cells; the legend
+      at the top shows the two colours.
 - [ ] **Integrity (Ctrl+I).** Opens non-modal, errors on top; a second Ctrl+I
       brings the same window forward; closing the main window closes it.
 - [ ] **Find files (Ctrl+F in the integrity report), on Windows.** With a

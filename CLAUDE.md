@@ -155,7 +155,9 @@ data. It has nine parts:
   BigInt, never a JavaScript float); a percentage shown never sits on the
   other side of 80 or 85 from the exact value; only `g` / `kg` are
   compared, anything else is said, not guessed; the server returns the
-  text stored and does no arithmetic.
+  text stored and does no arithmetic. The MATLAB husbandry grid colours a
+  typed weight by the same rule (`CarasLabDBApp.weightBand`, BigDecimal):
+  keep the two in step.
 - **`mcp-server/`** — a Python **read-only** Model Context Protocol server
   (`src/caraslabdb_mcp/`) that gives an LLM agent typed `get*` tools mirroring
   `@CarasLabDB`'s read surface (reference tables, subjects/sessions, events and
@@ -634,7 +636,9 @@ Key behaviors baked into the class:
 - The GUI (`@CarasLabDBApp`, a programmatic `uifigure` app, not App
   Designer) adds per-row editors for tags (Ctrl+T) and variables (Ctrl+L), a
   retract action (Ctrl+Delete), a file-disposition dialog (Ctrl+Shift+F), a
-  daily husbandry entry grid (Ctrl+H), a NAS-directory dialog (Ctrl+Shift+D,
+  daily husbandry entry grid (Ctrl+H; a typed weight orange below 85% of
+  the subject's baseline, red at 80% or lower, exactly, by
+  `CarasLabDBApp.weightBand`), a NAS-directory dialog (Ctrl+Shift+D,
   toolbar "Scan directories…", `showScanDirectoriesDialog`: the list with its
   schedule, a form for `addScanDirectory` / `updateScanDirectory` (an existing
   directory's update sends only what changed) -- interval and minimum age as

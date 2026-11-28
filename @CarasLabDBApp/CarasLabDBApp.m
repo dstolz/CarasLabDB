@@ -88,6 +88,7 @@ classdef CarasLabDBApp < handle
         showShortcutHelp(fig, context)
         [action, v] = fieldChange(f, raw, isEdit, opts)
         [v, err] = parseNumber(txt)
+        [band, pctText] = weightBand(weightText, baselineText)
         s = formatValue(v)
         tf = confirmChanges(fig, what, changes, note)
         s = describeRow(db, kind, entityId)

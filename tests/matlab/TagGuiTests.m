@@ -1029,6 +1029,36 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             tc.verifySubstring(err, "comma");
         end
 
+        function weightsAreBandedExactlyAsOnTheFormsPage(tc)
+            % CarasLabDBApp.weightBand is the 85/80 rule of the forms
+            % page's subject card (forms.md §2.3), which the daily
+            % husbandry table colours by: orange below 85% of the
+            % baseline, red at 80% or lower, compared as decimals. The
+            % expected values are the forms page's own (forms.js).
+            cases = [ ...
+                "59.5",       "70.0",  "ok",       "85.0"; ...      % exactly 85%: not below
+                "59.49",      "70.0",  "low",      "84.99"; ...     % never 85.0 beside "below 85%"
+                "56.01",      "70",    "low",      "80.01"; ...
+                "56",         "70.0",  "critical", "80.0"; ...      % exactly 80%: red
+                "56.328",     "70.41", "critical", "80.0"; ...      % exactly 80%, though 100*56.328 > 80*70.41 as doubles
+                "59.4999999", "70.0",  "low",      "84.9999999"; ...
+                "56.0000001", "70.0",  "low",      "80.0000001"; ...
+                "62",         "70.0",  "ok",       "88.6"; ...
+                "1.5e3",      "2000",  "critical", "75.0"];
+            for i = 1:size(cases, 1)
+                what = cases(i, 1) + " of " + cases(i, 2);
+                [band, pct] = CarasLabDBApp.weightBand(cases(i, 1), cases(i, 2));
+                tc.verifyEqual(band, cases(i, 3), what);
+                tc.verifyEqual(pct, cases(i, 4), what);
+            end
+            for bad = ["", "abc", "71,9"]
+                [band, pct] = CarasLabDBApp.weightBand(bad, "70");
+                tc.verifyEqual([band, pct], ["", ""], "weight '" + bad + "'");
+            end
+            [band, pct] = CarasLabDBApp.weightBand("50", "0");
+            tc.verifyEqual([band, pct], ["", ""], "a baseline of 0 compares nothing");
+        end
+
         function variablesEditorWritesOnlyOnSave(tc)
             % Ctrl+L opens the variables editor for the selected row. It
             % lists the row's variables; selecting one shows its current

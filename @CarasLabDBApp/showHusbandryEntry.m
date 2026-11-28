@@ -28,12 +28,14 @@ function showHusbandryEntry(obj)
 %   HH:mm; together they are the occurred_at of every event of the batch, in
 %   this workstation's time zone. They default to now.
 %
-%   Low weights. An entered weight below P % of the subject's baseline is
-%   highlighted, and flagged again in the summary. The baseline is the
-%   subject's variable 'baseline weight' (a number, in g or without units;
-%   set it in the variables editor, Ctrl+L); subjects without one are never
-%   flagged. P is typed in the "Flag below" box and remembered between
-%   sessions with the app's other preferences (setpref).
+%   Low weights. An entered weight below 85% of the subject's baseline is
+%   orange, and one at 80% or lower is red, as on the forms page's subject
+%   card (design_docs/forms.md §2.3); the summary says so again, with the %
+%   of baseline. The comparison is exact (CarasLabDBApp.weightBand): the
+%   weight as it will be stored against the baseline as it is stored, as
+%   decimals, never as doubles. The baseline is the subject's variable
+%   'baseline weight' (a number, in g or without units; set it in the
+%   variables editor, Ctrl+L); subjects without one are never flagged.
 %
 %   Cancel (Esc) asks before discarding typed entries.
 %
@@ -59,7 +61,7 @@ function showHusbandryEntry(obj)
             "Daily husbandry");
         return
     end
-    baseG = local_baselines(db, obj.pQualify("variable_current"), subj);   % NaN = none
+    baseTxt = local_baselines(db, obj.pQualify("variable_current"), subj);   % "" = none
 
     % Position of the Weight (g) column in the table (fixed; see local_parse).
     COL_WEIGHT = 5;
@@ -69,11 +71,17 @@ function showHusbandryEntry(obj)
     cells(:, 1) = cellstr(subj);
     cells(:, 2) = cellstr(local_numCol(latestG));
     cells(:, 3) = cellstr(latestAt);
-    cells(:, 4) = cellstr(local_numCol(baseG));
+    cells(:, 4) = cellstr(baseTxt);
     cells(:, 5:8) = {''};
 
+    % The colours of the forms page's subject card (forms.css: the orange
+    % chip and --negative, light theme), with the text colour it uses on them.
+    LOW_STYLE = uistyle("BackgroundColor", [0.918 0.416 0.047], ...       % #ea6a0c
+        "FontColor", [0.114 0.141 0.200], "FontWeight", "bold");          % #1d2433
+    CRITICAL_STYLE = uistyle("BackgroundColor", [0.753 0.224 0.169], ...  % #c0392b
+        "FontColor", [1 1 1], "FontWeight", "bold");
+
     % State shared with the nested callbacks.
-    pct = local_validPercent(obj.Prefs.LowWeightPercent);
     busy = false;
     savedCount = 0;
     savedWhen = "";
@@ -89,8 +97,8 @@ function showHusbandryEntry(obj)
     g.Padding = [10 10 10 10];
     g.RowSpacing = 6;
 
-    top = uigridlayout(g, [1 10]);
-    top.ColumnWidth = {40, 130, 40, 70, 60, 130, '1x', 70, 50, 100};
+    top = uigridlayout(g, [1 9]);
+    top.ColumnWidth = {40, 130, 40, 70, 60, 130, '1x', 170, 170};
     top.Padding = [0 0 0 0];
     top.ColumnSpacing = 6;
     uilabel(top, "Text", "Date", "HorizontalAlignment", "right", "FontWeight", "bold");
@@ -105,13 +113,14 @@ function showHusbandryEntry(obj)
         "Tooltip", "What was measured, stored on every event of this batch " + ...
             "(weight, water_restriction, health_check, ...)");
     uilabel(top, "Text", "");
-    uilabel(top, "Text", "Flag below", "HorizontalAlignment", "right");
-    pctEd = uieditfield(top, "text", "Value", char(local_numText(pct)), ...
-        "HorizontalAlignment", "right", ...
-        "Tooltip", "Highlight an entered weight below this percentage of the " + ...
-            "subject's 'baseline weight' variable. Remembered between sessions.", ...
-        "ValueChangedFcn", @(~,~) onThreshold());
-    uilabel(top, "Text", "% of baseline");
+    legendTip = "An entered weight is compared with the subject's 'baseline weight' " + ...
+        "variable, as on the forms page.";
+    uilabel(top, "Text", "below 85% of baseline", "HorizontalAlignment", "center", ...
+        "BackgroundColor", LOW_STYLE.BackgroundColor, "FontColor", LOW_STYLE.FontColor, ...
+        "FontWeight", "bold", "Tooltip", legendTip);
+    uilabel(top, "Text", "80% of baseline or lower", "HorizontalAlignment", "center", ...
+        "BackgroundColor", CRITICAL_STYLE.BackgroundColor, "FontColor", CRITICAL_STYLE.FontColor, ...
+        "FontWeight", "bold", "Tooltip", legendTip);
 
     tbl = uitable(g, "Data", cells, "RowName", {}, ...
         "ColumnName", {'Subject', 'Latest (g)', 'Weighed', 'Baseline (g)', ...
@@ -172,45 +181,36 @@ function showHusbandryEntry(obj)
         %REFRESHMARKS Mark unreadable cells and low weights; update the count.
         %   Display only: nothing is written here.
         [entries, problems, badCells] = local_parse(tbl.Data, subj);
-        low = find(local_isLow(entries.WeightG, baseG, pct));
+        band = local_bands(entries.WeightG, baseTxt);
+        low = find(band == "low");
+        critical = find(band == "critical");
         try
             removeStyle(tbl);
             if ~isempty(badCells)
                 addStyle(tbl, uistyle("BackgroundColor", [1.00 0.80 0.80]), "cell", badCells);
             end
             if ~isempty(low)
-                addStyle(tbl, uistyle("BackgroundColor", [1.00 0.90 0.55]), "cell", ...
-                    [low(:), repmat(COL_WEIGHT, numel(low), 1)]);
+                addStyle(tbl, LOW_STYLE, "cell", [low(:), repmat(COL_WEIGHT, numel(low), 1)]);
+            end
+            if ~isempty(critical)
+                addStyle(tbl, CRITICAL_STYLE, "cell", ...
+                    [critical(:), repmat(COL_WEIGHT, numel(critical), 1)]);
             end
         catch
-            % Highlighting is a convenience; Save validates again.
+            % Highlighting is a convenience; the summary says it again.
         end
         note = string(nnz(entries.Used)) + " of " + string(nSubj) + " row(s) to save";
         if ~isempty(problems)
-            note = note + " · " + string(numel(problems)) + " cell(s) cannot be read (red)";
+            note = note + " · " + string(numel(problems)) + " cell(s) cannot be read (pink)";
         end
         if ~isempty(low)
-            note = note + " · " + string(numel(low)) + " weight(s) below " + ...
-                local_numText(pct) + "% of baseline (amber)";
+            note = note + " · " + string(numel(low)) + " weight(s) below 85% of baseline (orange)";
+        end
+        if ~isempty(critical)
+            note = note + " · " + string(numel(critical)) + ...
+                " weight(s) at 80% of baseline or lower (red)";
         end
         countLbl.Text = note;
-    end
-
-    function onThreshold()
-        %ONTHRESHOLD The "Flag below" percentage was changed: check and remember it.
-        %   A preference, not data: it is stored when it is valid, and an
-        %   invalid entry is put back to the value in force.
-        [newPct, problem] = CarasLabDBApp.parseNumber(string(pctEd.Value));
-        if strlength(problem) > 0 || isnan(newPct) || newPct <= 0 || newPct > 100
-            pctEd.Value = char(local_numText(pct));
-            uialert(f, "The percentage must be a number above 0 and at most 100 " + ...
-                "(for example 85).", "Flag below");
-            return
-        end
-        pct = newPct;
-        obj.Prefs.LowWeightPercent = pct;
-        obj.savePrefs();
-        refreshMarks();
     end
 
     function onCancel()
@@ -290,7 +290,7 @@ function showHusbandryEntry(obj)
             question = question + newline + "NOTE: that date is not today.";
         end
         question = question + newline + newline + ...
-            strjoin(local_summary(subj, entries, rows, baseG, pct), newline) + ...
+            strjoin(local_summary(subj, entries, rows, baseTxt), newline) + ...
             newline + newline + "All rows are written together, or none.";
         answer = uiconfirm(f, question, "Confirm daily husbandry", ...
             "Options", {'Save', 'Go back'}, ...
@@ -334,14 +334,17 @@ function [subj, latestG, latestAt] = local_activeSubjects(S)
 end
 
 function base = local_baselines(db, viewRef, subj)
-    %LOCAL_BASELINES Each subject's 'baseline weight' variable in grams (NaN if none).
-    %   One query on lab.variable_current (VIEWREF, schema-qualified,
-    %   internal). Only a number recorded in g, or without units, counts: a
-    %   baseline in other units would make the percentage meaningless. If
-    %   the query fails nobody has a baseline, and nothing is flagged.
-    base = nan(numel(subj), 1);
+    %LOCAL_BASELINES Each subject's 'baseline weight' variable in grams, as
+    %   the text stored ("" if none): the number as PostgreSQL writes it
+    %   (70.0 stays 70.0), so that the comparison is with the value itself
+    %   and not with a double near it. One query on lab.variable_current
+    %   (VIEWREF, schema-qualified, internal). Only a number recorded in g,
+    %   or without units, counts: a baseline in other units would make the
+    %   percentage meaningless. If the query fails nobody has a baseline,
+    %   and nothing is flagged.
+    base = strings(numel(subj), 1);
     try
-        R = db.runQuery("SELECT entity_id, value_num FROM " + viewRef + ...
+        R = db.runQuery("SELECT entity_id, value_num::text AS value_text FROM " + viewRef + ...
             " WHERE entity_kind = 'subject' AND variable = 'baseline weight'" + ...
             " AND value_num IS NOT NULL" + ...
             " AND (units IS NULL OR lower(units) IN ('g', 'gram', 'grams'));");
@@ -349,11 +352,12 @@ function base = local_baselines(db, viewRef, subj)
             return
         end
         ids = local_text(R.entity_id);
-        val = local_num(R.value_num);
+        val = local_text(R.value_text);
+        val(ismissing(val)) = "";
         [found, where] = ismember(subj, ids);
         base(found) = val(where(found));
     catch
-        base = nan(numel(subj), 1);
+        base = strings(numel(subj), 1);
     end
 end
 
@@ -407,24 +411,36 @@ function [entries, problems, badCells] = local_parse(cells, subj)
     entries.Notes = notes;
 end
 
-function tf = local_isLow(weightG, baseG, pct)
-    %LOCAL_ISLOW Entered weights below PCT % of the subject's baseline.
-    tf = ~isnan(weightG) & ~isnan(baseG) & baseG > 0 & (weightG < (pct / 100) .* baseG);
+function [band, pctText] = local_bands(weightG, baseTxt)
+    %LOCAL_BANDS Each entered weight against its subject's baseline:
+    %   CarasLabDBApp.weightBand's band ("critical", "low", "ok", or "" for
+    %   no weight or no baseline) and % of baseline. The weight is compared
+    %   as the text it will be stored as (CarasLabDB.sqlLiteral), the
+    %   baseline as the text it is stored as.
+    n = numel(weightG);
+    band = strings(n, 1);
+    pctText = strings(n, 1);
+    for r = 1:n
+        if ~isnan(weightG(r)) && strlength(baseTxt(r)) > 0
+            [band(r), pctText(r)] = CarasLabDBApp.weightBand(local_numText(weightG(r)), baseTxt(r));
+        end
+    end
 end
 
-function lines = local_summary(subj, entries, rows, baseG, pct)
+function lines = local_summary(subj, entries, rows, baseTxt)
     %LOCAL_SUMMARY One line per row to be written, as the confirmation shows it.
+    [band, pctText] = local_bands(entries.WeightG, baseTxt);
     lines = strings(1, 0);
     for r = reshape(rows, 1, [])
         parts = strings(1, 0);
         if ~isnan(entries.WeightG(r))
             p = local_numText(entries.WeightG(r)) + " g";
-            if ~isnan(baseG(r)) && baseG(r) > 0
-                share = 100 * entries.WeightG(r) / baseG(r);
-                p = p + " (" + string(round(share)) + "% of baseline " + ...
-                    local_numText(baseG(r)) + " g";
-                if share < pct
-                    p = p + ", BELOW " + local_numText(pct) + "%";
+            if strlength(band(r)) > 0
+                p = p + " (" + pctText(r) + "% of baseline " + baseTxt(r) + " g";
+                if band(r) == "critical"
+                    p = p + ", 80% OF BASELINE OR LOWER";
+                elseif band(r) == "low"
+                    p = p + ", BELOW 85%";
                 end
                 p = p + ")";
             end
@@ -496,14 +512,6 @@ function [when, problem] = local_when(day, timeText)
     when = dateshift(day, "start", "day") + duration(hh, mm, ss);
     if isempty(when.TimeZone)
         when.TimeZone = "local";          % what was typed is wall-clock time here
-    end
-end
-
-function p = local_validPercent(v)
-    %LOCAL_VALIDPERCENT The stored percentage, or 85 if it is not usable.
-    p = 85;
-    if isnumeric(v) && isscalar(v) && isreal(v) && isfinite(v) && v > 0 && v <= 100
-        p = double(v);
     end
 end
 
