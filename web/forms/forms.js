@@ -657,9 +657,10 @@
   // in the outbox, and the value typed in the open form's body-weight field
   // (once it is a value the form would save). A candidate that corrects the
   // one on record replaces it; at the same time, the typed value wins, then
-  // a waiting entry. Weights and baselines are compared only in g or kg,
-  // and exactly: on the decimal text, as whole numbers (BigInt), never as
-  // JavaScript floats.
+  // a waiting entry. Weights and baselines are compared only in g or kg, a
+  // baseline without units taken as g (as MATLAB's husbandry grid and
+  // labclient.SubjectCache take it, and the card says so), and exactly: on
+  // the decimal text, as whole numbers (BigInt), never as JavaScript floats.
   const WEIGHT_LOW = 85n, WEIGHT_CRITICAL = 80n;
   const DEC_RE = /^-?[0-9]+(\.[0-9]+)?$/;
   const pow10 = (k) => 10n ** BigInt(k);
@@ -698,17 +699,20 @@
     }
   }
   // How a weight stands against the baseline B (a variable_current row, or
-  // null): {band: "critical" | "low" | "ok", pct} when they can be
-  // compared, else {why}.
+  // null): {band: "critical" | "low" | "ok", pct, unitless} when they can be
+  // compared, else {why}. A baseline without units is taken as grams
+  // (unitless: true, for the page to say so).
   function weightAgainst(value, units, b) {
     if (!b) return { why: "no baseline weight to compare with" };
-    const bg = grams(b.value, b.units);
-    if (!bg) return { why: b.units === "g" || b.units === "kg" ? `the baseline weight ${b.value} is not a number` : `the baseline weight is ${b.units ? "in " + b.units : "without units"}, not in g or kg` };
+    const unitless = b.units == null || b.units === "";
+    const bUnits = unitless ? "g" : b.units;
+    const bg = grams(b.value, bUnits);
+    if (!bg) return { why: bUnits === "g" || bUnits === "kg" ? `the baseline weight ${b.value} is not a number` : `the baseline weight is in ${b.units}, not in g or kg` };
     if (bg[0] <= 0n) return { why: "the baseline weight is not more than 0" };
     const w = grams(value, units);
     if (!w) return { why: units === "g" || units === "kg" ? `${value} is not a number` : `the weight is ${units ? "in " + units : "without units"}, not in g or kg` };
     const band = bandOf(cmpPercent(w, bg, WEIGHT_CRITICAL) <= 0, cmpPercent(w, bg, WEIGHT_LOW) < 0);
-    return { band, pct: percentText(w, bg, band) };
+    return { band, pct: percentText(w, bg, band), unitless };
   }
   function weightSource(r) { return r.source === "form" ? `${r.form_label || r.form_name}, ${r.session_label}` : "husbandry"; }
   // The subject's latest weight: {value, units, at, state, what}, or null.
@@ -748,6 +752,7 @@
     line.appendChild(el("span", { class: "small muted", text: w.what }));
     if (cmp.why) { line.appendChild(el("span", { class: "small muted", text: `· not compared: ${cmp.why}` })); return; }
     line.appendChild(el("span", { text: `${cmp.pct}% of baseline` }));
+    if (cmp.unitless) line.appendChild(el("span", { class: "small muted", text: "(the baseline has no units: taken as g)" }));
     if (cmp.band === "critical") line.appendChild(el("span", { class: "chip weight-critical", text: `${WEIGHT_CRITICAL}% of baseline or lower` }));
     else if (cmp.band === "low") line.appendChild(el("span", { class: "chip weight-low", text: `below ${WEIGHT_LOW}% of baseline` }));
   }
@@ -807,7 +812,7 @@
         if (!w) return ["Latest weight", "none recorded"];
         const b = c.subject_variables[BASELINE];
         const cmp = weightAgainst(w.value, w.units, b);
-        return ["Latest weight", withUnits(w.value, w.units) + (cmp.pct ? ` · ${cmp.pct}% of baseline ${withUnits(b.value, b.units)}` : ""), `${fmtDateTime(w.occurred_at)}, ${weightSource(w)}`];
+        return ["Latest weight", withUnits(w.value, w.units) + (cmp.pct ? ` · ${cmp.pct}% of baseline ${cmp.unitless ? b.value + " (no units: taken as g)" : withUnits(b.value, b.units)}` : ""), `${fmtDateTime(w.occurred_at)}, ${weightSource(w)}`];
       }
       case "endpoint": return ["Endpoint", s.is_endpointed ? "endpointed " + fmtDateTime(s.endpoint_at) : "none"];
       case "last_surgery": {
