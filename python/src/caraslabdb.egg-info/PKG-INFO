@@ -1,0 +1,12 @@
+Metadata-Version: 2.4
+Name: caraslabdb
+Version: 0.1.0
+Summary: Python client for the Caras Lab metadata database: read and write the lab schema.
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: psycopg[binary]>=3.1
+Provides-Extra: pandas
+Requires-Dist: pandas>=1.5; extra == "pandas"
+Provides-Extra: test
+Requires-Dist: pytest>=7; extra == "test"
+Requires-Dist: pandas>=1.5; extra == "test"
