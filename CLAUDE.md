@@ -77,7 +77,22 @@ data. It has seven parts:
   user-typed text in with `textContent`, uses relative URLs (it is served
   under `/forms/` by the proxy), and keeps every entry in an IndexedDB outbox
   until the server confirms it; replays are idempotent by the client-minted
-  event id. Shortcuts: Ctrl+S, Ctrl+K, Ctrl+E, Alt+1..3, Ctrl+?.
+  event id. Shortcuts: Ctrl+S, Ctrl+K, Ctrl+E, Alt+P, Alt+1..3, Ctrl+?.
+  **Plot over sessions** (`forms.md` §2.1; `GET api/series`, the "plot"
+  section of `forms.js`): one field of the form over the subject's sessions,
+  and for a number field every other subject on the template and the mean
+  per session number. It only reads, over `lab.observation_active`. Rules a
+  change must keep: the session number is numbered by the database
+  (`row_number()` by session time, then entry id, the CSV's order), every
+  active entry counting whether or not it has a value; a value is shown as
+  the text stored and a session without one is a gap, never joined across;
+  the mean is the server's, in exact `decimal` arithmetic (`mean_text`,
+  half away from zero, `MEAN_EXTRA_PLACES` more decimals than the values,
+  all written), never a JavaScript float, and its n is shown; a read over
+  `SERIES_LIMIT` entries is refused, never cut short; choices are not
+  compared across subjects. The plot is SVG built in `forms.js` and styled
+  by classes in `forms.css` (no chart library, no `style` attribute: the
+  CSP allows neither).
 - **`mcp-server/`** — a Python **read-only** Model Context Protocol server
   (`src/caraslabdb_mcp/`) that gives an LLM agent typed `get*` tools mirroring
   `@CarasLabDB`'s read surface (reference tables, subjects/sessions, events and

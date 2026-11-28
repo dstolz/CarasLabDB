@@ -78,8 +78,55 @@ Each has these actions:
   use Correct instead.
 
 Keyboard: Ctrl+S save (or publish, in the builder), Ctrl+K subject search,
-Ctrl+E change the note of the focused entry, Alt+1/2/3 the three tabs, Esc
-close, and Ctrl+? to list them all.
+Ctrl+E change the note of the focused entry, Alt+P the plot, Alt+1/2/3 the
+three tabs, Esc close, and Ctrl+? to list them all.
+
+### 2.1 Plotting a field over sessions
+
+Between the form and its entries, **Plot over sessions** (Alt+P) draws one
+field of the form over the subject's sessions. It shows what the database
+holds, so it is redrawn after every save, correction and withdrawal, and it
+needs the server.
+
+- **Field** lists every field the template has had, in any version. A
+  number field is drawn as a line. A choice or a yes/no is drawn as dots on
+  a scale of its options. Text, dates and times are listed but cannot be
+  chosen. The page remembers the field per template.
+- **The horizontal axis is the session number**: the place of an entry
+  among the subject's entries on this form, by session time (and not in the
+  order they were typed in). Every entry counts as a session, whether or
+  not it has a value for the field. A corrected entry is drawn with its
+  current value; a withdrawn entry is not counted.
+- A session without a value is a **gap**: the line is not drawn across it.
+- **Compare with** (number fields only):
+  - *All subjects* draws every other subject that has the template, thin
+    and grey, behind this one. Each is on its own session numbers, so
+    session 5 is every subject's fifth entry.
+  - *Mean of subjects* draws the mean at each session number, over the
+    subjects that have a value there, this subject included. The row **n**
+    under the axis says how many that is: it falls as subjects run out of
+    sessions, and the mean of one subject is that subject's value.
+  - Both compare within the form's project. *Other projects too*, shown
+    when the template is used in more than one project, takes the subjects
+    of every project. A subject that has the template in two projects is
+    then two series, and the legend counts both ("3 subject forms of 2
+    subjects").
+- **Reading values.** Move the pointer over the plot: a line marks the
+  nearest session, and a box gives this subject's value with the session's
+  time and label, the mean with its n, and the other subject nearest the
+  pointer, whose line is highlighted. With the plot focused, ← → Home End
+  do the same from the keyboard. **Values**, under the plot, lists every
+  number drawn as a table.
+- Values are shown exactly as stored (`1350.50`). The mean is computed by
+  the server in exact decimal arithmetic and rounded, half away from zero,
+  to two more decimals than the values have; it is written with all of
+  them (`1337.7500`).
+- Clicking the card's title folds the plot away; the page remembers that
+  too, and reads nothing for a folded plot.
+
+One plot reads at most 20 000 entries. A template with more in the chosen
+scope is refused with a message, never drawn in part, because a mean over
+part of the subjects would be a wrong number.
 
 ## 3. Building a template
 
@@ -338,7 +385,7 @@ downloaded file. Both are planned.
 | `lab.fn_record_observation(event_id, subject_form_id, occurred_at, session_label, values, note, p_supersedes, p_session_id, p_attributes)` | records an entry or its correction in one transaction; returns `inserted` or `existing` |
 | `lab.fn_set_entry_note(event_id, note)` | changes an entry's note; returns `set`, `unset` or `unchanged` |
 | `lab.fn_retract('event', event_id, reason)` | withdraws an entry |
-| `lab.observation_active` | active entries with `field_values` (values as stored text) and `note` |
+| `lab.observation_active` | active entries with `field_values` (values as stored text) and `note`; the plot reads it too |
 | `lab.fn_subject_project_columns(subject_id, project_id)` | a subject's CSV columns for a project |
 | `lab.fn_form_definition_problems(definition, strict)`, `lab.fn_observation_problems(form, version, values)` | the checks, for clients to run first |
 
@@ -363,12 +410,32 @@ The page uses these JSON endpoints, under the page's own path.
 
 | Method | Endpoints |
 |---|---|
-| `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/variables?q=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/note-history?event_id=` |
+| `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/variables?q=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/series?subject_form=&variable=&compare=`, `api/note-history?event_id=` |
 | `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/subject-form/add`, `api/subject-form/update`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/withdraw` |
 
 The answers carry the database's own messages for refusals: `409` for
 `CLB01` and `CLB03`, `422` for `CLB02` with its `problems`. Any other
 failure is a fixed message, with the cause in the server's log.
+
+`api/series` is the plot's read (§2.1), and writes nothing. `compare` is
+`none` (the default: the subject form's own entries), `project` (every
+subject form on the same template in its project) or `all` (in every
+project). It answers:
+
+- `variable`: the field, with its `kind` (`number` or `category`), units
+  and, for a choice, its options;
+- `series`: one per subject form, each with `subject_id`, `project`,
+  `is_self` and its `points`: `session_no`, `occurred_at`, `session_label`
+  and `value`, the stored text or `null` when the entry has none;
+- with `compare`, `mean`: `[{session_no, n, mean}]`, the mean as text, with
+  `mean_places`, `mean_series` and `mean_subjects` (the subject forms, and
+  the subjects, that have a value).
+
+`session_no` is numbered by the database, over `lab.observation_active`,
+by session time and then entry id, as the CSV orders its rows. A field
+that is neither a number nor a choice, and `compare` on a choice, are
+`422`. The fields a template offers the plot are in `api/context`
+(`plot.fields`).
 
 ## 10. Running it
 

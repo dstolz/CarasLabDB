@@ -787,6 +787,18 @@ Work through it by hand. Nothing in CI drives the page in a browser.
       the current values, and *history* lists both notes.
 - [ ] Open the CSV in Excel and save an entry: the page says the file is
       waiting; close Excel and within a minute the file is rewritten.
+- [ ] Plot: with three or more entries on a form, *Plot over sessions*
+      draws the number field, one point per entry in order of session time,
+      and the point's box shows the value exactly as typed. Save another
+      entry: the plot gains a session. Correct a value: the point moves;
+      withdraw an entry: it is gone and the later sessions move down one.
+      Add the template to a second subject and enter two sessions; back on
+      the first subject, *All subjects* draws the second as a grey line and
+      *Mean of subjects* the mean, with n under the axis; check one mean by
+      hand against *Values*. Choose a yes/no field: dots on Yes / No, and no
+      comparison is offered. Alt+P goes to the plot from anywhere on the
+      page, and ← → read it session by session. Fold the plot, reload: it
+      stays folded.
 - [ ] `checkIntegrity()` in MATLAB (or `SELECT * FROM lab.fn_check_integrity()`)
       reports no `observation_invalid`.
 

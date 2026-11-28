@@ -438,7 +438,7 @@
     lsSet("caraslab-forms-subject", id);
     S.sfId = null; S.ctx = null; S.edit = null;
     renderSubject();
-    $("entry-panel").hidden = true; $("history-panel").hidden = true;
+    $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true;
     // Open the form used last for this subject, or its only one.
     const open = S.subject.subject_forms.filter((f) => !f.retired_at);
     const last = lsGet("caraslab-forms-sf:" + id, "");
@@ -523,7 +523,7 @@
   async function setSubjectFormRetired(f, retired) {
     try {
       await api("POST", "api/subject-form/update", { subject_form_id: String(f.subject_form_id), retired });
-      if (retired && S.sfId === String(f.subject_form_id)) { S.sfId = null; $("entry-panel").hidden = true; $("history-panel").hidden = true; }
+      if (retired && S.sfId === String(f.subject_form_id)) { S.sfId = null; $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true; }
       await reloadSubject();
     } catch (e) { toast(e.message, "error"); }
   }
@@ -541,6 +541,7 @@
     }
     S.edit = { mode: "new", entry: null, bundle: S.ctx.form };
     renderEntry();
+    renderPlotPanel();
     await loadHistory();
   }
 
@@ -968,6 +969,411 @@
     } catch (e) { toast(e instanceof NetError ? "The server cannot be reached; withdraw the entry when it answers again." : e.message, "error"); }
   }
 
+  // ------------------------------------------------------------------ plot
+  // One field of the form over the subject's sessions (design_docs/forms.md
+  // §2). The x axis is the session number: the place of an entry among the
+  // subject's entries on this form, by session time, as the server numbers
+  // it (api/series). For a number field, every other subject on the same
+  // template, and the mean per session number, can be drawn behind it. A
+  // value is placed on the axis as a number and shown, in the readout and
+  // in the table, as the text the database holds; the mean is computed by
+  // the server, exactly. Nothing is interpolated: a session without a value
+  // is a gap in the line. Drawn here as SVG, styled by forms.css: the page
+  // loads nothing from elsewhere.
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function svgEl(tag, attrs, ...children) {
+    const e = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === "text") e.textContent = v; else e.setAttribute(k, String(v));
+    }
+    for (const c of children.flat()) if (c) e.appendChild(c);
+    return e;
+  }
+  const P = { seq: 0, key: null, pending: null, data: null, error: null, observer: null, width: 0, drawn: null };
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const fieldTitle = (f) => f.label + (f.units ? ` (${f.units})` : "");
+
+  function plotField() {
+    const sel = $("plot-var");
+    const fields = (S.ctx && S.ctx.plot && S.ctx.plot.fields) || [];
+    return sel ? fields.find((f) => f.variable === sel.value && f.kind) || null : null;
+  }
+  function plotChoices() {
+    const on = (id) => { const b = $(id); return !!(b && b.checked && !b.disabled); };
+    return { all: on("plot-all"), mean: on("plot-mean"), projects: on("plot-projects") };
+  }
+
+  function renderPlotPanel() {
+    const p = clear($("plot-panel"));
+    if (P.observer) { P.observer.disconnect(); P.observer = null; }
+    P.seq++; P.key = null; P.pending = null; P.data = null; P.error = null;
+    const plot = (S.ctx && S.ctx.plot) || { fields: [], n_projects: 0 };
+    if (!plot.fields.some((f) => f.kind)) { p.hidden = true; return; }
+    p.hidden = false;
+    const formName = S.ctx.subject_form.form_name;
+    const stored = lsGet("caraslab-forms-plot-var:" + formName, "");
+    const first = plot.fields.find((f) => f.kind && f.variable === stored) || plot.fields.find((f) => f.kind === "number") || plot.fields.find((f) => f.kind);
+    const sel = el("select", { id: "plot-var" }, plot.fields.map((f) => el("option", { value: f.variable, disabled: !f.kind, selected: f === first, text: fieldTitle(f) + (f.kind ? "" : " — not a number or a choice") })));
+    const box = (id, key, text, title) => {
+      const input = el("input", { type: "checkbox", id, checked: lsGet(key, "") === "1" });
+      input.addEventListener("change", () => { lsSet(key, input.checked ? "1" : "0"); syncPlotControls(); loadPlot(); });
+      return el("label", { class: "row gap", title }, input, text);
+    };
+    const hint = el("span", { id: "plot-hint", class: "small muted" });
+    const controls = el("div", { class: "plot-controls" },
+      el("label", { class: "row gap", for: "plot-var" }, "Field", sel),
+      el("div", { class: "row plot-compare", id: "plot-compare", role: "group", "aria-label": "Compare with other subjects" },
+        el("span", { class: "muted", text: "Compare with" }),
+        box("plot-all", "caraslab-forms-plot-all", "All subjects", "Draw every other subject that uses this template behind this one"),
+        box("plot-mean", "caraslab-forms-plot-mean", "Mean of subjects", "Draw the mean, per session number, of the subjects that use this template"),
+        plot.n_projects > 1 ? box("plot-projects", "caraslab-forms-plot-projects", "Other projects too", "Compare with the subjects of every project that uses this template, not only this form's project") : null),
+      hint);
+    sel.addEventListener("change", () => { lsSet("caraslab-forms-plot-var:" + formName, sel.value); syncPlotControls(); loadPlot(); });
+    const values = el("details", { class: "plot-values", id: "plot-values" }, el("summary", { text: "Values" }), el("div", { class: "table-wrap", id: "plot-table" }));
+    values.addEventListener("toggle", drawPlotTable);
+    const card = el("details", { class: "card plot-card", id: "plot-card", open: lsGet("caraslab-forms-plot-open", "1") !== "0" },
+      el("summary", { title: "Plot a field over this subject's sessions (Alt+P)" }, el("h2", { text: "Plot over sessions" })),
+      controls,
+      el("div", { class: "plot-head" }, el("div", { class: "plot-title", id: "plot-title" }), el("div", { class: "plot-legend", id: "plot-legend" })),
+      el("div", { class: "plot-area", id: "plot-area" }),
+      el("p", { class: "plot-note small muted", id: "plot-note" }),
+      values);
+    card.addEventListener("toggle", () => { lsSet("caraslab-forms-plot-open", card.open ? "1" : "0"); if (card.open) loadPlot(); });
+    p.appendChild(card);
+    syncPlotControls();
+    // after a save the same plot is read again: keep its height meanwhile, so
+    // that the entries under it do not jump
+    if (P.drawn && P.drawn.sfId === S.sfId) $("plot-area").style.minHeight = P.drawn.height + "px";
+    if (window.ResizeObserver) {
+      P.observer = new ResizeObserver(() => {
+        const a = $("plot-area"), w = a ? Math.floor(a.clientWidth) : 0;
+        if (w && w !== P.width) requestAnimationFrame(drawPlot);
+      });
+      P.observer.observe($("plot-area"));
+    }
+    loadPlot();
+  }
+
+  // Subjects are compared on number fields only: choices have no mean. The
+  // boxes keep what was ticked, for the next number field.
+  function syncPlotControls() {
+    const f = plotField(), numeric = !!f && f.kind === "number";
+    const all = $("plot-all"), mean = $("plot-mean"), proj = $("plot-projects");
+    all.disabled = mean.disabled = !numeric;
+    if (proj) proj.disabled = !numeric || !(all.checked || mean.checked);
+    $("plot-compare").hidden = !numeric;
+    $("plot-hint").textContent = numeric ? "" : "A choice is plotted for this subject only; subjects are compared on number fields.";
+  }
+
+  function goToPlot() {
+    if (S.view !== "enter") showView("enter");
+    const card = $("plot-card");
+    if (!card || $("plot-panel").hidden) { toast(S.sfId ? "This form has no number or choice field to plot." : "Choose a subject and one of its forms first."); return; }
+    card.open = true;
+    card.scrollIntoView({ behavior: "smooth", block: "start" });
+    $("plot-var").focus({ preventScroll: true });
+  }
+
+  async function loadPlot() {
+    const card = $("plot-card"), area = $("plot-area");
+    if (!card || !card.open || !S.sfId) return;
+    const f = plotField();
+    if (!f) return;
+    const c = plotChoices();
+    const compare = f.kind === "number" && (c.all || c.mean) ? (c.projects ? "all" : "project") : "none";
+    const key = [S.sfId, f.variable, compare].join("|");
+    if (key === P.key && P.data) { drawPlot(); return; }
+    if (key === P.pending) return; // already asked for
+    const my = ++P.seq;
+    P.pending = key;
+    area.classList.add("loading"); // the last drawing stays, dimmed, until the answer is here
+    try {
+      const data = await api("GET", "api/series" + q({ subject_form: S.sfId, variable: f.variable, compare }));
+      if (my !== P.seq) return;
+      P.key = key; P.data = data; P.error = null;
+    } catch (e) {
+      if (my !== P.seq) return;
+      P.key = null; P.data = null;
+      P.error = e instanceof NetError ? "The plot is drawn from the database, and the forms server cannot be reached." : e.message;
+    }
+    P.pending = null;
+    area.classList.remove("loading");
+    area.style.minHeight = "";
+    drawPlot();
+  }
+
+  // What is drawn, from the server's answer and the boxes ticked.
+  function plotModel() {
+    const d = P.data, f = plotField(), c = plotChoices();
+    if (!d || !f || d.variable.variable !== f.variable) return null;
+    const numeric = d.variable.kind === "number";
+    // the options of a choice, then any stored value that is not one of them
+    const cats = numeric ? [] : d.variable.options.map((o) => o.value);
+    if (!numeric) for (const s of d.series) for (const pt of s.points) if (pt.value != null && !cats.includes(pt.value)) cats.push(pt.value);
+    // a number's stored text is a plain, finite decimal; a choice's is one of cats
+    const position = numeric ? (text) => Number(text) : (text) => cats.indexOf(text);
+    const build = (s) => {
+      const pts = s.points.map((pt) => ({ n: pt.session_no, y: pt.value == null ? null : position(pt.value), pt }));
+      return { s, name: d.all_projects && !s.is_self ? `${s.subject_id} · ${s.project}` : s.subject_id, pts, byN: new Map(pts.map((x) => [x.n, x])) };
+    };
+    const own = d.series.find((s) => s.is_self);
+    const self = own ? build(own) : null;
+    // of the other subjects, those that have a value of this field
+    const others = numeric && d.compare && c.all ? d.series.filter((s) => !s.is_self).map(build).filter((o) => o.pts.some((x) => x.y !== null)) : [];
+    const mean = numeric && d.compare && c.mean ? d.mean.map((m) => ({ n: m.session_no, y: Number(m.mean), m })) : [];
+    const drawn = [...(self ? self.pts : []), ...others.flatMap((o) => o.pts), ...mean];
+    const ys = drawn.filter((x) => x.y !== null).map((x) => x.y);
+    const option = (v) => d.variable.options.find((o) => o.value === v);
+    return {
+      d, f, c, numeric, cats, self, others, mean, ys,
+      meanByN: new Map(mean.map((m) => [m.n, m])),
+      maxN: drawn.reduce((a, x) => Math.max(a, x.n), 0),
+      units: d.variable.units,
+      catLabel: (v) => { const o = option(v); return o && o.label ? o.label : v; },
+      shown: (text) => {
+        if (numeric) return text + (d.variable.units ? " " + d.variable.units : "");
+        const o = option(text);
+        return o && o.label && o.label !== text ? `${o.label} (${text})` : text;
+      },
+    };
+  }
+
+  // Round tick values that cover [min, max]: steps of 1, 2 or 5 times a power of ten.
+  function niceTicks(min, max, target) {
+    if (min === max) { const pad = min === 0 ? 1 : Math.abs(min) * 0.1; min -= pad; max += pad; }
+    const raw = (max - min) / Math.max(1, target);
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const m = raw / mag;
+    const step = (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * mag;
+    const dec = Math.min(20, Math.max(0, -Math.floor(Math.log10(step) + 1e-9)));
+    const lo = Math.floor(min / step + 1e-9) * step, hi = Math.ceil(max / step - 1e-9) * step;
+    const ticks = [];
+    for (let i = 0, n = Math.round((hi - lo) / step); i <= n; i++) ticks.push((lo + i * step).toFixed(dec));
+    return { lo, hi, ticks: ticks.map((t) => (Number(t) === 0 ? (0).toFixed(dec) : t)) };
+  }
+
+  // The runs of consecutive sessions that have a value. A line joins the
+  // points of a run and never crosses a session without one.
+  function runsOf(pts) {
+    const runs = [];
+    let run = null, last = null;
+    for (const x of pts) {
+      if (x.y === null) { run = null; continue; }
+      if (!run || x.n !== last + 1) { run = []; runs.push(run); }
+      run.push(x); last = x.n;
+    }
+    return runs;
+  }
+
+  // "8 subjects"; where a subject has the template in two projects, each of
+  // its two subject forms is a series of its own, and both numbers are given.
+  function countText(nForms, nSubjects, other) {
+    const word = other ? "other " : "";
+    return nForms === nSubjects ? plural(nSubjects, word + "subject", word + "subjects") : `${nForms} ${word}subject forms of ${plural(nSubjects, "subject", "subjects")}`;
+  }
+
+  function drawPlot() {
+    const area = $("plot-area");
+    if (!area) return;
+    const legend = clear($("plot-legend")), note = $("plot-note"), title = $("plot-title");
+    const f = plotField();
+    clear(area);
+    note.textContent = "";
+    title.textContent = f ? `${fieldTitle(f)} · ${S.ctx.subject.subject_id}` : "";
+    const message = (text, cls) => area.appendChild(el("p", { class: "plot-empty" + (cls ? " " + cls : ""), text }));
+    if (P.error) { message(P.error, "error"); drawPlotTable(); return; }
+    const M = plotModel();
+    if (!M) { drawPlotTable(); return; }
+    const { d, numeric, self, others, mean } = M;
+    const scope = d.all_projects ? "in all projects" : `in project ${d.project}`;
+    const inMean = () => countText(d.mean_series, d.mean_subjects);
+    const selfValues = self ? self.pts.filter((x) => x.y !== null).length : 0;
+
+    // ---- legend: only when there is more than this subject to tell apart
+    if (others.length || mean.length) {
+      const item = (cls, text) => legend.appendChild(el("span", { class: "item" }, el("span", { class: "plot-key " + cls }), text));
+      if (selfValues) item("self", `${d.subject_id} (this subject)`);
+      if (mean.length) item("mean", `Mean of ${inMean()}`);
+      if (others.length) item("other", countText(others.length, new Set(others.map((o) => o.s.subject_id)).size, true));
+      legend.appendChild(el("span", { class: "item", text: d.all_projects ? "All projects" : `Project ${d.project}` }));
+    }
+
+    // ---- what is said under the plot
+    const notes = [];
+    if (!self) notes.push("This subject has no entry on this form yet.");
+    else if (!selfValues) notes.push(`None of this subject's ${plural(self.pts.length, "entry has", "entries have")} a value for ${f.label}.`);
+    notes.push("A session's number is its place among the subject's entries on this form, by session time. Corrected entries are drawn with their current values; withdrawn entries are not counted." + (numeric ? " A session without a value is a gap in the line." : ""));
+    if (mean.length) notes.push(`The mean at a session number is over the subjects that have a value there (n, under the axis), rounded to ${plural(d.mean_places, "decimal", "decimals")}.`);
+    if (d.compare && M.c.mean && !mean.length) notes.push("No subject has a value to take a mean of.");
+    if (d.compare && M.c.all && !others.length) notes.push(`No other subject ${scope} has a value for ${f.label}.`);
+    note.textContent = notes.join(" ");
+    if (!M.ys.length) { message(self ? `No value of ${f.label} to plot.` : "Nothing to plot yet."); drawPlotTable(); return; }
+
+    // ---- geometry
+    const top = 12, bottom = mean.length ? 58 : 42, right = 14, inset = 12;
+    const W = Math.max(300, Math.floor(area.clientWidth) || 640);
+    const H = numeric ? (W < 560 ? 250 : 320) : top + bottom + Math.max(2, M.cats.length) * 44;
+    P.width = Math.floor(area.clientWidth);
+    const scale = numeric ? niceTicks(Math.min(...M.ys), Math.max(...M.ys), H < 300 ? 4 : 5) : null;
+    const clip = (t) => (t.length > 20 ? t.slice(0, 19) + "…" : t);
+    const yLabels = numeric ? scale.ticks : M.cats.map((v) => clip(M.catLabel(v)));
+    const left = Math.min(Math.round(Math.max(...yLabels.map((t) => t.length)) * 6.6 + 18), Math.round(W * 0.4));
+    const x0 = left + inset, x1 = W - right - inset, y0 = top, y1 = H - bottom;
+    const maxN = M.maxN, unit = maxN > 1 ? (x1 - x0) / (maxN - 1) : 0;
+    const X = (n) => (maxN > 1 ? x0 + (n - 1) * unit : (x0 + x1) / 2);
+    const Y = numeric
+      ? (v) => y0 + ((scale.hi - v) / (scale.hi - scale.lo)) * (y1 - y0)
+      : (i) => y0 + ((i + 0.5) / M.cats.length) * (y1 - y0);
+    const xy = (x) => `${X(x.n).toFixed(1)} ${Y(x.y).toFixed(1)}`;
+    const path = (runs) => runs.map((r) => "M" + r.map(xy).join("L")).join("");
+    const r = unit === 0 || unit >= 14 ? 4 : unit >= 8 ? 3 : 2;
+
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", tabindex: 0,
+      "aria-label": `${fieldTitle(f)} over the sessions of ${d.subject_id}. The arrow keys read the values session by session; Values, under the plot, lists them.` });
+
+    // ---- grid and axes (recessive)
+    const grid = svgEl("g");
+    yLabels.forEach((t, i) => {
+      const y = Math.round(numeric ? Y(Number(scale.ticks[i])) : Y(i)) + 0.5;
+      grid.appendChild(svgEl("line", { class: "plot-grid", x1: left, x2: W - right, y1: y, y2: y }));
+      grid.appendChild(svgEl("text", { class: "plot-tick", x: left - 8, y, "text-anchor": "end", "dominant-baseline": "middle", text: t }));
+    });
+    grid.appendChild(svgEl("line", { class: "plot-axis", x1: left, x2: W - right, y1: y1 + 0.5, y2: y1 + 0.5 }));
+    let every = 1;
+    for (const s of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000]) { every = s; if (unit * s >= 34 || maxN === 1) break; }
+    const xTicks = [1];
+    for (let n = every; n <= maxN; n += every) if (n !== 1 && (n - 1) * unit >= 22) xTicks.push(n);
+    for (const n of xTicks) {
+      grid.appendChild(svgEl("line", { class: "plot-axis", x1: Math.round(X(n)) + 0.5, x2: Math.round(X(n)) + 0.5, y1: y1, y2: y1 + 4 }));
+      grid.appendChild(svgEl("text", { class: "plot-tick", x: X(n), y: y1 + 17, "text-anchor": "middle", text: String(n) }));
+      // how many subjects the mean is of here: it changes as subjects run out of sessions
+      if (mean.length) grid.appendChild(svgEl("text", { class: "plot-tick", x: X(n), y: y1 + 33, "text-anchor": "middle", text: String(M.meanByN.has(n) ? M.meanByN.get(n).m.n : 0) }));
+    }
+    if (mean.length) grid.appendChild(svgEl("text", { class: "plot-tick", x: left - 8, y: y1 + 33, "text-anchor": "end", text: "n" }));
+    grid.appendChild(svgEl("text", { class: "plot-tick", x: (left + W - right) / 2, y: H - 6, "text-anchor": "middle", text: "Session number" }));
+    svg.appendChild(grid);
+
+    // ---- the other subjects: thin and grey; a value with no neighbour is a dot
+    const gOthers = svgEl("g");
+    for (const o of others) {
+      const runs = runsOf(o.pts);
+      o.path = svgEl("path", { class: "plot-line other", d: path(runs) });
+      gOthers.appendChild(o.path);
+      for (const run of runs) if (run.length === 1) gOthers.appendChild(svgEl("circle", { class: "plot-dot other", cx: X(run[0].n).toFixed(1), cy: Y(run[0].y).toFixed(1), r: 1.75 }));
+    }
+    svg.appendChild(gOthers);
+
+    // ---- the mean (diamonds) and this subject (circles)
+    if (mean.length) {
+      const g = svgEl("g");
+      g.appendChild(svgEl("path", { class: "plot-line mean", d: path(runsOf(mean)) }));
+      for (const m of mean) {
+        const cx = X(m.n), cy = Y(m.y), k = r + 0.5;
+        g.appendChild(svgEl("path", { class: "plot-dot mean" + (r < 4 ? " small" : ""), d: `M${cx.toFixed(1)} ${(cy - k).toFixed(1)}L${(cx + k).toFixed(1)} ${cy.toFixed(1)}L${cx.toFixed(1)} ${(cy + k).toFixed(1)}L${(cx - k).toFixed(1)} ${cy.toFixed(1)}Z` }));
+      }
+      svg.appendChild(g);
+    }
+    if (self) {
+      const g = svgEl("g"), runs = runsOf(self.pts);
+      // a choice has no order to join its values by: dots only
+      if (numeric) g.appendChild(svgEl("path", { class: "plot-line self", d: path(runs) }));
+      for (const x of runs.flat()) g.appendChild(svgEl("circle", { class: "plot-dot self" + (r < 4 ? " small" : ""), cx: X(x.n).toFixed(1), cy: Y(x.y).toFixed(1), r }));
+      svg.appendChild(g);
+    }
+
+    // ---- the readout: a hairline at the session nearest the pointer, and
+    // what each drawn series has there
+    const cross = svgEl("line", { class: "plot-cross", y1: y0, y2: y1, visibility: "hidden" });
+    const hotDot = svgEl("circle", { class: "plot-dot hot", r: 3.5, visibility: "hidden" });
+    const hit = svgEl("rect", { class: "plot-hit", x: left, y: 0, width: W - right - left, height: H - bottom + 20 });
+    svg.appendChild(cross); svg.appendChild(hotDot); svg.appendChild(hit);
+    const tip = el("div", { class: "plot-tip", hidden: true });
+    area.appendChild(svg); area.appendChild(tip);
+    let hot = null, at = null;
+    const hide = () => { cross.setAttribute("visibility", "hidden"); hotDot.setAttribute("visibility", "hidden"); tip.hidden = true; if (hot) { hot.path.classList.remove("hot"); hot = null; } at = null; };
+    const row = (cls, name, value, sub) => {
+      tip.appendChild(el("div", { class: "tip-row" }, el("span", { class: "plot-key " + cls }), el("span", { class: "tip-name", text: name }), value === null ? el("span", { class: "muted", text: "no value" }) : el("strong", { text: value })));
+      if (sub) tip.appendChild(el("div", { class: "tip-sub muted", text: sub }));
+    };
+    // N: session number; PY: the pointer's height in the plot, or null from the keyboard
+    const showAt = (n, py) => {
+      n = Math.min(maxN, Math.max(1, n));
+      at = n;
+      const cx = Math.round(X(n)) + 0.5;
+      cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible");
+      clear(tip).appendChild(el("div", { class: "tip-head", text: `Session ${n}` }));
+      if (self) {
+        const x = self.byN.get(n);
+        if (!x) row("self", self.name, null, `has ${plural(self.pts.length, "session", "sessions")}`);
+        else {
+          const when = fmtDateTime(x.pt.occurred_at);
+          row("self", self.name, x.pt.value == null ? null : M.shown(x.pt.value), x.pt.session_label === when ? when : `${when} · ${x.pt.session_label}`);
+        }
+      }
+      const m = M.meanByN.get(n);
+      if (mean.length) row("mean", "Mean", m ? M.shown(m.m.mean) : null, m ? `${m.m.n} of ${inMean()}` : "no subject has a value here");
+      // of the other subjects, the one whose value here is nearest the pointer
+      let near = null;
+      if (py !== null) for (const o of others) { const x = o.byN.get(n); if (x && x.y !== null && (!near || Math.abs(Y(x.y) - py) < Math.abs(Y(near.x.y) - py))) near = { o, x }; }
+      if (hot && (!near || near.o !== hot)) { hot.path.classList.remove("hot"); hot = null; }
+      if (near) {
+        hot = near.o; hot.path.classList.add("hot"); gOthers.appendChild(hot.path);
+        hotDot.setAttribute("cx", X(n).toFixed(1)); hotDot.setAttribute("cy", Y(near.x.y).toFixed(1)); hotDot.setAttribute("visibility", "visible");
+        row("other hot", near.o.name, M.shown(near.x.pt.value), fmtDateTime(near.x.pt.occurred_at));
+      } else {
+        hotDot.setAttribute("visibility", "hidden");
+        if (others.length && py === null) tip.appendChild(el("div", { class: "tip-sub muted", text: "The other subjects' values are under Values." }));
+      }
+      tip.hidden = false;
+      const tw = tip.offsetWidth, th = tip.offsetHeight, k = svg.clientWidth / W;
+      const px = X(n) * k;
+      tip.style.left = Math.max(0, px + 14 + tw > svg.clientWidth ? px - 14 - tw : px + 14) + "px";
+      tip.style.top = Math.max(0, Math.min((py === null ? y0 : py * k) - th / 2, svg.clientHeight - th)) + "px";
+    };
+    const fromPointer = (e) => {
+      const box = svg.getBoundingClientRect(), k = W / box.width;
+      const n = maxN > 1 ? Math.round(((e.clientX - box.left) * k - x0) / unit) + 1 : 1;
+      showAt(n, (e.clientY - box.top) * k);
+    };
+    hit.addEventListener("pointermove", fromPointer);
+    hit.addEventListener("pointerdown", fromPointer);
+    hit.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hide(); });
+    svg.addEventListener("keydown", (e) => {
+      const last = self && self.pts.length ? self.pts[self.pts.length - 1].n : maxN;
+      const go = { ArrowLeft: (at || last + 1) - 1, ArrowRight: at === null ? last : at + 1, Home: 1, End: maxN }[e.key];
+      if (go !== undefined) { e.preventDefault(); showAt(go, null); } else if (e.key === "Escape" && at !== null) { e.stopPropagation(); hide(); }
+    });
+    svg.addEventListener("blur", hide);
+    P.drawn = { sfId: S.sfId, height: area.offsetHeight };
+    drawPlotTable();
+  }
+
+  // Every value the plot draws, as text: the stored values, and the mean as
+  // the server computed it. Built when Values is opened.
+  function drawPlotTable() {
+    const box = $("plot-table"), wrap = $("plot-values");
+    if (!box || !wrap) return;
+    clear(box);
+    const M = P.error ? null : plotModel();
+    wrap.hidden = !M || !M.ys.length;
+    if (wrap.hidden || !wrap.open) return;
+    const { d, self, others, mean } = M;
+    const units = M.units ? ` (${M.units})` : "";
+    const head = [el("th", { text: "Session" }), el("th", { text: "Session time" }), el("th", { text: "Label" }), el("th", { text: d.subject_id + units })];
+    if (mean.length) head.push(el("th", { text: "Mean" + units }), el("th", { text: "Subjects in the mean" }));
+    for (const o of others) head.push(el("th", { text: o.name + units }));
+    const tbody = el("tbody");
+    for (let n = 1; n <= M.maxN; n++) {
+      const x = self ? self.byN.get(n) : null, m = M.meanByN.get(n);
+      const tr = el("tr", null, el("td", { text: String(n) }), el("td", { text: x ? fmtDateTime(x.pt.occurred_at) : "" }), el("td", { text: x ? x.pt.session_label : "" }), el("td", { text: x && x.pt.value != null ? x.pt.value : "" }));
+      if (mean.length) { tr.appendChild(el("td", { text: m ? m.m.mean : "" })); tr.appendChild(el("td", { text: m ? String(m.m.n) : "" })); }
+      for (const o of others) { const y = o.byN.get(n); tr.appendChild(el("td", { text: y && y.pt.value != null ? y.pt.value : "" })); }
+      tbody.appendChild(tr);
+    }
+    box.appendChild(el("table", { class: "plot-table" }, el("thead", null, el("tr", null, head)), tbody));
+  }
+
   // ------------------------------------------------------------- outbox UI
   function renderOutbox(items) {
     const list = clear($("outbox-list"));
@@ -1364,6 +1770,7 @@
   }
   function showHelp() {
     const rows = [["Ctrl+S", "Save the entry, or publish the template being edited"], ["Ctrl+K", "Go to the subject search"], ["Ctrl+E", "Change the note of the entry row that has focus (Tab to a row)"],
+      ["Alt+P", "Go to the plot of a field over the subject's sessions"], ["← → Home End", "In the plot: read the values session by session"],
       ["Alt+1 / Alt+2 / Alt+3", "Enter data / Templates / Unsent"], ["↑ ↓ Enter", "Choose a subject in the search results"], ["Esc", "Close a dialog or the search results"], ["Ctrl+?", "This list"]];
     infoDialog("Keyboard shortcuts", el("table", null, el("tbody", null, rows.map(([k, v]) => el("tr", null, el("td", null, el("kbd", { text: k })), el("td", { text: v }))))));
   }
@@ -1386,7 +1793,9 @@
       if (tr && tr._entry) { e.preventDefault(); editNote(tr._entry); }
       return;
     }
-    if (e.altKey && ["1", "2", "3"].includes(e.key)) { e.preventDefault(); showView(["enter", "templates", "outbox"][+e.key - 1]); }
+    if (e.altKey && ["1", "2", "3"].includes(e.key)) { e.preventDefault(); showView(["enter", "templates", "outbox"][+e.key - 1]); return; }
+    // e.code as well: with Alt (Option) held, a Mac keyboard gives another character for the key
+    if (e.altKey && !ctrl && (e.code === "KeyP" || e.key === "p" || e.key === "P")) { e.preventDefault(); if (!$("dialog").open) goToPlot(); }
   }
 
   // ------------------------------------------------------------------ boot

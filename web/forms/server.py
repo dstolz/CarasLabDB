@@ -7,7 +7,9 @@ for it: lab.fn_publish_form (templates), lab.fn_add_subject_form (a template
 put to use for a subject in a project), lab.fn_record_observation (an entry,
 or its correction), lab.fn_set_entry_note and lab.fn_retract. After every
 change to a subject's entries it regenerates that subject's CSV for the
-project (csv_export.py) under --csv-root.
+project (csv_export.py) under --csv-root. /api/series is the read behind the
+page's plot: one field over the sessions of a subject, and of the other
+subjects on the same template.
 
 Every lab member signs in with their own database login. The server opens a
 connection as that login and keeps it, in memory only, for the browser
@@ -74,6 +76,12 @@ ZONED = re.compile(r"(Z|[+-][0-9]{2}(:?[0-9]{2})?)$")
 CONNECT_TIMEOUT = 10
 STATEMENT_TIMEOUT_MS = 30000
 LIST_LIMIT = 50
+# The most entries one plot reads. A request for more is refused, never cut
+# short: a mean over part of the subjects would be a wrong number.
+SERIES_LIMIT = 20000
+# The mean of a number field is rounded to this many more decimals than the
+# values it is the mean of have.
+MEAN_EXTRA_PLACES = 2
 CSV_RETRY_SECONDS = 60
 FAILED_LOGIN_LIMIT = 5
 FAILED_LOGIN_PAUSE = 30.0
@@ -346,11 +354,101 @@ WHERE vv.event_id = ANY(%s::uuid[]) AND vv.variable = 'entry note'
   AND coalesce(vv.note, '') NOT LIKE 'carried forward from %%'
 ORDER BY vv.value_id
 """
+SQL_FORM_DEFINITIONS = """
+SELECT version, definition::text AS definition FROM lab.form_version
+WHERE form_name = %s ORDER BY version
+"""
+SQL_FORM_PROJECT_COUNT = """
+SELECT count(DISTINCT project_id) AS n FROM lab.subject_form WHERE form_name = %s
+"""
+# One variable over the sessions of a template's subject forms: every active
+# entry (lab.observation_active: neither corrected nor withdrawn) with the
+# variable's current value as the text stored, NULL when the entry has none.
+# session_no is the entry's place among the active entries of its subject
+# form, in the CSV's order (session time, then entry id); an entry without a
+# value still counts as a session. The two filters take whole subject forms,
+# so they do not change the numbering.
+SQL_SERIES = """
+SELECT oa.subject_form_id, oa.subject_id, p.name AS project, oa.occurred_at, oa.session_label,
+       row_number() OVER (PARTITION BY oa.subject_form_id
+                          ORDER BY oa.occurred_at, oa.entry_id) AS session_no,
+       oa.field_values ->> %s AS value
+FROM lab.observation_active oa
+JOIN lab.project p ON p.project_id = oa.project_id
+WHERE oa.form_name = %s
+  AND (%s::uuid IS NULL OR oa.subject_form_id = %s::uuid)
+  AND (%s::uuid IS NULL OR oa.project_id = %s::uuid)
+ORDER BY oa.subject_id, p.name, oa.subject_form_id, session_no
+LIMIT %s
+"""
 SQL_ENTRY_KEY = """
 SELECT sf.subject_form_id, sf.subject_id, sf.project_id
 FROM lab.observation_event o JOIN lab.subject_form sf USING (subject_form_id)
 WHERE o.event_id = %s
 """
+
+
+# --------------------------------------------------------------------------
+# The plot: which fields can be drawn, and the mean of a number field.
+# --------------------------------------------------------------------------
+YES_NO = [{"value": "yes", "label": "Yes"}, {"value": "no", "label": "No"}]
+
+
+def plot_field_list(definitions, variables):
+    """The fields a template has had over its versions, for the plot's picker.
+
+    DEFINITIONS are the template's definitions, oldest version first;
+    VARIABLES maps a variable name to its lab.variable row. A field is listed
+    once, where it first appears, with the label and widget of the newest
+    version that has it. kind says how it is drawn: "number" (a number
+    variable, on a number axis), "category" (a choice or yes/no, on an axis
+    of its options) or None (text, dates and times are not drawn). The
+    options of a choice are the newest version's, then any an older version
+    had, so that a value entered on an older version still has its place.
+    """
+    fields, order = {}, []
+    for definition in definitions:
+        for sec in definition.get("sections", []):
+            for f in sec.get("fields", []):
+                name = f.get("variable")
+                if not name or f.get("widget") in ("heading", "instruction"):
+                    continue
+                if name not in fields:
+                    order.append(name)
+                    fields[name] = {"options": []}
+                entry = fields[name]
+                entry["widget"] = f.get("widget")
+                entry["label"] = f.get("label")
+                newer = YES_NO if f.get("widget") == "yesno" else (f.get("options") or [])
+                seen = {o.get("value") for o in newer}
+                entry["options"] = [dict(o) for o in newer] + [
+                    o for o in entry["options"] if o.get("value") not in seen]
+    out = []
+    for name in order:
+        entry, var = fields[name], variables.get(name) or {}
+        if var.get("value_type") == "number":
+            kind = "number"
+        elif entry["widget"] in ("choice", "yesno"):
+            kind = "category"
+        else:
+            kind = None
+        out.append({"variable": name, "label": entry["label"] or var.get("label") or name,
+                    "units": var.get("units"), "widget": entry["widget"], "kind": kind,
+                    "options": entry["options"] if kind == "category" else []})
+    return out
+
+
+def mean_text(values, places):
+    """The mean of the Decimals VALUES, computed exactly, then rounded to
+    PLACES decimals (ties away from zero, as PostgreSQL rounds a numeric) and
+    written with all of them: "69.200" says to how many it is known."""
+    digits = max(len(v.as_tuple().digits) + abs(v.as_tuple().exponent) for v in values)
+    with decimal.localcontext() as ctx:
+        ctx.prec = digits + places + len(str(len(values))) + 10
+        mean = sum(values, decimal.Decimal(0)) / len(values)
+        rounded = mean.quantize(decimal.Decimal(1).scaleb(-places),
+                                rounding=decimal.ROUND_HALF_UP)
+    return format(abs(rounded) if rounded == 0 else rounded, "f")   # never "-0.00"
 
 
 # --------------------------------------------------------------------------
@@ -541,7 +639,78 @@ class App:
                 conn, "SELECT session_label FROM lab.observation_active WHERE subject_form_id = %s",
                 [subject_form_id])],
             "csv": self.pending_csv().get((sf["subject_id"], str(sf["project_id"]))),
+            "plot": {"fields": self.plot_fields(conn, sf["form_name"]),
+                     "n_projects": self.one(conn, SQL_FORM_PROJECT_COUNT,
+                                            [sf["form_name"]])["n"]},
         }
+
+    def plot_fields(self, conn, form_name):
+        definitions = [json.loads(r["definition"])
+                       for r in self.rows(conn, SQL_FORM_DEFINITIONS, [form_name])]
+        names = {f.get("variable") for d in definitions for sec in d.get("sections", [])
+                 for f in sec.get("fields", []) if f.get("variable")}
+        return plot_field_list(definitions, self.variables(conn, names))
+
+    def series(self, conn, subject_form_id, variable, compare, all_projects):
+        """One field over the sessions of a subject form and, with COMPARE,
+        of every subject form on the same template in its project (in every
+        project with ALL_PROJECTS), with the mean per session number."""
+        sf = self.one(conn, SQL_SUBJECT_FORM, [subject_form_id])
+        if sf is None:
+            raise ApiError(404, "That subject form does not exist.")
+        field = next((f for f in self.plot_fields(conn, sf["form_name"])
+                      if f["variable"] == variable), None)
+        if field is None:
+            raise ApiError(404, "Form %s has no field stored as %s."
+                           % (sf["form_name"], variable))
+        if field["kind"] is None:
+            raise ApiError(422, "%s is not a number or a choice, so it cannot be plotted."
+                           % field["label"])
+        if compare and field["kind"] != "number":
+            raise ApiError(422, "Subjects can be compared on number fields only; %s is a "
+                                "choice." % field["label"])
+        only = None if compare else subject_form_id
+        project = None if (all_projects or not compare) else sf["project_id"]
+        rows = self.rows(conn, SQL_SERIES, [variable, sf["form_name"], only, only, project,
+                                            project, SERIES_LIMIT + 1])
+        if len(rows) > SERIES_LIMIT:
+            raise ApiError(422, "This template has more than %d entries %s, too many to "
+                                "plot together." % (SERIES_LIMIT, "in all projects"
+                                                    if all_projects else "in this project"))
+        series, by_id = [], {}
+        by_session, places, with_value = {}, 0, set()
+        for r in rows:
+            key = str(r["subject_form_id"])
+            if key not in by_id:
+                by_id[key] = {"subject_form_id": key, "subject_id": r["subject_id"],
+                              "project": r["project"], "is_self": key == str(subject_form_id),
+                              "points": []}
+                series.append(by_id[key])
+            by_id[key]["points"].append({"session_no": r["session_no"],
+                                         "occurred_at": r["occurred_at"],
+                                         "session_label": r["session_label"],
+                                         "value": r["value"]})
+            if field["kind"] != "number" or r["value"] is None:
+                continue
+            # the stored text of a number is a plain, finite decimal
+            # (variable_value's CHECK allows no NaN and no infinity)
+            number = decimal.Decimal(r["value"])
+            with_value.add(key)
+            by_session.setdefault(r["session_no"], []).append(number)
+            places = max(places, -number.as_tuple().exponent)
+        out = {"variable": field, "subject_form_id": str(subject_form_id),
+               "subject_id": sf["subject_id"], "project": sf["project"],
+               "compare": compare, "all_projects": bool(compare and all_projects),
+               "series": series, "mean": None}
+        if compare:
+            places += MEAN_EXTRA_PLACES
+            out["mean"] = [{"session_no": n, "n": len(by_session[n]),
+                            "mean": mean_text(by_session[n], places)}
+                           for n in sorted(by_session)]
+            out["mean_places"] = places
+            out["mean_series"] = len(with_value)
+            out["mean_subjects"] = len({by_id[k]["subject_id"] for k in with_value})
+        return out
 
     def entries(self, conn, subject_form_id, limit=500):
         out = []
@@ -841,6 +1010,14 @@ def make_handler(app):
         return {"entries": entries}
 
     @with_conn
+    def r_series(h, s, body, extra):
+        compare = body.get("compare") or "none"
+        if compare not in ("none", "project", "all"):
+            raise ApiError(400, "compare must be none, project or all.")
+        return app.series(s.conn, as_uuid(need(body, "subject_form"), "subject_form"),
+                          need(body, "variable"), compare != "none", compare == "all")
+
+    @with_conn
     def r_note_history(h, s, body, extra):
         eid = as_uuid(need(body, "event_id"), "event_id")
         chain = [r["v"] for r in app.rows(
@@ -985,6 +1162,7 @@ def make_handler(app):
         ("GET", "/api/subject"): r_subject,
         ("GET", "/api/context"): r_context,
         ("GET", "/api/entries"): r_entries,
+        ("GET", "/api/series"): r_series,
         ("GET", "/api/note-history"): r_note_history,
         ("POST", "/api/form/validate"): r_form_validate,
         ("POST", "/api/form/publish"): r_form_publish,

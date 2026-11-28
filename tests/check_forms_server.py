@@ -16,9 +16,12 @@ in two projects, entries, a replay and a conflicting replay, a correction, a
 note change and a withdrawal. After each change it compares the subject's
 CSV with the file expected from the database, byte for byte, and it checks
 what happens when the file is locked (as Excel locks it) and when someone
-has edited it. Exits non-zero on the first problem.
+has edited it. Last it reads the plot's series (one field over the sessions
+of a subject, the other subjects on the template, the mean) and compares
+them with the entries it made. Exits non-zero on the first problem.
 """
 import csv
+import decimal
 import http.cookiejar
 import io
 import json
@@ -408,6 +411,151 @@ for raw, prefix in [("CON", "_CON~"), ("nul.txt", "_nul.txt~"), ("a/b", "a_b~"),
 check(csv_export.sanitize_component("a/b") != csv_export.sanitize_component("a\\b"),
       "two names sanitise to one")
 
+# --------------------------------------------------------------------------
+# The plot: one field over the sessions of a subject, the other subjects on
+# the same template, and the mean per session number.
+# --------------------------------------------------------------------------
+def series(subject_form, variable, compare=None):
+    path = "/api/series?subject_form=%s&variable=%s" % (subject_form,
+                                                        urllib.request.quote(variable))
+    return call("GET", path + ("&compare=" + compare if compare else ""))
+
+
+def points(one):
+    return [(pt["session_no"], pt["value"]) for pt in one["points"]]
+
+
+plot = ok("GET", "/api/context?subject_form=" + sf1)["plot"]
+check([(f["variable"], f["kind"]) for f in plot["fields"]]
+      == [(depth, "number"), (side, "category"), (ok_var, "category"), (remark, None)]
+      and plot["fields"][0]["units"] == "um" and plot["fields"][0]["label"] == "Probe depth"
+      and [o["value"] for o in plot["fields"][2]["options"]] == ["yes", "no"]
+      and plot["n_projects"] == 2, "the plot's fields are wrong: %r" % plot)
+
+# Version 2 adds an optional number field and replaces an option of the
+# choice; the fields offered are those of every version, an option an older
+# version had after the newest version's.
+gain = "fc gain " + tag
+definition2 = json.loads(json.dumps(definition))
+definition2["sections"][0]["fields"][1]["options"] = [{"value": "L", "label": "Left"},
+                                                      {"value": "B", "label": "Both"}]
+definition2["sections"][0]["fields"].append({"widget": "number", "variable": gain,
+                                             "label": "Gain", "units": "dB"})
+check(ok("POST", "/api/form/publish", {"name": form1, "definition": definition2})["version"] == 2,
+      "version 2 of the template was not published")
+plot = ok("GET", "/api/context?subject_form=" + sf1)["plot"]
+check([f["variable"] for f in plot["fields"]] == [depth, side, ok_var, remark, gain]
+      and [o["value"] for o in plot["fields"][1]["options"]] == ["L", "B", "R"]
+      and plot["fields"][4]["kind"] == "number",
+      "the plot's fields do not cover every version: %r" % plot["fields"])
+ok("POST", "/api/subject-form/update", {"subject_form_id": sf1, "form_version": 2})
+
+# The subject's sessions: the corrected first entry (the withdrawn second
+# one is not counted), and two more, the last without the optional field.
+a2, a3, b1, b1c, b2, bx = (str(uuid.uuid4()) for _ in range(6))
+ok("POST", "/api/entry/submit", {"event_id": a2, "subject_form_id": sf1,
+                                 "occurred_at": "2026-11-17T14:30:00Z", "session_label": "day 4",
+                                 "values": {depth: "1400.25", gain: "0.5", ok_var: "yes"}})
+ok("POST", "/api/entry/submit", {"event_id": a3, "subject_form_id": sf1,
+                                 "occurred_at": "2026-11-18T14:30:00Z", "session_label": "day 5",
+                                 "values": {depth: "1425", ok_var: "no"}})
+status, out, _ = series(sf1, depth)
+check(status == 200 and out["compare"] is False and out["mean"] is None
+      and out["variable"]["kind"] == "number" and out["subject_id"] == subject
+      and len(out["series"]) == 1 and out["series"][0]["is_self"]
+      and points(out["series"][0]) == [(1, "1375"), (2, "1400.25"), (3, "1425")]
+      and out["series"][0]["points"][0]["session_label"] == "2026-11-14 09:30"
+      and out["series"][0]["points"][0]["occurred_at"].startswith("2026-11-14T14:30:00"),
+      "the subject's series is wrong: %s %r" % (status, out))
+status, out, _ = series(sf1, ok_var)
+check(status == 200 and points(out["series"][0]) == [(1, "yes"), (2, "yes"), (3, "no")],
+      "the series of a yes/no field is wrong: %r" % out)
+
+# A second subject on the template: its sessions are numbered by session
+# time, not in the order they were entered or recorded (the later session is
+# entered first, and the earlier one corrected last); a withdrawn entry is
+# not a session, and a corrected one is drawn with its current value.
+subject2 = "FC2-" + tag
+sql("INSERT INTO lab.subject (subject_id, project_id, species_code, sex) "
+    "VALUES (%s, %s, 'meriones_unguiculatus', 'M')", (subject2, p1))
+sfb = ok("POST", "/api/subject-form/add", {"subject_id": subject2, "form_name": form1})
+sfb = sfb["subject_form_id"]
+for eid, when, label, values, extra in (
+        (b2, "2026-11-21T10:00:00Z", "second", {depth: "1320", gain: "2", ok_var: "yes"}, {}),
+        (b1, "2026-11-20T10:00:00Z", "first", {depth: "1300", gain: "1", ok_var: "yes"}, {}),
+        (bx, "2026-11-19T10:00:00Z", "in error", {depth: "5999", ok_var: "yes"}, {}),
+        (b1c, "2026-11-20T10:00:00Z", "first", {depth: "1300.50", gain: "1", ok_var: "yes"},
+         {"supersedes": b1})):
+    ok("POST", "/api/entry/submit", dict({"event_id": eid, "subject_form_id": sfb,
+                                          "occurred_at": when, "session_label": label,
+                                          "values": values}, **extra))
+ok("POST", "/api/entry/withdraw", {"event_id": bx, "reason": "entered in error"})
+
+status, out, _ = series(sf1, depth, "project")
+by_subject = {s["subject_id"]: s for s in out.get("series", [])}
+check(status == 200 and out["compare"] is True and out["all_projects"] is False
+      and set(by_subject) == {subject, subject2} and len(out["series"]) == 2
+      and by_subject[subject]["is_self"] and not by_subject[subject2]["is_self"]
+      and points(by_subject[subject]) == [(1, "1375"), (2, "1400.25"), (3, "1425")]
+      and points(by_subject[subject2]) == [(1, "1300.50"), (2, "1320")],
+      "the series of the project's subjects are wrong: %s %r" % (status, out))
+# (1375 + 1300.50) / 2, (1400.25 + 1320) / 2 and 1425 alone, to two more
+# decimals than the values have.
+check(out["mean"] == [{"session_no": 1, "n": 2, "mean": "1337.7500"},
+                      {"session_no": 2, "n": 2, "mean": "1360.1250"},
+                      {"session_no": 3, "n": 1, "mean": "1425.0000"}]
+      and out["mean_places"] == 4 and out["mean_series"] == 2 and out["mean_subjects"] == 2,
+      "the mean per session is wrong: %r" % {k: out.get(k) for k in out if k != "series"})
+
+# Every project: the first subject's form in the second project is a series
+# of its own, so the mean is of three subject forms of two subjects.
+status, out, _ = series(sf1, depth, "all")
+check(status == 200 and out["all_projects"] is True and len(out["series"]) == 3
+      and sorted(points(s) for s in out["series"] if s["subject_id"] == subject)
+      == [[(1, "10")], [(1, "1375"), (2, "1400.25"), (3, "1425")]]
+      and [s["is_self"] for s in out["series"]].count(True) == 1
+      and out["mean"][0] == {"session_no": 1, "n": 3, "mean": "895.1667"}
+      and out["mean"][1] == {"session_no": 2, "n": 2, "mean": "1360.1250"}
+      and out["mean_series"] == 3 and out["mean_subjects"] == 2,
+      "the series of every project are wrong: %s %r" % (status, out))
+
+# A field some entries have no value for: the entry is still a session, with
+# no value, and the mean is over the subjects that have one.
+status, out, _ = series(sf1, gain, "project")
+by_subject = {s["subject_id"]: s for s in out.get("series", [])}
+check(status == 200
+      and points(by_subject[subject]) == [(1, None), (2, "0.5"), (3, None)]
+      and points(by_subject[subject2]) == [(1, "1"), (2, "2")]
+      and out["mean"] == [{"session_no": 1, "n": 1, "mean": "1.000"},
+                          {"session_no": 2, "n": 2, "mean": "1.250"}]
+      and out["mean_places"] == 3,
+      "the series of a field with missing values are wrong: %s %r" % (status, out))
+
+status, out, _ = series(sf1, ok_var, "project")
+check(status == 422 and "number fields only" in out["error"],
+      "subjects are compared on a choice: %s %r" % (status, out))
+status, out, _ = series(sf1, remark)
+check(status == 422 and "cannot be plotted" in out["error"], "a text field is plotted: %r" % out)
+status, out, _ = series(sf1, "fc no such field " + tag)
+check(status == 404, "an unknown field is not refused with 404: %s %r" % (status, out))
+status, out, _ = series(sf1, depth, "everything")
+check(status == 400, "an unknown compare is not refused: %s %r" % (status, out))
+status, out, _ = series(str(uuid.uuid4()), depth)
+check(status == 404, "an unknown subject form is not refused with 404: %s %r" % (status, out))
+status, out, _ = series("not-an-id", depth)
+check(status == 400, "a subject form that is no id is not refused: %s %r" % (status, out))
+
+# The mean is exact decimal arithmetic, rounded half away from zero, and
+# written with all its decimals; a mean that rounds to zero has no sign.
+D = decimal.Decimal
+for values, places, want in ((["1", "2", "2"], 2, "1.67"), (["0.125"], 2, "0.13"),
+                             (["-0.125"], 2, "-0.13"), (["0.1", "0.2"], 3, "0.150"),
+                             (["-0.1"] + ["0"] * 300, 3, "0.000"),
+                             (["123456789012345678901234567890.1", "0.2"], 3,
+                              "61728394506172839450617283945.150")):
+    got = server.mean_text([D(v) for v in values], places)
+    check(got == want, "mean_text(%r, %d) gave %s, not %s" % (values[:3], places, got, want))
+
 # Sign-out ends the session.
 ok("POST", "/api/logout", {})
 status, _, _ = call("GET", "/api/forms")
@@ -420,4 +568,4 @@ sql("UPDATE lab.person SET db_login = NULL WHERE person_id = %s", (person,))
 sql("DROP ROLE %s" % member)
 sql("DROP ROLE %s" % reader)
 print("check_forms_server: OK (sign-in, templates, subject forms, entries, corrections, notes, "
-      "withdrawal and the CSV files)")
+      "withdrawal, the CSV files and the plot's series)")
