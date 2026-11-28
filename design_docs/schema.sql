@@ -3830,7 +3830,7 @@ $$;
 --    "tags":     ["topic:perceptual_learning", "tag:baseline_training"]}
 --
 -- design_docs/forms.md describes every key. "body_weight": true marks the one
--- field (number or whole number, units g or kg) that is the subject's body
+-- field (number or whole number, units g: never kg) that is the subject's body
 -- weight, which the forms page compares with its baseline weight; at most one
 -- field of a definition is marked. "tags" are the tags every entry
 -- made on the version is given (lab.fn_record_observation): each written
@@ -4048,17 +4048,16 @@ BEGIN
                 v_n := v_n + 1; ord := v_n; path := v_p;
                 problem := 'min is greater than max'; RETURN NEXT;
             END IF;
-            -- The subject's body weight: one field, a number in g or kg.
+            -- The subject's body weight: one field, a number in g (never kg).
             IF v_fld->'body_weight' = 'true'::jsonb THEN
                 IF v_type <> 'number' THEN
                     v_n := v_n + 1; ord := v_n; path := v_p;
                     problem := format('a %s field cannot be the body weight; only a number or '
                                       'whole-number field can', v_widget);
                     RETURN NEXT;
-                ELSIF (v_fld->>'units') IS DISTINCT FROM 'g'
-                      AND (v_fld->>'units') IS DISTINCT FROM 'kg' THEN
+                ELSIF (v_fld->>'units') IS DISTINCT FROM 'g' THEN
                     v_n := v_n + 1; ord := v_n; path := v_p;
-                    problem := 'the body weight field needs units g or kg'; RETURN NEXT;
+                    problem := 'the body weight field needs units g'; RETURN NEXT;
                 END IF;
                 IF v_bw IS NOT NULL THEN
                     v_n := v_n + 1; ord := v_n; path := v_p;

@@ -338,16 +338,17 @@ function base = local_baselines(db, viewRef, subj)
     %   the text stored ("" if none): the number as PostgreSQL writes it
     %   (70.0 stays 70.0), so that the comparison is with the value itself
     %   and not with a double near it. One query on lab.variable_current
-    %   (VIEWREF, schema-qualified, internal). Only a number recorded in g,
-    %   or without units, counts: a baseline in other units would make the
-    %   percentage meaningless. If the query fails nobody has a baseline,
+    %   (VIEWREF, schema-qualified, internal). Only a number recorded in g
+    %   (units exactly 'g', as on the forms page; never kg), or without
+    %   units, counts: a baseline in other units would make the percentage
+    %   meaningless. If the query fails nobody has a baseline,
     %   and nothing is flagged.
     base = strings(numel(subj), 1);
     try
         R = db.runQuery("SELECT entity_id, value_num::text AS value_text FROM " + viewRef + ...
             " WHERE entity_kind = 'subject' AND variable = 'baseline weight'" + ...
             " AND value_num IS NOT NULL" + ...
-            " AND (units IS NULL OR lower(units) IN ('g', 'gram', 'grams'));");
+            " AND (units IS NULL OR units = 'g');");
         if ~istable(R) || height(R) == 0
             return
         end

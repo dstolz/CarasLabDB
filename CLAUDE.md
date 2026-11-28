@@ -148,15 +148,15 @@ data. It has nine parts:
   `forms.js`): the subject's card is orange below 85% of the current
   baseline and red at 80% or lower. The weight is the newest by session
   time of the husbandry weights and the values of the field a template
-  version marks `"body_weight": true` (one `number`/`integer` field in `g`
-  or `kg`, held by `fn_form_definition_problems`), of the subject's waiting
+  version marks `"body_weight": true` (one `number`/`integer` field in `g`,
+  never `kg`, held by `fn_form_definition_problems`), of the subject's waiting
   outbox entries and of the value typed in the open form. Rules a change
   must keep: the comparison and the percentage are exact (decimal text as
   BigInt, never a JavaScript float); a percentage shown never sits on the
-  other side of 80 or 85 from the exact value; only `g` / `kg` are
-  compared, a baseline without units is taken as g (as the husbandry grid
-  and `SubjectCache` take it) and the page says so, anything else is said,
-  not guessed; the server returns the
+  other side of 80 or 85 from the exact value; only `g` is compared (never
+  `kg`, which is not converted), a baseline without units is taken as g (as
+  the husbandry grid and `SubjectCache` take it) and the page says so,
+  anything else is said, not guessed; the server returns the
   text stored and does no arithmetic. The MATLAB husbandry grid colours a
   typed weight by the same rule (`CarasLabDBApp.weightBand`, BigDecimal):
   keep the two in step.

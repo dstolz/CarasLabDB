@@ -1281,8 +1281,10 @@ classdef LabClientTests < matlab.unittest.TestCase
                 labclient.Outbox.put(labclient.Bundles.seal(b));
             end
             labclient.Sync.flush(Budget=10);
-            tc.Fake.Variables = table("subject", "SUBJ-1", "baseline weight", "26", 26, "", "g", ...
-                datetime(2026, 11, 2, "TimeZone", "UTC"), 'VariableNames', tc.Fake.Variables.Properties.VariableNames);
+            % SUBJ-3's baseline is in kg, which is never taken: only g, or no units
+            tc.Fake.Variables = table(["subject"; "subject"], ["SUBJ-1"; "SUBJ-3"], ...
+                ["baseline weight"; "baseline weight"], ["26"; "0.07"], [26; 0.07], ["", ""]', ["g"; "kg"], ...
+                datetime(2026, 11, 2, "TimeZone", "UTC") + [0; 0], 'VariableNames', tc.Fake.Variables.Properties.VariableNames);
 
             T0 = labclient.SubjectCache.status(["SUBJ-1"; "SUBJ-3"; "NOPE"]);
             tc.verifyEqual(T0.known, [false; false; false], "nothing asked yet");
@@ -1304,7 +1306,7 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(T.is_endpointed(1:2), [true; false]);
             tc.verifyEqual(T.latest_weight_g(2), 25.5, "the newest weight");
             tc.verifyEqual(T.baseline_weight_g(2), 26);
-            tc.verifyTrue(isnan(T.baseline_weight_g(1)));
+            tc.verifyTrue(isnan(T.baseline_weight_g(1)), "a baseline in kg is not a baseline in g");
             tc.verifyEqual(T.project(2), "P1");
             tc.verifyEqual(T.sex(1:2), ["M"; "F"]);
             tc.verifyEqual(T.species(2), "mus_musculus");

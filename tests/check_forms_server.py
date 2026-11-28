@@ -894,15 +894,12 @@ w3 = weigh_entry(sfw, "2026-11-18T14:30:00.000Z", {wvar: "49.9"}, "day 3")
 check(str(latest()["event_id"]) == w3, "a later form weight is not the latest: %r" % latest())
 ok("POST", "/api/entry/withdraw", {"event_id": w3, "reason": "weighed the wrong animal"})
 check(str(latest()["event_id"]) == h2, "a withdrawn weight is the latest: %r" % latest())
-# A weight in kg comes with its units, as the text stored.
-formk = "fc weighed kg " + tag
-ok("POST", "/api/form/publish", {"name": formk, "definition": {"format": 1, "sections": [
+# A body weight is in g only: a field in kg cannot be the body weight.
+status, out, _ = call("POST", "/api/form/validate", {"definition": {"format": 1, "sections": [
     {"fields": [{"widget": "number", "variable": wkg, "units": "kg", "body_weight": True}]}]}})
-sfk = ok("POST", "/api/subject-form/add", {"subject_id": wsubject, "form_name": formk})
-wk = weigh_entry(sfk["subject_form_id"], "2026-11-19T14:30:00.000Z", {wkg: "0.0551"}, "kg")
-lw = latest()
-check(str(lw["event_id"]) == wk and lw["value"] == "0.0551" and lw["units"] == "kg",
-      "a weight in kg does not come back in kg: %r" % lw)
+check(status == 200 and any(p["problem"] == "the body weight field needs units g"
+                            for p in out["problems"]),
+      "a body weight field in kg is not refused: %r" % out)
 
 # Sign-out ends the session.
 ok("POST", "/api/logout", {})

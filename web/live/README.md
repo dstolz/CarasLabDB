@@ -124,8 +124,8 @@ MCP server and here:
   check `lab.fn_check_integrity()` reported, errors first, with its count and
   up to 20 examples (ids link to their records).
 - **Weight plot** in the subject dialog: weights from the subject's active
-  husbandry events over time; a current `baseline weight` variable (in g, or
-  kg) is drawn as a reference line and each weight is also given as a
+  husbandry events over time; a current `baseline weight` variable (in g;
+  never converted from kg) is drawn as a reference line and each weight is also given as a
   percent of it. Without Chart.js the same data is a table.
 - **Deep links**: the address bar always holds the tab, the filters, the
   current tab's search and the open record, e.g.

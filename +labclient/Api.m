@@ -35,6 +35,9 @@ classdef Api
     %        FakeBackend holds a record to the database's rules: the Detail
     %        fields of every event type, when a disposition happened, and the
     %        policy for a replaced file.
+    %     4  labclient.SubjectCache's baseline_weight_g is the baseline only
+    %        when the variable is in g or has no units; in kg or any other
+    %        units it is NaN (it was the number whatever the units).
     %
     %   The version is about what toolboxes call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -43,7 +46,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 3   % see the list above when this changes, and add to it
+        Version = 4   % see the list above when this changes, and add to it
     end
 
     methods (Static)
