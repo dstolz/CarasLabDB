@@ -8,7 +8,8 @@
 --   people, probes, pipelines, storageRoots, species, projects,
 --   projectMembers, projectArtifacts, subjects, sessions, events,
 --   artifacts, eventInputs, eventTypeMeta, roleMeta, tagNamespaces, tags,
---   tagAssignments, variables, variableValues, retractions, dispositions, NOW
+--   tagAssignments, variables, variableValues, retractions, dispositions,
+--   subjectForms, NOW
 --
 -- The integrity summary (`integrity`) is NOT computed here: it is
 -- lab_integrity.sql, which server.py runs on its own, longer-lived cache
@@ -63,6 +64,12 @@
 --     file's latest row by disposition_id, as lab.artifact_disposition_latest,
 --     and a row is present (lab.artifact_present) when it is active and its
 --     file was not replaced, moved or deleted since.
+--   * Subject forms: `subjectForms` is lab.subject_form, each row with its
+--     template's label (lab.form.label). It is how a subject is associated
+--     with a project other than its own (subject.project_id): a template put
+--     to use for it there. An observation event's detail names its
+--     subject_form_id, so the dashboard's project and subject pages read a
+--     form entry's project from it.
 --
 -- This file is a single statement. Run it standalone to produce a static
 -- export (without the integrity summary):
@@ -293,6 +300,18 @@ dispositions AS (
         'recorded_by', recorded_by, 'recorded_login', recorded_login, 'note', note
     ) ORDER BY disposition_id), '[]'::json) AS j
     FROM lab.artifact_disposition
+),
+subject_forms AS (
+    SELECT coalesce(json_agg(json_build_object(
+        'subject_form_id', sf.subject_form_id, 'subject_id', sf.subject_id,
+        'project_id', sf.project_id, 'form_name', sf.form_name,
+        'form_label', f.label, 'form_version', sf.form_version, 'notes', sf.notes,
+        'retired_at', to_char(sf.retired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_at', to_char(sf.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_by', sf.created_by
+    ) ORDER BY sf.subject_id, sf.form_name, sf.subject_form_id), '[]'::json) AS j
+    FROM lab.subject_form sf
+    JOIN lab.form f ON f.name = sf.form_name
 )
 SELECT json_build_object(
     'NOW',              (extract(epoch FROM now()) * 1000)::bigint,
@@ -317,9 +336,11 @@ SELECT json_build_object(
     'variables',        variables.j,
     'variableValues',   variable_values.j,
     'retractions',      retractions.j,
-    'dispositions',     dispositions.j
+    'dispositions',     dispositions.j,
+    'subjectForms',     subject_forms.j
 ) AS lab_data
 FROM people, probes, pipelines, storage_roots, species, projects,
      project_members, project_artifacts, subjects, sessions, events,
      artifacts, event_inputs, event_type_meta, role_meta, tag_namespaces,
-     tags, tag_assignments, variables, variable_values, retractions, dispositions;
+     tags, tag_assignments, variables, variable_values, retractions, dispositions,
+     subject_forms;

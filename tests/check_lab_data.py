@@ -78,6 +78,8 @@ ROW_KEYS = {
                     "retracted_by", "retracted_login"},
     "dispositions": {"disposition_id", "artifact_id", "disposition", "successor_artifact_id",
                      "occurred_at", "recorded_at", "recorded_by", "recorded_login", "note"},
+    "subjectForms": {"subject_form_id", "subject_id", "project_id", "form_name", "form_label",
+                     "form_version", "notes", "retired_at", "created_at", "created_by"},
 }
 ARRAYS = tuple(ROW_KEYS) + ("roleMeta",)
 VERIFICATION_KEYS = {"status", "verified_at", "verified_artifact_id"}
@@ -99,6 +101,7 @@ TIMESTAMPS = {
     "variableValues": {"set_at": False},
     "retractions": {"retracted_at": False},
     "dispositions": {"occurred_at": False, "recorded_at": False},
+    "subjectForms": {"retired_at": True, "created_at": False},
 }
 # UTC ISO-8601 with a literal Z, the one form the page compares as text.
 TS = re.compile(r"^\d{4,}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{6})?Z$")
@@ -221,6 +224,29 @@ def check_shape(data, source):
             bad("disposition %r names a successor not in the export" % did)
         if (r["disposition"] == "moved") != (succ is not None) and r["disposition"] != "replaced":
             bad("disposition %r: a move names its successor, a deletion or restore none" % did)
+
+    # every form entry names a subject form that is in the export, of the same
+    # template and subject: the pages read an entry's project from it
+    forms = {r["subject_form_id"]: r for r in data["subjectForms"]}
+    project_ids = {p["project_id"] for p in data["projects"]}
+    subject_ids = {s["subject_id"] for s in data["subjects"]}
+    for r in data["subjectForms"]:
+        v = r["form_version"]
+        if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+            bad("subject form %s form_version is %r" % (r["subject_form_id"], v))
+        if r["project_id"] not in project_ids or r["subject_id"] not in subject_ids:
+            bad("subject form %s names a project or subject not in the export"
+                % r["subject_form_id"])
+        if not isinstance(r["form_label"], str) or not r["form_label"].strip():
+            bad("subject form %s has no form_label" % r["subject_form_id"])
+    for e in data["events"]:
+        if e["event_type"] != "observation":
+            continue
+        sf = forms.get(e["detail"].get("subject_form_id"))
+        if sf is None or sf["form_name"] != e["detail"].get("form_name") \
+                or sf["subject_id"] != e["subject_id"]:
+            bad("form entry %s names subject form %r, which is not in subjectForms "
+                "with its template and subject" % (e["event_id"], e["detail"].get("subject_form_id")))
 
     integ = data["integrity"]
     if not isinstance(integ, dict):
@@ -466,6 +492,15 @@ def check_fixture(data, integrity_counts):
                 or (d["form_name"], d["form_version"], d["session_label"]) \
                 != ("check_lab_data form", 1, "day 5"):
             bad("form entry %s detail came back as %r" % (e["event_id"], d))
+    # the subject form both entries were made on: the subject's own project
+    proj = [s["project_id"] for s in data["subjects"] if s["subject_id"] == FX_SUBJECT][0]
+    sfs = [(r["subject_id"], r["project_id"], r["form_name"], r["form_label"], r["form_version"],
+            r["retired_at"]) for r in data["subjectForms"] if r["subject_id"] == FX_SUBJECT]
+    if sfs != [(FX_SUBJECT, proj, "check_lab_data form", "check_lab_data form", 1, None)]:
+        bad("the fixture's subject form came back as %r" % sfs)
+    sf_id = [r["subject_form_id"] for r in data["subjectForms"] if r["subject_id"] == FX_SUBJECT][0]
+    if any(e["detail"]["subject_form_id"] != sf_id for e in obs.values()):
+        bad("the fixture's form entries do not name its subject form")
     got_obs = [(r["entity_id"], r["variable"], r["op"], r["value"])
                for r in data["variableValues"]
                if r["entity_kind"] == "event" and r["entity_id"] in obs]

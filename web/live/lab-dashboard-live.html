@@ -410,6 +410,117 @@ try{
   .tree-meta{color:var(--text-secondary);font-size:12px;}
   .tree-empty{padding:18px;text-align:center;color:var(--text-secondary);font-size:13px;}
 
+  /* "Go to" search in the header: a subject or a project, by ID or name */
+  .finder{position:relative;}
+  .finder input{padding:7px 10px;border:1px solid rgba(255,255,255,.16);border-radius:7px;background:rgba(255,255,255,.06);
+    color:var(--text-on-dark);font-size:13px;min-width:250px;font-family:inherit;color-scheme:dark;}
+  .finder input::placeholder{color:rgba(234,240,251,.45);}
+  .finder-list{position:absolute;right:0;top:calc(100% + 6px);width:min(380px,92vw);max-height:420px;overflow:auto;background:var(--bg-card);color:var(--text-primary);
+    border:1px solid var(--border);border-radius:10px;box-shadow:0 14px 36px rgba(0,0,0,.28);z-index:150;padding:4px;}
+  .finder-item{display:flex;align-items:baseline;gap:8px;padding:7px 10px;border-radius:7px;color:inherit;text-decoration:none;font-size:13px;}
+  .finder-item.sel,.finder-item:hover{background:var(--surface-accent-hover);}
+  .finder-label{font-weight:650;white-space:nowrap;}
+  .finder-sub{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .finder-more{font-size:12px;padding:6px 10px;}
+
+  /* Overview: the projects, each a link to its page */
+  .proj-card{margin-bottom:var(--gap);}
+  .proj-links{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;}
+  .proj-link{border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--surface-1);font-size:12.5px;min-width:0;}
+  .proj-link .proj-name{font-size:14px;}
+  .proj-desc{color:var(--text-secondary);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  a.link{text-decoration:none;}
+  a.link:hover{text-decoration:underline;}
+
+  /* Project and subject pages. While one is shown the tabs and the filters
+     (all but Active only) are hidden: they belong to the dashboard. */
+  #entity-page{display:none;}
+  body.on-page #entity-page{display:block;animation:fade .18s ease;}
+  body.on-page #tabs, body.on-page .view{display:none !important;}
+  body.on-page .filters>:not(.filter-toggle){display:none;}
+  .pg-crumbs{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--text-secondary);margin:0 0 12px 2px;}
+  .pg-crumbs .sep{opacity:.6;}
+  .pg-head{margin-bottom:var(--gap);}
+  .pg-head-top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;}
+  .pg-head h2{font-size:22px;font-weight:720;letter-spacing:-.2px;line-height:1.2;}
+  .pg-head h2.mono{font-size:21px;}
+  .pg-kind{font-size:10.5px;text-transform:uppercase;letter-spacing:.7px;font-weight:700;color:var(--text-secondary);margin-bottom:2px;}
+  .pg-sub{font-size:13px;color:var(--text-secondary);margin-top:4px;}
+  .pg-desc{font-size:13.5px;margin-top:10px;max-width:900px;}
+  .pg-tags{margin-top:8px;}
+  .pg-projects{font-size:13px;line-height:1.7;text-align:right;}
+  .pg-export{border:none;margin:0;padding:0;}
+  .pg-kpis{margin-bottom:12px;}
+  .pg-toc{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12.5px;margin-bottom:var(--gap);position:sticky;top:0;z-index:20;
+    background:var(--bg-primary);padding:8px 2px;border-bottom:1px solid var(--border);}
+  .pg-toc-btn{border:1px solid var(--border-strong);background:var(--bg-card);color:var(--text-primary);border-radius:14px;padding:3px 11px;font-family:inherit;font-size:12.5px;cursor:pointer;}
+  .pg-toc-btn:hover{border-color:var(--accent);color:var(--accent);}
+  .pg-sec{margin-bottom:var(--gap);scroll-margin-top:52px;}
+  .pg-sec-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:10px;}
+  .pg-sec-head h3{font-size:15px;}
+  .pg-sec .card-sub{margin-bottom:0;max-width:760px;}
+  .pg-sec h4{font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--text-secondary);margin:18px 0 8px;font-weight:700;}
+  .pg-sec .toolbar select,.pg-sec .toolbar input[type="search"]{padding:6px 10px;}
+  .pg-meta{font-size:12px;margin:0 0 6px;}
+  .pg-table{max-height:600px;box-shadow:none;}
+  .pg-grid2{display:grid;grid-template-columns:1fr 1fr;gap:20px;}
+  .pg-grid2>div{min-width:0;}
+  .pg-sec .tl-row{overflow-wrap:anywhere;}
+  .btn-page{text-decoration:none;border-color:var(--accent);color:var(--accent);}
+  @media (max-width:920px){ .pg-grid2{grid-template-columns:1fr;} .pg-projects{text-align:left;} .finder input{min-width:180px;} }
+  @media (max-width:600px){ .header-actions{flex-wrap:wrap;} .finder{flex:1 1 100%;order:3;} .finder input{width:100%;min-width:0;}
+    .vp-field{flex-wrap:wrap;min-width:0;max-width:100%;} .vp-field select{max-width:100%;} .pg-toc{position:static;} }
+
+  /* Variables over time (SVG, drawn by the page; styled here) */
+  .vp-controls{display:flex;gap:10px 16px;flex-wrap:wrap;align-items:center;margin:4px 0 10px;font-size:13px;}
+  .vp-field{display:flex;align-items:center;gap:7px;color:var(--text-secondary);font-weight:600;font-size:12px;}
+  .vp-field select{padding:6px 9px;border:1px solid var(--border-strong);border-radius:7px;font-size:13px;background:var(--bg-card);
+    color:var(--text-primary);font-family:inherit;max-width:min(520px,80vw);font-weight:400;}
+  .vp-compare{display:flex;gap:14px;flex-wrap:wrap;}
+  .vp-check{display:flex;align-items:center;gap:5px;cursor:pointer;user-select:none;}
+  .vp-check input{accent-color:var(--accent);}
+  .vp-check.off{opacity:.45;cursor:not-allowed;}
+  .vp-hint{font-size:12px;}
+  .vp-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:4px;}
+  .vp-title{font-weight:650;font-size:13.5px;}
+  .vp-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary);}
+  .vp-legend .item{display:inline-flex;align-items:center;}
+  .vp-area{position:relative;min-height:60px;}
+  .vp-svg{display:block;max-width:100%;height:auto;overflow:visible;}
+  .vp-svg:focus{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px;}
+  .vp-grid{stroke:var(--chart-grid);stroke-width:1;}
+  .vp-axis{stroke:var(--border-strong);stroke-width:1;}
+  .vp-tick{fill:var(--text-secondary);font-size:11px;font-family:inherit;}
+  .vp-line{fill:none;stroke-linejoin:round;stroke-linecap:round;}
+  .vp-line.self{stroke:var(--accent);stroke-width:2.2;}
+  .vp-line.other{stroke:var(--text-secondary);stroke-opacity:.32;stroke-width:1.2;}
+  .vp-line.other.hot{stroke:#DD8452;stroke-opacity:1;stroke-width:2;}
+  .vp-line.mean{stroke:#C44E52;stroke-width:2;stroke-dasharray:6 4;}
+  .vp-dot.self{fill:var(--accent);stroke:var(--bg-card);stroke-width:1.5;}
+  .vp-dot.other{fill:var(--text-secondary);fill-opacity:.45;}
+  .vp-dot.mean{fill:#C44E52;stroke:var(--bg-card);stroke-width:1;}
+  .vp-dot.hot{fill:#DD8452;stroke:var(--bg-card);stroke-width:1.5;}
+  .vp-cross{stroke:var(--text-secondary);stroke-dasharray:3 3;stroke-width:1;}
+  .vp-hit{fill:transparent;cursor:crosshair;}
+  .vp-tip{position:absolute;z-index:5;pointer-events:none;background:var(--bg-card);border:1px solid var(--border-strong);border-radius:8px;
+    box-shadow:0 8px 22px rgba(0,0,0,.18);padding:7px 10px;font-size:12px;min-width:180px;max-width:320px;}
+  .vp-tip .tip-head{font-weight:700;margin-bottom:3px;}
+  .vp-tip .tip-row{display:flex;align-items:center;gap:6px;}
+  .vp-tip .tip-name{flex:1;font-family:'SF Mono',ui-monospace,'Cascadia Mono',Menlo,Consolas,monospace;font-size:11.5px;}
+  .vp-tip .tip-sub{font-size:11px;margin:0 0 3px 20px;}
+  .vp-key{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;flex:none;}
+  .vp-key.self{background:var(--accent);}
+  .vp-key.mean{background:#C44E52;}
+  .vp-key.other{background:var(--text-secondary);opacity:.55;}
+  .vp-key.other.hot{background:#DD8452;opacity:1;}
+  .vp-empty{padding:26px;text-align:center;color:var(--text-secondary);font-size:13px;border:1px dashed var(--border-strong);border-radius:8px;}
+  .vp-empty.error{color:var(--negative);}
+  .vp-note{font-size:12px;color:var(--text-secondary);margin-top:6px;line-height:1.55;max-width:980px;}
+  .vp-values{margin-top:8px;}
+  .vp-table{max-height:420px;overflow:auto;margin-top:6px;}
+  .vp-table table.data tbody td{padding:6px 10px;}
+  .vp-table-bar{display:flex;align-items:center;gap:10px;margin:4px 0 6px;font-size:12px;}
+
   /* -------- live-mode additions -------- */
   .sample-badge.live{color:#8ee6a8;background:rgba(31,157,85,.14);border-color:rgba(31,157,85,.4);}
   .sample-badge.live.loading{color:#ffd479;background:rgba(217,140,0,.14);border-color:rgba(217,140,0,.35);}
@@ -473,6 +584,11 @@ try{
         </div>
       </div>
       <div class="header-actions">
+        <div class="finder" id="finder">
+          <input type="search" id="goto" placeholder="Go to a subject or project…" autocomplete="off" spellcheck="false"
+                 aria-label="Go to the page of a subject or project (g)" aria-controls="goto-list" title="Go to the page of a subject or a project: type part of its ID or name (g)">
+          <div class="finder-list" id="goto-list" role="listbox" hidden></div>
+        </div>
         <button class="btn-theme" id="theme-toggle" type="button" title="Toggle dark / light theme (t)" aria-label="Toggle dark / light theme">
           <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
           <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -565,6 +681,11 @@ try{
 
   <!-- OVERVIEW -->
   <section class="view active" id="view-overview">
+    <div class="card proj-card">
+      <h3>Projects</h3>
+      <div class="card-sub">Each project has a page with all of its data; so has every subject. Find a subject with the search box at the top (g), or from its project’s page.</div>
+      <div class="proj-links" id="proj-links"></div>
+    </div>
     <div class="kpi-row" id="kpi-row"></div>
     <div class="chart-grid" id="chart-grid">
       <div class="card">
@@ -681,6 +802,9 @@ try{
     <div class="table-wrap" id="variables-table"></div>
   </section>
 
+  <!-- PROJECT / SUBJECT PAGE (#page=project:<id> or #page=subject:<id>) -->
+  <div class="page" id="entity-page"></div>
+
   <footer class="app-footer">
     Lab Metadata Explorer · live database view · data as of <span id="asof2"></span> ·
     generated to match <code style="font-family:ui-monospace,monospace">design_docs/schema.sql</code>
@@ -770,7 +894,7 @@ window.__initDashboard = function(){
   ['people','probes','pipelines','storageRoots','species','projects','projectMembers',
    'projectArtifacts','subjects','sessions','events','artifacts','eventInputs',
    'eventTypeMeta','roleMeta','tagNamespaces','tags','tagAssignments',
-   'variables','variableValues','retractions','dispositions'].forEach(k=>{ if(!Array.isArray(D[k])) D[k]=[]; });
+   'variables','variableValues','retractions','dispositions','subjectForms'].forEach(k=>{ if(!Array.isArray(D[k])) D[k]=[]; });
   const NOW = D.NOW;
 
   // ---- lookups ----
@@ -1438,6 +1562,9 @@ window.__initDashboard = function(){
     const st = sortState[containerId] || (sortState[containerId]={col:opts.defaultSort||null, dir:opts.defaultDir||'desc'});
     function draw(){
       let data=rows.slice();
+      // a sort kept from another table in this container (a page's tables differ
+      // from one page to the next) falls back to the table's own default
+      if(st.col && !columns.some(c=>c.key===st.col)){ st.col=opts.defaultSort||null; st.dir=opts.defaultDir||'desc'; }
       if(st.col){
         const col=columns.find(c=>c.key===st.col);
         data.sort((a,b)=>{
@@ -1449,7 +1576,7 @@ window.__initDashboard = function(){
         });
       }
       const cont=document.getElementById(containerId);
-      if(!data.length){ cont.innerHTML=`<div class="empty">No matching rows for the current filters.</div>`; return; }
+      if(!data.length){ cont.innerHTML=`<div class="empty">${esc(opts.emptyText||'No matching rows for the current filters.')}</div>`; return; }
       const limit = opts.limit||400;
       const shown = data.slice(0,limit);
       let html='<table class="data"><thead><tr>';
@@ -1488,10 +1615,11 @@ window.__initDashboard = function(){
     });
     document.getElementById('projects-meta').textContent = `${rows.length} project${rows.length!==1?'s':''}`;
     const cols=[
-      {key:'name',label:'Project',render:p=>`<span style="font-weight:600">${esc(p.name)}</span>`},
+      {key:'name',label:'Project',render:p=>projectLink(p.project_id,`<span style="font-weight:600">${esc(p.name)}</span>`)},
       {key:'description',label:'Description',sortable:false,render:p=>`<span class="truncate" style="max-width:320px;display:inline-block;vertical-align:bottom" title="${esc(p.description||'')}">${esc(p.description||'—')}</span>`},
       {key:'_members',label:'Members',cls:'num',sortVal:p=>(membersByProject.get(p.project_id)||[]).length,render:p=>(membersByProject.get(p.project_id)||[]).length},
-      {key:'_subjects',label:'Subjects',cls:'num',sortVal:p=>subjectCountByProject.get(p.project_id)||0,render:p=>subjectCountByProject.get(p.project_id)||0},
+      {key:'_subjects',label:'Subjects',cls:'num',sortVal:p=>(subjectCountByProject.get(p.project_id)||0)+guestCount(p.project_id),
+        render:p=>`${subjectCountByProject.get(p.project_id)||0}${guestCount(p.project_id)?` <span class="muted" title="subjects of other projects with a form in this one">+${guestCount(p.project_id)}</span>`:''}`},
       {key:'_sessions',label:'Sessions',cls:'num',sortVal:p=>sessionCountByProject.get(p.project_id)||0,render:p=>sessionCountByProject.get(p.project_id)||0},
       {key:'_files',label:'Files',cls:'num',sortVal:p=>artifactCountByProject.get(p.project_id)||0,render:p=>artifactCountByProject.get(p.project_id)||0},
       {key:'_docs',label:'Documents',cls:'num',sortVal:p=>(docsByProject.get(p.project_id)||[]).length,render:p=>(docsByProject.get(p.project_id)||[]).length},
@@ -1503,6 +1631,7 @@ window.__initDashboard = function(){
     ];
     sortableTable('projects-table',cols,rows,{clickable:true,defaultSort:'name',defaultDir:'asc',
       rowAttrs:p=>`data-project="${esc(p.project_id)}"`, onClick:d=>openProject(d.project)});
+    document.getElementById('projects-meta').textContent += ' · a name opens the project’s page, a row a quick look';
   }
 
   /* ------------------------------------------------- projects tree (browse) */
@@ -1755,20 +1884,33 @@ window.__initDashboard = function(){
     return wrapClass ? `<div class="${wrapClass}">${inner}</div>` : inner;
   }
 
+  // one project document: a web link, another stored URI, or a NAS path
+  function projectDocRow(a){
+    const loc = webHref(a.uri)
+      ? `<a class="link" href="${esc(webHref(a.uri))}" target="_blank" rel="noopener noreferrer">${esc(a.uri)}</a>`
+      : a.uri ? `<span class="mono">${esc(a.uri)}</span>`
+      : `<span class="mono">${esc((rootById.get(a.storage_root_id)||{}).name||'')}:${esc(a.relative_path||'')}</span>`;
+    return `<div class="tl-row">${projKindPill(a.kind)} <span>${esc(a.title)}</span> ${a.content_type?`<span class="muted">${esc(a.content_type)}</span>`:''} · ${loc}</div>`;
+  }
+  const pageButton = (kind,id,label) => `<a class="btn-export btn-page" href="${esc(pageHref(kind,id))}" data-page-kind="${esc(kind)}" data-page-id="${esc(id)}" title="Open the page with all of its data (o)">${esc(label)} →</a>`;
+
   function openProject(pid){
     const p=projectById.get(pid); if(!p) return;
     const mem=membersByProject.get(pid)||[];
     const docs=docsByProject.get(pid)||[];
-    const subs=D.subjects.filter(s=>s.project_id===pid).sort((a,b)=>a.subject_id.localeCompare(b.subject_id));
-    const subIds=new Set(subs.map(s=>s.subject_id));
-    // sessions, files (artifacts) and events reach a project through their subject
-    const projSessions=D.sessions.filter(x=>subIds.has(x.subject_id)).sort((a,b)=>a.started_at<b.started_at?1:-1);
-    const projArtifacts=D.artifacts.filter(a=>a.subject_id&&subIds.has(a.subject_id)&&isArtifactActive(a)).sort((a,b)=>(b.size_bytes||0)-(a.size_bytes||0));
-    const projEvents=D.events.filter(e=>e.subject_id&&subIds.has(e.subject_id)&&isEventActive(e));
-    const projBytes=projArtifacts.reduce((a,x)=>a+(x.size_bytes||0),0);
+    // the project's own subjects and everything of theirs, and the subjects
+    // with a form in it with the entries on those forms (projectScope)
+    const sc=projectScope(pid);
+    const subs=sc.subjects;
+    const projSessions=sc.sessions.slice().sort((a,b)=>a.started_at<b.started_at?1:-1);
+    const projArtifacts=sc.artifacts.filter(isArtifactActive).sort((a,b)=>(b.size_bytes||0)-(a.size_bytes||0));
+    const projEvents=sc.events.filter(isEventActive);
+    const projBytes=totalBytes(projArtifacts);   // each file once
+    const nGuest=subs.filter(m=>!m.home).length;
 
     const icon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>';
     let body = `<div class="export-bar">
+      ${pageButton('project',pid,'Open project page')}
       <span class="export-label">Export all data</span>
       <button class="btn-export" data-export="csv" title="Download every project table as one CSV file">${icon}CSV</button>
       <button class="btn-export" data-export="xls" title="Download a multi-sheet Excel workbook (one sheet per table)">${icon}Excel</button>
@@ -1780,7 +1922,7 @@ window.__initDashboard = function(){
       ['Started',fmtDate(p.started_on)],
       ['Status', p.is_active?'<span class="pill active">active</span>':'<span class="pill superseded">inactive</span>',true],
       ['Members',mem.length],
-      ['Subjects',subs.length],
+      ['Subjects',nGuest?`${subs.length} (${nGuest} through a form)`:subs.length],
       ['Sessions',projSessions.length],
       ['Events',projEvents.length],
       ['Files',`${projArtifacts.length} · ${fmtBytes(projBytes)}`],
@@ -1794,19 +1936,14 @@ window.__initDashboard = function(){
       m=>`<div class="tl-row"><span class="pill">${esc(m.role||'member')}</span> <span>${esc(personName(m.person_id))}</span></div>`, 'timeline');
 
     body+=`<h4>Documents (${docs.length})</h4>`;
-    body+=listCapped(docs, 100, a=>{
-      const loc = webHref(a.uri)
-        ? `<a class="link" href="${esc(webHref(a.uri))}" target="_blank" rel="noopener noreferrer">${esc(a.uri)}</a>`
-        : a.uri ? `<span class="mono">${esc(a.uri)}</span>`
-        : `<span class="mono">${esc((rootById.get(a.storage_root_id)||{}).name||'')}:${esc(a.relative_path||'')}</span>`;
-      return `<div class="tl-row">${projKindPill(a.kind)} <span>${esc(a.title)}</span> ${a.content_type?`<span class="muted">${esc(a.content_type)}</span>`:''} · ${loc}</div>`;
-    }, 'timeline');
+    body+=listCapped(docs, 100, projectDocRow, 'timeline');
 
     body+=`<h4>Subjects (${subs.length})</h4>`;
-    body+=listCapped(subs, 200, s=>{
-      const sc=subjectCurrent.get(s.subject_id)||{};
+    body+=listCapped(subs, 200, m=>{
+      const s=m.s, sc=subjectCurrent.get(s.subject_id)||{};
       const st=sc.is_endpointed?'<span class="pill superseded">endpointed</span>':'<span class="pill active">active</span>';
-      return `<div class="tl-row"><span class="link" data-open-subject="${esc(s.subject_id)}"><span class="mono">${esc(s.subject_id)}</span></span> <span class="muted">${esc(speciesName(s.species_code))}</span> ${st} <span class="muted">${sessionCountBySubject.get(s.subject_id)||0} sess · ${eventCountBySubject.get(s.subject_id)||0} ev</span></div>`;
+      const via=m.home?'':` <span class="pill" title="Its own project is ${esc(projectName(s.project_id))}">via ${esc(m.forms.map(f=>formLabel(f.form_name)).join(', '))}</span>`;
+      return `<div class="tl-row"><span class="link" data-open-subject="${esc(s.subject_id)}"><span class="mono">${esc(s.subject_id)}</span></span>${via} <span class="muted">${esc(speciesName(s.species_code))}</span> ${st} <span class="muted">${sessionCountBySubject.get(s.subject_id)||0} sess · ${eventCountBySubject.get(s.subject_id)||0} ev</span> ${subjectLink(s.subject_id,'page')}</div>`;
     }, 'timeline');
 
     body+=`<h4>Sessions (${projSessions.length})</h4>`;
@@ -1840,11 +1977,14 @@ window.__initDashboard = function(){
     const p=projectById.get(pid);
     const mem=membersByProject.get(pid)||[];
     const docs=docsByProject.get(pid)||[];
-    const subs=D.subjects.filter(s=>s.project_id===pid).sort((a,b)=>a.subject_id.localeCompare(b.subject_id));
-    const subIds=new Set(subs.map(s=>s.subject_id));
-    const sessions=D.sessions.filter(x=>subIds.has(x.subject_id)).sort((a,b)=>a.started_at<b.started_at?1:-1);
-    const events=D.events.filter(e=>e.subject_id&&subIds.has(e.subject_id)).sort((a,b)=>a.occurred_at<b.occurred_at?1:-1);
-    const artifacts=D.artifacts.filter(a=>a.subject_id&&subIds.has(a.subject_id)).sort((a,b)=>(b.size_bytes||0)-(a.size_bytes||0));
+    // what the project's page shows (projectScope): its own subjects and all
+    // of their data, plus the subjects with a form in it and those entries
+    const sc=projectScope(pid);
+    const subs=sc.subjects.map(m=>m.s);
+    const assoc=new Map(sc.subjects.map(m=>[m.s.subject_id, m.home?'own project':'subject form: '+m.forms.map(f=>f.form_name).join(', ')]));
+    const sessions=sc.sessions.slice().sort((a,b)=>a.started_at<b.started_at?1:-1);
+    const events=sc.events.slice().sort((a,b)=>a.occurred_at<b.occurred_at?1:-1);
+    const artifacts=sc.artifacts.slice().sort((a,b)=>(b.size_bytes||0)-(a.size_bytes||0));
     const rootName=id=>(rootById.get(id)||{}).name||'';
     const sessLabel=id=>(sessionById.get(id)||{}).label||'';
     return {
@@ -1861,7 +2001,8 @@ window.__initDashboard = function(){
         description:a.description||'', created_at:a.created_at||'', created_by:personName(a.created_by) })),
       subjects: subs.map(s=>{ const sc=subjectCurrent.get(s.subject_id)||{};
         return {
-          subject_id:s.subject_id, species:speciesName(s.species_code), sex:s.sex,
+          subject_id:s.subject_id, in_project:assoc.get(s.subject_id), own_project:projectName(s.project_id),
+          species:speciesName(s.species_code), sex:s.sex,
           strain:s.strain||'', genotype:s.genotype||'', source:s.source||'',
           date_of_birth:s.date_of_birth||'',
           latest_weight_g:sc.latest_weight_g!=null?sc.latest_weight_g:'',
@@ -1893,6 +2034,11 @@ window.__initDashboard = function(){
         state:artifactState(a),
         file:(dispositionOf(a)||{}).disposition||'present',
         retraction_reason:(retractionOf('artifact',a.artifact_id)||{}).reason||'' })),
+      // the templates in use for a subject in this project (lab.subject_form)
+      forms: sc.forms.slice().sort((a,b)=>a.form_name.localeCompare(b.form_name)||a.subject_id.localeCompare(b.subject_id)).map(f=>({
+        subject_form_id:f.subject_form_id, form_name:f.form_name, form_label:f.form_label||'', subject_id:f.subject_id,
+        form_version:f.form_version, entries:sc.events.filter(e=>e.event_type==='observation' && isEventActive(e) && (e.detail||{}).subject_form_id===f.subject_form_id).length,
+        notes:f.notes||'', retired_at:f.retired_at||'', created_at:f.created_at||'', created_by:personName(f.created_by) })),
       // the current value of every variable on the project and on each row
       // above, one line per value (the value exactly as stored, as text)
       variables: [['project',[pid]], ['subject',subs.map(x=>x.subject_id)], ['session',sessions.map(x=>x.session_id)],
@@ -2004,11 +2150,11 @@ window.__initDashboard = function(){
   function renderSubjects(){
     const q=(document.getElementById('subjects-search').value||'').toLowerCase();
     let rows=filteredSubjects();
-    if(q) rows=rows.filter(s=> (s.subject_id+' '+projectName(s.project_id)+' '+(s.strain||'')+' '+(s.genotype||'')+' '+(s.source||'')).toLowerCase().includes(q));
-    document.getElementById('subjects-meta').textContent = `${rows.length} subject${rows.length!==1?'s':''}`;
+    if(q) rows=rows.filter(s=> (s.subject_id+' '+subjectProjects(s.subject_id).map(x=>projectName(x.project_id)).join(' ')+' '+(s.strain||'')+' '+(s.genotype||'')+' '+(s.source||'')).toLowerCase().includes(q));
+    document.getElementById('subjects-meta').textContent = `${rows.length} subject${rows.length!==1?'s':''} · an ID opens the subject’s page, a row a quick look`;
     const cols=[
-      {key:'subject_id',label:'Subject ID',render:s=>`<span class="mono" style="font-weight:600">${esc(s.subject_id)}</span>`},
-      {key:'_project',label:'Project',sortVal:s=>projectName(s.project_id),render:s=>esc(projectName(s.project_id))},
+      {key:'subject_id',label:'Subject ID',render:s=>subjectLink(s.subject_id,`<span class="mono" style="font-weight:600">${esc(s.subject_id)}</span>`)},
+      {key:'_project',label:'Project',sortVal:s=>projectName(s.project_id),render:s=>subjectProjectLinks(s.subject_id)},
       {key:'species_code',label:'Species',render:s=>esc(speciesName(s.species_code))},
       {key:'sex',label:'Sex',render:s=>`<span class="pill">${esc(s.sex)}</span>`},
       {key:'strain',label:'Strain / genotype',render:s=>esc([s.strain,s.genotype].filter(Boolean).join(' · ')||'—')},
@@ -2036,7 +2182,7 @@ window.__initDashboard = function(){
     document.getElementById('sessions-meta').textContent = `${rows.length} session${rows.length!==1?'s':''}`;
     const cols=[
       {key:'label',label:'Session',render:s=>`<span class="mono" style="font-weight:600">${esc(s.label)}</span>`},
-      {key:'subject_id',label:'Subject',render:s=>`<span class="mono">${esc(s.subject_id)}</span>`},
+      {key:'subject_id',label:'Subject',render:s=>subjectLink(s.subject_id)},
       {key:'started_at',label:'Started',sortVal:s=>s.started_at,render:s=>fmtDateTime(s.started_at)},
       {key:'_dur',label:'Duration',cls:'num',sortVal:s=>sessionDur(s),render:s=>fmtDur(sessionDur(s))},
       {key:'rig',label:'Rig',render:s=>`<span class="pill">${esc(s.rig||'—')}</span>`},
@@ -2063,7 +2209,7 @@ window.__initDashboard = function(){
     const cols=[
       {key:'occurred_at',label:'Occurred',sortVal:e=>e.occurred_at,render:e=>fmtDateTime(e.occurred_at)},
       {key:'event_type',label:'Type',render:e=>typeBadge(e.event_type)},
-      {key:'subject_id',label:'Subject',render:e=>e.subject_id?`<span class="mono">${esc(e.subject_id)}</span>`:'—'},
+      {key:'subject_id',label:'Subject',render:e=>e.subject_id?subjectLink(e.subject_id):'—'},
       {key:'_summary',label:'Summary',sortable:false,render:e=>`<span class="truncate" style="max-width:360px;display:inline-block;vertical-align:bottom">${eventSummary(e)}</span>`},
       {key:'_by',label:'Recorded by',render:e=>esc(personName(e.recorded_by))},
       {key:'_state',label:'State',sortVal:e=>eventState(e),render:e=>statePill('event',e)},
@@ -2090,7 +2236,7 @@ window.__initDashboard = function(){
       {key:'role',label:'Role',render:a=>`<span class="pill">${esc(a.role||'—')}</span>`},
       {key:'format',label:'Fmt',render:a=>esc(a.format||'—')},
       {key:'size_bytes',label:'Size',cls:'num',sortVal:a=>a.size_bytes||0,render:a=>fmtBytes(a.size_bytes)},
-      {key:'subject_id',label:'Subject',render:a=>a.subject_id?`<span class="mono">${esc(a.subject_id)}</span>`:'—'},
+      {key:'subject_id',label:'Subject',render:a=>a.subject_id?subjectLink(a.subject_id):'—'},
       {key:'_root',label:'Root',render:a=>esc((rootById.get(a.storage_root_id)||{}).name||'—')},
       {key:'created_at',label:'Created',sortVal:a=>a.created_at,render:a=>fmtDate(a.created_at)},
       {key:'_verif',label:'Verify',sortVal:a=>a.verification.status,
@@ -2211,7 +2357,8 @@ window.__initDashboard = function(){
     return {name:v.name, row:v.current, grams:Number.isFinite(g)&&g>0?g:null, units:u};
   }
   const pctOf = (w,b) => b ? (w/b*100).toFixed(1)+'%' : '—';
-  function weightSection(sid){
+  function weightSection(sid, pfx){
+    pfx=pfx||'weight';
     const ws=subjectWeights(sid), base=subjectBaseline(sid);
     let h=`<h4>Weight (${ws.length} measurement${ws.length!==1?'s':''})</h4>`;
     if(base) h+= base.grams!=null
@@ -2219,15 +2366,16 @@ window.__initDashboard = function(){
       : `<div class="cap-note">The baseline weight variable is in ${esc(base.units)}, which this page cannot convert to grams; it is not drawn.</div>`;
     if(!ws.length) return h+`<div class="lineage-empty">No active weight measurements.</div>`;
     const b=base&&base.grams;
-    h+=`<div class="weight-wrap" id="weight-wrap"><canvas id="weight-chart" aria-label="Weight over time"></canvas></div>`;
-    h+=`<details class="var-hist" id="weight-details"><summary>Weights as a table</summary><div class="weight-table"><table class="data"><thead><tr><th>Occurred</th><th class="num">Weight (g)</th>${b?'<th class="num">% of baseline</th>':''}<th></th></tr></thead><tbody>`+
+    h+=`<div class="weight-wrap" id="${pfx}-wrap"><canvas id="${pfx}-chart" aria-label="Weight over time"></canvas></div>`;
+    h+=`<details class="var-hist" id="${pfx}-details"><summary>Weights as a table</summary><div class="weight-table"><table class="data"><thead><tr><th>Occurred</th><th class="num">Weight (g)</th>${b?'<th class="num">% of baseline</th>':''}<th></th></tr></thead><tbody>`+
       ws.slice().reverse().map(e=>`<tr><td>${fmtDateTime(e.occurred_at)}</td><td class="num">${esc(e.detail.weight_g)}</td>${b?`<td class="num">${pctOf(Number(e.detail.weight_g),b)}</td>`:''}<td><span class="link" data-open-event="${esc(e.event_id)}">details</span></td></tr>`).join('')+
       `</tbody></table></div></details>`;
     return h;
   }
-  function drawWeightChart(sid){
-    const wrap=document.getElementById('weight-wrap'); if(!wrap) return;
-    const showTable=msg=>{ wrap.outerHTML=`<div class="muted" style="font-size:12.5px;margin-bottom:4px">${msg}</div>`; const d=document.getElementById('weight-details'); if(d) d.open=true; };
+  function drawWeightChart(sid, pfx, list){
+    pfx=pfx||'weight'; list=list||modalCharts;
+    const wrap=document.getElementById(pfx+'-wrap'); if(!wrap) return;
+    const showTable=msg=>{ wrap.outerHTML=`<div class="muted" style="font-size:12.5px;margin-bottom:4px">${msg}</div>`; const d=document.getElementById(pfx+'-details'); if(d) d.open=true; };
     if(typeof Chart==='undefined'){ showTable('Chart unavailable (Chart.js did not load); the weights are listed below.'); return; }
     const ws=subjectWeights(sid), base=subjectBaseline(sid), b=base&&base.grams;
     const pts=ws.map(e=>({x:parseTs(e.occurred_at).getTime(), y:Number(e.detail.weight_g), id:e.event_id}));
@@ -2236,7 +2384,7 @@ window.__initDashboard = function(){
     if(b) sets.push({label:`Baseline ${b} g`,data:[{x:Math.min(...xs),y:b},{x:Math.max(...xs),y:b}],borderColor:'#C44E52',borderDash:[6,4],pointRadius:0,borderWidth:1.5,fill:false});
     const dayOf = v => localDay(new Date(v).toISOString());
     try{
-      modalCharts.push(new Chart(document.getElementById('weight-chart'),{
+      list.push(new Chart(document.getElementById(pfx+'-chart'),{
         type:'line', data:{datasets:sets},
         options:{responsive:true,maintainAspectRatio:false,animation:false,parsing:true,
           interaction:{mode:'nearest',intersect:false},
@@ -2422,6 +2570,7 @@ window.__initDashboard = function(){
   /* --------------------------------------------------------- keyboard shortcuts */
   const SEARCH_BY_VIEW={projects:'projects-search',subjects:'subjects-search',sessions:'sessions-search',events:'events-search',artifacts:'artifacts-search',variables:'variables-search'};
   function focusCurrentSearch(){
+    if(currentPage){ const b=document.getElementById('pg-main-search'); if(b) b.focus(); return; }
     const id=SEARCH_BY_VIEW[currentView];
     if(id) document.getElementById(id).focus();
   }
@@ -2431,7 +2580,10 @@ window.__initDashboard = function(){
       ['?','Show this shortcuts help'],
       ['Esc','Close the open dialog'],
       ['c','Copy a link to the open record (the URL also always holds the tab, filters and open record)'],
-      ['1 – 7','Switch tabs (Overview → Variables)'],
+      ['1 – 7','Switch tabs (Overview → Variables); on a project or subject page, leave it for that tab'],
+      ['g','Go to the page of a subject or project: type part of its ID or name, ↑ ↓, Enter'],
+      ['o','In a project or subject dialog: open its page'],
+      ['p','On a project or subject page: go to its plot (← → read the values when the plot has the focus)'],
       ['/','Focus the search box for the current tab'],
       ['r','Refresh data from the database'],
       ['#','Focus the tag filter (e.g. stage:raw -qc:fail topic:*)'],
@@ -2451,6 +2603,8 @@ window.__initDashboard = function(){
     const typing = tag==='input'||tag==='textarea'||tag==='select'||(e.target&&e.target.isContentEditable);
     if(e.key==='?'){ if(!typing){ e.preventDefault(); showShortcutsHelp(); } return; }
     if(!typing && !e.ctrlKey && !e.metaKey && !e.altKey && e.key==='c' && overlay.classList.contains('open') && currentRecord){ copyRecordLink(); return; }
+    if(!typing && !e.ctrlKey && !e.metaKey && !e.altKey && e.key==='o' && overlay.classList.contains('open') && currentRecord
+       && (currentRecord.kind==='project' || currentRecord.kind==='subject')){ goPage(currentRecord.kind, currentRecord.id); return; }
     if(typing || e.ctrlKey || e.metaKey || e.altKey || overlay.classList.contains('open')) return;
     if(e.key>='1' && e.key<='7'){
       const tabs=[...document.getElementById('tabs').querySelectorAll('.tab')];
@@ -2459,9 +2613,12 @@ window.__initDashboard = function(){
     }
     if(e.key==='/'){ e.preventDefault(); focusCurrentSearch(); return; }
     if(e.key==='r'){ location.reload(); return; }
-    if(e.key==='#'){ e.preventDefault(); document.getElementById('f-tags').focus(); return; }
+    if(e.key==='#'){ e.preventDefault(); if(currentPage) leavePage(); document.getElementById('f-tags').focus(); return; }
+    if(e.key==='g'){ e.preventDefault(); document.getElementById('goto').focus(); return; }
+    if(e.key==='p' && currentPage){ const c=document.getElementById('pg-sec-plot'), v=document.getElementById('pg-plot-var');
+      if(c){ e.preventDefault(); c.scrollIntoView({behavior:'smooth',block:'start'}); if(v) v.focus({preventScroll:true}); } return; }
     if(e.key==='t'){ document.getElementById('theme-toggle').click(); return; }
-    if(e.key==='f'){ document.getElementById('f-clear').click(); return; }
+    if(e.key==='f'){ if(currentPage) leavePage(); document.getElementById('f-clear').click(); return; }
   });
 
   function kv(pairs){
@@ -2478,8 +2635,8 @@ window.__initDashboard = function(){
     const arts=D.artifacts.filter(a=>a.subject_id===sid && isArtifactActive(a));
     const subSessions=D.sessions.filter(x=>x.subject_id===sid);
 
-    let body = kv([
-      ['Project', s.project_id?`<span class="link" data-open-project="${esc(s.project_id)}">${esc(projectName(s.project_id))}</span>`:'—',true],
+    let body = `<div class="export-bar">${pageButton('subject',sid,'Open subject page')}</div>`+kv([
+      ['Projects', subjectProjectLinks(sid,{mark:true}),true],
       ['Species',speciesName(s.species_code)],
       ['Sex',s.sex],
       ['Strain',s.strain||'—'],
@@ -2674,6 +2831,1048 @@ window.__initDashboard = function(){
     openModal(`<span class="pill">${esc(a.role||'artifact')}</span> Artifact`, `${esc(a.format||'')} · ${fmtBytes(a.size_bytes)}`, body, {kind:'artifact', id:aid});
   }
 
+  /* ======================================================= project & subject pages
+     A page for each project and each subject (#page=project:<id>,
+     #page=subject:<id>): everything this data holds about it, in sections,
+     with a plot of its variables over time. A link to a page is a real
+     <a href>, so it also opens in a new tab; a plain click navigates in place
+     and adds a history entry, so Back returns to the dashboard as it was.
+     The dashboard's filters do not apply on a page, except Active only, which
+     shows or hides superseded and retracted rows in its lists. Counts and the
+     plot read active rows only. */
+
+  // ---- subject forms: how a subject is associated with another project ----
+  // lab.subject_form is a template in use for one subject in one project: by
+  // default its own project (lab.subject.project_id), but a subject used in
+  // another project has its forms there, and that associates it with it.
+  const subjectFormById = new Map(D.subjectForms.map(f=>[f.subject_form_id,f]));
+  const subjectFormsBySubject = new Map(), subjectFormsByProject = new Map();
+  D.subjectForms.forEach(f=>{ pushInto(subjectFormsBySubject,f.subject_id,f); pushInto(subjectFormsByProject,f.project_id,f); });
+  const formLabelByName = new Map(D.subjectForms.map(f=>[f.form_name, f.form_label||f.form_name]));
+  const formLabel = name => formLabelByName.get(name)||name;
+  const eventsBySubject = new Map(), artifactsBySubject = new Map();
+  D.events.forEach(e=>pushInto(eventsBySubject,e.subject_id,e));
+  D.artifacts.forEach(a=>pushInto(artifactsBySubject,a.subject_id,a));
+  // subjects with a subject form in a project that is not their own
+  const guestsByProject = new Map();
+  subjectFormsByProject.forEach((fs,pid)=> guestsByProject.set(pid,
+    [...new Set(fs.filter(f=>(subjectById.get(f.subject_id)||{}).project_id!==pid).map(f=>f.subject_id))].sort()));
+  const guestCount = pid => (guestsByProject.get(pid)||[]).length;
+
+  // The projects a subject is associated with: its own first, then every
+  // project where a template is in use for it, by name.
+  function subjectProjects(sid){
+    const s=subjectById.get(sid), out=new Map();
+    if(s && s.project_id) out.set(s.project_id,{project_id:s.project_id, home:true, forms:[]});
+    (subjectFormsBySubject.get(sid)||[]).forEach(f=>{
+      if(!out.has(f.project_id)) out.set(f.project_id,{project_id:f.project_id, home:false, forms:[]});
+      out.get(f.project_id).forms.push(f);
+    });
+    return [...out.values()].sort((a,b)=>(b.home-a.home) || projectName(a.project_id).localeCompare(projectName(b.project_id)));
+  }
+  // What belongs to a project: its own subjects and every session, event and
+  // file of theirs (they reach the project through their subject, as in the
+  // project dialog), plus the subjects that have a subject form in it and
+  // the form entries made on those subject forms.
+  function projectScope(pid){
+    const own=(subjectsByProject.get(pid)||[]).slice().sort((a,b)=>a.subject_id.localeCompare(b.subject_id));
+    const ownIds=new Set(own.map(s=>s.subject_id));
+    const forms=subjectFormsByProject.get(pid)||[];
+    const formIds=new Set(forms.map(f=>f.subject_form_id));
+    const members=own.map(s=>({s, home:true}))
+      .concat((guestsByProject.get(pid)||[]).map(id=>subjectById.get(id)).filter(Boolean).map(s=>({s, home:false})));
+    members.forEach(m=>{ m.forms=forms.filter(f=>f.subject_id===m.s.subject_id); });
+    return {pid, ownIds, forms, subjects:members,
+      sessions: D.sessions.filter(x=>ownIds.has(x.subject_id)),
+      events: D.events.filter(e=>(e.subject_id && ownIds.has(e.subject_id)) ||
+        (e.event_type==='observation' && formIds.has((e.detail||{}).subject_form_id))),
+      artifacts: D.artifacts.filter(a=>a.subject_id && ownIds.has(a.subject_id))};
+  }
+
+  // ---- links to pages ---------------------------------------------------------
+  let currentPage = null;               // {kind:'project'|'subject', id} while a page is shown
+  const pageHref = (kind,id) => '#'+new URLSearchParams({page:kind+':'+id}).toString();
+  const pageLink = (kind,id,html,title) =>
+    `<a class="link" href="${esc(pageHref(kind,id))}" data-page-kind="${esc(kind)}" data-page-id="${esc(id)}"${title?` title="${esc(title)}"`:''}>${html}</a>`;
+  const subjectLink = (sid,html) => pageLink('subject', sid, html==null?`<span class="mono">${esc(sid)}</span>`:html, `Open the page of subject ${sid}`);
+  const projectLink = (pid,html) => projectById.has(pid)
+    ? pageLink('project', pid, html==null?esc(projectName(pid)):html, `Open the page of project ${projectName(pid)}`) : esc(projectName(pid));
+  // the projects of a subject as links: its own, then "+ Other (via a form)"
+  function subjectProjectLinks(sid, opts){
+    const ps=subjectProjects(sid);
+    if(!ps.length) return '—';
+    return ps.map(x=>projectLink(x.project_id)+(x.home ? (opts&&opts.mark?' <span class="muted">(own)</span>':'')
+      : ` <span class="muted" title="${esc(x.forms.map(f=>f.form_label||f.form_name).join(', '))}">(via ${x.forms.length===1?esc(formLabel(x.forms[0].form_name))+' form':x.forms.length+' forms'})</span>`)).join(opts&&opts.sep||' · ');
+  }
+
+  /* ------------------------------------------------------ variables over time
+     A variable set on a subject's sessions, events or files forms a series:
+     the subject's rows of one kind (the "carriers"), in time order, each with
+     its current value or none. Kinds are kept apart -- a value on a session is
+     not one on a recording event -- and an event's type is part of its kind,
+     a form entry's template too:
+       session          the subject's sessions, by started_at, then id
+       event:<type>     its active events of that type, by occurred_at, then id
+       form:<template>  its active entries on that template, per subject form,
+                        by occurred_at, then the entry's original event id --
+                        the order of the forms plot (lab.observation_active)
+       artifact:<role>  its active files of that role, dated by their event
+     A row's place in its series is its number on the plot's axis. Every row
+     counts, with a value or not, and a row without one is a gap: no line is
+     drawn across it. Values are placed as numbers and shown as the text the
+     database holds; the mean is computed in exact decimal arithmetic. */
+  const PLOT_LIMIT = 20000;             // rows in one plot; more is refused, never drawn in part
+  const MEAN_EXTRA_PLACES = 2;          // the mean is written with two more decimals than the values
+  const NUM_TEXT = /^-?\d+(?:\.\d+)?$/; // numeric::text of a finite number, as lab.variable_value stores it
+  const groupKind = g => { const i=g.indexOf(':'); return i<0?g:g.slice(0,i); };
+  const groupArg = g => { const i=g.indexOf(':'); return i<0?'':g.slice(i+1); };
+  function groupLabel(g){
+    const k=groupKind(g), r=groupArg(g);
+    if(k==='session') return 'sessions';
+    if(k==='event') return `${etName(r)} events`;
+    if(k==='form') return `${formLabel(r)} entries`;
+    if(k==='artifact') return r ? `${r} files` : 'files with no role';
+    return g;
+  }
+  const axisName = g => ({session:'Session number', form:'Session number', event:'Event number', artifact:'File number'})[groupKind(g)]||'Number';
+  const eventOriginal = id => { let e=eventById.get(id);
+    for(let n=0; e && e.supersedes && eventById.has(e.supersedes) && n<100000; n++) e=eventById.get(e.supersedes);
+    return e ? e.event_id : id; };
+  // the series an entity's value belongs to; null for a row that is not active
+  function carrierOf(kind,id){
+    if(kind==='session'){ const s=sessionById.get(id); return s ? {group:'session', subjectId:s.subject_id} : null; }
+    if(kind==='event'){
+      const e=eventById.get(id); if(!e || !e.subject_id || !isEventActive(e)) return null;
+      if(e.event_type!=='observation') return {group:'event:'+e.event_type, subjectId:e.subject_id};
+      const d=e.detail||{}, f=subjectFormById.get(d.subject_form_id);
+      return {group:'form:'+d.form_name, subjectId:e.subject_id, sfId:d.subject_form_id||null, projectId:f?f.project_id:null};
+    }
+    if(kind==='artifact'){ const a=artifactById.get(id); return a && a.subject_id && isArtifactActive(a) ? {group:'artifact:'+(a.role||''), subjectId:a.subject_id} : null; }
+    return null;
+  }
+  // 'group|variable' -> who holds a current value of it: subjects, subject forms
+  let seriesIdx = null;
+  function seriesIndex(){
+    if(seriesIdx) return seriesIdx;
+    seriesIdx = new Map();
+    varHolders.forEach((list,name)=>list.forEach(h=>{
+      const c=carrierOf(h.kind,h.id); if(!c) return;
+      const k=c.group+'|'+name;
+      let x=seriesIdx.get(k);
+      if(!x) seriesIdx.set(k, x={group:c.group, variable:name, subjects:new Set(), sfs:new Map(), n:0});
+      x.subjects.add(c.subjectId); x.n++;
+      if(c.sfId) x.sfs.set(c.sfId, {subjectId:c.subjectId, projectId:c.projectId});
+    }));
+    return seriesIdx;
+  }
+  const carrierCache = new Map();
+  const cmpText = (a,b) => a<b?-1:a>b?1:0;
+  function carriers(sid, group){
+    const key=sid+'\u0000'+group; if(carrierCache.has(key)) return carrierCache.get(key);
+    const k=groupKind(group), r=groupArg(group), evs=eventsBySubject.get(sid)||[];
+    const sessLabel = e => e.session_id && sessionById.has(e.session_id) ? sessionById.get(e.session_id).label : '';
+    let rows=[];
+    if(k==='session') rows=(sessionsBySubject.get(sid)||[]).map(s=>({kind:'session', id:s.session_id, iso:s.started_at||null, label:s.label, tie:s.session_id}));
+    else if(k==='event') rows=evs.filter(e=>e.event_type===r && isEventActive(e)).map(e=>({kind:'event', id:e.event_id, iso:e.occurred_at, label:sessLabel(e), tie:e.event_id}));
+    else if(k==='form') rows=evs.filter(e=>e.event_type==='observation' && isEventActive(e) && (e.detail||{}).form_name===r)
+      .map(e=>({kind:'event', id:e.event_id, iso:e.occurred_at, label:e.detail.session_label||'', sfId:e.detail.subject_form_id||null, tie:eventOriginal(e.event_id)}));
+    else if(k==='artifact') rows=(artifactsBySubject.get(sid)||[]).filter(a=>(a.role||'')===r && isArtifactActive(a))
+      .map(a=>({kind:'artifact', id:a.artifact_id, iso:artifactWhen(a)||null, label:a.relative_path, tie:a.artifact_id}));
+    // a session without a start time goes last; it has no place on a date axis
+    rows.sort((a,b)=>(a.iso?0:1)-(b.iso?0:1) || cmpText(tsKey(a.iso),tsKey(b.iso)) || cmpText(a.tie,b.tie));
+    carrierCache.set(key,rows); return rows;
+  }
+  const currentRow = (kind,id,name) => { const m=varHistory.get(tagKey(kind,id)), rows=m&&m.get(name); return rows && rows[0].op==='set' ? rows[0] : null; };
+  function seriesOf(sid, group, name, sfId){
+    let rows=carriers(sid,group);
+    if(sfId) rows=rows.filter(r=>r.sfId===sfId);
+    return rows.map((r,i)=>{ const cur=currentRow(r.kind,r.id,name);
+      return {n:i+1, iso:r.iso, t:r.iso?parseTs(r.iso).getTime():null, label:r.label, kind:r.kind, id:r.id, text:cur?String(cur.value):null}; });
+  }
+  // exact decimals: a value's text as a BigInt and its number of decimals
+  function decParse(text){
+    if(!NUM_TEXT.test(text)) return null;
+    const neg=text[0]==='-', body=neg?text.slice(1):text, dot=body.indexOf('.');
+    const frac=dot<0?'':body.slice(dot+1);
+    return {v:(neg?-1n:1n)*BigInt((dot<0?body:body.slice(0,dot))+frac), scale:frac.length};
+  }
+  // The mean of DECS, exactly, rounded half away from zero to PLACES decimals
+  // and written with all of them, never "-0.00" -- web/forms/server.py mean_text.
+  function decMean(decs, places){
+    const scale=decs.reduce((m,d)=>Math.max(m,d.scale),0);
+    let sum=0n; decs.forEach(d=>{ sum+=d.v*10n**BigInt(scale-d.scale); });
+    const num=sum*10n**BigInt(places), den=BigInt(decs.length)*10n**BigInt(scale);
+    const neg=num<0n, a=neg?-num:num;
+    let q=a/den; if(2n*(a%den)>=den) q+=1n;
+    let s=q.toString();
+    if(places>0){ s=s.padStart(places+1,'0'); s=s.slice(0,s.length-places)+'.'+s.slice(s.length-places); }
+    return (neg && q!==0n ? '-' : '')+s;
+  }
+
+  // The variables a page can plot: [{key, group, variable, sfId?, label}]
+  function plotOptions(kind, id){
+    const out=[], idx=seriesIndex();
+    idx.forEach(x=>{
+      if(x.variable==='entry note') return;   // the note on a form entry (reserved): free text, nothing to plot
+      const isForm=groupKind(x.group)==='form', def=varByName.get(x.variable)||{};
+      const base=`${varLabel(x.variable)}${def.units?' ('+def.units+')':''}`;
+      const typ=def.value_type==='number'?'':' · text';
+      if(kind==='subject'){
+        if(!x.subjects.has(id)) return;
+        if(isForm) x.sfs.forEach((v,sfId)=>{ if(v.subjectId===id) out.push({key:x.group+'|'+x.variable+'|'+sfId, group:x.group, variable:x.variable, sfId,
+          label:`${base} — on ${groupLabel(x.group)}${v.projectId?' in '+projectName(v.projectId):''}${typ}`}); });
+        else out.push({key:x.group+'|'+x.variable, group:x.group, variable:x.variable, label:`${base} — on ${groupLabel(x.group)}${typ}`});
+      } else {
+        const hit = isForm ? [...x.sfs.values()].some(v=>v.projectId===id)
+                           : [...x.subjects].some(s=>(subjectById.get(s)||{}).project_id===id);
+        if(hit) out.push({key:x.group+'|'+x.variable, group:x.group, variable:x.variable, label:`${base} — on ${groupLabel(x.group)}${typ}`});
+      }
+    });
+    // numbers first (they can be compared), then by label
+    return out.sort((a,b)=>((varByName.get(a.variable)||{}).value_type==='number'?0:1)-((varByName.get(b.variable)||{}).value_type==='number'?0:1) || a.label.localeCompare(b.label));
+  }
+
+  // What is drawn. ctx: {kind, id, opt, axis:'n'|'date', all, mean, wide, hl}
+  function plotModel(ctx){
+    const opt=ctx.opt, def=varByName.get(opt.variable)||{value_type:'text'}, numeric=def.value_type==='number';
+    const x=seriesIndex().get(opt.group+'|'+opt.variable);
+    if(!x) return {empty:'Nothing to plot.'};
+    const isForm=groupKind(opt.group)==='form';
+    const mk=(sid,sfId)=>{ const sf=sfId?subjectFormById.get(sfId):null;
+      return {key:sfId||sid, subjectId:sid, sfId:sfId||null, projectId:sf?sf.project_id:((subjectById.get(sid)||{}).project_id||null),
+              pts:seriesOf(sid,opt.group,opt.variable,sfId)}; };
+    let self=null, scope=[], scopeText='';
+    if(ctx.kind==='subject'){
+      self=mk(ctx.id, opt.sfId);
+      if(numeric && (ctx.all || ctx.mean)){
+        if(isForm){
+          x.sfs.forEach((v,sfId)=>{ if(sfId!==opt.sfId && (ctx.wide || v.projectId===self.projectId)) scope.push(mk(v.subjectId,sfId)); });
+          scopeText = ctx.wide ? 'in all projects' : `in ${projectName(self.projectId)}`;
+        } else {
+          const home=(subjectById.get(ctx.id)||{}).project_id||null;
+          x.subjects.forEach(sid=>{ if(sid!==ctx.id && (ctx.wide || (subjectById.get(sid)||{}).project_id===home)) scope.push(mk(sid)); });
+          scopeText = ctx.wide ? 'in all projects' : home ? `of ${projectName(home)}` : 'with no project';
+        }
+      }
+      scope.sort((a,b)=>a.subjectId.localeCompare(b.subjectId) || cmpText(a.key,b.key));
+      scope.unshift(self);
+    } else {
+      if(isForm) x.sfs.forEach((v,sfId)=>{ if(v.projectId===ctx.id) scope.push(mk(v.subjectId,sfId)); });
+      else x.subjects.forEach(sid=>{ if((subjectById.get(sid)||{}).project_id===ctx.id) scope.push(mk(sid)); });
+      scope.sort((a,b)=>a.subjectId.localeCompare(b.subjectId) || cmpText(a.key,b.key));
+      scopeText = `of ${projectName(ctx.id)}`;
+      if(ctx.hl) self=scope.find(s=>s.subjectId===ctx.hl)||null;
+      if(!numeric) scope = self ? [self] : [];
+    }
+    const total=scope.reduce((s,x)=>s+x.pts.length,0);
+    if(total>PLOT_LIMIT) return {refused:`These series have ${fmtNum(total)} rows, more than the ${fmtNum(PLOT_LIMIT)} one plot draws. A plot is never drawn in part, since a mean over part of the subjects would be a wrong number.`};
+    let unreadable=0, cats=[];
+    if(numeric) scope.forEach(s=>s.pts.forEach(p=>{
+      if(p.text==null){ p.y=null; return; }
+      const d=decParse(p.text);
+      if(!d){ p.y=null; p.unreadable=true; unreadable++; return; }
+      p.dec=d; p.y=Number(p.text);
+    }));
+    else if(self){
+      cats=[...new Set(self.pts.filter(p=>p.text!=null).map(p=>p.text))].sort((a,b)=>a.localeCompare(b));
+      self.pts.forEach(p=>{ p.y=p.text==null?null:cats.indexOf(p.text); });
+    }
+    // the mean at each number, over the series that have a value there
+    let mean=[], places=0, meanSeries=0, meanSubjects=0;
+    if(numeric && ctx.mean && ctx.axis==='n'){
+      const byN=new Map(), withVal=new Set(), subs=new Set();
+      scope.forEach(s=>s.pts.forEach(p=>{ if(!p.dec) return; places=Math.max(places,p.dec.scale);
+        pushInto(byN,p.n,p.dec); withVal.add(s.key); subs.add(s.subjectId); }));
+      places+=MEAN_EXTRA_PLACES;
+      mean=[...byN.keys()].sort((a,b)=>a-b).map(n=>{ const ds=byN.get(n), text=decMean(ds,places); return {n, text, y:Number(text), count:ds.length}; });
+      meanSeries=withVal.size; meanSubjects=subs.size;
+    }
+    const others = (ctx.kind==='project' || ctx.all) && numeric
+      ? scope.filter(s=>s!==self && s.pts.some(p=>p.y!==null)) : [];
+    const name = s => ctx.wide && isForm && s!==self ? `${s.subjectId} · ${projectName(s.projectId)}` : s.subjectId;
+    scope.forEach(s=>{ s.name=name(s); s.byN=new Map(s.pts.map(p=>[p.n,p])); });
+    return {numeric, def, units:def.units||'', cats, self, others, scope, mean, places, meanSeries, meanSubjects, scopeText, unreadable, isForm};
+  }
+
+  // Round tick values that cover [min, max]: steps of 1, 2 or 5 times a power of ten.
+  function niceTicks(min, max, target){
+    if(min===max){ const pad=min===0?1:Math.abs(min)*0.1; min-=pad; max+=pad; }
+    const raw=(max-min)/Math.max(1,target), mag=Math.pow(10,Math.floor(Math.log10(raw))), m=raw/mag;
+    const step=(m<=1?1:m<=2?2:m<=5?5:10)*mag;
+    const dec=Math.min(20,Math.max(0,-Math.floor(Math.log10(step)+1e-9)));
+    const lo=Math.floor(min/step+1e-9)*step, hi=Math.ceil(max/step-1e-9)*step, ticks=[];
+    for(let i=0,n=Math.round((hi-lo)/step); i<=n; i++) ticks.push((lo+i*step).toFixed(dec));
+    return {lo, hi, ticks:ticks.map(t=>Number(t)===0?(0).toFixed(dec):t)};
+  }
+  // consecutive rows that have a value (and, on a date axis, a time): a line
+  // joins the points of one run and never crosses a row without one
+  function runsOf(pts, dated){
+    const runs=[]; let run=null, last=null;
+    pts.forEach(p=>{
+      if(p.y===null || (dated && p.t==null)){ run=null; return; }
+      if(!run || p.n!==last+1){ run=[]; runs.push(run); }
+      run.push(p); last=p.n;
+    });
+    return runs;
+  }
+  const SVG_NS='http://www.w3.org/2000/svg';
+  function svgEl(tag, attrs, text){
+    const e=document.createElementNS(SVG_NS,tag);
+    Object.keys(attrs||{}).forEach(k=>{ const v=attrs[k]; if(v!=null && v!==false) e.setAttribute(k,String(v)); });
+    if(text!=null) e.textContent=text;
+    return e;
+  }
+  function htmlEl(tag, cls, text){ const e=document.createElement(tag); if(cls) e.className=cls; if(text!=null) e.textContent=text; return e; }
+  const plural = (n,one,many) => `${fmtNum(n)} ${n===1?one:many}`;
+
+  function drawVarPlot(ctx, M){
+    const area=document.getElementById('pg-plot-area'), legend=document.getElementById('pg-plot-legend'),
+          note=document.getElementById('pg-plot-note'), title=document.getElementById('pg-plot-title');
+    if(!area) return;
+    area.innerHTML=''; legend.innerHTML=''; note.textContent='';
+    const message=(text,cls)=>area.appendChild(htmlEl('p','vp-empty'+(cls?' '+cls:''),text));
+    if(!ctx.opt){ title.textContent=''; message(ctx.kind==='subject'?'No variable is set on this subject’s sessions, events or files.':'No variable is set on the sessions, events or files of this project’s subjects.'); return; }
+    const opt=ctx.opt, dated=ctx.axis==='date';
+    title.textContent=`${varLabel(opt.variable)}${M.units?' ('+M.units+')':''} on ${groupLabel(opt.group)}${ctx.kind==='subject'?' · '+ctx.id:''}`;
+    if(M.refused){ message(M.refused,'error'); return; }
+    if(M.empty){ message(M.empty); return; }
+    const {numeric, self, others, mean} = M;
+    const shown = t => t==null ? '' : t+(numeric && M.units ? ' '+M.units : '');
+    const selfValues = self ? self.pts.filter(p=>p.y!==null).length : 0;
+    const otherSubjects = new Set(others.map(o=>o.subjectId)).size;
+    const countText = (nSeries,nSubj,word) => nSeries===nSubj ? plural(nSubj,word+'subject',word+'subjects') : `${fmtNum(nSeries)} ${word}subject forms of ${plural(nSubj,'subject','subjects')}`;
+
+    // legend
+    const item=(cls,text)=>{ const s=htmlEl('span','item'); s.appendChild(htmlEl('span','vp-key '+cls)); s.appendChild(document.createTextNode(text)); legend.appendChild(s); };
+    if(self && selfValues) item('self', ctx.kind==='subject' ? `${self.subjectId} (this subject)` : self.name);
+    if(mean.length) item('mean', `Mean of ${countText(M.meanSeries,M.meanSubjects,'')}`);
+    if(others.length) item('other', countText(others.length, otherSubjects, ctx.kind==='subject'?'other ':''));
+
+    // what is said under the plot
+    const notes=[];
+    const ax=axisName(opt.group).toLowerCase();
+    if(ctx.kind==='subject' && !self.pts.length) notes.push(`This subject has no ${groupLabel(opt.group)}.`);
+    else if(ctx.kind==='subject' && !selfValues) notes.push(`None of this subject’s ${groupLabel(opt.group)} has a value of ${varLabel(opt.variable)}.`);
+    notes.push(`A row’s ${ax} is its place among the subject’s ${groupLabel(opt.group)}${M.isForm?' on one subject form':''}, in time order; every row counts, with a value or not, and one without a value is a gap in the line. Active rows only: a corrected row is drawn with its current value, superseded and retracted rows are not counted.`);
+    if(!numeric) notes.push(ctx.kind==='project'
+      ? 'A text variable is drawn for one subject at a time: choose one under Highlight. Subjects are compared on number variables.'
+      : 'A text variable is drawn as dots on its distinct values, in alphabetical order; subjects are compared on number variables.');
+    if(mean.length) notes.push(`The mean at a ${ax} is over the series that have a value there (n, under the axis), computed exactly and rounded half away from zero to ${plural(M.places,'decimal','decimals')}.`);
+    if(numeric && ctx.mean && dated) notes.push(`The mean is taken per ${ax}; it is drawn on the ${ax} axis, not on the date axis.`);
+    if(numeric && ctx.mean && !dated && !mean.length) notes.push('No series has a value to take a mean of.');
+    if(ctx.kind==='subject' && numeric && ctx.all && !others.length) notes.push(`No other subject ${M.scopeText} has a value of ${varLabel(opt.variable)} on ${groupLabel(opt.group)}.`);
+    if(M.unreadable) notes.push(`${plural(M.unreadable,'value is','values are')} not a plain decimal and ${M.unreadable===1?'is':'are'} not drawn; Values lists ${M.unreadable===1?'it':'them'}.`);
+    const drawnSeries = (self?[self]:[]).concat(others);
+    const untimed = dated ? drawnSeries.reduce((s,x)=>s+x.pts.filter(p=>p.y!==null && p.t==null).length,0) : 0;
+    if(untimed) notes.push(`${plural(untimed,'value belongs','values belong')} to a row with no time and ${untimed===1?'is':'are'} not on the date axis.`);
+    note.textContent=notes.join(' ');
+
+    // the points that are placed
+    const placed = s => s.pts.filter(p=>p.y!==null && (!dated || p.t!=null));
+    const drawnPts = drawnSeries.flatMap(placed).concat(dated?[]:mean);
+    if(!drawnPts.length){ message(ctx.kind==='project' && !numeric ? 'Choose a subject under Highlight to draw this text variable.' : `No value of ${varLabel(opt.variable)} to plot.`); drawValuesTable(ctx,M); return; }
+    const ys=drawnPts.map(p=>p.y);
+
+    // geometry
+    const W=Math.max(320, Math.floor(area.clientWidth)||720);
+    const top=14, bottom=mean.length?58:42, right=14, inset=12;
+    const H=numeric ? (W<560?260:330) : top+bottom+Math.max(2,M.cats.length)*40;
+    const scale=numeric ? niceTicks(Math.min(...ys), Math.max(...ys), H<300?4:5) : null;
+    const clip=t=>t.length>22?t.slice(0,21)+'…':t;
+    const yLabels=numeric ? scale.ticks : M.cats.map(clip);
+    const left=Math.min(Math.round(Math.max(...yLabels.map(t=>t.length))*6.6+18), Math.round(W*0.4));
+    const x0=left+inset, x1=W-right-inset, y0=top, y1=H-bottom;
+    const maxN=Math.max(1, ...drawnSeries.map(s=>s.pts.length), ...mean.map(m=>m.n));
+    const ts=dated ? drawnPts.map(p=>p.t) : [];
+    const tMin=dated?Math.min(...ts):0, tMax=dated?Math.max(...ts):0;
+    const unit = maxN>1 ? (x1-x0)/(maxN-1) : 0;
+    const X = dated ? (p => tMax>tMin ? x0+(p.t-tMin)/(tMax-tMin)*(x1-x0) : (x0+x1)/2)
+                    : (p => maxN>1 ? x0+(p.n-1)*unit : (x0+x1)/2);
+    const Xn = n => maxN>1 ? x0+(n-1)*unit : (x0+x1)/2;
+    const Y = numeric ? (v => y0+((scale.hi-v)/(scale.hi-scale.lo))*(y1-y0)) : (i => y0+((i+0.5)/M.cats.length)*(y1-y0));
+    const xy = p => `${X(p).toFixed(1)} ${Y(p.y).toFixed(1)}`;
+    const path = runs => runs.map(r=>'M'+r.map(xy).join('L')).join('');
+    const dense = dated ? (drawnPts.length>120) : !(unit===0 || unit>=14);
+    const r = dense ? (unit>=8||dated?3:2) : 4;
+    const svg=svgEl('svg',{viewBox:`0 0 ${W} ${H}`, width:W, height:H, role:'img', tabindex:0, class:'vp-svg',
+      'aria-label':`${varLabel(opt.variable)} on ${groupLabel(opt.group)}. The arrow keys read the values one by one; Values, under the plot, lists them.`});
+
+    // grid and axes
+    const grid=svgEl('g');
+    yLabels.forEach((t,i)=>{
+      const y=Math.round(numeric?Y(Number(scale.ticks[i])):Y(i))+0.5;
+      grid.appendChild(svgEl('line',{class:'vp-grid', x1:left, x2:W-right, y1:y, y2:y}));
+      grid.appendChild(svgEl('text',{class:'vp-tick', x:left-8, y, 'text-anchor':'end', 'dominant-baseline':'middle'}, t));
+    });
+    grid.appendChild(svgEl('line',{class:'vp-axis', x1:left, x2:W-right, y1:y1+0.5, y2:y1+0.5}));
+    const meanByN=new Map(mean.map(m=>[m.n,m]));
+    if(dated){
+      const n=W<560?3:5, seen=new Set();
+      for(let i=0;i<n;i++){
+        const t = tMax>tMin ? tMin+(tMax-tMin)*i/(n-1) : tMin, label=localDay(new Date(t).toISOString());
+        if(seen.has(label)) continue; seen.add(label);
+        const x=Math.round(X({t}))+0.5;
+        grid.appendChild(svgEl('line',{class:'vp-axis', x1:x, x2:x, y1:y1, y2:y1+4}));
+        grid.appendChild(svgEl('text',{class:'vp-tick', x, y:y1+17, 'text-anchor':i===0&&n>1?'start':i===n-1&&n>1?'end':'middle'}, label));
+        if(tMax===tMin) break;
+      }
+    } else {
+      let every=1;
+      for(const s of [1,2,5,10,20,50,100,200,500,1000,2000,5000,10000]){ every=s; if(unit*s>=34 || maxN===1) break; }
+      const xTicks=[1];
+      for(let n=every;n<=maxN;n+=every) if(n!==1 && (n-1)*unit>=22) xTicks.push(n);
+      xTicks.forEach(n=>{
+        const x=Math.round(Xn(n))+0.5;
+        grid.appendChild(svgEl('line',{class:'vp-axis', x1:x, x2:x, y1:y1, y2:y1+4}));
+        grid.appendChild(svgEl('text',{class:'vp-tick', x:Xn(n), y:y1+17, 'text-anchor':'middle'}, String(n)));
+        if(mean.length) grid.appendChild(svgEl('text',{class:'vp-tick', x:Xn(n), y:y1+33, 'text-anchor':'middle'}, String(meanByN.has(n)?meanByN.get(n).count:0)));
+      });
+      if(mean.length) grid.appendChild(svgEl('text',{class:'vp-tick', x:left-8, y:y1+33, 'text-anchor':'end'}, 'n'));
+    }
+    grid.appendChild(svgEl('text',{class:'vp-tick', x:(left+W-right)/2, y:H-6, 'text-anchor':'middle'}, dated?'Date':axisName(opt.group)));
+    svg.appendChild(grid);
+
+    // the other subjects: thin and grey; a value with no neighbour is a dot
+    const gOthers=svgEl('g');
+    others.forEach(o=>{
+      const runs=runsOf(o.pts,dated);
+      o.path=svgEl('path',{class:'vp-line other', d:path(runs)});
+      gOthers.appendChild(o.path);
+      runs.forEach(run=>{ if(run.length===1) gOthers.appendChild(svgEl('circle',{class:'vp-dot other', cx:X(run[0]).toFixed(1), cy:Y(run[0].y).toFixed(1), r:1.75})); });
+    });
+    svg.appendChild(gOthers);
+    // the mean (diamonds) and the subject (circles)
+    if(mean.length && !dated){
+      const g=svgEl('g');
+      g.appendChild(svgEl('path',{class:'vp-line mean', d:runsOf(mean,false).map(rn=>'M'+rn.map(m=>`${Xn(m.n).toFixed(1)} ${Y(m.y).toFixed(1)}`).join('L')).join('')}));
+      mean.forEach(m=>{ const cx=Xn(m.n), cy=Y(m.y), k=r+0.5;
+        g.appendChild(svgEl('path',{class:'vp-dot mean', d:`M${cx.toFixed(1)} ${(cy-k).toFixed(1)}L${(cx+k).toFixed(1)} ${cy.toFixed(1)}L${cx.toFixed(1)} ${(cy+k).toFixed(1)}L${(cx-k).toFixed(1)} ${cy.toFixed(1)}Z`})); });
+      svg.appendChild(g);
+    }
+    if(self){
+      const g=svgEl('g'), runs=runsOf(self.pts,dated);
+      // a text variable has no order to join its values by: dots only
+      if(numeric) g.appendChild(svgEl('path',{class:'vp-line self', d:path(runs)}));
+      runs.flat().forEach(p=>g.appendChild(svgEl('circle',{class:'vp-dot self', cx:X(p).toFixed(1), cy:Y(p.y).toFixed(1), r})));
+      svg.appendChild(g);
+    }
+
+    // the readout: a hairline at the row nearest the pointer, and what each
+    // drawn series has there
+    const cross=svgEl('line',{class:'vp-cross', y1:y0, y2:y1, visibility:'hidden'});
+    const hotDot=svgEl('circle',{class:'vp-dot hot', r:3.5, visibility:'hidden'});
+    const hit=svgEl('rect',{class:'vp-hit', x:left, y:0, width:W-right-left, height:H-bottom+20});
+    svg.appendChild(cross); svg.appendChild(hotDot); svg.appendChild(hit);
+    const tip=htmlEl('div','vp-tip'); tip.hidden=true;
+    area.appendChild(svg); area.appendChild(tip);
+    let hot=null, at=null;
+    const setHot = o => { if(hot && hot!==o){ hot.path.classList.remove('hot'); } hot=o||null; if(hot){ hot.path.classList.add('hot'); gOthers.appendChild(hot.path); } };
+    const hide=()=>{ cross.setAttribute('visibility','hidden'); hotDot.setAttribute('visibility','hidden'); tip.hidden=true; setHot(null); at=null; };
+    const row=(cls,name,value,sub)=>{
+      const d=htmlEl('div','tip-row'); d.appendChild(htmlEl('span','vp-key '+cls)); d.appendChild(htmlEl('span','tip-name',name));
+      d.appendChild(value==null ? htmlEl('span','muted','no value') : htmlEl('b',null,value)); tip.appendChild(d);
+      if(sub) tip.appendChild(htmlEl('div','tip-sub muted',sub));
+    };
+    const pointSub = p => { const w=fmtDateTime(p.iso); return [w==='—'?'no time':w, p.label].filter(Boolean).join(' · '); };
+    const place = (px,py) => {
+      tip.hidden=false;
+      const tw=tip.offsetWidth, th=tip.offsetHeight, k=svg.clientWidth/W, cx=px*k;
+      tip.style.left=Math.max(0, cx+14+tw>svg.clientWidth ? cx-14-tw : cx+14)+'px';
+      tip.style.top=Math.max(0, Math.min((py==null?y0:py*k)-th/2, svg.clientHeight-th))+'px';
+    };
+    const nearestOther = (cands, px, py) => { let best=null;
+      cands.forEach(c=>{ const d=Math.hypot(X(c.p)-px, py==null?0:Y(c.p.y)-py); if(!best || d<best.d) best={o:c.o, p:c.p, d}; }); return best; };
+    // N axis: the row number N; PY the pointer's height, or null from the keyboard
+    const showAtN = (n,py) => {
+      n=Math.min(maxN,Math.max(1,n)); at=n;
+      const cx=Math.round(Xn(n))+0.5;
+      cross.setAttribute('x1',cx); cross.setAttribute('x2',cx); cross.setAttribute('visibility','visible');
+      tip.innerHTML=''; tip.appendChild(htmlEl('div','tip-head',`${axisName(opt.group)} ${n}`));
+      if(self){ const p=self.byN.get(n);
+        if(!p) row('self', self.name, null, `has ${plural(self.pts.length,'row','rows')}`);
+        else row('self', self.name, p.y===null?(p.unreadable?p.text:null):shown(p.text), pointSub(p)); }
+      const m=meanByN.get(n);
+      if(mean.length) row('mean','Mean', m?shown(m.text):null, m?`${m.count} of ${countText(M.meanSeries,M.meanSubjects,'')}`:'no series has a value here');
+      const near = py==null ? null : nearestOther(others.map(o=>({o, p:o.byN.get(n)})).filter(c=>c.p && c.p.y!==null), Xn(n), py);
+      setHot(near&&near.o);
+      if(near){ hotDot.setAttribute('cx',Xn(n).toFixed(1)); hotDot.setAttribute('cy',Y(near.p.y).toFixed(1)); hotDot.setAttribute('visibility','visible');
+        row('other hot', near.o.name, shown(near.p.text), pointSub(near.p)); }
+      else { hotDot.setAttribute('visibility','hidden'); if(others.length && py==null) tip.appendChild(htmlEl('div','tip-sub muted','The other subjects’ values are under Values.')); }
+      place(Xn(n), py);
+    };
+    // date axis: the point P of series S
+    const showPoint = (s,p,py) => {
+      at=p;
+      const cx=Math.round(X(p))+0.5;
+      cross.setAttribute('x1',cx); cross.setAttribute('x2',cx); cross.setAttribute('visibility','visible');
+      tip.innerHTML=''; tip.appendChild(htmlEl('div','tip-head',fmtDateTime(p.iso)));
+      setHot(s===self?null:s);
+      hotDot.setAttribute('cx',X(p).toFixed(1)); hotDot.setAttribute('cy',Y(p.y).toFixed(1)); hotDot.setAttribute('visibility',s===self?'hidden':'visible');
+      row(s===self?'self':'other hot', s.name, shown(p.text), `${axisName(opt.group)} ${p.n}${p.label?' · '+p.label:''}`);
+      place(X(p), py==null?Y(p.y):py);
+    };
+    const datedCands = drawnSeries.flatMap(s=>placed(s).map(p=>({o:s,p})));
+    const stepList = (self && placed(self).length ? placed(self).map(p=>({o:self,p})) : datedCands.slice()).sort((a,b)=>a.p.t-b.p.t || a.p.n-b.p.n);
+    const fromPointer = e => {
+      const box=svg.getBoundingClientRect(), k=W/box.width, px=(e.clientX-box.left)*k, py=(e.clientY-box.top)*k;
+      if(!dated){ showAtN(maxN>1 ? Math.round((px-x0)/unit)+1 : 1, py); return; }
+      const best=nearestOther(datedCands, px, py); if(best) showPoint(best.o, best.p, py);
+    };
+    hit.addEventListener('pointermove', fromPointer);
+    hit.addEventListener('pointerdown', fromPointer);
+    hit.addEventListener('pointerleave', e=>{ if(e.pointerType==='mouse') hide(); });
+    svg.addEventListener('keydown', e=>{
+      if(e.key==='Escape' && at!==null){ e.stopPropagation(); hide(); return; }
+      if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
+      e.preventDefault();
+      if(!dated){
+        const last = self && self.pts.length ? self.pts.length : maxN;
+        const go = {ArrowLeft:(at||last+1)-1, ArrowRight:at===null?last:at+1, Home:1, End:maxN}[e.key];
+        showAtN(go, null); return;
+      }
+      if(!stepList.length) return;
+      let i = at===null ? -1 : stepList.findIndex(c=>c.p===at);
+      i = {ArrowLeft: i<0?stepList.length-1:Math.max(0,i-1), ArrowRight: i<0?stepList.length-1:Math.min(stepList.length-1,i+1), Home:0, End:stepList.length-1}[e.key];
+      showPoint(stepList[i].o, stepList[i].p, null);
+    });
+    svg.addEventListener('blur', hide);
+    drawValuesTable(ctx,M);
+  }
+
+  // Every value the plot draws (and the ones it could not), as text, one row
+  // per row of each series; then the mean as computed. Built when Values is
+  // opened; the CSV has every row.
+  const VALUES_SHOWN = 500;
+  function plotValueRows(ctx,M){
+    const series=(M.self?[M.self]:[]).concat(M.others);
+    // a subject page without comparison lists this subject only; a project page every series
+    const listed = ctx.kind==='project' && M.numeric ? M.scope : series;
+    return listed.flatMap(s=>s.pts.filter(p=>p.text!=null).map(p=>({s,p})));
+  }
+  function drawValuesTable(ctx,M){
+    const box=document.getElementById('pg-plot-table'), wrap=document.getElementById('pg-plot-values');
+    if(!box || !wrap) return;
+    box.innerHTML='';
+    const rows = M && !M.refused && !M.empty ? plotValueRows(ctx,M) : [];
+    wrap.hidden = !rows.length;
+    if(wrap.hidden || !wrap.open) return;
+    const u = M.units ? ` (${M.units})` : '';
+    const ax = axisName(ctx.opt.group);
+    let h=`<div class="vp-table-bar"><button class="btn-export" type="button" id="pg-plot-csv" title="Download every value listed here, and the mean, as CSV">CSV</button>
+      <span class="muted">${plural(rows.length,'value','values')}${rows.length>VALUES_SHOWN?`; the first ${fmtNum(VALUES_SHOWN)} are listed, the CSV has every one`:''} · as stored</span></div>`;
+    h+=`<table class="data"><thead><tr><th>Subject</th>${M.isForm?'<th>Project</th>':''}<th class="num">${esc(ax)}</th><th>Time</th><th>Label</th><th class="num">Value${esc(u)}</th><th></th></tr></thead><tbody>`+
+      rows.slice(0,VALUES_SHOWN).map(({s,p})=>`<tr><td>${subjectLink(s.subjectId)}</td>${M.isForm?`<td>${esc(projectName(s.projectId))}</td>`:''}<td class="num">${p.n}</td><td>${fmtDateTime(p.iso)}</td><td class="truncate" title="${esc(p.label)}">${esc(p.label||'')}</td>`+
+        `<td class="num mono">${esc(p.text)}${p.unreadable?' <span class="pill warning" title="Not a plain decimal: not drawn">not drawn</span>':''}</td><td>${entityLink(p.kind,p.id,'open')}</td></tr>`).join('')+`</tbody></table>`;
+    if(M.mean.length) h+=`<h4>Mean per ${esc(ax.toLowerCase())}</h4><table class="data"><thead><tr><th class="num">${esc(ax)}</th><th class="num">Mean${esc(u)}</th><th class="num">n</th></tr></thead><tbody>`+
+      M.mean.map(m=>`<tr><td class="num">${m.n}</td><td class="num mono">${esc(m.text)}</td><td class="num">${m.count}</td></tr>`).join('')+`</tbody></table>`;
+    box.innerHTML=h;
+    const btn=document.getElementById('pg-plot-csv');
+    if(btn) btn.onclick=()=>{
+      const out=rows.map(({s,p})=>({subject_id:s.subjectId, project:projectName(s.projectId), subject_form_id:s.sfId||'',
+        variable:ctx.opt.variable, units:M.units, rows_of:groupLabel(ctx.opt.group), number:p.n, time:p.iso||'', label:p.label||'',
+        entity_kind:p.kind, entity_id:p.id, value:p.text, n:''}))
+        .concat(M.mean.map(m=>({subject_id:'(mean)', project:M.scopeText, subject_form_id:'', variable:ctx.opt.variable, units:M.units,
+          rows_of:groupLabel(ctx.opt.group), number:m.n, time:'', label:'', entity_kind:'', entity_id:'', value:m.text, n:m.count})));
+      const slug=(currentPage.kind==='subject'?currentPage.id:projectSlug(currentPage.id))+'_'+ctx.opt.variable;
+      downloadBlob(slug.replace(/[^a-z0-9]+/gi,'-')+'_plot.csv','text/csv;charset=utf-8','﻿'+tableToCSV(out));
+    };
+  }
+
+  // ---- page state -----------------------------------------------------------
+  // the page's own controls; the plot's are also in the URL (see hashState)
+  const PG = {search:{}, sel:{}, plot:{opt:null, axis:'n', all:false, mean:false, wide:false, hl:''}, charts:[], tables:{}};
+  function resetPageState(){
+    PG.search={}; PG.sel={}; PG.plot={opt:null, axis:'n', all:false, mean:false, wide:false, hl:''};
+    Object.keys(sortState).forEach(k=>{ if(k.startsWith('pg-')) delete sortState[k]; });
+  }
+  function destroyPageCharts(){ while(PG.charts.length){ try{ PG.charts.pop().destroy(); }catch(e){} } }
+  const ORIG_TITLE = document.title;
+
+  function plotCtx(){
+    const opts=plotOptions(currentPage.kind, currentPage.id);
+    let opt=opts.find(o=>o.key===PG.plot.opt) || opts.find(o=>(varByName.get(o.variable)||{}).value_type==='number') || opts[0] || null;
+    PG.plot.opt = opt ? opt.key : null;
+    return {opts, ctx:Object.assign({}, PG.plot, {kind:currentPage.kind, id:currentPage.id, opt})};
+  }
+  function plotSection(){
+    const {opts, ctx}=plotCtx();
+    const sel=`<label class="vp-field">Variable <select id="pg-plot-var">${opts.map(o=>`<option value="${esc(o.key)}"${ctx.opt&&o.key===ctx.opt.key?' selected':''}>${esc(o.label)}</option>`).join('')||'<option value="">—</option>'}</select></label>`;
+    const axis=`<div class="seg" id="pg-plot-axis" role="group" aria-label="Horizontal axis">`+
+      `<button class="seg-btn${ctx.axis==='n'?' active':''}" type="button" data-axis="n" id="pg-plot-axis-n">${esc(ctx.opt?axisName(ctx.opt.group):'Number')}</button>`+
+      `<button class="seg-btn${ctx.axis==='date'?' active':''}" type="button" data-axis="date">Date</button></div>`;
+    const box=(id,label,title,on)=>`<label class="vp-check" title="${esc(title)}"><input type="checkbox" id="${id}"${on?' checked':''}> ${esc(label)}</label>`;
+    const compare = currentPage.kind==='subject'
+      ? `<div class="vp-compare" id="pg-plot-compare">`+
+        box('pg-plot-all','All subjects','Draw every other subject that has this variable on the same kind of rows behind this one',ctx.all)+
+        box('pg-plot-mean','Mean of subjects','Draw the mean, per number, of the subjects compared, this one included',ctx.mean)+
+        box('pg-plot-wide','Other projects too','Compare with subjects of every project, not only this subject’s (or this form’s) project',ctx.wide)+`</div>`
+      : `<label class="vp-field">Highlight <select id="pg-plot-hl"></select></label>`+
+        `<div class="vp-compare" id="pg-plot-compare">`+box('pg-plot-mean','Mean of subjects','Draw the mean, per number, of the project’s subjects that have a value there',ctx.mean)+`</div>`;
+    return `<div class="vp-controls">${sel}${axis}${compare}<span class="muted vp-hint" id="pg-plot-hint"></span></div>
+      <div class="vp-head"><div class="vp-title" id="pg-plot-title"></div><div class="vp-legend" id="pg-plot-legend"></div></div>
+      <div class="vp-area" id="pg-plot-area"></div>
+      <p class="vp-note" id="pg-plot-note"></p>
+      <details class="var-hist vp-values" id="pg-plot-values"><summary>Values</summary><div class="vp-table" id="pg-plot-table"></div></details>`;
+  }
+  let lastPlot=null;
+  function redrawPlot(){
+    if(!currentPage || !document.getElementById('pg-plot-area')) return;
+    const {ctx}=plotCtx();
+    const numeric = ctx.opt && (varByName.get(ctx.opt.variable)||{}).value_type==='number';
+    const dis=(id,off)=>{ const b=document.getElementById(id); if(b){ b.disabled=off; b.closest('label').classList.toggle('off',off); } };
+    if(currentPage.kind==='subject'){
+      dis('pg-plot-all',!numeric); dis('pg-plot-mean',!numeric || ctx.axis==='date'); dis('pg-plot-wide',!numeric || !(ctx.all||ctx.mean));
+    } else {
+      dis('pg-plot-mean',!numeric || ctx.axis==='date');
+      const hl=document.getElementById('pg-plot-hl');
+      if(hl){
+        const x=ctx.opt ? seriesIndex().get(ctx.opt.group+'|'+ctx.opt.variable) : null;
+        const subs = !x ? [] : groupKind(ctx.opt.group)==='form'
+          ? [...new Set([...x.sfs.values()].filter(v=>v.projectId===ctx.id).map(v=>v.subjectId))]
+          : [...x.subjects].filter(s=>(subjectById.get(s)||{}).project_id===ctx.id);
+        subs.sort((a,b)=>a.localeCompare(b));
+        if(PG.plot.hl && !subs.includes(PG.plot.hl)) PG.plot.hl='';
+        if(!PG.plot.hl && !numeric && subs.length) PG.plot.hl=subs[0];   // a text variable is drawn one subject at a time
+        ctx.hl=PG.plot.hl;
+        hl.innerHTML=(numeric?'<option value="">none</option>':'')+subs.map(s=>`<option value="${esc(s)}"${s===ctx.hl?' selected':''}>${esc(s)}</option>`).join('');
+      }
+    }
+    const an=document.getElementById('pg-plot-axis-n'); if(an && ctx.opt) an.textContent=axisName(ctx.opt.group);
+    document.getElementById('pg-plot-hint').textContent = numeric || !ctx.opt ? '' : 'Text variable: drawn for one subject, not compared.';
+    const M = ctx.opt ? plotModel(ctx) : {};
+    lastPlot={ctx,M};
+    drawVarPlot(ctx,M);
+  }
+  function wirePlot(){
+    const v=document.getElementById('pg-plot-var'); if(!v) return;
+    v.onchange=()=>{ PG.plot.opt=v.value; PG.plot.hl=currentPage.kind==='project'?PG.plot.hl:''; redrawPlot(); syncHash(); };
+    document.querySelectorAll('#pg-plot-axis [data-axis]').forEach(b=>b.onclick=()=>{
+      PG.plot.axis=b.dataset.axis;
+      document.querySelectorAll('#pg-plot-axis [data-axis]').forEach(x=>x.classList.toggle('active',x===b));
+      redrawPlot(); syncHash(); });
+    [['pg-plot-all','all'],['pg-plot-mean','mean'],['pg-plot-wide','wide']].forEach(([id,k])=>{
+      const b=document.getElementById(id); if(b) b.onchange=()=>{ PG.plot[k]=b.checked; redrawPlot(); syncHash(); }; });
+    const hl=document.getElementById('pg-plot-hl'); if(hl) hl.onchange=()=>{ PG.plot.hl=hl.value; redrawPlot(); syncHash(); };
+    const vals=document.getElementById('pg-plot-values'); if(vals) vals.addEventListener('toggle',()=>{ if(lastPlot) drawValuesTable(lastPlot.ctx,lastPlot.M); });
+    redrawPlot();
+  }
+  let resizeTimer=null, lastPlotWidth=0;
+  window.addEventListener('resize',()=>{ clearTimeout(resizeTimer); resizeTimer=setTimeout(()=>{
+    const a=document.getElementById('pg-plot-area'); if(!currentPage || !a) return;
+    const w=Math.floor(a.clientWidth); if(w && w!==lastPlotWidth){ lastPlotWidth=w; if(lastPlot) drawVarPlot(lastPlot.ctx,lastPlot.M); } },150); });
+
+  // ---- page building blocks ---------------------------------------------------
+  const SECTIONS = [];   // [id, title] of the page being built, for its contents bar
+  function section(id, title, sub, body, tools){
+    SECTIONS.push([id,title]);
+    return `<section class="card pg-sec" id="pg-sec-${id}"><div class="pg-sec-head"><div><h3>${title}</h3>${sub?`<div class="card-sub">${sub}</div>`:''}</div>${tools?`<div class="toolbar">${tools}</div>`:''}</div>${body}</section>`;
+  }
+  const searchBox = (name, placeholder, main) =>
+    `<input type="search" class="pg-search" data-search="${esc(name)}"${main?' id="pg-main-search"':''} placeholder="${esc(placeholder)}" value="${esc(PG.search[name]||'')}" autocomplete="off" spellcheck="false">`;
+  // a table of the page, filtered by its search box (all words must match)
+  function pageTable(name, rows, columns, text, opts){
+    PG.tables[name]=()=>{
+      const words=String(PG.search[name]||'').toLowerCase().split(/\s+/).filter(Boolean);
+      const shown=words.length ? rows.filter(r=>{ const t=text(r).toLowerCase(); return words.every(w=>t.includes(w)); }) : rows;
+      const sel=PG.sel[name+':type'];
+      const shown2 = opts.typeFilter && sel && sel!=='all' ? shown.filter(r=>r.event_type===sel) : shown;
+      const meta=document.getElementById('pg-meta-'+name);
+      if(meta) meta.textContent = shown2.length===rows.length ? plural(rows.length,'row','rows') : `${fmtNum(shown2.length)} of ${plural(rows.length,'row','rows')}`;
+      sortableTable('pg-t-'+name, columns, shown2, Object.assign({clickable:true, emptyText: rows.length?'No rows match the search.':'None.'}, opts));
+    };
+    return `<div class="muted pg-meta" id="pg-meta-${esc(name)}"></div><div class="table-wrap pg-table" id="pg-t-${esc(name)}"></div>`;
+  }
+  const typeSelect = (name, rows) => {
+    const types=[...new Set(rows.map(e=>e.event_type))].sort((a,b)=>etName(a).localeCompare(etName(b)));
+    const cur=PG.sel[name+':type']||'all';
+    return `<select class="pg-type" data-type-for="${esc(name)}"><option value="all">All event types</option>${types.map(t=>`<option value="${esc(t)}"${t===cur?' selected':''}>${esc(etName(t))}</option>`).join('')}</select>`;
+  };
+  const kpis = cards => `<div class="kpi-row pg-kpis">`+cards.map(c=>`<div class="kpi-card ${c.c}"><div class="kpi-label">${esc(c.label)}</div><div class="kpi-value">${c.value}</div><div class="kpi-sub">${c.sub||''}</div></div>`).join('')+`</div>`;
+  const ageDays = s => s.date_of_birth ? Math.round((NOW-Date.parse(s.date_of_birth))/86400000) : null;
+  const lastEventAt = sid => { const es=(eventsBySubject.get(sid)||[]).filter(isEventActive); let best=null; es.forEach(e=>{ if(!best || laterEvent(e,best)) best=e; }); return best?best.occurred_at:null; };
+  const subjStatus = sid => (subjectCurrent.get(sid)||{}).is_endpointed ? `<span class="pill superseded">endpointed</span>` : `<span class="pill active">active</span>`;
+  const varText = (kind,id) => currentVariables(kind,id).map(v=>varLabel(v.name)+' '+v.current.value).join(' ');
+  const tagText = (kind,id) => entityTags(kind,id).map(displayTag).join(' ');
+  const sessCol = () => ({key:'_sess',label:'Session',sortVal:r=>r.session_id&&sessionById.has(r.session_id)?sessionById.get(r.session_id).label:'',
+    render:r=>r.session_id&&sessionById.has(r.session_id)?`<span class="link mono" data-open-session="${esc(r.session_id)}">${esc(sessionById.get(r.session_id).label)}</span>`:'—'});
+
+  function sessionsTable(name, sess, withSubject){
+    const cols=[
+      {key:'label',label:'Session',render:s=>`<span class="mono" style="font-weight:600">${esc(s.label)}</span>`},
+      ...(withSubject?[{key:'subject_id',label:'Subject',render:s=>subjectLink(s.subject_id)}]:[]),
+      {key:'started_at',label:'Started',sortVal:s=>s.started_at,render:s=>fmtDateTime(s.started_at)},
+      {key:'_dur',label:'Duration',cls:'num',sortVal:s=>sessionDur(s),render:s=>fmtDur(sessionDur(s))},
+      {key:'rig',label:'Rig',render:s=>`<span class="pill">${esc(s.rig||'—')}</span>`},
+      {key:'relative_path',label:'Path',render:s=>`<span class="mono truncate" title="${esc(s.relative_path)}">${esc(s.relative_path)}</span>`},
+      {key:'_ev',label:'Events',cls:'num',sortVal:s=>eventCountBySession.get(s.session_id)||0,render:s=>eventCountBySession.get(s.session_id)||0},
+      {key:'_art',label:'Files',cls:'num',sortVal:s=>artifactCountBySession.get(s.session_id)||0,render:s=>artifactCountBySession.get(s.session_id)||0},
+      tagCol('session'), ...varCol('session')];
+    return pageTable(name, sess, cols, s=>[s.label,s.subject_id,s.rig,s.relative_path,s.notes,tagText('session',s.session_id),varText('session',s.session_id)].join(' '),
+      {defaultSort:'started_at', defaultDir:'desc', rowAttrs:s=>`data-session="${esc(s.session_id)}"`, onClick:d=>openSession(d.session)});
+  }
+  function eventsTable(name, evs, withSubject){
+    const cols=[
+      {key:'occurred_at',label:'Occurred',sortVal:e=>tsKey(e.occurred_at),render:e=>fmtDateTime(e.occurred_at)},
+      {key:'event_type',label:'Type',render:e=>typeBadge(e.event_type)},
+      ...(withSubject?[{key:'subject_id',label:'Subject',render:e=>e.subject_id?subjectLink(e.subject_id):'—'}]:[]),
+      sessCol(),
+      {key:'_summary',label:'Summary',sortable:false,render:e=>`<span class="truncate" style="max-width:340px;display:inline-block;vertical-align:bottom">${eventSummary(e)}</span>`},
+      {key:'_by',label:'Recorded by',render:e=>esc(personName(e.recorded_by))},
+      {key:'_state',label:'State',sortVal:e=>eventState(e),render:e=>statePill('event',e)},
+      tagCol('event'), ...varCol('event')];
+    return pageTable(name, evs, cols, e=>[e.subject_id,etName(e.event_type),e.notes,stripTags(eventSummary(e)),JSON.stringify(e.detail||{}),personName(e.recorded_by),tagText('event',e.event_id),varText('event',e.event_id)].join(' '),
+      {defaultSort:'occurred_at', defaultDir:'desc', typeFilter:true, rowAttrs:e=>`data-event="${esc(e.event_id)}"`, onClick:d=>openEvent(d.event)});
+  }
+  function filesTable(name, arts, withSubject){
+    const cols=[
+      {key:'relative_path',label:'Path',render:a=>`<span class="mono truncate" title="${esc(a.relative_path)}">${esc(a.relative_path)}</span>`},
+      {key:'role',label:'Role',render:a=>`<span class="pill">${esc(a.role||'—')}</span>`},
+      {key:'format',label:'Fmt',render:a=>esc(a.format||'—')},
+      {key:'size_bytes',label:'Size',cls:'num',sortVal:a=>a.size_bytes||0,render:a=>fmtBytes(a.size_bytes)},
+      ...(withSubject?[{key:'subject_id',label:'Subject',render:a=>a.subject_id?subjectLink(a.subject_id):'—'}]:[]),
+      sessCol(),
+      {key:'_when',label:'Dated',sortVal:a=>tsKey(artifactWhen(a)),render:a=>fmtDate(artifactWhen(a))},
+      {key:'_verif',label:'Verify',sortVal:a=>a.verification.status,render:a=>`<span class="pill ${cssTok(a.verification.status)}">${esc(a.verification.status)}</span>`},
+      {key:'_state',label:'State',sortVal:a=>artifactState(a),render:a=>statePill('artifact',a)},
+      {key:'_file',label:'File',sortVal:a=>(dispositionOf(a)||{}).disposition||'present',render:a=>filePill(a)},
+      tagCol('artifact'), ...varCol('artifact')];
+    return pageTable(name, arts, cols, a=>[a.relative_path,a.role,a.format,a.subject_id,a.verification.status,tagText('artifact',a.artifact_id),varText('artifact',a.artifact_id)].join(' '),
+      {defaultSort:'size_bytes', defaultDir:'desc', rowAttrs:a=>`data-artifact="${esc(a.artifact_id)}"`, onClick:d=>openArtifact(d.artifact)});
+  }
+  const listedEvents = evs => evs.filter(e=>!F.activeOnly || isEventActive(e));
+  const listedFiles = arts => arts.filter(a=>!F.activeOnly || isArtifactActive(a));
+  const activeNote = () => F.activeOnly ? 'active rows (Active only is on)' : 'every row, superseded and retracted ones marked (Active only is off)';
+  function crumbs(parts){
+    return `<nav class="pg-crumbs" aria-label="Breadcrumb"><a class="link" href="#" data-leave="">Dashboard</a>`+
+      parts.map(p=>`<span class="sep">›</span>`+(p.view?`<a class="link" href="#tab=${esc(p.view)}" data-leave="${esc(p.view)}">${esc(p.label)}</a>`:`<span>${p.html}</span>`)).join('')+`</nav>`;
+  }
+  function pageNotFound(root, kind, id){
+    root.innerHTML = crumbs([{view:kind==='project'?'projects':'subjects', label:kind==='project'?'Projects':'Subjects'},{html:esc(id)}])+
+      `<div class="card"><div class="lineage-empty">The link names ${esc(kind)} <span class="mono">${esc(id)}</span>, which is not in this data (it may belong to another database).</div></div>`;
+    document.title = ORIG_TITLE;
+  }
+
+  // ---- the project page ---------------------------------------------------------
+  function renderProjectPage(root, pid){
+    const p=projectById.get(pid);
+    if(!p){ pageNotFound(root,'project',pid); return; }
+    const sc=projectScope(pid);
+    const mem=membersByProject.get(pid)||[], docs=docsByProject.get(pid)||[];
+    const activeEvs=sc.events.filter(isEventActive), activeArts=sc.artifacts.filter(isArtifactActive);
+    const entries=activeEvs.filter(e=>e.event_type==='observation');
+    const nOwn=sc.subjects.filter(m=>m.home).length, nGuest=sc.subjects.length-nOwn;
+    const recordings=activeEvs.filter(e=>e.event_type==='recording').length;
+    const icon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>';
+    SECTIONS.length=0;
+    let h=crumbs([{view:'projects',label:'Projects'},{html:esc(p.name)}]);
+    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Project</div><h2>${esc(p.name)}</h2>
+      <div class="pg-sub">${p.is_active?'<span class="pill active">active</span>':'<span class="pill superseded">inactive</span>'} · started ${esc(fmtDate(p.started_on))}${p.created_by?' · created by '+esc(personName(p.created_by)):''}</div></div>
+      <div class="export-bar pg-export"><span class="export-label">Export all data</span>
+        <button class="btn-export" data-export="csv" title="Download every table of this project as one CSV file">${icon}CSV</button>
+        <button class="btn-export" data-export="xls" title="Download a multi-sheet Excel workbook (one sheet per table)">${icon}Excel</button>
+        <button class="btn-export" data-export="pdf" title="Open a print-ready report — use your browser's Save as PDF">${icon}PDF</button></div></div>
+      ${p.description?`<p class="pg-desc">${esc(p.description)}</p>`:''}
+      ${entityTags('project',pid).length?`<div class="pg-tags">${tagChips('project',pid)}</div>`:''}</div>`;
+    h+=kpis([
+      {c:'c6',label:'Subjects',value:fmtNum(sc.subjects.length),sub:nGuest?`${fmtNum(nOwn)} own · ${fmtNum(nGuest)} through a form`:`${fmtNum(sc.subjects.filter(m=>!(subjectCurrent.get(m.s.subject_id)||{}).is_endpointed).length)} active`},
+      {c:'c1',label:'Sessions',value:fmtNum(sc.sessions.length),sub:`${fmtNum(recordings)} recording events`},
+      {c:'c2',label:'Events',value:fmtNum(activeEvs.length),sub:'active'},
+      {c:'c5',label:'Files',value:fmtNum(activeArts.length),sub:`${fmtBytes(totalBytes(activeArts))} · active`},
+      {c:'c3',label:'Form entries',value:fmtNum(entries.length),sub:plural(sc.forms.length,'subject form','subject forms')},
+      {c:'c4',label:'Members',value:fmtNum(mem.length),sub:plural(docs.length,'document','documents')}
+    ]);
+    h+='<nav class="pg-toc" id="pg-toc"></nav>';
+
+    // subjects, searchable; an ID is a link to the subject's page
+    const subCols=[
+      {key:'_id',label:'Subject',sortVal:m=>m.s.subject_id,render:m=>subjectLink(m.s.subject_id,`<span class="mono" style="font-weight:650">${esc(m.s.subject_id)}</span>`)},
+      {key:'_assoc',label:'In this project',sortVal:m=>m.home?0:1,render:m=>m.home?'<span class="pill">own project</span>'
+        :`<span class="pill" title="Through a subject form; its own project is ${esc(projectName(m.s.project_id))}">via ${esc(m.forms.map(f=>formLabel(f.form_name)).join(', '))}</span> <span class="muted">own: </span>${m.s.project_id?projectLink(m.s.project_id):'—'}`},
+      {key:'_species',label:'Species',sortVal:m=>speciesName(m.s.species_code),render:m=>esc(speciesName(m.s.species_code))},
+      {key:'_sex',label:'Sex',sortVal:m=>m.s.sex,render:m=>`<span class="pill">${esc(m.s.sex)}</span>`},
+      {key:'_strain',label:'Strain / genotype',sortVal:m=>[m.s.strain,m.s.genotype].filter(Boolean).join(' '),render:m=>esc([m.s.strain,m.s.genotype].filter(Boolean).join(' · ')||'—')},
+      {key:'_age',label:'Age (d)',cls:'num',sortVal:m=>ageDays(m.s),render:m=>ageDays(m.s)==null?'—':ageDays(m.s)},
+      {key:'_wt',label:'Latest wt (g)',cls:'num',sortVal:m=>(subjectCurrent.get(m.s.subject_id)||{}).latest_weight_g,render:m=>{ const w=(subjectCurrent.get(m.s.subject_id)||{}).latest_weight_g; return w!=null?esc(w):'—'; }},
+      {key:'_sess',label:'Sessions',cls:'num',sortVal:m=>sessionCountBySubject.get(m.s.subject_id)||0,render:m=>sessionCountBySubject.get(m.s.subject_id)||0},
+      {key:'_ev',label:'Events',cls:'num',sortVal:m=>eventCountBySubject.get(m.s.subject_id)||0,render:m=>eventCountBySubject.get(m.s.subject_id)||0},
+      {key:'_last',label:'Last event',sortVal:m=>tsKey(lastEventAt(m.s.subject_id)),render:m=>fmtDate(lastEventAt(m.s.subject_id))},
+      {key:'_status',label:'Status',sortVal:m=>(subjectCurrent.get(m.s.subject_id)||{}).is_endpointed?1:0,render:m=>subjStatus(m.s.subject_id)},
+      {key:'_tags',label:'Tags',sortable:false,render:m=>tagChips('subject',m.s.subject_id)},
+      ...(kindsWithVariables.has('subject')?[{key:'_vars',label:'Variables',sortable:false,render:m=>varChips('subject',m.s.subject_id)}]:[])];
+    h+=section('subjects', `Subjects (${fmtNum(sc.subjects.length)})`,
+      `This project’s own subjects${nGuest?', and the subjects with a form in it (a template put to use for them here)':''}. An ID opens the subject’s page; a row opens a quick look.`,
+      pageTable('subjects', sc.subjects, subCols, m=>{ const s=m.s; return [s.subject_id,speciesName(s.species_code),s.sex,s.strain,s.genotype,s.source,s.notes,
+        m.home?'own':'via form '+m.forms.map(f=>f.form_label+' '+f.form_name).join(' ')+' '+projectName(s.project_id),
+        tagText('subject',s.subject_id),varText('subject',s.subject_id)].join(' '); },
+        {defaultSort:'_id', defaultDir:'asc', rowAttrs:m=>`data-subject="${esc(m.s.subject_id)}"`, onClick:d=>openSubject(d.subject)}),
+      searchBox('subjects','Search ID, strain, genotype, tag, value…',true));
+
+    h+=section('plot','Variables over time',
+      'One variable over the rows that carry it, for every subject of the project; choose a subject to highlight it. Works without a network connection.',
+      plotSection());
+
+    // the subjects' own variables, one column each
+    const subVars=[...new Set(sc.subjects.flatMap(m=>currentVariables('subject',m.s.subject_id).map(v=>v.name)))].sort((a,b)=>varLabel(a).localeCompare(varLabel(b)));
+    if(subVars.length){
+      const numV=n=>(varByName.get(n)||{}).value_type==='number';
+      const cols=[{key:'_id',label:'Subject',sortVal:m=>m.s.subject_id,render:m=>subjectLink(m.s.subject_id)}].concat(subVars.map(n=>({
+        key:'v:'+n, label:esc(varLabel(n))+(varUnits(n)?` <span class="muted">(${esc(varUnits(n))})</span>`:''), cls:numV(n)?'num':'',
+        sortVal:m=>{ const r=currentRow('subject',m.s.subject_id,n); return r==null?null:numV(n)?Number(r.value):String(r.value); },
+        render:m=>{ const r=currentRow('subject',m.s.subject_id,n); return r==null?'<span class="muted">—</span>':`<span class="mono" title="set ${esc(fmtDateTime(r.set_at))}${r.set_by?' by '+esc(personName(r.set_by)):''}">${esc(r.value)}</span>`; }})));
+      h+=section('subject-variables',`Subject variables (${fmtNum(subVars.length)})`,
+        'The current value of each variable set on the subjects themselves, as stored. A variable’s name opens all of its values.',
+        pageTable('subvars', sc.subjects, cols, m=>m.s.subject_id+' '+varText('subject',m.s.subject_id), {defaultSort:'_id', defaultDir:'asc', clickable:false}),
+        searchBox('subvars','Search…'));
+    }
+
+    if(sc.forms.length){
+      const entriesOf=new Map(); entries.forEach(e=>pushInto(entriesOf,(e.detail||{}).subject_form_id,e));
+      const formCols=[
+        {key:'form_name',label:'Template',sortVal:f=>formLabel(f.form_name),render:f=>`<b>${esc(f.form_label||f.form_name)}</b> <span class="muted mono">${esc(f.form_name)}</span>`},
+        {key:'subject_id',label:'Subject',render:f=>subjectLink(f.subject_id)},
+        {key:'_home',label:'Subject’s own project',sortVal:f=>projectName((subjectById.get(f.subject_id)||{}).project_id),render:f=>{ const h=(subjectById.get(f.subject_id)||{}).project_id; return h===pid?'<span class="muted">this one</span>':h?projectLink(h):'—'; }},
+        {key:'form_version',label:'Version',cls:'num'},
+        {key:'_n',label:'Entries',cls:'num',sortVal:f=>(entriesOf.get(f.subject_form_id)||[]).length,render:f=>(entriesOf.get(f.subject_form_id)||[]).length},
+        {key:'_last',label:'Last entry',sortVal:f=>{ const es=entriesOf.get(f.subject_form_id)||[]; return es.length?tsKey(es.reduce((a,e)=>laterEvent(e,a)?e:a).occurred_at):''; },
+          render:f=>{ const es=entriesOf.get(f.subject_form_id)||[]; return es.length?fmtDate(es.reduce((a,e)=>laterEvent(e,a)?e:a).occurred_at):'—'; }},
+        {key:'created_at',label:'In use since',sortVal:f=>f.created_at,render:f=>fmtDate(f.created_at)},
+        {key:'retired_at',label:'Retired',sortVal:f=>f.retired_at||'',render:f=>f.retired_at?`<span class="pill superseded">${esc(fmtDate(f.retired_at))}</span>`:'—'},
+        {key:'notes',label:'Notes',sortable:false,render:f=>f.notes?`<span class="truncate" style="display:inline-block;vertical-align:bottom" title="${esc(f.notes)}">${esc(f.notes)}</span>`:''}];
+      h+=section('forms',`Forms in use (${fmtNum(sc.forms.length)})`,
+        'Templates put to use for a subject in this project (web/forms). A subject’s page lists its entries with their values.',
+        pageTable('forms', sc.forms, formCols, f=>[f.form_name,f.form_label,f.subject_id,f.notes].join(' '),
+          {defaultSort:'form_name', defaultDir:'asc', clickable:false}), searchBox('forms','Search…'));
+    }
+
+    const evs=listedEvents(sc.events), arts=listedFiles(sc.artifacts);
+    h+=section('sessions',`Sessions (${fmtNum(sc.sessions.length)})`,'Sessions of the project’s own subjects.',sessionsTable('sessions',sc.sessions,true),searchBox('sessions','Search label, rig, path…'));
+    h+=section('events',`Events (${fmtNum(evs.length)})`,`Events of the project’s own subjects, and the form entries made on its subject forms; ${activeNote()}.`,
+      eventsTable('events',evs,true), typeSelect('events',evs)+searchBox('events','Search subject, notes, detail…'));
+    h+=section('files',`Files (${fmtNum(arts.length)} · ${fmtBytes(totalBytes(arts))})`,`Files of the project’s own subjects; ${activeNote()}.`,
+      filesTable('files',arts,true), searchBox('files','Search path, role, format…'));
+
+    // the project itself: its variables, members and documents
+    const about = kv([['Description',p.description||'—'],['Started',fmtDate(p.started_on)],['Created by',personName(p.created_by)],
+      ['Tags',tagChips('project',pid)||'—',true]])+variablesSection('project',pid)+
+      `<div class="pg-grid2"><div><h4>Members (${mem.length})</h4>`+listCapped(mem,200,m=>`<div class="tl-row"><span class="pill">${esc(m.role||'member')}</span> <span>${esc(personName(m.person_id))}</span></div>`,'timeline')+
+      `</div><div><h4>Documents (${docs.length})</h4>`+listCapped(docs,200,projectDocRow,'timeline')+`</div></div>`;
+    h+=section('about','About the project','Description, variables, members and documents.',about);
+    root.innerHTML=h;
+    document.title=`${p.name} — ${ORIG_TITLE}`;
+    root.querySelectorAll('[data-export]').forEach(el=>el.onclick=()=>{
+      const fmt=el.dataset.export; if(fmt==='csv') exportProjectCSV(pid); else if(fmt==='xls') exportProjectXLS(pid); else exportProjectPDF(pid); });
+  }
+
+  // ---- the subject page ---------------------------------------------------------
+  function renderSubjectPage(root, sid){
+    const s=subjectById.get(sid);
+    if(!s){ pageNotFound(root,'subject',sid); return; }
+    const sc=subjectCurrent.get(sid)||{};
+    const allEvs=(eventsBySubject.get(sid)||[]), activeEvs=allEvs.filter(isEventActive);
+    const sess=sessionsBySubject.get(sid)||[];
+    const allArts=artifactsBySubject.get(sid)||[], activeArts=allArts.filter(isArtifactActive);
+    const entries=activeEvs.filter(e=>e.event_type==='observation');
+    const base=subjectBaseline(sid);
+    const age=ageDays(s);
+    SECTIONS.length=0;
+    let h=crumbs([{view:'subjects',label:'Subjects'},{html:`<span class="mono">${esc(sid)}</span>`}]);
+    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Subject</div><h2 class="mono">${esc(sid)}</h2>
+      <div class="pg-sub">${esc(speciesName(s.species_code))} · ${esc(s.sex)} · ${sc.is_endpointed?`<span class="pill superseded">endpointed ${esc(fmtDate(sc.endpoint_at))}</span>`:'<span class="pill active">active</span>'}</div></div>
+      <div class="pg-projects"><div class="pg-kind">Projects</div>${subjectProjectLinks(sid,{mark:true,sep:'<br>'})}</div></div>
+      ${s.notes?`<p class="pg-desc">${esc(s.notes)}</p>`:''}
+      ${entityTags('subject',sid).length?`<div class="pg-tags">${tagChips('subject',sid)}</div>`:''}</div>`;
+    const w=sc.latest_weight_g;
+    h+=kpis([
+      {c:'c6',label:'Age',value:age==null?'—':`${fmtNum(age)} d`,sub:s.date_of_birth?`born ${esc(s.date_of_birth)}`:'acquired (no date of birth)'},
+      {c:'c5',label:'Latest weight',value:w!=null?`${esc(w)} g`:'—',sub:w!=null?`${esc(fmtDate(sc.latest_weight_at))}${base&&base.grams?` · ${pctOf(Number(w),base.grams)} of baseline`:''}`:'no active weight'},
+      {c:'c1',label:'Sessions',value:fmtNum(sess.length),sub:`${fmtNum(activeEvs.filter(e=>e.event_type==='recording').length)} recording events`},
+      {c:'c2',label:'Events',value:fmtNum(activeEvs.length),sub:'active'},
+      {c:'c3',label:'Form entries',value:fmtNum(entries.length),sub:plural((subjectFormsBySubject.get(sid)||[]).length,'subject form','subject forms')},
+      {c:'c4',label:'Files',value:fmtNum(activeArts.length),sub:`${fmtBytes(totalBytes(activeArts))} · active`}
+    ]);
+    h+='<nav class="pg-toc" id="pg-toc"></nav>';
+
+    h+=section('details','Details','The subject record, its variables (with every earlier value) and its tags.',
+      kv([['Species',speciesName(s.species_code)],['Sex',s.sex],['Strain',s.strain||'—'],['Genotype',s.genotype||'—'],['Source',s.source||'—'],
+        ['Date of birth',s.date_of_birth||'— (acquired)'],['Projects',subjectProjectLinks(sid,{mark:true}),true],
+        ['Status',sc.is_endpointed?`endpointed ${fmtDate(sc.endpoint_at)}`:'active'],['Last event',fmtDateTime(lastEventAt(sid))],
+        ['Created',`${esc(fmtDateTime(s.created_at))}${s.created_by?' · '+esc(personName(s.created_by)):''}`,true],
+        ['Tags',tagChips('subject',sid)||'—',true]])+variablesSection('subject',sid));
+
+    h+=section('plot','Variables over time',
+      'One variable over this subject’s sessions, events, form entries or files; numbers can be compared with other subjects. Works without a network connection.',
+      plotSection());
+    const nW=subjectWeights(sid).length;
+    h+=section('weight',`Weight (${plural(nW,'measurement','measurements')})`,'From the subject’s active husbandry events (the rows lab.subject_current reads); a current baseline weight variable is drawn as a reference line.',
+      weightSection(sid,'pg-weight').replace(/^<h4>[^<]*<\/h4>/,''));
+
+    // form entries: one table per subject form, values as stored
+    const sfs=(subjectFormsBySubject.get(sid)||[]).slice();
+    const entryEvs=listedEvents(allEvs.filter(e=>e.event_type==='observation'));
+    [...new Set(entryEvs.map(e=>(e.detail||{}).subject_form_id))].forEach(id=>{ if(id && !sfs.some(f=>f.subject_form_id===id)) sfs.push({subject_form_id:id, subject_id:sid, project_id:null, form_name:(entryEvs.find(e=>e.detail.subject_form_id===id).detail.form_name), _unknown:true}); });
+    if(sfs.length){
+      let body='';
+      sfs.sort((a,b)=>formLabel(a.form_name).localeCompare(formLabel(b.form_name)) || projectName(a.project_id).localeCompare(projectName(b.project_id)));
+      sfs.forEach((f,i)=>{
+        const list=entryEvs.filter(e=>(e.detail||{}).subject_form_id===f.subject_form_id);
+        const act=list.filter(isEventActive).sort((a,b)=>cmpText(tsKey(a.occurred_at),tsKey(b.occurred_at)) || cmpText(eventOriginal(a.event_id),eventOriginal(b.event_id)));
+        const no=new Map(act.map((e,k)=>[e.event_id,k+1]));
+        // the fields: every variable on these entries, in the order the log first has them
+        // (of every entry on the subject form, so the columns do not move with Active only)
+        const ids=new Set(allEvs.filter(e=>e.event_type==='observation' && (e.detail||{}).subject_form_id===f.subject_form_id).map(e=>e.event_id)), firstSeen=new Map();
+        D.variableValues.forEach(r=>{ if(r.entity_kind==='event' && r.variable!=='entry note' && ids.has(r.entity_id) && !firstSeen.has(r.variable)) firstSeen.set(r.variable,r.value_id); });
+        const fields=[...firstSeen.keys()].sort((a,b)=>firstSeen.get(a)-firstSeen.get(b));
+        const cols=[
+          {key:'_no',label:'Session',cls:'num',sortVal:e=>no.get(e.event_id)||null,render:e=>no.get(e.event_id)||'<span class="muted">—</span>'},
+          {key:'occurred_at',label:'Session time',sortVal:e=>tsKey(e.occurred_at),render:e=>fmtDateTime(e.occurred_at)},
+          {key:'_label',label:'Label',sortVal:e=>e.detail.session_label,render:e=>esc(e.detail.session_label||'')},
+          ...fields.map(n=>({key:'f:'+n,label:esc(varLabel(n))+(varUnits(n)?` <span class="muted">(${esc(varUnits(n))})</span>`:''),cls:(varByName.get(n)||{}).value_type==='number'?'num':'',
+            sortVal:e=>{ const r=currentRow('event',e.event_id,n); return r==null?null:(varByName.get(n)||{}).value_type==='number'?Number(r.value):String(r.value); },
+            render:e=>{ const r=currentRow('event',e.event_id,n); return r==null?'<span class="muted">—</span>':`<span class="mono">${esc(r.value)}</span>`; }})),
+          {key:'_note',label:'Note',sortable:false,render:e=>{ const r=currentRow('event',e.event_id,'entry note'); return r?`<span class="var-note">${esc(r.value)}</span>`:''; }},
+          {key:'_by',label:'Recorded by',render:e=>esc(personName(e.recorded_by))},
+          {key:'_state',label:'State',sortVal:e=>eventState(e),render:e=>statePill('event',e,{quiet:true})},
+          tagCol('event')];
+        body+=`<h4>${esc(formLabel(f.form_name))} <span class="muted mono">${esc(f.form_name)}</span> · ${f._unknown?'subject form not in this data':`in ${projectLink(f.project_id)} · version ${esc(f.form_version)}${f.retired_at?` · <span class="pill superseded">retired ${esc(fmtDate(f.retired_at))}</span>`:''}`} · ${plural(act.length,'entry','entries')}</h4>`+
+          pageTable('entries'+i, list, cols, e=>[e.detail.session_label,stripTags(fields.map(n=>(currentRow('event',e.event_id,n)||{}).value||'').join(' ')),(currentRow('event',e.event_id,'entry note')||{}).value||'',tagText('event',e.event_id)].join(' '),
+            {defaultSort:'occurred_at', defaultDir:'desc', rowAttrs:e=>`data-event="${esc(e.event_id)}"`, onClick:d=>openEvent(d.event)});
+      });
+      h+=section('entries',`Form entries (${fmtNum(entries.length)})`,`Entries made in web/forms, one table per subject form; each value as stored. Session is the entry’s number among the active entries, by session time; ${activeNote()}.`,body);
+    }
+
+    const evs=listedEvents(allEvs.filter(e=>e.event_type!=='observation')), arts=listedFiles(allArts);
+    h+=section('sessions',`Sessions (${fmtNum(sess.length)})`,'',sessionsTable('sessions',sess,false),searchBox('sessions','Search label, rig, path…'));
+    h+=section('events',`Events (${fmtNum(evs.length)})`,`Every event of the subject except form entries (listed above); ${activeNote()}.`,
+      eventsTable('events',evs,false), typeSelect('events',evs)+searchBox('events','Search type, notes, detail…',true));
+    h+=section('files',`Files (${fmtNum(arts.length)} · ${fmtBytes(totalBytes(arts))})`,`${titleCase(activeNote())}.`,filesTable('files',arts,false),searchBox('files','Search path, role, format…'));
+    root.innerHTML=h;
+    document.title=`${sid} — ${ORIG_TITLE}`;
+  }
+
+  // ---- showing a page -------------------------------------------------------------
+  function renderPage(){
+    const root=document.getElementById('entity-page');
+    destroyPageCharts(); lastPlot=null;
+    if(!currentPage){ document.body.classList.remove('on-page'); root.innerHTML=''; document.title=ORIG_TITLE; return; }
+    document.body.classList.add('on-page');
+    PG.tables={};
+    const y=window.scrollY;
+    if(currentPage.kind==='project') renderProjectPage(root,currentPage.id); else renderSubjectPage(root,currentPage.id);
+    Object.values(PG.tables).forEach(f=>f());
+    const toc=document.getElementById('pg-toc');
+    if(toc) toc.innerHTML=`<span class="muted">On this page:</span>`+SECTIONS.map(([id,t])=>`<button type="button" class="pg-toc-btn" data-goto-sec="${esc(id)}">${esc(t.replace(/\s*\(.*\)$/,''))}</button>`).join('');
+    wirePlot();
+    if(document.getElementById('pg-weight-wrap')) whenChartsSettled(()=>drawWeightChart(currentPage.id,'pg-weight',PG.charts));
+    window.scrollTo(0,y);
+  }
+  // Chart.js arrives asynchronously; a page opened from a link may be drawn
+  // before it has. Wait for it (to the same deadline as the overview charts).
+  function whenChartsSettled(fn){
+    if(typeof Chart!=='undefined' || window.__chartJsState==='failed' || performance.now()>CHART_WAIT_MS){ fn(); return; }
+    const tag=document.getElementById('chartjs-cdn'); if(!tag){ fn(); return; }
+    let done=false; const once=()=>{ if(!done){ done=true; fn(); } };
+    tag.addEventListener('load',once); tag.addEventListener('error',once);
+    setTimeout(once, Math.max(0, CHART_WAIT_MS-performance.now()));
+  }
+  function pushHash(){
+    const h=hashState(); lastHash=h;
+    const url=location.pathname+location.search+(h?'#'+h:'');
+    try{ history.pushState(null,'',url); }catch(e){ try{ location.hash=h; }catch(e2){} }
+  }
+  function goPage(kind,id){
+    closeModal();
+    const same = currentPage && currentPage.kind===kind && currentPage.id===id;
+    currentPage={kind,id};
+    if(!same) resetPageState();
+    renderPage(); window.scrollTo(0,0);
+    pushHash();
+  }
+  function leavePage(view){
+    currentPage=null; renderPage();
+    setView(view || currentView);
+    pushHash(); window.scrollTo(0,0);
+  }
+  // page links anywhere: a plain click navigates in place (and keeps the
+  // dashboard's state for Back); with a modifier the browser opens the link
+  document.addEventListener('click',ev=>{
+    const a=ev.target.closest && ev.target.closest('a[data-page-kind]');
+    if(!a) return;
+    ev.stopPropagation();                // never also open the row's quick look
+    if(ev.button!==0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+    ev.preventDefault();
+    goPage(a.dataset.pageKind, a.dataset.pageId);
+  },true);
+  {
+    const root=document.getElementById('entity-page');
+    root.addEventListener('click',ev=>{
+      const lv=ev.target.closest('[data-leave]');
+      if(lv){ if(ev.button!==0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return; ev.preventDefault(); leavePage(lv.dataset.leave); return; }
+      const sec=ev.target.closest('[data-goto-sec]');
+      if(sec){ const t=document.getElementById('pg-sec-'+sec.dataset.gotoSec); if(t) t.scrollIntoView({behavior:'smooth',block:'start'}); return; }
+      const el=ev.target.closest(OPEN_SEL); if(!el || el.closest('a[href]')) return;
+      ev.preventDefault(); openFromLink(el);
+    });
+    root.addEventListener('input',ev=>{
+      const box=ev.target.closest('[data-search]'); if(!box) return;
+      PG.search[box.dataset.search]=box.value; (PG.tables[box.dataset.search]||(()=>{}))();
+    });
+    root.addEventListener('change',ev=>{
+      const sel=ev.target.closest('[data-type-for]'); if(!sel) return;
+      PG.sel[sel.dataset.typeFor+':type']=sel.value; (PG.tables[sel.dataset.typeFor]||(()=>{}))();
+    });
+  }
+
+  // ---- overview: the projects, each a link to its page -------------------------
+  function renderProjectLinks(){
+    const box=document.getElementById('proj-links'); if(!box) return;
+    const rows=filteredProjects().slice().sort((a,b)=>(b.is_active-a.is_active) || a.name.localeCompare(b.name));
+    if(!rows.length){ box.innerHTML='<div class="lineage-empty">No project matches the tag filter.</div>'; return; }
+    box.innerHTML=rows.map(p=>{ const g=guestCount(p.project_id);
+      return `<div class="proj-link">${projectLink(p.project_id,`<span class="proj-name">${esc(p.name)}</span>`)} ${p.is_active?'':'<span class="pill superseded">inactive</span>'}
+        <div class="muted">${plural(subjectCountByProject.get(p.project_id)||0,'subject','subjects')}${g?` (+${fmtNum(g)} through a form)`:''} · ${plural(sessionCountByProject.get(p.project_id)||0,'session','sessions')} · ${plural(artifactCountByProject.get(p.project_id)||0,'file','files')}</div>
+        ${p.description?`<div class="proj-desc" title="${esc(p.description)}">${esc(p.description)}</div>`:''}</div>`; }).join('');
+  }
+
+  // ---- the header's "Go to" search: a subject or a project, by ID or name --------
+  {
+    const input=document.getElementById('goto'), list=document.getElementById('goto-list');
+    let items=[], sel=0;
+    const LIMIT=12;
+    function matches(q){
+      q=q.trim().toLowerCase(); if(!q) return [];
+      const rank=t=>t===q?0:t.startsWith(q)?1:2;
+      const subs=D.subjects.filter(s=>s.subject_id.toLowerCase().includes(q))
+        .map(s=>({kind:'subject', id:s.subject_id, label:s.subject_id, sub:`${speciesName(s.species_code)} · ${projectName(s.project_id)}`, r:rank(s.subject_id.toLowerCase())}));
+      const projs=D.projects.filter(p=>p.name.toLowerCase().includes(q))
+        .map(p=>({kind:'project', id:p.project_id, label:p.name, sub:`project · ${plural(subjectCountByProject.get(p.project_id)||0,'subject','subjects')}`, r:rank(p.name.toLowerCase())}));
+      return projs.concat(subs).sort((a,b)=>a.r-b.r || (a.kind===b.kind?0:a.kind==='project'?-1:1) || a.label.localeCompare(b.label));
+    }
+    function draw(){
+      const q=input.value;
+      items=matches(q);
+      if(!q.trim()){ list.hidden=true; list.innerHTML=''; return; }
+      sel=Math.min(sel,Math.max(0,Math.min(items.length,LIMIT)-1));
+      list.innerHTML = items.length
+        ? items.slice(0,LIMIT).map((it,i)=>`<a class="finder-item${i===sel?' sel':''}" role="option" aria-selected="${i===sel}" href="${esc(pageHref(it.kind,it.id))}" data-page-kind="${esc(it.kind)}" data-page-id="${esc(it.id)}"><span class="pill">${it.kind}</span><span class="${it.kind==='subject'?'mono ':''}finder-label">${esc(it.label)}</span><span class="muted finder-sub">${esc(it.sub)}</span></a>`).join('')
+          + (items.length>LIMIT?`<div class="finder-more muted">${fmtNum(items.length-LIMIT)} more — keep typing to narrow it</div>`:'')
+        : `<div class="finder-more muted">No subject or project matches “${esc(q.trim())}”.</div>`;
+      list.hidden=false;
+    }
+    const close=()=>{ input.value=''; draw(); input.blur(); };
+    input.addEventListener('input',()=>{ sel=0; draw(); });
+    input.addEventListener('focus',draw);
+    input.addEventListener('blur',()=>setTimeout(()=>{ if(document.activeElement!==input){ list.hidden=true; } },150));
+    list.addEventListener('mousedown',e=>e.preventDefault());   // keep the focus while a result is clicked
+    list.addEventListener('click',()=>{ setTimeout(close,0); });
+    input.addEventListener('keydown',e=>{
+      const n=Math.min(items.length,LIMIT);
+      if(e.key==='ArrowDown'){ e.preventDefault(); if(n){ sel=(sel+1)%n; draw(); } }
+      else if(e.key==='ArrowUp'){ e.preventDefault(); if(n){ sel=(sel-1+n)%n; draw(); } }
+      else if(e.key==='Enter'){ e.preventDefault(); if(n){ const it=items[sel]; close(); goPage(it.kind,it.id); } }
+      else if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); close(); }
+    });
+  }
+
   /* ---------------------------------------------------------------- render all */
   function renderAll(){
     document.getElementById('tc-projects').textContent=filteredProjects().length;
@@ -2681,9 +3880,10 @@ window.__initDashboard = function(){
     document.getElementById('tc-sessions').textContent=filteredSessions().length;
     document.getElementById('tc-events').textContent=filteredEvents().length;
     document.getElementById('tc-artifacts').textContent=filteredArtifacts().length;
-    renderKPIs(); updateCharts(); renderTagsPanel();
+    renderKPIs(); updateCharts(); renderTagsPanel(); renderProjectLinks();
     renderProjects(); renderSubjects(); renderSessions(); renderEvents(); renderArtifacts();
     if(treeMode==='tree') renderProjectsTree();
+    renderPage();
     syncHash();
   }
 
@@ -2740,7 +3940,9 @@ window.__initDashboard = function(){
     const chip=ev.target.closest && ev.target.closest('.tag-chip[data-tag]');
     if(!chip) return;
     ev.preventDefault(); ev.stopPropagation();
-    closeModal(); addTagToFilter(chip.dataset.tag);
+    closeModal();
+    if(currentPage) leavePage();   // the filters belong to the dashboard
+    addTagToFilter(chip.dataset.tag);
   },true);
   // A variable chip in a table row opens that variable's values, not the row.
   document.addEventListener('click',ev=>{
@@ -2791,15 +3993,16 @@ window.__initDashboard = function(){
 
   // tabs
   const VIEWS=[...document.getElementById('tabs').querySelectorAll('.tab')].map(t=>t.dataset.view);
-  function showView(view){
+  function setView(view){
     if(!VIEWS.includes(view)) view='overview';
     document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active', t.dataset.view===view));
     document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
     currentView=view;
     document.getElementById('view-'+currentView).classList.add('active');
-    syncHash();
   }
-  document.getElementById('tabs').querySelectorAll('.tab').forEach(tab=>{ tab.onclick=()=>showView(tab.dataset.view); });
+  function showView(view){ setView(view); syncHash(); }
+  // a tab (or 1-7) on a page leaves the page for that tab
+  document.getElementById('tabs').querySelectorAll('.tab').forEach(tab=>{ tab.onclick=()=>{ if(currentPage) leavePage(tab.dataset.view); else showView(tab.dataset.view); }; });
 
   /* ------------------------------------------------------------- deep links
      The active tab, the filters, the current tab's search box (and the
@@ -2828,6 +4031,16 @@ window.__initDashboard = function(){
       if(v!=='all') p.set('verif',v);
     }
     if(currentView==='projects' && treeMode==='tree') p.set('mode','tree');
+    if(currentPage){
+      p.set('page',currentPage.kind+':'+currentPage.id);
+      const pl=PG.plot;
+      if(pl.opt) p.set('plot',pl.opt);
+      if(pl.axis==='date') p.set('x','date');
+      if(pl.all) p.set('all','1');
+      if(pl.mean) p.set('mean','1');
+      if(pl.wide) p.set('wide','1');
+      if(pl.hl) p.set('hl',pl.hl);
+    }
     if(currentRecord) p.set('open',currentRecord.kind+':'+currentRecord.id);
     return p.toString();
   }
@@ -2861,6 +4074,13 @@ window.__initDashboard = function(){
       optVal('artifacts-role',view==='artifacts'?p.get('role'):null,'all');
       optVal('artifacts-verif',view==='artifacts'?p.get('verif'):null,'all');
       if((view==='projects' && p.get('mode')==='tree') !== (treeMode==='tree')) setProjectsMode(view==='projects' && p.get('mode')==='tree'?'tree':'table');
+      // the page, if the link names one, and its plot
+      const pg=p.get('page')||'', j=pg.indexOf(':'), pk=pg.slice(0,j);
+      const nextPage = j>0 && (pk==='project' || pk==='subject') ? {kind:pk, id:pg.slice(j+1)} : null;
+      if(!nextPage || !currentPage || nextPage.kind!==currentPage.kind || nextPage.id!==currentPage.id) resetPageState();
+      currentPage = nextPage;
+      if(currentPage) Object.assign(PG.plot, {opt:p.get('plot')||null, axis:p.get('x')==='date'?'date':'n',
+        all:p.get('all')==='1', mean:p.get('mean')==='1', wide:p.get('wide')==='1', hl:p.get('hl')||''});
       renderAll(); renderVariables();
       showView(view);
       const open=p.get('open')||'', i=open.indexOf(':');
@@ -2876,6 +4096,7 @@ window.__initDashboard = function(){
     openModal('Record not found', '', `<div class="lineage-empty">The link names ${esc(kind)} <span class="mono">${esc(id)}</span>, which is not in this data${kind==='variable'?'':' (it may belong to another database)'}.</div>`);
   }
   window.addEventListener('hashchange', applyHash);
+  window.addEventListener('popstate', applyHash);   // Back and Forward between a page and the dashboard
   document.getElementById('open-howto').onclick=()=>{ const h=document.getElementById('howto'); h.open=true; h.scrollIntoView({behavior:'smooth',block:'nearest'}); };
 
   document.getElementById('theme-toggle').onclick=()=>{
@@ -2883,6 +4104,7 @@ window.__initDashboard = function(){
     document.documentElement.setAttribute('data-theme', next);
     try{ localStorage.setItem('labdash-theme', next); }catch(e){}
     applyChartTheme();
+    if(currentPage) renderPage();
   };
 
   // dates
