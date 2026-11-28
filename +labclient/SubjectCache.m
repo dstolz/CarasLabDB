@@ -9,7 +9,8 @@ classdef SubjectCache
     %     the lab.subject_current row: is_endpointed, endpoint_at,
     %       latest_weight_g, latest_weight_at, project (the project id), sex,
     %       species (the code), date_of_birth;
-    %     the subject variable "baseline weight" (grams) when it is set;
+    %     the subject variable "baseline weight" when it is set in g or
+    %       without units (taken as g); one in kg or other units is NaN;
     %     as_of, when the database said so.
     %
     %     T = labclient.SubjectCache.status(ids)       % the file only; never the network
@@ -227,8 +228,15 @@ classdef SubjectCache
         end
 
         function v = baselineOf(T, j)
-            %baselineOf  The number of row J of a variableValues table (value_num, else the text read as a number).
+            %baselineOf  The number of row J of a variableValues table (value_num, else the text read as a number), in g.
+            %   NaN when the row's units are other than g (kg is never converted).
             v = NaN;
+            if ismember("units", string(T.Properties.VariableNames))
+                u = string(T.units(j));
+                if ~(ismissing(u) || strlength(u) == 0 || u == "g")
+                    return
+                end
+            end
             if ismember("value_num", string(T.Properties.VariableNames))
                 v = labclient.SubjectCache.numberFrom(T.value_num(j));
             end

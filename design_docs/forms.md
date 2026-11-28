@@ -240,16 +240,16 @@ percentage says the same in words.
   shown to one decimal, rounded half away from zero, with more decimals when
   one would put it on the wrong side of 80 or 85 (84.96%, never 85.0% beside
   *below 85%*).
-- Weights and baselines are compared only in `g` or `kg` (kg converted
-  exactly). A baseline without units is taken as grams, as MATLAB's
+- Weights and baselines are compared only in `g`; a weight or baseline in
+  `kg` is not converted. A baseline without units is taken as grams, as MATLAB's
   husbandry grid and `labclient.SubjectCache` take it, and the card and the
   top of the form say so (*the baseline has no units: taken as g*). A
   baseline in other units, or none, leaves the card uncoloured and the line
   says why.
 - MATLAB's daily husbandry grid (Ctrl+H) colours a typed weight by the same
   rule, with the same colours and percentage (`CarasLabDBApp.weightBand`).
-  It takes a baseline in g (also written `gram` or `grams`) or without
-  units, not in kg.
+  It takes a baseline in `g` or without units, as the page does, never in
+  kg.
 
 ## 3. Building a template
 
@@ -284,7 +284,7 @@ percentage says the same in words.
   | Help | a line of help under the field |
   | Required | the entry cannot be saved without it |
   | Show the previous entry's value | under the field, while filling in |
-  | Body weight (compared with the baseline) | number and whole-number fields in `g` or `kg`: this field is the subject's weight, which colours the subject's card (§2.3). One field of a template at most; ticking one unticks the others |
+  | Body weight (compared with the baseline) | number and whole-number fields in `g` (never `kg`): this field is the subject's weight, which colours the subject's card (§2.3). One field of a template at most; ticking one unticks the others |
 
   *+ Instruction* adds a paragraph of instructions, and a *Heading* widget
   adds a heading. Neither stores anything.
@@ -512,7 +512,7 @@ downloaded file. Both are planned.
   `max`, `options`, `help`, `show_previous`, `body_weight`, and `text`
   (headings and instructions only).
 - `body_weight: true` marks the field that is the subject's body weight
-  (§2.3): a `number` or `integer` field with `units` `g` or `kg`, one field
+  (§2.3): a `number` or `integer` field with `units` `g` (never `kg`), one field
   of a definition at most. It applies to the entries made on that version.
 - `min` and `max` are strings, so they keep their exact digits.
 - `tags` (optional) are the tags every entry made on the version is given.

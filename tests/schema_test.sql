@@ -1309,9 +1309,10 @@ INSERT INTO form_bad VALUES
     ('{"format": 1, "sections": [{"fields": [{"widget": "instruction", "text": "x", "body_weight": true}, {"widget": "text", "variable": "a"}]}]}', 'takes no body_weight'),
     ('{"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "a", "units": "g", "body_weight": "yes"}]}]}', 'true or false'),
     ('{"format": 1, "sections": [{"fields": [{"widget": "text", "variable": "a", "body_weight": true}]}]}', 'a text field cannot be the body weight'),
-    ('{"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "a", "body_weight": true}]}]}', 'needs units g or kg'),
-    ('{"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "a", "units": "mg", "body_weight": true}]}]}', 'needs units g or kg'),
-    ('{"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "a", "units": "g", "body_weight": true}]}, {"fields": [{"widget": "integer", "variable": "b", "units": "kg", "body_weight": true}]}]}', 'section 1 field 1 \(a\) is already the body weight'),
+    ('{"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "a", "body_weight": true}]}]}', 'needs units g$'),
+    ('{"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "a", "units": "mg", "body_weight": true}]}]}', 'needs units g$'),
+    ('{"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "a", "units": "kg", "body_weight": true}]}]}', 'needs units g$'),
+    ('{"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "a", "units": "g", "body_weight": true}]}, {"fields": [{"widget": "integer", "variable": "b", "units": "g", "body_weight": true}]}]}', 'section 1 field 1 \(a\) is already the body weight'),
     ('{"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "session only"}]}]}', 'not defined for events'),
     ('{"format": 1, "sections": [{"fields": [{"widget": "text", "variable": "probe depth"}]}]}', 'holds numbers'),
     ('{"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "baseline weight", "units": "kg"}]}]}', 'recorded in g, not in kg'),
@@ -1339,7 +1340,7 @@ SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.fn_form_definition_problems(
         {"widget": "number", "variable": "body mass", "units": "g", "body_weight": true},
         {"widget": "integer", "variable": "litter mass", "units": "kg", "body_weight": false},
         {"widget": "number", "variable": "pellet mass", "units": "g"}]}]}', false)),
-    'one number field in g (or kg) can be marked as the body weight; false is no mark');
+    'one number field in g can be marked as the body weight; false is no mark');
 
 -- Publish: variables defined, versions numbered, an identical definition is
 -- not a new version, applies_to grows.

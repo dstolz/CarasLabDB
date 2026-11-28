@@ -657,8 +657,9 @@
   // in the outbox, and the value typed in the open form's body-weight field
   // (once it is a value the form would save). A candidate that corrects the
   // one on record replaces it; at the same time, the typed value wins, then
-  // a waiting entry. Weights and baselines are compared only in g or kg, a
-  // baseline without units taken as g (as MATLAB's husbandry grid and
+  // a waiting entry. Weights and baselines are compared only in g (never in
+  // kg or other units, which are said, not converted), a baseline without
+  // units taken as g (as MATLAB's husbandry grid and
   // labclient.SubjectCache take it, and the card says so), and exactly: on
   // the decimal text, as whole numbers (BigInt), never as JavaScript floats.
   const WEIGHT_LOW = 85n, WEIGHT_CRITICAL = 80n;
@@ -671,11 +672,10 @@
     return [neg ? -n : n, dot < 0 ? 0 : u.length - dot - 1];
   }
   // A weight in grams as [n, places] (n / 10^places g), or null when its
-  // text is not a decimal or its units are not g or kg.
+  // text is not a decimal or its units are not g.
   function grams(value, units) {
-    if (typeof value !== "string" || !DEC_RE.test(value) || (units !== "g" && units !== "kg")) return null;
-    const [n, p] = decParts(value);
-    return [units === "kg" ? n * 1000n : n, p];
+    if (typeof value !== "string" || !DEC_RE.test(value) || units !== "g") return null;
+    return decParts(value);
   }
   // The sign of 100 * w / b - pct, for a baseline b more than 0.
   function cmpPercent(w, b, pct) {
@@ -707,10 +707,10 @@
     const unitless = b.units == null || b.units === "";
     const bUnits = unitless ? "g" : b.units;
     const bg = grams(b.value, bUnits);
-    if (!bg) return { why: bUnits === "g" || bUnits === "kg" ? `the baseline weight ${b.value} is not a number` : `the baseline weight is in ${b.units}, not in g or kg` };
+    if (!bg) return { why: bUnits === "g" ? `the baseline weight ${b.value} is not a number` : `the baseline weight is in ${b.units}, not in g` };
     if (bg[0] <= 0n) return { why: "the baseline weight is not more than 0" };
     const w = grams(value, units);
-    if (!w) return { why: units === "g" || units === "kg" ? `${value} is not a number` : `the weight is ${units ? "in " + units : "without units"}, not in g or kg` };
+    if (!w) return { why: units === "g" ? `${value} is not a number` : `the weight is ${units ? "in " + units : "without units"}, not in g` };
     const band = bandOf(cmpPercent(w, bg, WEIGHT_CRITICAL) <= 0, cmpPercent(w, bg, WEIGHT_LOW) < 0);
     return { band, pct: percentText(w, bg, band), unitless };
   }
@@ -2237,7 +2237,7 @@
       });
     }
     box.appendChild(el("div", { class: "row gap" }, el("label", { class: "row gap" }, req, "Required"), el("label", { class: "row gap" }, prev, "Show the previous entry's value"),
-      weight ? el("label", { class: "row gap", title: "The subject's card turns orange below 85% of its baseline weight and red at 80% or lower. Units g or kg." }, weight, "Body weight (compared with the baseline)") : null));
+      weight ? el("label", { class: "row gap", title: "The subject's card turns orange below 85% of its baseline weight and red at 80% or lower. Units g." }, weight, "Body weight (compared with the baseline)") : null));
     return box;
   }
 

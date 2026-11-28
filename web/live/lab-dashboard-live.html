@@ -2341,7 +2341,7 @@ window.__initDashboard = function(){
   /* --------------------------------------------- subject dialog: weight plot */
   // Weights over time from the subject's ACTIVE husbandry events (the rows
   // lab.subject_current reads), in its order. A current "baseline weight"
-  // variable on the subject, in g (or kg), is drawn as a reference line and
+  // variable on the subject, in g (never kg), is drawn as a reference line and
   // every weight is also given as a percent of it. Without Chart.js the
   // table is the whole view.
   function subjectWeights(sid){
@@ -2352,8 +2352,8 @@ window.__initDashboard = function(){
   function subjectBaseline(sid){
     const v=currentVariables('subject',sid).find(x=>/^baseline[ _-]?weight$/.test(x.name));
     if(!v) return null;
-    const u=(varUnits(v.name)||'g').toLowerCase(), n=Number(v.current.value);
-    const g = u==='g' ? n : u==='kg' ? n*1000 : u==='mg' ? n/1000 : NaN;
+    const u=varUnits(v.name)||'g', n=Number(v.current.value);
+    const g = u==='g' ? n : NaN;
     return {name:v.name, row:v.current, grams:Number.isFinite(g)&&g>0?g:null, units:u};
   }
   const pctOf = (w,b) => b ? (w/b*100).toFixed(1)+'%' : '—';
@@ -2363,7 +2363,7 @@ window.__initDashboard = function(){
     let h=`<h4>Weight (${ws.length} measurement${ws.length!==1?'s':''})</h4>`;
     if(base) h+= base.grams!=null
       ? `<div class="muted" style="font-size:12.5px;margin:-4px 0 6px">Baseline ${varValue(base.name,base.row)} (variable <span class="link" data-open-variable="${esc(base.name)}">${esc(varLabel(base.name))}</span>, set ${esc(fmtDate(base.row.set_at))})${ws.length?` · latest ${esc(ws[ws.length-1].detail.weight_g)} g = <b>${pctOf(Number(ws[ws.length-1].detail.weight_g),base.grams)}</b> of baseline`:''}</div>`
-      : `<div class="cap-note">The baseline weight variable is in ${esc(base.units)}, which this page cannot convert to grams; it is not drawn.</div>`;
+      : `<div class="cap-note">The baseline weight variable is in ${esc(base.units)}, not in g; it is not drawn.</div>`;
     if(!ws.length) return h+`<div class="lineage-empty">No active weight measurements.</div>`;
     const b=base&&base.grams;
     h+=`<div class="weight-wrap" id="${pfx}-wrap"><canvas id="${pfx}-chart" aria-label="Weight over time"></canvas></div>`;
