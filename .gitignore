@@ -18,6 +18,8 @@ Thumbs.db
 # Python
 __pycache__/
 *.pyc
+*.egg-info/
+.pytest_cache/
 .ruff_cache/
 
 # Forms server CSV output when run from the lab-forms launch configuration

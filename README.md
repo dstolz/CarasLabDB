@@ -35,6 +35,8 @@ reading an analysis event rather than reverse-engineering a folder.
 |---|---|
 | `design_docs/schema.sql` | Canonical PostgreSQL 14+ DDL (schema `lab`) — the single source of truth for the data model |
 | `@CarasLabDB/` | MATLAB class wrapping the database with typed insert/retrieve helpers for every table |
+| `python/` | Python client (package `caraslabdb`): the MATLAB class's methods under `snake_case` names, over psycopg 3 |
+| `r/caraslabdb/` | R client (package `caraslabdb`, an R6 class): the same methods and arguments as the Python client, over DBI and RPostgres |
 | `+labclient/` | The shared MATLAB **client** every lab toolbox (ephys_analysis, EPsych) records through when the database may be out of reach: settings, vault password, storage roots, outbox, sender, lamp, Database window, subject cache |
 | `@CarasLabDBApp/` | MATLAB GUI (programmatic `uifigure` app) for interactive metadata entry and browsing |
 | `web/lab-dashboard.html` | Standalone HTML/JS dashboard visualizing the data model with seeded synthetic data (no backend) |
@@ -286,8 +288,12 @@ file verifier, `tests/check_lab_data.py` the live dashboard's export,
 `tests/check_nas_import_parsing.py` (no database) and
 `tests/check_import_nas_files.py` (`run`, `check`, `scan` and `apply` end to
 end) the NAS importer, and
-`mcp-server/tests/` the MCP server. CI runs them on PostgreSQL 14, 15, 16
-and 17 (`.github/workflows/tests.yml`). The MATLAB tests in `tests/matlab/`
+`mcp-server/tests/` the MCP server, `python/tests/` the Python client, and
+`tests/check_clients.py` (no database) that the MATLAB, Python and R clients
+have the same methods and arguments. CI runs them on PostgreSQL 14, 15, 16
+and 17 (`.github/workflows/tests.yml`), and the R client's tests
+(`r/caraslabdb/tests/`, run by `tests/run_r_client_tests.R`) with RPostgres
+on PostgreSQL 16. The MATLAB tests in `tests/matlab/`
 run in CI too, in MATLAB R2024b, R2025a and the latest release on Linux
 against a PostgreSQL service, and locally with `runtests("tests/matlab")`
 (`design_docs/testing-locally.md` §2.7).
@@ -305,6 +311,14 @@ psql -X -v ON_ERROR_STOP=1 -d lab_test -f tests/schema_test.sql
 psql -X -v ON_ERROR_STOP=1 -d lab_test -f tests/roles_test.sql
 cd mcp-server && pip install -e .[test] && CARASLABDB_TEST_DB=lab_test python -m pytest tests
 ```
+
+**Use Python or R:** `pip install -e python` or
+`install.packages("r/caraslabdb", repos = NULL, type = "source")`, then
+`db = CarasLabDB(...)` / `db <- CarasLabDB$new(...)` and the MATLAB class's
+methods in `snake_case` (`db.add_recording_event(subject_id=...)`,
+`db$get_artifacts(tags = "stage:raw")`). The guide is
+[design_docs/python-r-clients.md](design_docs/python-r-clients.md); the
+walkthroughs are `examples/caraslabdb_demo.py` and `examples/caraslabdb_demo.R`.
 
 **Use the MATLAB class:** add the repo root to the MATLAB path (so `@CarasLabDB`
 and `@CarasLabDBApp` are visible as class folders), then adapt
@@ -384,6 +398,7 @@ See `design_docs/deployment-requirements.md` for the server-side requirements
 summary written for IT staff (plus the deployment-related design concerns),
 `design_docs/testing-locally.md` for a full local-testing guide,
 `design_docs/mcp-server.md` for the MCP server's design and setup,
+`design_docs/python-r-clients.md` for the Python and R clients,
 `design_docs/deployment-windows.md` for the lab's production deployment (a
 MECM-managed Windows 11 server: roles, TLS, the dashboard behind a reverse
 proxy, scheduled backups and checks, restore and upgrade runbooks), and
@@ -406,11 +421,14 @@ design_docs/         Schema DDL and design documentation
   nas-import.md        NAS import: the list of directories, the schedule, held files
   testing-locally.md   Local testing guide
   mcp-server.md        Read-only MCP server: design and setup
+  python-r-clients.md  Python and R clients: install, naming rule, types, differences
   deployment-requirements.md   Server-side requirements summary for IT
   deployment-windows.md        Production deployment (Windows 11, MECM-managed)
   deployment-linux.md
   deployment-synology.md
 @CarasLabDB/         MATLAB class: typed DB interface
+python/              Python client (package caraslabdb): the same interface
+r/caraslabdb/        R client (package caraslabdb): the same interface
 +labclient/          MATLAB shared client: outbox, sender, settings, lamp (see "The shared client")
 @CarasLabDBApp/      MATLAB GUI (uifigure)
 web/                 Standalone dashboard (synthetic data)
