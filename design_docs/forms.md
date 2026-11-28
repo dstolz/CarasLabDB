@@ -243,6 +243,9 @@ percentage says the same in words.
 - Weights and baselines are compared only in `g` or `kg` (kg converted
   exactly). A baseline in other units or without units, or none, leaves the
   card uncoloured and the line says why.
+- MATLAB's daily husbandry grid (Ctrl+H) colours a typed weight by the same
+  rule, with the same colours and percentage (`CarasLabDBApp.weightBand`).
+  It takes a baseline in g or without units, not in kg.
 
 ## 3. Building a template
 
