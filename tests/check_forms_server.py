@@ -22,7 +22,9 @@ them with the entries it made. Last come the tags: a template's own, given
 to every entry; the tags chosen for an entry, which must exist already; and
 changing an entry's tags. Then the subject's baseline weight: its refusals,
 a new value, a resend, a value cleared elsewhere and a retired variable.
-Exits non-zero on the first problem.
+Last, the latest weight on record that the subject's card compares with the
+baseline: husbandry weights and the field a template marks as the body
+weight. Exits non-zero on the first problem.
 """
 import csv
 import decimal
@@ -805,6 +807,103 @@ check(bw["problem"] and "retired" in bw["problem"] and status == 422 and "retire
       and baseline_rows() == 4, "a retired baseline variable is set: %s %r %r" % (status, bw, out))
 check_csv(p1, "after the baseline changes")
 
+# --------------------------------------------------------------------------
+# The latest weight on record, which the subject's card compares with the
+# baseline: the newest of the husbandry weights and the values of the field
+# a template version marks "body_weight", by session time.
+# --------------------------------------------------------------------------
+wsubject = "FC-W-" + tag
+sql("INSERT INTO lab.subject (subject_id, project_id, species_code, sex) "
+    "VALUES (%s, %s, 'meriones_unguiculatus', 'M')", (wsubject, p1))
+
+
+def latest(sid=wsubject):
+    return ok("GET", "/api/subject?subject=" + sid)["latest_weight"]
+
+
+def husbandry_weight(at, grams):
+    hev = sql("INSERT INTO lab.event (event_type, subject_id, occurred_at) "
+              "VALUES ('husbandry', %s, %s) RETURNING event_id", (wsubject, at))[0][0]
+    sql("INSERT INTO lab.husbandry_event (event_id, measure, weight_g) "
+        "VALUES (%s, 'weight', %s::numeric)", (hev, grams))
+    return str(hev)
+
+
+check(latest() is None, "a subject never weighed has a latest weight: %r" % latest())
+h1 = husbandry_weight("2026-11-13 08:00-05", "61.50")
+lw = latest()
+check(lw["source"] == "husbandry" and lw["value"] == "61.50" and lw["units"] == "g"
+      and str(lw["event_id"]) == h1, "the husbandry weight is not the latest: %r" % lw)
+check(latest(subject)["source"] == "husbandry" and latest(subject)["value"] == "61.5",
+      "the first subject's latest weight is not its husbandry weight: %r" % latest(subject))
+
+wvar, wkg, food = "fc weight " + tag, "fc weight kg " + tag, "fc food " + tag
+status, out, _ = call("POST", "/api/form/validate", {"definition": {"format": 1, "sections": [
+    {"fields": [{"widget": "text", "variable": wvar, "body_weight": True}]}]}})
+check(status == 200 and any("cannot be the body weight" in p["problem"] for p in out["problems"]),
+      "a text field marked as the body weight is not refused: %r" % out)
+status, out, _ = call("POST", "/api/form/validate", {"definition": {"format": 1, "sections": [
+    {"fields": [{"widget": "number", "variable": wvar, "units": "g", "body_weight": True},
+                {"widget": "number", "variable": food, "units": "g", "body_weight": True}]}]}})
+check(status == 200 and any("already the body weight" in p["problem"] for p in out["problems"]),
+      "two fields marked as the body weight are not refused: %r" % out)
+wdef = {"format": 1, "sections": [{"fields": [
+    {"widget": "number", "variable": wvar, "units": "g", "body_weight": True},
+    {"widget": "number", "variable": food, "units": "g"}]}]}
+formw = "fc weighed " + tag
+ok("POST", "/api/form/publish", {"name": formw, "definition": wdef})
+check(ok("GET", "/api/form?name=" + urllib.request.quote(formw))["definition"] == wdef,
+      "the body_weight mark does not come back as published")
+sfw = ok("POST", "/api/subject-form/add", {"subject_id": wsubject, "form_name": formw})
+sfw = sfw["subject_form_id"]
+
+
+def weigh_entry(sfid, at, values, label):
+    eid = str(uuid.uuid4())
+    ok("POST", "/api/entry/submit", {"event_id": eid, "subject_form_id": sfid, "occurred_at": at,
+                                     "session_label": label, "values": values, "note": None,
+                                     "entered_at": at})
+    return eid
+
+
+w1 = weigh_entry(sfw, "2026-11-14T14:30:00.000Z", {wvar: "52.40", food: "5"}, "day 1")
+lw = latest()
+check(lw["source"] == "form" and lw["value"] == "52.40" and lw["units"] == "g"
+      and str(lw["event_id"]) == w1 and lw["form_name"] == formw and lw["session_label"] == "day 1"
+      and lw["variable"] == wvar, "the form's weight is not the latest: %r" % lw)
+check(ok("GET", "/api/context?subject_form=" + sfw)["latest_weight"] == lw,
+      "api/context and api/subject disagree on the latest weight")
+# An entry with no value in the weight field is no weight; one in a field not
+# marked is none either.
+weigh_entry(sfw, "2026-11-15T14:30:00.000Z", {food: "60"}, "day 2")
+check(str(latest()["event_id"]) == w1, "an entry without a weight is the latest weight: %r"
+      % latest())
+# The mark of the entry's own version decides: a template that uses the same
+# variable without the mark gives no weight.
+formu = "fc unmarked " + tag
+ok("POST", "/api/form/publish", {"name": formu, "definition": {"format": 1, "sections": [
+    {"fields": [{"widget": "number", "variable": wvar, "units": "g"}]}]}})
+sfu = ok("POST", "/api/subject-form/add", {"subject_id": wsubject, "form_name": formu})
+weigh_entry(sfu["subject_form_id"], "2026-11-16T14:30:00.000Z", {wvar: "40"}, "unmarked")
+check(str(latest()["event_id"]) == w1, "a field not marked is the latest weight: %r" % latest())
+# A later husbandry weight is the latest; a later form weight withdrawn is not.
+h2 = husbandry_weight("2026-11-17 08:00-05", "60")
+check(str(latest()["event_id"]) == h2 and latest()["value"] == "60",
+      "a later husbandry weight is not the latest: %r" % latest())
+w3 = weigh_entry(sfw, "2026-11-18T14:30:00.000Z", {wvar: "49.9"}, "day 3")
+check(str(latest()["event_id"]) == w3, "a later form weight is not the latest: %r" % latest())
+ok("POST", "/api/entry/withdraw", {"event_id": w3, "reason": "weighed the wrong animal"})
+check(str(latest()["event_id"]) == h2, "a withdrawn weight is the latest: %r" % latest())
+# A weight in kg comes with its units, as the text stored.
+formk = "fc weighed kg " + tag
+ok("POST", "/api/form/publish", {"name": formk, "definition": {"format": 1, "sections": [
+    {"fields": [{"widget": "number", "variable": wkg, "units": "kg", "body_weight": True}]}]}})
+sfk = ok("POST", "/api/subject-form/add", {"subject_id": wsubject, "form_name": formk})
+wk = weigh_entry(sfk["subject_form_id"], "2026-11-19T14:30:00.000Z", {wkg: "0.0551"}, "kg")
+lw = latest()
+check(str(lw["event_id"]) == wk and lw["value"] == "0.0551" and lw["units"] == "kg",
+      "a weight in kg does not come back in kg: %r" % lw)
+
 # Sign-out ends the session.
 ok("POST", "/api/logout", {})
 status, _, _ = call("GET", "/api/forms")
@@ -817,4 +916,4 @@ sql("UPDATE lab.person SET db_login = NULL WHERE person_id = %s", (person,))
 sql("DROP ROLE %s" % member)
 sql("DROP ROLE %s" % reader)
 print("check_forms_server: OK (sign-in, templates, subject forms, entries, corrections, notes, "
-      "withdrawal, the CSV files, the plot's series, the tags and the baseline weight)")
+      "withdrawal, the CSV files, the plot's series, the tags, the baseline weight and the latest weight)")
