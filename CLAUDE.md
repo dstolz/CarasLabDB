@@ -69,7 +69,8 @@ data. It has nine parts:
   `forms.js` / `forms.css` and a JSON API over the SQL write paths
   (`lab.fn_publish_form`, `fn_add_subject_form`, `fn_record_observation`,
   `fn_set_entry_note`, `fn_set_entry_tags`, `fn_register_tag`,
-  `fn_retract`). It **writes, as each member's own
+  `fn_retract`, and `fn_set_variable` for a subject's baseline weight).
+  It **writes, as each member's own
   login**: the page's sign-in opens a psycopg connection with the member's
   login and password, kept in memory per browser session (HttpOnly,
   SameSite=Strict cookie; the password is dropped after connecting). Never
@@ -110,6 +111,17 @@ data. It has nine parts:
   typed is rewritten beyond case and surrounding spaces (a spelling that
   would fit is offered, never applied); the CSV's `Tags` column and every
   list show `display_tag` (a bare tag without `tag:`).
+  **Baseline weight** (`forms.md` §2.3; `GET`/`POST api/baseline`, the
+  "baseline weight" section of `forms.js`): the subject variable
+  `baseline weight`, changed from the subject's card. Rules a change must
+  keep: it is written through `lab.fn_set_variable` only (units given only
+  when the variable is not defined yet, `g`); the value is the text typed,
+  held to `fn_form_number_ok` and more than 0, never rewritten; a change
+  names the `latest_value_id` the page showed and is refused (409, nothing
+  written) when the newest row for that subject and variable is another,
+  compared under the lock `fn_variable_value_policy` takes; it needs the
+  server (no outbox); and the form being filled in is not redrawn, only its
+  header.
 - **`mcp-server/`** — a Python **read-only** Model Context Protocol server
   (`src/caraslabdb_mcp/`) that gives an LLM agent typed `get*` tools mirroring
   `@CarasLabDB`'s read surface (reference tables, subjects/sessions, events and

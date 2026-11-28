@@ -43,7 +43,8 @@ recorded under that login.
 
 1. **Subject.** Type part of its id in the subject box (Ctrl+K), then choose
    it with the arrow keys and Enter. The subject's forms appear, grouped by
-   project. The page opens the one you used last, or the only one.
+   project, under its **baseline weight**, which can be changed there
+   (§2.3). The page opens the form you used last, or the only one.
 2. **No form yet?** Pick a template under *Add a form from a template*. Pick
    the project (the subject's own is preselected), then press *Add*.
 3. **The top of the form** shows what the template's designer chose: the
@@ -174,6 +175,40 @@ them from MATLAB, the dashboards and SQL, and in the CSV.
 Tags travel with the entry, so an entry saved while the server cannot be
 reached keeps the tags chosen for it (§7). If the page could not list the
 tags at all, the entry is sent without a choice and gets the form's own.
+
+### 2.3 Baseline weight
+
+A subject's **baseline weight** is the weight its later weights are
+compared with: the *% of baseline* at the top of a form, the flag in
+MATLAB's husbandry grid, and what a rig reads through
+`labclient.SubjectCache`. It is the subject variable `baseline weight`
+([variables.md](variables.md)), not a field of any form, so it is the same
+for every form and project of the subject.
+
+- The subject's card shows the current baseline, when it was set and by
+  whom. **Change…** (**Set…** when there is none) opens a dialog with the
+  current value, the latest recorded weight, and every value the baseline
+  has had, newest first, each with who set it, when, and its note.
+- Type the new baseline and, if you want, a note saying why (`re-established
+  after water restriction ended`), and press **Set baseline** or Enter. The
+  value follows the number rule of §5 (`68.40` is kept as `68.40`; `1e3`,
+  `070`, `70,5` are refused with the reason) and must be more than 0. It is
+  in the variable's units, shown beside the box (`g`; the first value ever
+  set defines the variable in grams).
+- The new value applies from the moment it is saved. Nothing earlier
+  changes: the old values stay in the log, entries already made are not
+  touched, and the CSV files, which hold entries only, are not rewritten.
+  The top of the form being filled in is updated at once, without losing
+  what has been typed.
+- The change is checked against the value the dialog showed. If someone set
+  or cleared the baseline in the meantime (here, from MATLAB or in SQL),
+  nothing is saved, and the dialog shows the value as it now is, to be set
+  again if still needed. The same check makes pressing *Set baseline* a
+  second time after a lost reply harmless.
+- Setting a baseline needs the server; it does not go through the outbox
+  (§7). A baseline cannot be cleared here (use `unsetVariable` in MATLAB,
+  or `lab.fn_unset_variable`). A variable that is retired, holds text, or
+  does not apply to subjects cannot be set here; the dialog says which.
 
 ## 3. Building a template
 
@@ -377,8 +412,8 @@ the database:
 - The **Unsent** tab lists what is waiting. *Download (JSON)* and *Download
   (CSV)* save a copy.
 - The page warns before you close it while anything is unsent.
-- Note changes go through the outbox too. Withdrawing an entry needs the
-  server.
+- Note changes go through the outbox too. Withdrawing an entry and setting
+  a baseline weight (§2.3) need the server.
 
 The outbox lives in that browser on that computer. Clearing the browser's
 site data deletes it. In a private window, the page warns that nothing
@@ -450,6 +485,7 @@ downloaded file. Both are planned.
 | `lab.fn_set_entry_note(event_id, note)` | changes an entry's note; returns `set`, `unset` or `unchanged` |
 | `lab.fn_set_entry_tags(event_id, tags)` | sets the tags an entry has besides its form's own: adds the chosen ones it lacks, removes the others; returns `changed` or `unchanged` |
 | `lab.fn_retract('event', event_id, reason)` | withdraws an entry |
+| `lab.fn_set_variable('subject', subject_id, 'baseline weight', p_number => value, p_note => note)` | sets a subject's baseline weight (§2.3); `p_units => 'g'` only when the variable is not defined yet |
 | `lab.observation_active` | active entries with `field_values` (values as stored text), `note` and `tags` (current tags, as stored); the plot reads it too |
 | `lab.fn_subject_project_columns(subject_id, project_id)` | a subject's CSV columns for a project |
 | `lab.fn_form_definition_problems(definition, strict)`, `lab.fn_observation_problems(form, version, values)` | the checks, for clients to run first |
@@ -494,8 +530,8 @@ The page uses these JSON endpoints, under the page's own path.
 
 | Method | Endpoints |
 |---|---|
-| `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/variables?q=`, `api/tags`, `api/tag/check?tag=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/series?subject_form=&variable=&compare=`, `api/note-history?event_id=` |
-| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw` |
+| `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/variables?q=`, `api/tags`, `api/tag/check?tag=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/series?subject_form=&variable=&compare=`, `api/note-history?event_id=`, `api/baseline?subject=` |
+| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw`, `api/baseline` |
 
 The answers carry the database's own messages for refusals: `409` for
 `CLB01` and `CLB03`, `422` for `CLB02` with its `problems`. Any other
@@ -530,6 +566,28 @@ by session time and then entry id, as the CSV orders its rows. A field
 that is neither a number nor a choice, and `compare` on a choice, are
 `422`. The fields a template offers the plot are in `api/context`
 (`plot.fields`).
+
+`api/baseline?subject=` is the subject's baseline weight (§2.3), and
+`api/subject` carries the same object as `baseline`:
+
+- `variable`: the definition of `baseline weight`, or `null` before it is
+  defined; `units`: its units (`g` before it is defined);
+- `current`: `value` (the text stored), `units`, `set_at`, `set_by`,
+  `set_login`, `note` and `value_id`, or `null` when there is no current
+  value;
+- `history`: every row of the log for the subject, newest first, with `op`
+  `set` or `unset`; `latest_value_id`: the id of the newest, or `null`;
+- `problem`: why the page cannot set it (retired, holds text, does not
+  apply to subjects), or `null`.
+
+`POST api/baseline` takes `subject_id`, `value` (text), `note` (optional)
+and `expect_value_id`: the `latest_value_id` the page showed, `null` when it
+showed none, but always present. It answers `422` for a value that is not a
+plain decimal (§5) or not more than 0, `409` with `baseline` as it now is
+when the newest row is another one (nothing is written), and otherwise
+`outcome` `set`, the new row's `value_id` and `baseline`. The comparison and
+the write hold the lock `lab.fn_variable_value_policy` takes for that
+subject and variable, so no writer, from any client, comes between them.
 
 ## 10. Running it
 

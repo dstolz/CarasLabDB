@@ -20,7 +20,9 @@ has edited it. It reads the plot's series (one field over the sessions
 of a subject, the other subjects on the template, the mean) and compares
 them with the entries it made. Last come the tags: a template's own, given
 to every entry; the tags chosen for an entry, which must exist already; and
-changing an entry's tags. Exits non-zero on the first problem.
+changing an entry's tags. Then the subject's baseline weight: its refusals,
+a new value, a resend, a value cleared elsewhere and a retired variable.
+Exits non-zero on the first problem.
 """
 import csv
 import decimal
@@ -713,6 +715,96 @@ check(entry_tags(sft, g4) == ["tag:" + t_always, "tag:" + t_design],
       "an entry sent without tags did not get its template's: %r" % entry_tags(sft, g4))
 check_csv(p1, "after the corrections with tags")
 
+# --------------------------------------------------------------------------
+# The subject's baseline weight: set through lab.fn_set_variable as the
+# member, the value as typed and held to the forms' number rule, and never
+# over a value the page did not show.
+# --------------------------------------------------------------------------
+def baseline_rows():
+    return sql("SELECT count(*) FROM lab.variable_value WHERE entity_kind = 'subject' "
+               "AND subject_id = %s AND variable = 'baseline weight'", (subject,))[0][0]
+
+
+bw = ok("GET", "/api/baseline?subject=" + subject)
+check(bw["current"]["value"] == "70.0" and bw["units"] == "g" and bw["problem"] is None
+      and len(bw["history"]) == 1 and bw["latest_value_id"] == bw["history"][0]["value_id"]
+      and bw["current"]["value_id"] == bw["latest_value_id"],
+      "the baseline does not come back as set: %r" % bw)
+check(ok("GET", "/api/subject?subject=" + subject)["baseline"] == bw,
+      "api/subject and api/baseline disagree on the baseline")
+status, out, _ = call("GET", "/api/baseline?subject=no-such-" + tag)
+check(status == 404, "the baseline of no subject is not 404: %s %r" % (status, out))
+first = bw["latest_value_id"]
+for bad, pattern in (("1e3", "plain decimal"), ("070", "plain decimal"), (" 70", "plain decimal"),
+                     ("70,5", "plain decimal"), ("-0", "plain decimal"), ("", "plain decimal"),
+                     ("0.0", "more than 0"), ("-5", "more than 0")):
+    status, out, _ = call("POST", "/api/baseline",
+                          {"subject_id": subject, "value": bad, "expect_value_id": first})
+    check(status == 422 and pattern in out["error"],
+          "the baseline %r is not refused: %s %r" % (bad, status, out))
+for body, what in (({"subject_id": subject, "value": 72, "expect_value_id": first}, "a JSON number"),
+                   ({"subject_id": subject, "value": "72"}, "no expect_value_id"),
+                   ({"subject_id": subject, "value": "72", "expect_value_id": "1"}, "a text id"),
+                   ({"subject_id": subject, "value": "72", "expect_value_id": first, "note": 3},
+                    "a note that is not text")):
+    status, out, _ = call("POST", "/api/baseline", body)
+    check(status == 400, "a baseline request with %s is accepted: %s %r" % (what, status, out))
+status, out, _ = call("POST", "/api/baseline",
+                      {"subject_id": "no-such-" + tag, "value": "72", "expect_value_id": None})
+check(status == 404, "a baseline for no subject is not 404: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/baseline",
+                      {"subject_id": subject, "value": "72", "expect_value_id": None})
+check(status == 409 and out["baseline"]["latest_value_id"] == first,
+      "a baseline was set over a value the page did not show: %s %r" % (status, out))
+check(baseline_rows() == 1, "a refused baseline wrote a row")
+
+reset = {"subject_id": subject, "value": "68.50", "note": "re-established after restriction",
+         "expect_value_id": first}
+out = ok("POST", "/api/baseline", reset)
+check(out["outcome"] == "set" and out["baseline"]["current"]["value"] == "68.50"
+      and out["baseline"]["latest_value_id"] == out["value_id"]
+      and [h["value"] for h in out["baseline"]["history"]] == ["68.50", "70.0"]
+      and out["baseline"]["current"]["note"] == "re-established after restriction",
+      "the new baseline does not come back as set: %r" % out)
+check(sql("SELECT value_num::text, op, note, set_login, set_by FROM lab.variable_value "
+          "WHERE value_id = %s", (out["value_id"],))[0]
+      == ("68.50", "set", "re-established after restriction", member, person),
+      "the new baseline is not stored as typed, under the member's login and person")
+check(sql("SELECT value FROM lab.variable_current WHERE entity_kind = 'subject' "
+          "AND entity_id = %s AND variable = 'baseline weight'", (subject,))[0][0] == "68.50",
+      "lab.variable_current does not have the new baseline")
+check(ok("GET", "/api/context?subject_form=" + sf1)["subject_variables"]["baseline weight"]["value"]
+      == "68.50", "the form's header does not read the new baseline")
+# The same request again (a resend after a lost reply) names a value that is
+# no longer the latest, so it writes nothing.
+status, out2, _ = call("POST", "/api/baseline", reset)
+check(status == 409 and out2["baseline"]["latest_value_id"] == out["value_id"]
+      and baseline_rows() == 2, "a resent baseline was written twice: %s %r" % (status, out2))
+# A baseline cleared elsewhere (MATLAB, SQL) shows as none; the page then
+# names the 'unset' row, and setting one again works.
+sql("SELECT lab.fn_unset_variable('subject', %s, 'baseline weight')", (subject,))
+bw = ok("GET", "/api/baseline?subject=" + subject)
+check(bw["current"] is None and bw["history"][0]["op"] == "unset"
+      and bw["latest_value_id"] == bw["history"][0]["value_id"]
+      and "baseline weight" not in ok("GET", "/api/context?subject_form=" + sf1)["subject_variables"],
+      "a cleared baseline does not show as none: %r" % bw)
+out = ok("POST", "/api/baseline", {"subject_id": subject, "value": "69",
+                                   "expect_value_id": bw["latest_value_id"]})
+check(out["baseline"]["current"]["value"] == "69" and out["baseline"]["current"]["note"] is None
+      and baseline_rows() == 4, "a baseline set after a cleared one: %r" % out)
+# A retired variable takes no new values: the page is told why, and the
+# server refuses before the database would.
+sql("UPDATE lab.variable SET retired_at = now() WHERE name = 'baseline weight'")
+try:
+    bw = ok("GET", "/api/baseline?subject=" + subject)
+    status, out, _ = call("POST", "/api/baseline", {"subject_id": subject, "value": "70",
+                                                    "expect_value_id": bw["latest_value_id"]})
+finally:
+    sql("UPDATE lab.variable SET retired_at = NULL WHERE name = 'baseline weight'")
+check(bw["problem"] and "retired" in bw["problem"] and status == 422 and "retired" in out["error"]
+      and baseline_rows() == 4, "a retired baseline variable is set: %s %r %r" % (status, bw, out))
+check_csv(p1, "after the baseline changes")
+
 # Sign-out ends the session.
 ok("POST", "/api/logout", {})
 status, _, _ = call("GET", "/api/forms")
@@ -725,4 +817,4 @@ sql("UPDATE lab.person SET db_login = NULL WHERE person_id = %s", (person,))
 sql("DROP ROLE %s" % member)
 sql("DROP ROLE %s" % reader)
 print("check_forms_server: OK (sign-in, templates, subject forms, entries, corrections, notes, "
-      "withdrawal, the CSV files, the plot's series and the tags)")
+      "withdrawal, the CSV files, the plot's series, the tags and the baseline weight)")
