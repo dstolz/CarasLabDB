@@ -864,6 +864,40 @@ Work through it by hand. Nothing in CI drives the page in a browser.
 - [ ] `checkIntegrity()` in MATLAB (or `SELECT * FROM lab.fn_check_integrity()`)
       reports no `observation_invalid`.
 
+### 4.2 Project and subject pages
+
+In `lab-dashboard.html` (synthetic data), and again in the live dashboard
+after §4.1 has made entries (`python web/live/server.py`, `lab_test`):
+
+- [ ] The Overview tab lists every project as a link. *Cortical AM coding*
+      says "+3 through a form". Its page lists 16 subjects; the three of
+      *Gerbil AC plasticity* say "via Hearing screen" and link their own
+      project. Type part of an ID in the page's subject search: the table
+      narrows; an ID opens the subject's page, a row the quick look.
+- [ ] Back returns to the dashboard with the tab and filters it had. A
+      Ctrl-click on a project or subject link opens it in a new tab.
+- [ ] `g`, type `gerb04`, ↓, Enter: that subject's page. Its header lists
+      both projects of a guest subject (e.g. GERB041) as links.
+- [ ] Plot: *ABR threshold — on Hearing screen entries*. On the project's
+      page, tick *Mean of subjects*: diamonds with n under the axis;
+      open *Values* and check one mean by hand (it has two more decimals
+      than the values). Choose a subject under *Highlight*. Hover: the box
+      gives the value as stored, its time and label, the mean, and the
+      nearest other subject. Switch to *Date*: the mean is switched off and
+      says why. Reload: the same plot (its choices are in the URL).
+- [ ] On a subject's page, a session without a value of *Probe depth* is a
+      gap in the line; a text variable (*Headcap condition*) is dots, and
+      the compare boxes are off. `p` goes to the plot; with it focused,
+      ← → Home End read it.
+- [ ] In the live dashboard, correct a form entry and withdraw another
+      (§4.1): the plot shows the corrected value, the withdrawn entry is not
+      counted and the later ones move down one, as in the forms plot; with
+      *Active only* off, the subject's *Form entries* table lists both
+      old rows, marked.
+- [ ] The project's CSV export has the guest subjects (`in_project`), their
+      entries on its forms and a *Forms* section.
+- [ ] Dark theme (`t`) and a phone-width window: nothing runs off the side.
+
 ---
 
 ## 5. Full local acceptance checklist
@@ -894,7 +928,8 @@ Run top to bottom against `lab_test` before you deploy to a server:
 - [ ] Read-only SQL guard rejects a write from both the class and the GUI.
 - [ ] `CarasLabDBApp` browses, filters, exports, adds, and supersedes.
 - [ ] `lab-dashboard.html` renders with no console errors; the Tags filter
-      (`#`) narrows the tables.
+      (`#`) narrows the tables; the project and subject pages pass their
+      checklist (§4.2).
 - [ ] `check_forms_server.py` prints OK (§1.5), and the forms page passes
       its checklist (§4.1).
 - [ ] `check_nas_import_parsing.py` and `check_import_nas_files.py` print OK

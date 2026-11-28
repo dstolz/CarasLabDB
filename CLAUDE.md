@@ -41,6 +41,26 @@ data. It has nine parts:
   notice in place of the charts and everything else works. Keep it that way:
   no backend, no other external resources. Timestamps are shown in the
   viewer's time zone (`fmtDate` / `fmtDateTime` / `localDay`).
+  **Project and subject pages** (`#page=project:<id>` / `#page=subject:<id>`,
+  the "project & subject pages" section of the app script): all the data of
+  one project or subject in sections, reached from the Overview's project
+  links, any project or subject link in a table (a row still opens the
+  quick-look dialog), the dialogs' *Open … page* (`o`) and the header's *Go
+  to* search (`g`). Rules a change must keep: a project's data is
+  `projectScope` -- its own subjects and all of theirs, plus the subjects with
+  a `subject_form` in it and the entries on those forms -- and the project
+  dialog and export use the same; links are real `<a href>` (a plain click is
+  `goPage`, which pushes a history entry); the dashboard's filters do not
+  apply on a page except Active only. **Variables over time** (SVG, no
+  Chart.js) is the forms plot's rules on the dashboard's data: a series is
+  one subject's active rows of one kind (sessions, events of a type, entries
+  on a template per subject form, files of a role) in time order, each with
+  its current value; every row counts and one without a value is a gap,
+  never joined across; values are shown as the stored text; the mean is
+  exact (`decMean`, BigInt, half away from zero, `MEAN_EXTRA_PLACES` more
+  decimals, the same result as the forms server's `mean_text`) with its n;
+  more than `PLOT_LIMIT` rows is refused, never cut short; text variables
+  are not compared across subjects.
 - **`web/live/`** — a *live* variant of that dashboard. It reuses the exact
   markup and render logic from the offline demo, but a loader fetches
   `/api/data` (served by `web/live/server.py`, which runs `web/live/lab_data.sql`
@@ -50,8 +70,9 @@ data. It has nine parts:
   artifact with its file's latest `verification`, the tag vocabulary as
   `tagNamespaces`/`tags` and the whole tag log as `tagAssignments`, the
   variable definitions as `variables` and the whole value log as
-  `variableValues` (values as text, exactly as stored), `retractions` and
-  `dispositions`.
+  `variableValues` (values as text, exactly as stored), `retractions`,
+  `dispositions` and `subjectForms` (`lab.subject_form` with the template's
+  label: a subject's association with a project other than its own).
   Current tags, current variable values and "active" are derived in the
   browser, in the same way as `tag_current`, `variable_current` and the
   `*_active` views. The `integrity` summary is not in `lab_data.sql`: it comes

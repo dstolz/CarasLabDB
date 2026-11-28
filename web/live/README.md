@@ -27,7 +27,9 @@ web/live/
    `tags`, and the whole append-only tag log as `tagAssignments`, each row
    naming its entity by `entity_kind` + `entity_id`; the user-defined
    variables likewise as `variables` (definitions) and `variableValues` (the
-   whole value log); `retractions` is `lab.retraction`; timestamps are UTC
+   whole value log); `retractions` is `lab.retraction`; `subjectForms` is
+   `lab.subject_form` with each template's label (how a subject is
+   associated with a project other than its own); timestamps are UTC
    ISO-8601 strings and `NOW` is epoch milliseconds). The server adds one
    more key, `integrity`, from `lab_integrity.sql` (see *The integrity
    summary* below).
@@ -73,6 +75,41 @@ MCP server and here:
 
 ## What the page shows
 
+- **Project and subject pages** (`#page=project:<id>`, `#page=subject:<id>`):
+  everything the data holds about one project or one subject, in sections
+  (summary figures, subjects, a plot of variables, subject variables, forms
+  in use, sessions, events, files; for a subject also its details, weight and
+  form entries with their values). The Overview tab lists every project as a
+  link to its page; a project or subject name in a table links to its page,
+  and a row still opens the quick-look dialog, which has an *Open … page*
+  button (`o`). The header's *Go to* box (`g`) finds a subject by ID or a
+  project by name. A project's page lists its own subjects and the subjects
+  of other projects that have a subject form in it (`subjectForms`), each
+  linked to its page; a subject's page links every project it is associated
+  with. The project's sessions, events and files are those of its own
+  subjects, plus the form entries made on its subject forms; the project
+  export (CSV / Excel / PDF) has the same rows and a *Forms* sheet. The
+  dashboard's filters do not apply on a page, except *Active only*. Links
+  are real links: a plain click navigates in place and Back returns to the
+  dashboard as it was; with a modifier they open in a new tab.
+- **Variables over time** on both pages, the dashboard's counterpart of the
+  forms plot (`design_docs/forms.md` §2.1), drawn as SVG (no Chart.js, so it
+  also works offline). A variable on a subject's sessions, events of one
+  type, form entries on one template (per subject form) or files of one role
+  forms a series: those rows in time order, each with its current value or
+  none. The horizontal axis is the row's number in that series (or the date);
+  every active row counts, one without a value is a gap, never joined across,
+  and superseded and retracted rows are not counted. Numbers are drawn as
+  lines; a text variable as dots on its distinct values, for one subject. A
+  subject's page can draw the other subjects (of its project, or the form's
+  project; *Other projects too* for all) and their mean per number; a
+  project's page draws all of its subjects, a highlighted one, and the mean.
+  The mean is computed in exact decimal arithmetic from the stored text,
+  rounded half away from zero to two more decimals than the values, as the
+  forms server's `mean_text` does, with n under the axis. *Values* lists
+  every value drawn as stored, and the mean; its CSV has all of them. A plot
+  of more than 20 000 rows is refused, never drawn in part. The plot's
+  choices are in the URL.
 - **Variables** in every dialog (project, subject, session, event, artifact):
   label, value with units, when it was last set and by whom, and each
   variable's history (every earlier value and unset) behind *N changes*. The
@@ -92,7 +129,8 @@ MCP server and here:
   percent of it. Without Chart.js the same data is a table.
 - **Deep links**: the address bar always holds the tab, the filters, the
   current tab's search and the open record, e.g.
-  `#tab=events&subject=G-0421&active=0&open=event:<uuid>`. Open that URL (or
+  `#tab=events&subject=G-0421&active=0&open=event:<uuid>`, or a page with its
+  plot, `#page=subject:G-0421&plot=session|probe depth&mean=1`. Open that URL (or
   press `c` in a dialog to copy it) to get the same view back, so a record
   can be linked from a lab notebook. Ids that are not in the data say so.
 - **Caps are stated**: tables show the first 400 rows (a variable's values
