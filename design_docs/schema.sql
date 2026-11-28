@@ -3260,6 +3260,64 @@ BEGIN
 END;
 $$;
 
+-- What stops tag p_tag from being put on an entity of kind p_kind, whichever
+-- entity it is; NULL when nothing does. This is the check for a client that
+-- offers or stores a tag it is not assigning yet (the tags of a form
+-- template, web/forms/). lab.fn_tag and trg_tag_assignment_policy remain
+-- what enforces the rules when a tag is assigned, and they also look at the
+-- entity (a tag it already has, a second tag in a single-valued namespace).
+-- Checked here, in order: the spelling (the patterns of the CHECKs on
+-- lab.tag and lab.tag_namespace, applied to the canonical tag; nothing else
+-- is repaired), that the namespace exists and applies to p_kind, that the
+-- tag is not retired, and that a tag not yet registered is one
+-- lab.fn_register_tag would create (its namespace has an open vocabulary).
+CREATE OR REPLACE FUNCTION lab.fn_tag_problem(p_kind text, p_tag text) RETURNS text
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_tag     text := lab.fn_canonical_tag(p_tag);
+    v_nsname  text;
+    v_ns      lab.tag_namespace%ROWTYPE;
+    v_retired timestamptz;
+BEGIN
+    IF p_kind IS NULL OR p_kind NOT IN ('event', 'artifact', 'subject', 'session', 'project') THEN
+        RETURN format('entity kind must be event, artifact, subject, session or project, got %s',
+                      coalesce(p_kind, 'NULL'));
+    END IF;
+    IF p_tag IS NULL OR btrim(p_tag) = '' THEN
+        RETURN 'a tag is required';
+    END IF;
+    v_nsname := split_part(v_tag, ':', 1);
+    IF v_nsname !~ '^[a-z][a-z0-9_]{0,31}$' THEN
+        RETURN format('"%s" is not a tag: the namespace, before the colon, is a letter followed '
+                      'by up to 31 letters, digits or _', btrim(p_tag));
+    END IF;
+    IF substr(v_tag, position(':' IN v_tag) + 1) !~ '^[a-z0-9][a-z0-9_.-]{0,63}$' THEN
+        RETURN format('"%s" is not a tag: a tag is up to 64 letters, digits, _ . or -, starting '
+                      'with a letter or a digit, without spaces', btrim(p_tag));
+    END IF;
+    SELECT n.* INTO v_ns FROM lab.tag_namespace n WHERE n.namespace = v_nsname;
+    IF NOT FOUND THEN
+        RETURN format('tag namespace %s does not exist (tag %s)', v_nsname, v_tag);
+    END IF;
+    IF NOT (p_kind = ANY (v_ns.applies_to)) THEN
+        RETURN format('tags of namespace %s apply to %s only, not to %s',
+                      v_ns.namespace, array_to_string(v_ns.applies_to, ', '), p_kind);
+    END IF;
+    SELECT t.retired_at INTO v_retired FROM lab.tag t WHERE t.tag = v_tag;
+    IF FOUND THEN
+        IF v_retired IS NOT NULL THEN
+            RETURN format('tag %s is retired and cannot be assigned', v_tag);
+        END IF;
+    ELSIF NOT v_ns.open_vocabulary THEN
+        RETURN format('tag %s is not registered, and namespace %s has a closed vocabulary '
+                      '(its values: %s)', v_tag, v_nsname,
+                      (SELECT coalesce(string_agg(t.value, ', ' ORDER BY t.value), 'none')
+                       FROM lab.tag t WHERE t.namespace = v_nsname AND t.retired_at IS NULL));
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
 -- The single definition of tag-filter semantics, used by the MATLAB getters,
 -- the GUI and the MCP server: does entity (p_kind, p_id) carry
 --   every tag in p_all, at least one tag in p_any, and no tag in p_none?
@@ -3766,9 +3824,15 @@ $$;
 --                              "help": "...", "show_previous": true},
 --                             {"widget": "choice", "variable": "hemisphere",
 --                              "options": [{"value": "L"}, {"value": "R", "label": "Right"}]},
---                             {"widget": "instruction", "text": "..."}]}]}
+--                             {"widget": "instruction", "text": "..."}]}],
+--    "tags":     ["topic:perceptual_learning", "tag:baseline_training"]}
 --
--- design_docs/forms.md describes every key. Each field that takes a value is
+-- design_docs/forms.md describes every key. "tags" are the tags every entry
+-- made on the version is given (lab.fn_record_observation): each written
+-- canonically and one that could be put on an event (lab.fn_tag_problem),
+-- none twice, and one at most of a single-valued namespace. With p_strict a
+-- tag must be registered, as it is once lab.fn_publish_form has run;
+-- without, a tag new to an open namespace is fine. Each field that takes a value is
 -- bound to a variable (lab.variable), which holds a number for the number and
 -- integer widgets and text for the others. With p_strict every bound
 -- variable must already be defined for events, as it is once
@@ -3805,6 +3869,11 @@ DECLARE
     v_hseen  text[] := '{}';
     v_hkey   text;
     v_src    text;
+    v_tag    text;
+    v_tns    text;
+    v_msg    text;
+    v_tseen  text[] := '{}';
+    v_nsseen text[] := '{}';
 BEGIN
     IF p_def IS NULL OR jsonb_typeof(p_def) <> 'object' THEN
         v_n := v_n + 1; ord := v_n; path := 'definition';
@@ -3812,7 +3881,7 @@ BEGIN
         RETURN;
     END IF;
     FOR v_key IN SELECT k FROM jsonb_object_keys(p_def) k ORDER BY k LOOP
-        IF v_key NOT IN ('format', 'header', 'sections') THEN
+        IF v_key NOT IN ('format', 'header', 'sections', 'tags') THEN
             v_n := v_n + 1; ord := v_n; path := v_key;
             problem := 'is not a key of a form definition'; RETURN NEXT;
         END IF;
@@ -4052,6 +4121,59 @@ BEGIN
         problem := 'the form has no field to fill in'; RETURN NEXT;
     END IF;
 
+    -- The tags every entry made on this version is given.
+    IF p_def ? 'tags' THEN
+        IF jsonb_typeof(p_def->'tags') <> 'array' THEN
+            v_n := v_n + 1; ord := v_n; path := 'tags';
+            problem := 'must be a list of tags'; RETURN NEXT;
+        ELSE
+            FOR v_item, v_hi IN SELECT t.value, t.n
+                                FROM jsonb_array_elements(p_def->'tags') WITH ORDINALITY t(value, n) LOOP
+                v_p := format('tag %s', v_hi);
+                IF jsonb_typeof(v_item) <> 'string' THEN
+                    v_n := v_n + 1; ord := v_n; path := v_p;
+                    problem := 'must be text (a JSON string)'; RETURN NEXT;
+                    CONTINUE;
+                END IF;
+                v_tag := v_item #>> '{}';
+                v_p := format('tag %s (%s)', v_hi, v_tag);
+                v_msg := lab.fn_tag_problem('event', v_tag);
+                IF v_msg IS NOT NULL THEN
+                    v_n := v_n + 1; ord := v_n; path := v_p;
+                    problem := v_msg; RETURN NEXT;
+                    CONTINUE;
+                END IF;
+                IF v_tag <> lab.fn_canonical_tag(v_tag) THEN
+                    v_n := v_n + 1; ord := v_n; path := v_p;
+                    problem := format('write the tag as "%s"', lab.fn_canonical_tag(v_tag));
+                    RETURN NEXT;
+                    CONTINUE;
+                END IF;
+                IF v_tag = ANY (v_tseen) THEN
+                    v_n := v_n + 1; ord := v_n; path := v_p;
+                    problem := 'is listed twice'; RETURN NEXT;
+                    CONTINUE;
+                END IF;
+                v_tseen := v_tseen || v_tag;
+                IF p_strict AND NOT EXISTS (SELECT 1 FROM lab.tag t WHERE t.tag = v_tag) THEN
+                    v_n := v_n + 1; ord := v_n; path := v_p;
+                    problem := format('tag %s is not registered', v_tag); RETURN NEXT;
+                END IF;
+                v_tns := split_part(v_tag, ':', 1);
+                IF EXISTS (SELECT 1 FROM lab.tag_namespace n
+                           WHERE n.namespace = v_tns AND n.cardinality = 'single') THEN
+                    IF v_tns = ANY (v_nsseen) THEN
+                        v_n := v_n + 1; ord := v_n; path := v_p;
+                        problem := format('namespace %s allows one tag on an entry, and the '
+                                          'form already has one', v_tns);
+                        RETURN NEXT;
+                    END IF;
+                    v_nsseen := v_nsseen || v_tns;
+                END IF;
+            END LOOP;
+        END IF;
+    END IF;
+
     -- What the designer puts at the top of the form.
     IF p_def ? 'header' THEN
         IF jsonb_typeof(p_def->'header') <> 'array' THEN
@@ -4215,7 +4337,9 @@ $$;
 -- variable holds numbers for the number and integer widgets and text for the
 -- others, in the field's units, and applies to events; an existing one has
 -- 'event' added to its applies_to if it lacks it), create the lab.form row on
--- first publication, and append the definition as the next version.
+-- first publication, and append the definition as the next version. The
+-- tags the definition puts on every entry are registered (lab.fn_register_tag:
+-- a value new to an open namespace becomes vocabulary now).
 -- Publishing a definition identical to the latest version appends nothing
 -- and returns that version with is_new false. p_label and p_description, when
 -- given, also update the template's label and description.
@@ -4294,6 +4418,9 @@ BEGIN
             UPDATE lab.variable SET applies_to = applies_to || 'event'::text WHERE name = v_var;
         END IF;
     END LOOP;
+    FOR v_var IN SELECT t.tag FROM jsonb_array_elements_text(p_definition->'tags') t(tag) LOOP
+        PERFORM lab.fn_register_tag(v_var, NULL, coalesce(p_by, lab.fn_current_person()));
+    END LOOP;
 
     SELECT fv.* INTO v_latest FROM lab.form_version fv
     WHERE fv.form_name = v_name ORDER BY fv.version DESC LIMIT 1;
@@ -4366,6 +4493,124 @@ BEGIN
 END;
 $$;
 
+-- A list of tags as the database spells them: each canonical
+-- (lab.fn_canonical_tag), blanks left out, no tag twice, in an order that
+-- does not depend on the database's collation (the list is part of an
+-- entry's digest). NULL gives the empty list.
+CREATE OR REPLACE FUNCTION lab.fn_canonical_tags(p_tags text[]) RETURNS text[]
+LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce(array_agg(s.t ORDER BY s.t COLLATE "C"), '{}')
+    FROM (SELECT DISTINCT lab.fn_canonical_tag(u.t) AS t
+          FROM unnest(p_tags) u(t)
+          WHERE btrim(coalesce(u.t, '')) <> '') s;
+$$;
+
+-- The tags version p_form_version of form p_form_name puts on every entry
+-- made on it (the "tags" of its definition); none for a version without.
+CREATE OR REPLACE FUNCTION lab.fn_form_tags(p_form_name text, p_form_version integer)
+RETURNS text[]
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce((SELECT array_agg(t.tag ORDER BY t.tag COLLATE "C")
+                     FROM lab.form_version fv,
+                          jsonb_array_elements_text(fv.definition->'tags') t(tag)
+                     WHERE fv.form_name = p_form_name AND fv.version = p_form_version), '{}');
+$$;
+
+-- What is wrong with the tags chosen for an entry on version p_form_version
+-- of form p_form_name, one row per problem (field 'tags'); no rows means they
+-- can be applied. p_tags are the tags chosen for the entry by the person
+-- filling it in. The tags the form version puts on every entry are not in
+-- p_tags: they are applied anyway, and are never removed here. p_current is
+-- what the entry has now: NULL for an entry not stored yet, its current tags
+-- when the tags of a stored entry are changed (lab.fn_set_entry_tags; a tag
+-- it has and p_tags leaves out is then removed).
+--   * A chosen tag the entry does not have yet must exist already. An entry
+--     takes existing tags only: unlike lab.fn_tag, nothing is registered on
+--     the way, also not in a namespace with an open vocabulary. New tags are
+--     made where forms are designed (lab.fn_publish_form, lab.fn_register_tag).
+--     It must also be one an event can be given (lab.fn_tag_problem).
+--   * A single-valued namespace takes one tag: two chosen ones, or a chosen
+--     one beside the form's own, are refused rather than one replacing the
+--     other, as lab.fn_tag would in a mutable namespace.
+--   * A tag of an immutable namespace that the entry has cannot be left out.
+CREATE OR REPLACE FUNCTION lab.fn_entry_tag_problems(
+    p_form_name    text,
+    p_form_version integer,
+    p_tags         text[],
+    p_current      text[] DEFAULT NULL
+) RETURNS TABLE (field text, problem text)
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_form  text[] := lab.fn_form_tags(p_form_name, p_form_version);
+    v_want  text[] := lab.fn_canonical_tags(p_tags);
+    v_have  text[] := lab.fn_canonical_tags(p_current);
+    v_final text[];
+    v_tag   text;
+    v_msg   text;
+    v_row   record;
+BEGIN
+    FOR v_tag IN SELECT w.t FROM unnest(v_want) w(t)
+                 WHERE NOT (w.t = ANY (v_have)) ORDER BY w.t COLLATE "C" LOOP
+        v_msg := lab.fn_tag_problem('event', v_tag);
+        IF v_msg IS NULL AND NOT EXISTS (SELECT 1 FROM lab.tag g WHERE g.tag = v_tag) THEN
+            v_msg := format('tag %s does not exist: an entry takes existing tags only', v_tag);
+        END IF;
+        IF v_msg IS NOT NULL THEN
+            field := 'tags'; problem := v_msg; RETURN NEXT;
+        END IF;
+    END LOOP;
+
+    -- What the entry would then have: for a new entry the form's tags (one
+    -- retired since is not applied) and the chosen ones; for a stored entry
+    -- the form's tags it has, and the chosen ones.
+    IF p_current IS NULL THEN
+        SELECT coalesce(array_agg(x.t), '{}') INTO v_final
+        FROM (SELECT f.t FROM unnest(v_form) f(t)
+              JOIN lab.tag g ON g.tag = f.t AND g.retired_at IS NULL
+              UNION
+              SELECT w.t FROM unnest(v_want) w(t)) x;
+    ELSE
+        SELECT coalesce(array_agg(x.t), '{}') INTO v_final
+        FROM (SELECT h.t FROM unnest(v_have) h(t) WHERE h.t = ANY (v_form)
+              UNION
+              SELECT w.t FROM unnest(v_want) w(t)) x;
+    END IF;
+
+    FOR v_row IN
+        SELECT g.namespace,
+               string_agg(x.t, ', ' ORDER BY x.t COLLATE "C") AS tags,
+               string_agg(x.t, ', ' ORDER BY x.t COLLATE "C")
+                   FILTER (WHERE x.t = ANY (v_form)) AS fixed
+        FROM unnest(v_final) x(t)
+        JOIN lab.tag g ON g.tag = x.t
+        JOIN lab.tag_namespace n ON n.namespace = g.namespace AND n.cardinality = 'single'
+        GROUP BY g.namespace
+        HAVING count(*) > 1
+        ORDER BY g.namespace
+    LOOP
+        field := 'tags';
+        problem := format('namespace %s allows one tag on an entry, not %s',
+                          v_row.namespace, v_row.tags)
+                   || coalesce(format(' (the form puts %s on every entry)', v_row.fixed), '');
+        RETURN NEXT;
+    END LOOP;
+
+    FOR v_row IN
+        SELECT h.t, g.namespace
+        FROM unnest(v_have) h(t)
+        JOIN lab.tag g ON g.tag = h.t
+        JOIN lab.tag_namespace n ON n.namespace = g.namespace AND n.mutability = 'immutable'
+        WHERE NOT (h.t = ANY (v_final))
+        ORDER BY h.t COLLATE "C"
+    LOOP
+        field := 'tags';
+        problem := format('%s cannot be removed: tag namespace %s is immutable',
+                          v_row.t, v_row.namespace);
+        RETURN NEXT;
+    END LOOP;
+END;
+$$;
+
 -- Record one entry on a subject form, or a correction of one, in one
 -- transaction. Made for a client that may send the same entry more than once
 -- (the browser keeps an entry until the server confirms it, and sends it
@@ -4383,12 +4628,22 @@ $$;
 -- p_values is {variable: text as typed}; p_note is the entry's note, stored
 -- in the 'entry note' variable. occurred_at is when the session happened.
 --
+-- Tags. A new entry is given the tags its form version puts on every entry
+-- (lab.fn_form_tags; one retired since is left out, as a retired tag cannot
+-- be assigned) and the tags chosen for it, p_tags. All are written through
+-- lab.fn_tag. p_tags must be existing tags that fit (lab.fn_entry_tag_problems,
+-- reported as CLB02 with field 'tags'): filling in a form never makes a new
+-- tag. When p_tags is given the digest covers it, so the same id with other
+-- tags is CLB01; without p_tags the digest is what it always was.
+--
 -- A correction (p_supersedes) stays on the same subject form and keeps the
 -- form version of the entry it corrects. trg_event_carry_variables copies the
 -- predecessor's values onto it; then values that changed are set, values
 -- that were cleared are unset, and unchanged values keep their history. The
 -- predecessor's current tags are carried forward (retired tags are not: a
 -- retired tag cannot be assigned, and lab.fn_check_integrity reports it).
+-- With p_tags the correction's tags are then set to the form's and those
+-- (lab.fn_set_entry_tags); without, they are the carried ones.
 -- Correcting an entry that has already been corrected raises SQLSTATE CLB03
 -- naming the current version.
 CREATE OR REPLACE FUNCTION lab.fn_record_observation(
@@ -4401,7 +4656,8 @@ CREATE OR REPLACE FUNCTION lab.fn_record_observation(
     p_supersedes      uuid DEFAULT NULL,
     p_session_id      uuid DEFAULT NULL,
     p_attributes      jsonb DEFAULT NULL,
-    p_recorded_by     uuid DEFAULT NULL
+    p_recorded_by     uuid DEFAULT NULL,
+    p_tags            text[] DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -4420,6 +4676,9 @@ DECLARE
     v_var      text;
     v_new      text;
     v_cur      text;
+    v_carried  text[];
+    v_tag      text;
+    v_of_form  boolean;
 BEGIN
     IF p_event_id IS NULL OR p_subject_form_id IS NULL OR p_occurred_at IS NULL THEN
         RAISE EXCEPTION 'an entry needs its event id, its subject form and when it occurred';
@@ -4436,7 +4695,10 @@ BEGIN
     -- The digest covers what the entry says, not how it was sent: blank
     -- values are left out (blank is no value), and the time is written in
     -- UTC so that the same instant sent with another offset is the same entry.
-    v_digest := encode(sha256(convert_to(jsonb_build_object(
+    -- The tags chosen for the entry are part of it when the caller gives any
+    -- list (an empty one too); a caller that gives none gets the digest
+    -- entries had before they could carry tags.
+    v_digest := encode(sha256(convert_to((jsonb_build_object(
         'subject_form_id', p_subject_form_id,
         'occurred_at', to_char(p_occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'session_label', p_session_label,
@@ -4447,7 +4709,10 @@ BEGIN
                    FROM jsonb_each(v_values) e
                    WHERE NOT (jsonb_typeof(e.value) = 'null'
                               OR (jsonb_typeof(e.value) = 'string'
-                                  AND btrim(e.value #>> '{}') = ''))))::text, 'UTF8')), 'hex');
+                                  AND btrim(e.value #>> '{}') = ''))))
+        || CASE WHEN p_tags IS NULL THEN '{}'::jsonb
+                ELSE jsonb_build_object('tags', to_jsonb(lab.fn_canonical_tags(p_tags))) END
+        )::text, 'UTF8')), 'hex');
 
     SELECT e.event_type, e.attributes->>'client_digest' INTO v_type, v_stored
     FROM lab.event e WHERE e.event_id = p_event_id;
@@ -4489,6 +4754,12 @@ BEGIN
                                  p_supersedes, lab.fn_event_current(p_supersedes)),
                 HINT    = 'Correct the current version instead.';
         END IF;
+        -- what the correction will have carried when its tags are set
+        SELECT coalesce(array_agg(c.tag), '{}') INTO v_carried
+        FROM lab.tag_current c
+        JOIN lab.tag t ON t.tag = c.tag
+        WHERE c.entity_kind = 'event' AND c.entity_id = p_supersedes::text
+          AND t.retired_at IS NULL;
     END IF;
 
     SELECT string_agg(x.field || ': ' || x.problem, '; '),
@@ -4503,7 +4774,11 @@ BEGIN
           UNION ALL
           SELECT 'entry note', 'starts with "=" or "@", which a spreadsheet opening the CSV '
                                'would run as a formula: start it with another character'
-          WHERE v_note ~ '^[=@]') x;
+          WHERE v_note ~ '^[=@]'
+          UNION ALL
+          SELECT t.field, t.problem
+          FROM lab.fn_entry_tag_problems(v_sf.form_name, v_version, p_tags, v_carried) t
+          WHERE p_supersedes IS NULL OR p_tags IS NOT NULL) x;
     IF v_problems IS NOT NULL THEN
         RAISE EXCEPTION USING
             ERRCODE = 'CLB02',
@@ -4564,7 +4839,24 @@ BEGIN
         END IF;
     END LOOP;
 
-    IF p_supersedes IS NOT NULL THEN
+    IF p_supersedes IS NULL THEN
+        FOR v_tag, v_of_form IN
+            SELECT x.t, bool_or(x.of_form)
+            FROM (SELECT f.t, true AS of_form
+                  FROM unnest(lab.fn_form_tags(v_sf.form_name, v_version)) f(t)
+                  JOIN lab.tag g ON g.tag = f.t AND g.retired_at IS NULL
+                  UNION ALL
+                  SELECT w.t, false FROM unnest(lab.fn_canonical_tags(p_tags)) w(t)) x
+            GROUP BY x.t
+            ORDER BY x.t COLLATE "C"
+        LOOP
+            PERFORM lab.fn_tag('event', p_event_id::text, v_tag, 'add',
+                               CASE WHEN v_of_form
+                                    THEN format('put on every entry by form %s version %s',
+                                                v_sf.form_name, v_version) END,
+                               p_recorded_by);
+        END LOOP;
+    ELSE
         INSERT INTO lab.tag_assignment (entity_kind, event_id, tag, op, note, applied_by)
         SELECT 'event', p_event_id, c.tag, 'add',
                format('carried forward from %s', p_supersedes), p_recorded_by
@@ -4572,6 +4864,10 @@ BEGIN
         JOIN lab.tag t ON t.tag = c.tag
         WHERE c.entity_kind = 'event' AND c.event_id = p_supersedes AND t.retired_at IS NULL
         ORDER BY c.tag;
+        IF p_tags IS NOT NULL THEN
+            PERFORM lab.fn_set_entry_tags(p_event_id, p_tags, p_recorded_by,
+                                          format('changed in the correction of %s', p_supersedes));
+        END IF;
     END IF;
     RETURN 'inserted';
 END;
@@ -4638,6 +4934,81 @@ BEGIN
 END;
 $$;
 
+-- Change the tags of an entry without correcting it. p_tags are the tags
+-- the entry is to have besides those its form version puts on every entry:
+-- a tag it has that is neither is removed, a chosen tag it lacks is added,
+-- both through lab.fn_tag, so the log keeps who did what. The form's own
+-- tags are left as they are. Problems (lab.fn_entry_tag_problems: a tag that
+-- does not exist, two tags in a single-valued namespace, removing a tag of
+-- an immutable namespace) raise SQLSTATE CLB02 with the list as JSON in
+-- DETAIL, and nothing is written. Only the current version of an entry takes
+-- the change. Returns 'changed', or 'unchanged' when the entry already has
+-- exactly those tags, so sending the same change twice is harmless.
+CREATE OR REPLACE FUNCTION lab.fn_set_entry_tags(
+    p_event_id uuid,
+    p_tags     text[],
+    p_by       uuid DEFAULT NULL,
+    p_note     text DEFAULT NULL
+) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_entry    lab.observation_event%ROWTYPE;
+    v_form     text[];
+    v_want     text[] := lab.fn_canonical_tags(p_tags);
+    v_have     text[];
+    v_problems text;
+    v_detail   text;
+    v_tag      text;
+    v_written  integer := 0;
+BEGIN
+    SELECT o.* INTO v_entry FROM lab.observation_event o WHERE o.event_id = p_event_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'event % is not an entry on a form', coalesce(p_event_id::text, 'NULL');
+    END IF;
+    IF EXISTS (SELECT 1 FROM lab.event e WHERE e.supersedes = p_event_id) THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('entry %s has been corrected; its current version is %s',
+                             p_event_id, lab.fn_event_current(p_event_id)),
+            HINT    = 'Change the tags of the current version.';
+    END IF;
+    IF EXISTS (SELECT 1 FROM lab.retraction r WHERE r.event_id = p_event_id) THEN
+        RAISE EXCEPTION 'entry % has been withdrawn', p_event_id;
+    END IF;
+    -- One change of an entry's tags at a time: what it has is read after the
+    -- lock, so two changes sent together are applied one after the other.
+    PERFORM pg_advisory_xact_lock(hashtextextended(
+        concat_ws(':', 'lab.observation', p_event_id), 0));
+    v_form := lab.fn_form_tags(v_entry.form_name, v_entry.form_version);
+    SELECT coalesce(array_agg(c.tag), '{}') INTO v_have
+    FROM lab.tag_current c
+    WHERE c.entity_kind = 'event' AND c.entity_id = p_event_id::text;
+
+    SELECT string_agg(t.field || ': ' || t.problem, '; '),
+           jsonb_agg(jsonb_build_object('field', t.field, 'problem', t.problem))::text
+      INTO v_problems, v_detail
+    FROM lab.fn_entry_tag_problems(v_entry.form_name, v_entry.form_version, p_tags, v_have) t;
+    IF v_problems IS NOT NULL THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB02',
+            MESSAGE = format('the tags cannot be set: %s', v_problems),
+            DETAIL  = v_detail;
+    END IF;
+
+    FOR v_tag IN SELECT h.t FROM unnest(v_have) h(t)
+                 WHERE NOT (h.t = ANY (v_want)) AND NOT (h.t = ANY (v_form))
+                 ORDER BY h.t COLLATE "C" LOOP
+        PERFORM lab.fn_tag('event', p_event_id::text, v_tag, 'remove', p_note, p_by);
+        v_written := v_written + 1;
+    END LOOP;
+    FOR v_tag IN SELECT w.t FROM unnest(v_want) w(t)
+                 WHERE NOT (w.t = ANY (v_have)) ORDER BY w.t COLLATE "C" LOOP
+        PERFORM lab.fn_tag('event', p_event_id::text, v_tag, 'add', p_note, p_by);
+        v_written := v_written + 1;
+    END LOOP;
+    RETURN CASE WHEN v_written > 0 THEN 'changed' ELSE 'unchanged' END;
+END;
+$$;
+
 -- The first version of the correction chain an event belongs to: the id an
 -- entry keeps through its corrections.
 CREATE OR REPLACE FUNCTION lab.fn_event_original(p_event_id uuid) RETURNS uuid
@@ -4659,7 +5030,9 @@ $$;
 -- values. field_values is {variable: value} over the entry's current values,
 -- each as the text the database stored (a JSON string, never a JSON number:
 -- 1.50 stays 1.50), the note left out; note is the entry's note. entry_id is
--- the id of the entry's first version, which its corrections keep. Read per
+-- the id of the entry's first version, which its corrections keep. tags are
+-- the entry's current tags (lab.tag_current), in order: those its form puts
+-- on every entry and those chosen for it; none is an empty array. Read per
 -- event through ix_variable_value_event, not through lab.variable_current.
 CREATE VIEW lab.observation_active AS
     SELECT e.event_id,
@@ -4670,7 +5043,11 @@ CREATE VIEW lab.observation_active AS
            e.occurred_at, e.recorded_at, e.recorded_by, e.recorded_login, e.session_id,
            e.attributes,
            coalesce(v.field_values, '{}'::jsonb) AS field_values,
-           v.note
+           v.note,
+           coalesce((SELECT array_agg(c.tag ORDER BY c.tag COLLATE "C")
+                     FROM lab.tag_current c
+                     WHERE c.entity_kind = 'event' AND c.entity_id = e.event_id::text),
+                    '{}'::text[]) AS tags
     FROM lab.event_active e
     JOIN lab.observation_event o ON o.event_id = e.event_id
     JOIN lab.subject_form sf ON sf.subject_form_id = o.subject_form_id

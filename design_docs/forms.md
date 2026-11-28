@@ -20,6 +20,7 @@ entries is kept up to date automatically.
 | **Subject form** | A template put to use for one subject in one project. By default the project is the subject's own, but a subject used in another project gets its forms there. It is pinned to the template version that new entries use. | `lab.subject_form` |
 | **Entry** | One session's data on a subject form. It holds when the session happened, a free-text session label, the field values and a note. | an `observation` event (`lab.observation_event`), with its values as variables on the event |
 | **Note** | One free-text note per entry. It can be changed after the entry is made, and every earlier text is kept. | the reserved variable `entry note` on the entry's event |
+| **Tags** | Labels on an entry (`perceptual_learning`, `hardware_issue`). A template can put tags on every entry made on it; the person filling in chooses others from the lab's existing tags (§2.2). | ordinary tags on the entry's event ([tagging.md](tagging.md)) |
 | **CSV file** | One file per subject per project. It has one row per entry, from all of that subject's forms in that project. | `<CSV root>/<project>/<subject>.csv` |
 
 A session here is a label and a date and time. It does not need to be a
@@ -58,8 +59,11 @@ recorded under that login.
    the field: a number must be written plainly, see §5. Fields sit side by
    side in columns, in the template's order, left to right and then down;
    Tab follows the same order (§3, *Layout*).
-6. Write a **note** if you want one. It can be changed later.
-7. **Save** (Ctrl+S). The entry goes to the database. If the server cannot
+6. Choose **tags** if the session needs any (§2.2): click the box and pick
+   from the list, or type part of a tag and press Enter. Only existing
+   tags can be chosen. The form's own tags are already there.
+7. Write a **note** if you want one. It can be changed later.
+8. **Save** (Ctrl+S). The entry goes to the database. If the server cannot
    be reached, the page keeps it (§7) and says so. The Save button stays
    at the bottom of the window while the form is longer than the window.
 
@@ -72,14 +76,104 @@ Each has these actions:
   the entry was made on.
 - **Note** (or Ctrl+E on a row that has focus) changes the note without a
   correction. **history** lists every earlier note, who wrote it and when.
+- **Tags** changes the entry's tags without a correction (§2.2).
 - **Withdraw** removes an entry made in error, for example entered twice or
   on the wrong animal. It asks for the reason. The entry leaves the list and
   the CSV, and stays in the database with the reason. To change a value,
   use Correct instead.
 
 Keyboard: Ctrl+S save (or publish, in the builder), Ctrl+K subject search,
-Ctrl+E change the note of the focused entry, Alt+1/2/3 the three tabs, Esc
-close, and Ctrl+? to list them all.
+Ctrl+E change the note of the focused entry, Alt+P the plot, Alt+1/2/3 the
+three tabs, Esc close, and Ctrl+? to list them all.
+
+### 2.1 Plotting a field over sessions
+
+Between the form and its entries, **Plot over sessions** (Alt+P) draws one
+field of the form over the subject's sessions. It shows what the database
+holds, so it is redrawn after every save, correction and withdrawal, and it
+needs the server.
+
+- **Field** lists every field the template has had, in any version. A
+  number field is drawn as a line. A choice or a yes/no is drawn as dots on
+  a scale of its options. Text, dates and times are listed but cannot be
+  chosen. The page remembers the field per template.
+- **The horizontal axis is the session number**: the place of an entry
+  among the subject's entries on this form, by session time (and not in the
+  order they were typed in). Every entry counts as a session, whether or
+  not it has a value for the field. A corrected entry is drawn with its
+  current value; a withdrawn entry is not counted.
+- A session without a value is a **gap**: the line is not drawn across it.
+- **Compare with** (number fields only):
+  - *All subjects* draws every other subject that has the template, thin
+    and grey, behind this one. Each is on its own session numbers, so
+    session 5 is every subject's fifth entry.
+  - *Mean of subjects* draws the mean at each session number, over the
+    subjects that have a value there, this subject included. The row **n**
+    under the axis says how many that is: it falls as subjects run out of
+    sessions, and the mean of one subject is that subject's value.
+  - Both compare within the form's project. *Other projects too*, shown
+    when the template is used in more than one project, takes the subjects
+    of every project. A subject that has the template in two projects is
+    then two series, and the legend counts both ("3 subject forms of 2
+    subjects").
+- **Reading values.** Move the pointer over the plot: a line marks the
+  nearest session, and a box gives this subject's value with the session's
+  time and label, the mean with its n, and the other subject nearest the
+  pointer, whose line is highlighted. With the plot focused, ← → Home End
+  do the same from the keyboard. **Values**, under the plot, lists every
+  number drawn as a table.
+- Values are shown exactly as stored (`1350.50`). The mean is computed by
+  the server in exact decimal arithmetic and rounded, half away from zero,
+  to two more decimals than the values have; it is written with all of
+  them (`1337.7500`).
+- Clicking the card's title folds the plot away; the page remembers that
+  too, and reads nothing for a folded plot.
+
+One plot reads at most 20 000 entries. A template with more in the chosen
+scope is refused with a message, never drawn in part, because a mean over
+part of the subjects would be a wrong number.
+
+### 2.2 Tags
+
+An entry can carry tags, the lab's ordinary tags
+([tagging.md](tagging.md)), so that sessions can be found and filtered by
+them from MATLAB, the dashboards and SQL, and in the CSV.
+
+- **The form's own tags** are chosen when the template is designed (§3) and
+  are put on every entry made on it, for example `perceptual_learning` on a
+  perceptual-learning form. In the form they are shown outlined and cannot
+  be taken off.
+- **Tags chosen for the entry** mark what was particular to that session:
+  `hardware_issue`, `excellent_performance`. Click the *Tags* box to list
+  the tags, type to narrow the list, and choose with ↑ ↓ Enter or a click.
+  A chosen tag is taken off again with its ×.
+- **Only existing tags can be chosen while filling in.** Text that matches
+  no tag adds nothing, and the page says so. A new tag is made where forms
+  are designed: under *Templates → Tags*, or as a tag of a template (§3).
+  The database holds to the same rule, so no client can make a tag by
+  sending an entry.
+- **Tags follow the lab's tag rules.** A tag is lower case and has no
+  spaces: `baseline_training`, not `baseline training`. It may be in a
+  namespace, written before a colon: `topic:tonotopy`. A namespace sets
+  what its tags may do: some allow one tag per entry (`qc:pass` or
+  `qc:fail`, where choosing one replaces the other), some cannot be taken
+  off once set, some take their registered values only, and only
+  namespaces whose tags apply to events are offered. Where a tag is typed
+  (the tag list, a template), text that does not fit is refused with the
+  reason and never rewritten; when spaces are the only fault, the page
+  offers the spelling with `_` for you to choose.
+- **Afterwards.** *Tags* on an entry's row changes its tags without a
+  correction; every add and remove is kept in the tag log with who made it.
+  *Correct* loads the entry's tags back into the form: the correction gets
+  the tags it is saved with, and the form's own. A tag that has been
+  retired since stays on the entries that have it, is not put on new ones,
+  and is not carried into a correction.
+- **In the list and the CSV.** *Entries on this form* shows each entry's
+  tags, and the CSV has them in its `Tags` column (§6).
+
+Tags travel with the entry, so an entry saved while the server cannot be
+reached keeps the tags chosen for it (§7). If the page could not list the
+tags at all, the entry is sent without a choice and gets the form's own.
 
 ## 3. Building a template
 
@@ -96,6 +190,10 @@ close, and Ctrl+? to list them all.
     and `on the project` show its current value there (for example a
     subject's `baseline weight`). `in the previous entry` shows the value of
     one of this form's fields in the subject's last entry on this form.
+- **Tags on every entry**: the tags every entry made on the template is
+  given (§2.2). Choose existing tags, or type a new one; a new tag joins
+  the lab's tags when the template is published. A version keeps its tags:
+  entries made on an older version have that version's.
 - **Sections** hold **fields**. Each field that takes a value has these
   settings:
 
@@ -148,6 +246,13 @@ list, and start a new section where a new group begins.
 there are none, **Publish** (Ctrl+S) stores version 1, or the next version
 of an existing template. Publishing an unchanged template stores nothing.
 Publishing defines any new variables (§4).
+
+**Tags (the list under the templates).** *Templates → Tags* lists the tags
+that can be put on an entry, by namespace with what each namespace allows,
+and adds a new one. This is where a tag that people will choose while
+filling in is made, when no template needs it on every entry. Retiring a
+tag and making a namespace are done from MATLAB or SQL
+([tagging.md](tagging.md) §5, §10).
 
 **Versions.** A subject form keeps the version it was added with. When a
 newer one exists, the subject's form shows *Use vN*. Entries already made
@@ -218,6 +323,7 @@ The server keeps one file per subject per project:
 | `Recorded at`, `Entered by`, `Login` | when the current version was recorded, by whom, under which login |
 | `Corrected` | `yes` when the entry has been corrected |
 | `Note` | the current note |
+| `Tags` | the entry's current tags, as they are shown (a tag without a namespace bare), separated by `; `, in the order of the stored tags (a tag without a namespace is stored as `tag:<value>`) |
 | one column per variable | `name` or `name (units)`, in the order the subject's forms were added, then field order; a variable on two forms is one column |
 
 There is one row per entry, ordered by session time. A cell is empty when
@@ -227,7 +333,7 @@ with a byte-order mark, so Excel reads it as UTF-8, and has CRLF line
 endings.
 
 **The file is rewritten from the database after every change**: an entry, a
-correction, a note, a withdrawal. It always shows the current state; the
+correction, a note, a change of tags, a withdrawal. It always shows the current state; the
 database keeps the history. A file is written to a temporary file in the
 same folder and then moved into place, so a reader never sees half a file.
 
@@ -317,7 +423,8 @@ downloaded file. Both are planned.
                            "help": "Below the pia", "show_previous": true},
                           {"widget": "choice", "variable": "hemisphere",
                            "options": [{"value": "L", "label": "Left"}, {"value": "R", "label": "Right"}]},
-                          {"widget": "instruction", "text": "Check the headcap before connecting."}]}]}
+                          {"widget": "instruction", "text": "Check the headcap before connecting."}]}],
+ "tags": ["tag:perceptual_learning", "topic:tonotopy"]}
 ```
 
 - `header` items are `{"item": ...}` or `{"variable", "source", "label"?}`.
@@ -326,6 +433,10 @@ downloaded file. Both are planned.
   `max`, `options`, `help`, `show_previous`, and `text` (headings and
   instructions only).
 - `min` and `max` are strings, so they keep their exact digits.
+- `tags` (optional) are the tags every entry made on the version is given.
+  Each is written as the database spells it (`tag:perceptual_learning` for
+  a tag without a namespace), must be one an event can be given, and none
+  may be listed twice or share a single-valued namespace with another.
 - Unknown keys are refused. `lab.fn_form_definition_problems(definition,
   strict)` lists every problem.
 
@@ -333,20 +444,40 @@ downloaded file. Both are planned.
 
 | Function / view | Does |
 |---|---|
-| `lab.fn_publish_form(name, definition, p_label, p_description, p_note)` | defines the fields' variables, creates the template on first use, appends a version unless the definition is unchanged; returns `(version_number, is_new)` |
+| `lab.fn_publish_form(name, definition, p_label, p_description, p_note)` | defines the fields' variables, registers the template's tags, creates the template on first use, appends a version unless the definition is unchanged; returns `(version_number, is_new)` |
 | `lab.fn_add_subject_form(subject_id, form_name, project_id, form_version)` | returns the subject form for (subject, project, template), creating it if needed |
-| `lab.fn_record_observation(event_id, subject_form_id, occurred_at, session_label, values, note, p_supersedes, p_session_id, p_attributes)` | records an entry or its correction in one transaction; returns `inserted` or `existing` |
+| `lab.fn_record_observation(event_id, subject_form_id, occurred_at, session_label, values, note, p_supersedes, p_session_id, p_attributes, p_recorded_by, p_tags)` | records an entry or its correction in one transaction, with the form's tags and the chosen ones (`p_tags`, existing tags only); returns `inserted` or `existing` |
 | `lab.fn_set_entry_note(event_id, note)` | changes an entry's note; returns `set`, `unset` or `unchanged` |
+| `lab.fn_set_entry_tags(event_id, tags)` | sets the tags an entry has besides its form's own: adds the chosen ones it lacks, removes the others; returns `changed` or `unchanged` |
 | `lab.fn_retract('event', event_id, reason)` | withdraws an entry |
-| `lab.observation_active` | active entries with `field_values` (values as stored text) and `note` |
+| `lab.observation_active` | active entries with `field_values` (values as stored text), `note` and `tags` (current tags, as stored); the plot reads it too |
 | `lab.fn_subject_project_columns(subject_id, project_id)` | a subject's CSV columns for a project |
 | `lab.fn_form_definition_problems(definition, strict)`, `lab.fn_observation_problems(form, version, values)` | the checks, for clients to run first |
+| `lab.fn_tag_problem(kind, tag)` | what stops a tag from being put on that kind of entity, or `NULL` |
+| `lab.fn_entry_tag_problems(form, version, tags, current)`, `lab.fn_form_tags(form, version)` | the checks of an entry's chosen tags; the tags a version puts on every entry |
 
 `values` is `{"variable": "text as typed"}`. A JSON number is refused.
 
+**Tags of an entry.** A new entry is given the tags of its form version
+(`definition.tags`; a tag retired since is left out) and `p_tags`, all
+through `lab.fn_tag`, so each row of the tag log says who and when, and the
+form's rows say which form put them there. `p_tags` must be tags that
+exist: unlike `lab.fn_tag`, an entry registers nothing, also not in a
+namespace with an open vocabulary. Two tags of a single-valued namespace
+(two chosen ones, or one beside the form's own) are refused, never one
+replacing the other. A correction carries its entry's current tags; with
+`p_tags` it is then set to those and the form's
+(`lab.fn_set_entry_tags`), without it they stay as carried.
+`lab.fn_set_entry_tags` never removes a tag of the entry's form, refuses
+to remove a tag of an immutable namespace, and takes the current version
+of an entry only. Every refusal is `CLB02` with field `tags`.
+
 `lab.fn_record_observation` stores a SHA-256 digest of the entry in
 `event.attributes.client_digest`, computed over the subject form, time,
-label, session, predecessor, note and non-blank values:
+label, session, predecessor, note and non-blank values, and over the
+chosen tags when `p_tags` is given (canonical and in order, so their
+spelling and order do not matter; a call without `p_tags` has the digest
+it would have had before entries carried tags):
 
 - An existing event with the same id and digest is `existing`, and nothing
   is written. This is checked before anything else.
@@ -363,12 +494,42 @@ The page uses these JSON endpoints, under the page's own path.
 
 | Method | Endpoints |
 |---|---|
-| `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/variables?q=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/note-history?event_id=` |
-| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/subject-form/add`, `api/subject-form/update`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/withdraw` |
+| `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/variables?q=`, `api/tags`, `api/tag/check?tag=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/series?subject_form=&variable=&compare=`, `api/note-history?event_id=` |
+| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw` |
 
 The answers carry the database's own messages for refusals: `409` for
 `CLB01` and `CLB03`, `422` for `CLB02` with its `problems`. Any other
 failure is a fixed message, with the cause in the server's log.
+
+Tags (§2.2): `api/tags` lists the tags that can be put on an entry, retired
+ones marked, each with its namespace's `mutability` and `cardinality`, and
+the namespaces. `api/tag/check` gives a text's canonical `tag`, its
+`display`, the `problem` with it (or `null`) and whether it `is_registered`;
+it writes nothing. `api/tag/register` makes a new tag
+(`lab.fn_register_tag`) and is what the tag list on the Templates tab
+calls. `api/entry/submit` takes `tags`, a list of texts, optionally;
+`api/entry/tags` takes `event_id` and `tags` and answers `outcome` and the
+CSV's status. Neither makes a tag.
+
+`api/series` is the plot's read (§2.1), and writes nothing. `compare` is
+`none` (the default: the subject form's own entries), `project` (every
+subject form on the same template in its project) or `all` (in every
+project). It answers:
+
+- `variable`: the field, with its `kind` (`number` or `category`), units
+  and, for a choice, its options;
+- `series`: one per subject form, each with `subject_id`, `project`,
+  `is_self` and its `points`: `session_no`, `occurred_at`, `session_label`
+  and `value`, the stored text or `null` when the entry has none;
+- with `compare`, `mean`: `[{session_no, n, mean}]`, the mean as text, with
+  `mean_places`, `mean_series` and `mean_subjects` (the subject forms, and
+  the subjects, that have a value).
+
+`session_no` is numbered by the database, over `lab.observation_active`,
+by session time and then entry id, as the CSV orders its rows. A field
+that is neither a number nor a choice, and `compare` on a choice, are
+`422`. The fields a template offers the plot are in `api/context`
+(`plot.fields`).
 
 ## 10. Running it
 

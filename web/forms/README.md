@@ -13,9 +13,9 @@ offline outbox, security and the reference. The deployment is in
 
 | File | |
 |---|---|
-| `server.py` | Standard-library HTTP server: the page, and a JSON API over the SQL write paths (`lab.fn_publish_form`, `lab.fn_add_subject_form`, `lab.fn_record_observation`, `lab.fn_set_entry_note`, `lab.fn_retract`). It holds one database connection per signed-in browser session. Needs psycopg 3. |
+| `server.py` | Standard-library HTTP server: the page, and a JSON API over the SQL write paths (`lab.fn_publish_form`, `lab.fn_add_subject_form`, `lab.fn_record_observation`, `lab.fn_set_entry_note`, `lab.fn_set_entry_tags`, `lab.fn_register_tag`, `lab.fn_retract`) and the reads the page needs, among them `api/series`, the plot of a field over sessions. It holds one database connection per signed-in browser session. Needs psycopg 3. |
 | `csv_export.py` | Rewrites a subject's CSV for a project from the database: atomic replace, hand-edited files set aside, `_manifest.json`. |
-| `forms.html`, `forms.js`, `forms.css` | The page. No external resources, no inline script, and the outbox kept in IndexedDB. |
+| `forms.html`, `forms.js`, `forms.css` | The page. No external resources (the plot is SVG drawn by `forms.js`), no inline script, and the outbox kept in IndexedDB. |
 
 ```bash
 PGDATABASE=lab_dev python web/forms/server.py --csv-root /tmp/forms-csv --insecure-cookie

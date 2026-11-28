@@ -62,7 +62,8 @@ data. It has seven parts:
   `server.py` (standard library plus psycopg 3) serves `forms.html` /
   `forms.js` / `forms.css` and a JSON API over the SQL write paths
   (`lab.fn_publish_form`, `fn_add_subject_form`, `fn_record_observation`,
-  `fn_set_entry_note`, `fn_retract`). It **writes, as each member's own
+  `fn_set_entry_note`, `fn_set_entry_tags`, `fn_register_tag`,
+  `fn_retract`). It **writes, as each member's own
   login**: the page's sign-in opens a psycopg connection with the member's
   login and password, kept in memory per browser session (HttpOnly,
   SameSite=Strict cookie; the password is dropped after connecting). Never
@@ -77,7 +78,32 @@ data. It has seven parts:
   user-typed text in with `textContent`, uses relative URLs (it is served
   under `/forms/` by the proxy), and keeps every entry in an IndexedDB outbox
   until the server confirms it; replays are idempotent by the client-minted
-  event id. Shortcuts: Ctrl+S, Ctrl+K, Ctrl+E, Alt+1..3, Ctrl+?.
+  event id. Shortcuts: Ctrl+S, Ctrl+K, Ctrl+E, Alt+P, Alt+1..3, Ctrl+?.
+  **Plot over sessions** (`forms.md` §2.1; `GET api/series`, the "plot"
+  section of `forms.js`): one field of the form over the subject's sessions,
+  and for a number field every other subject on the template and the mean
+  per session number. It only reads, over `lab.observation_active`. Rules a
+  change must keep: the session number is numbered by the database
+  (`row_number()` by session time, then entry id, the CSV's order), every
+  active entry counting whether or not it has a value; a value is shown as
+  the text stored and a session without one is a gap, never joined across;
+  the mean is the server's, in exact `decimal` arithmetic (`mean_text`,
+  half away from zero, `MEAN_EXTRA_PLACES` more decimals than the values,
+  all written), never a JavaScript float, and its n is shown; a read over
+  `SERIES_LIMIT` entries is refused, never cut short; choices are not
+  compared across subjects. The plot is SVG built in `forms.js` and styled
+  by classes in `forms.css` (no chart library, no `style` attribute: the
+  CSP allows neither).
+  **Tags** (`forms.md` §2.2; the "tags" section of `forms.js`): the entry
+  form's *Tags* field shows the template's own tags and a picker of the
+  existing ones; *Tags* on an entry's row changes them later; the builder
+  has *Tags on every entry* and the Templates tab a tag list. Rules a
+  change must keep: **the picker of an entry never makes a tag**
+  (`allowNew` is for the builder and the tag list only, and the database
+  refuses an unregistered tag on an entry whatever the page does); nothing
+  typed is rewritten beyond case and surrounding spaces (a spelling that
+  would fit is offered, never applied); the CSV's `Tags` column and every
+  list show `display_tag` (a bare tag without `tag:`).
 - **`mcp-server/`** — a Python **read-only** Model Context Protocol server
   (`src/caraslabdb_mcp/`) that gives an LLM agent typed `get*` tools mirroring
   `@CarasLabDB`'s read surface (reference tables, subjects/sessions, events and
@@ -282,6 +308,22 @@ records:
   back (`fn_form_number_ok`; `1.50` stays `1.50`, `1e3` is refused, never
   rewritten). `observation_active` and `fn_subject_project_columns` are the
   reads (never `entity_variables`, which turns numbers into JSON numbers).
+  **Tags of an entry** are ordinary tags on its event, written through
+  `lab.fn_tag`, never a column: a template version's `definition.tags`
+  (canonical; checked by `fn_form_definition_problems` with
+  `lab.fn_tag_problem`; registered by `fn_publish_form`) go on every new
+  entry made on it (one retired since is left off), and `p_tags` are the
+  tags chosen for the one entry. `lab.fn_entry_tag_problems` is the one
+  definition of what may be chosen, narrower than `fn_tag` in two ways that
+  must stay: **an entry takes existing tags only** (nothing is registered on
+  the way, also not in an open namespace), and a second tag in a
+  single-valued namespace is refused, never a replacement (a chosen tag
+  must not displace the form's own). `lab.fn_set_entry_tags` changes the
+  chosen tags of a stored entry (the form's own are never removed, an
+  immutable namespace's cannot be); a correction carries its entry's tags
+  and, with `p_tags`, is then set to them. The digest covers `p_tags` only
+  when the caller gives a list, so a call without one has the digest it
+  always had. `observation_active.tags` is the read.
 - **Directory searches** (`database-design.md` §3.10, `nas-import.md`).
   `scan_directory` is the administrator's list of NAS directories to search
   (mutable, in `row_history`, as is `scan_layout`); `scan_run`,

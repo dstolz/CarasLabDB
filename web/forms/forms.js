@@ -8,6 +8,10 @@
  * the entry's id is minted here, and the database recognises an entry it
  * already has.
  *
+ * An entry can carry tags: its template's own, given to every entry, and
+ * tags the person chooses from the existing ones. No tag is made while
+ * filling in; see the "tags" section.
+ *
  * Values are kept as the text typed and sent as JSON strings, never as JSON
  * numbers: the database stores that text. Everything typed by a person --
  * here or in a template -- is put on the page with textContent, never as
@@ -438,7 +442,7 @@
     lsSet("caraslab-forms-subject", id);
     S.sfId = null; S.ctx = null; S.edit = null;
     renderSubject();
-    $("entry-panel").hidden = true; $("history-panel").hidden = true;
+    $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true;
     // Open the form used last for this subject, or its only one.
     const open = S.subject.subject_forms.filter((f) => !f.retired_at);
     const last = lsGet("caraslab-forms-sf:" + id, "");
@@ -523,7 +527,7 @@
   async function setSubjectFormRetired(f, retired) {
     try {
       await api("POST", "api/subject-form/update", { subject_form_id: String(f.subject_form_id), retired });
-      if (retired && S.sfId === String(f.subject_form_id)) { S.sfId = null; $("entry-panel").hidden = true; $("history-panel").hidden = true; }
+      if (retired && S.sfId === String(f.subject_form_id)) { S.sfId = null; $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true; }
       await reloadSubject();
     } catch (e) { toast(e.message, "error"); }
   }
@@ -541,6 +545,7 @@
     }
     S.edit = { mode: "new", entry: null, bundle: S.ctx.form };
     renderEntry();
+    renderPlotPanel();
     await loadHistory();
   }
 
@@ -778,15 +783,19 @@
       }
     }
 
-    // note
+    // tags (the form's own, and those chosen from the existing ones) and the note
+    const tagBox = el("div", { class: "tag-field" }, el("div", { class: "help", text: "Loading the tags…" }));
+    const tagField = { ctl: null };
+    buildEntryTags(tagBox, tagField, def.tags || [], ed.mode === "correct" ? ed.entry : null);
     const note = el("textarea", { id: "f-note", rows: 3 });
     if (ed.mode === "correct") note.value = ed.entry.note || "";
     card.appendChild(el("div", { class: "fields form-section" },
+      fieldBox("full", el("label", { class: "flabel", for: "f-tags", text: "Tags" }), tagBox, el("div", { class: "help", text: "Optional: choose from the existing tags, for example to mark a session with a hardware issue. They can be changed later without correcting the entry." })),
       fieldBox("full", el("label", { class: "flabel", for: "f-note", text: "Note" }), note, el("div", { class: "help", text: "Anything else about this session. It can be changed later without correcting the entry." }))));
 
     const saveBtn = el("button", { type: "button", class: "primary", text: ed.mode === "correct" ? "Save correction (Ctrl+S)" : "Save (Ctrl+S)" });
     const status = el("span", { class: "small muted" });
-    saveBtn.addEventListener("click", () => saveEntry(controls, occurred, label, note, saveBtn, status));
+    saveBtn.addEventListener("click", () => saveEntry(controls, occurred, label, note, saveBtn, status, tagField));
     card.appendChild(el("div", { class: "actions entry-actions" }, saveBtn,
       ed.mode === "correct" ? el("button", { type: "button", onclick: () => { S.edit = { mode: "new", entry: null, bundle: S.ctx.form }; renderEntry(); }, text: "Cancel correction" }) : el("button", { type: "button", onclick: () => renderEntry(), text: "Clear" }),
       status));
@@ -804,7 +813,7 @@
   function defaultLabel(localValue) { return localValue ? localValue.replace("T", " ").slice(0, 16) : ""; }
   function markInvalid(node, bad) { node.classList.toggle("invalid", !!bad); }
 
-  async function saveEntry(controls, occurred, label, note, saveBtn, status) {
+  async function saveEntry(controls, occurred, label, note, saveBtn, status, tagField) {
     if (!S.session) { toast("Sign in first.", "error"); return; }
     // a field's check held back by the press on Save runs now, so that it
     // cannot replace the messages set below
@@ -836,6 +845,9 @@
       supersedes: ed.mode === "correct" ? String(ed.entry.event_id) : null,
       entered_at: new Date().toISOString(),
     };
+    // The tags chosen, when the picker was there to choose from. Without
+    // the list the entry gets its form's own tags (a correction: its entry's).
+    if (tagField.ctl) { tagField.ctl.say(""); payload.tags = tagField.ctl.get(); }
     // occurred_at is sent in UTC ("Z"); the minute the user picked is that instant.
     saveBtn.disabled = true;
     status.textContent = "Saving…";
@@ -860,7 +872,7 @@
       reloadSubject();
     } else if (left.state === "attention") {
       status.textContent = "";
-      showServerProblems(left, controls);
+      showServerProblems(left, controls, tagField);
     } else {
       // Kept for later: clear the form for the next entry (a correction is
       // not offered twice), and say where the entry is.
@@ -870,17 +882,335 @@
     }
   }
 
-  async function showServerProblems(item, controls) {
+  async function showServerProblems(item, controls, tagField) {
     const problems = item.problems || [];
     for (const { f, ctl, msg } of controls) {
       const p = problems.find((x) => x.field === f.variable);
       if (p) { msg.textContent = p.problem; markInvalid(ctl.input, true); }
     }
+    if (tagField.ctl) tagField.ctl.say(problems.filter((x) => x.field === "tags").map((x) => x.problem).join("; "));
     // The database refused it: nothing was stored; keep the form as filled
     // in and take the item out of the outbox, so it is not sent again.
     await obDelete(item.id);
     await refreshOutboxCount();
     toast("Not saved: " + item.last_error, "error");
+  }
+
+  // ------------------------------------------------------------------ tags
+  // Tags follow design_docs/tagging.md: namespace:value, lower case, no
+  // spaces; a tag written without a colon is a bare tag, stored as
+  // tag:<value> and shown without the prefix. The rules are the database's
+  // (lab.fn_tag_problem, lab.fn_entry_tag_problems); they are repeated here
+  // only so that a mistake shows at once. Nothing typed is rewritten beyond
+  // what the rules themselves normalise, case and surrounding spaces: a
+  // spelling that would fit is offered, never applied.
+  //
+  // An entry takes existing tags only. The picker of an entry lists the
+  // vocabulary and adds nothing to it; a new tag is made where forms are
+  // designed, as a tag of a template or in the tag list on the Templates tab.
+  const TAG_NS_RE = /^[a-z][a-z0-9_]{0,31}$/, TAG_VALUE_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
+  const T = { tags: [], byTag: new Map(), namespaces: new Map(), at: 0, loading: null };
+  const canonicalTag = (text) => { const t = (text || "").trim().toLowerCase(); return t.includes(":") ? t : "tag:" + t; };
+  const displayTag = (tag) => (tag.startsWith("tag:") ? tag.slice(4) : tag);
+  const tagNamespace = (tag) => tag.slice(0, tag.indexOf(":"));
+  const tagRetired = (tag) => !!(T.byTag.get(tag) || {}).retired;
+
+  // The tags that can be put on an entry, and their namespaces (api/tags),
+  // read again when older than a minute. What was read before is kept when
+  // the server cannot be reached.
+  function loadTags(force) {
+    if (!force && T.at && Date.now() - T.at < 60000) return Promise.resolve(T);
+    if (!T.loading) {
+      T.loading = (async () => {
+        try {
+          const out = await api("GET", "api/tags");
+          T.tags = out.tags;
+          T.byTag = new Map(out.tags.map((t) => [t.tag, t]));
+          T.namespaces = new Map(out.namespaces.map((n) => [n.namespace, n]));
+          T.at = Date.now();
+        } catch (e) { /* keep what is known */ }
+        T.loading = null;
+        return T;
+      })();
+    }
+    return T.loading;
+  }
+
+  // What is wrong with TEXT as a new tag for entries, or null. The server
+  // has the last word (lab.fn_tag_problem).
+  function tagProblem(text) {
+    const raw = (text || "").trim();
+    if (!raw) return "a tag is required";
+    const tag = canonicalTag(raw), ns = tagNamespace(tag), value = tag.slice(ns.length + 1);
+    if (!TAG_NS_RE.test(ns)) return `"${raw}" is not a tag: the namespace, before the colon, is a letter followed by up to 31 letters, digits or _`;
+    if (!TAG_VALUE_RE.test(value)) return `"${raw}" is not a tag: a tag is up to 64 letters, digits, _ . or -, starting with a letter or a digit, without spaces`;
+    const known = T.byTag.get(tag), space = T.namespaces.get(ns);
+    if (!space) return `tag namespace ${ns} does not exist, or its tags cannot be put on an entry`;
+    if (known) return known.retired ? `tag ${tag} is retired and cannot be assigned` : null;
+    if (!space.open_vocabulary) return `namespace ${ns} takes its registered values only: ${T.tags.filter((t) => t.namespace === ns && !t.retired).map((t) => t.value).join(", ") || "none"}`;
+    return null;
+  }
+  // A spelling of TEXT that would be a tag, when spaces inside it are all
+  // that is wrong; offered for the person to choose, never applied for them.
+  function tagSuggestion(text) {
+    const raw = (text || "").trim();
+    if (!/\s/.test(raw)) return null;
+    const tag = canonicalTag(raw.replace(/\s+/g, "_"));
+    const ns = tagNamespace(tag);
+    return TAG_NS_RE.test(ns) && TAG_VALUE_RE.test(tag.slice(ns.length + 1)) ? tag : null;
+  }
+
+  function tagChip(tag, cls, title, onRemove) {
+    const info = T.byTag.get(tag) || {};
+    return el("span", { class: "chip tag" + (cls ? " " + cls : "") + (info.retired ? " retired" : ""), title: [title, info.retired ? "retired" : null, info.description].filter(Boolean).join(" · ") || null },
+      displayTag(tag),
+      onRemove ? el("button", { type: "button", class: "chip-x", "aria-label": `Remove tag ${displayTag(tag)}`, title: "Remove", onclick: onRemove, text: "×" }) : null);
+  }
+
+  // The chosen tags as chips, and a box that lists the vocabulary as you
+  // type (↑ ↓ Enter). opts:
+  //   chosen    the tags chosen (canonical)
+  //   fixed     Map tag -> why, for chosen tags that cannot be taken off
+  //   locked    Map tag -> why, for tags shown but not part of the choice
+  //             (the form's own tags)
+  //   allowNew  a tag that is not in the vocabulary may be chosen: only
+  //             where forms are designed
+  //   onChange  called after every change
+  function tagPicker(opts) {
+    let chosen = [...(opts.chosen || [])];
+    const fixed = opts.fixed || new Map(), locked = opts.locked || new Map();
+    const chips = el("span", { class: "tag-chips" });
+    const input = el("input", { type: "text", id: opts.id, class: "tag-input", autocomplete: "off", spellcheck: "false", role: "combobox", "aria-expanded": "false", "aria-autocomplete": "list",
+      placeholder: opts.allowNew ? "Choose a tag, or type a new one" : "Choose a tag" });
+    const list = el("ul", { class: "results", role: "listbox", hidden: true });
+    const msg = el("div", { class: "msg" });
+    const node = el("div", { class: "tag-picker" }, el("div", { class: "tag-row" }, chips, el("div", { class: "suggest grow" }, input, list)), msg);
+    let rows = [], active = -1;
+
+    const say = (text, warn) => { msg.textContent = text || ""; msg.classList.toggle("warn", !!warn); };
+    const draw = () => {
+      clear(chips);
+      for (const [t, why] of locked) chips.appendChild(tagChip(t, "locked", `${displayTag(t)} ${why}`));
+      for (const t of chosen) chips.appendChild(fixed.has(t) ? tagChip(t, "locked", `${displayTag(t)} ${fixed.get(t)}`) : tagChip(t, null, null, () => remove(t)));
+    };
+    const changed = () => { draw(); if (opts.onChange) opts.onChange(chosen.slice().sort()); };
+    function remove(tag) { chosen = chosen.filter((t) => t !== tag); say(""); changed(); input.focus(); }
+    function add(tag) {
+      if (chosen.includes(tag) || locked.has(tag)) { input.value = ""; close(); return; }
+      const ns = tagNamespace(tag);
+      const single = ((T.byTag.get(tag) || T.namespaces.get(ns) || {}).cardinality) === "single";
+      say("");
+      if (single) {
+        // one tag of the namespace on an entry: a tag that cannot be taken
+        // off stays, any other makes way
+        const stays = [...locked.keys(), ...fixed.keys()].find((t) => tagNamespace(t) === ns);
+        if (stays) { say(`${displayTag(tag)} cannot be chosen: namespace ${ns} allows one tag on an entry, and ${displayTag(stays)} ${locked.get(stays) || fixed.get(stays)}.`); return; }
+        const gone = chosen.filter((t) => tagNamespace(t) === ns);
+        if (gone.length) { chosen = chosen.filter((t) => tagNamespace(t) !== ns); say(`${displayTag(tag)} replaces ${gone.map(displayTag).join(", ")}: namespace ${ns} allows one tag on an entry.`, true); }
+      }
+      chosen.push(tag);
+      input.value = ""; close(); changed();
+    }
+
+    function candidates() {
+      const q = input.value.trim().toLowerCase(), q2 = q.replace(/\s+/g, "_");
+      const pool = T.tags.filter((t) => !t.retired && !chosen.includes(t.tag) && !locked.has(t.tag));
+      const hits = pool.filter((t) => !q || t.display.includes(q) || t.tag.includes(q) || t.display.includes(q2));
+      hits.sort((a, b) => (b.display.startsWith(q) - a.display.startsWith(q)));
+      const out = hits.slice(0, 40).map((t) => ({ tag: t.tag, info: t }));
+      if (hits.length > 40) out.push({ text: `${hits.length - 40} more: type to narrow the list.` });
+      if (!q) { if (!out.length) out.push({ text: pool.length || !T.tags.length ? (opts.allowNew ? "No tags yet: type a new one." : "There are no tags yet. A tag is made on the Templates tab.") : "Every tag is chosen already." }); return out; }
+      const exact = canonicalTag(q);
+      if (T.byTag.has(exact) || chosen.includes(exact) || locked.has(exact)) {
+        if (tagRetired(exact)) out.push({ text: `Tag ${displayTag(exact)} is retired and cannot be chosen.` });
+        return out;
+      }
+      if (!opts.allowNew) {
+        // an entry takes existing tags only
+        if (!out.length) out.push({ text: `No existing tag matches "${q}". A new tag is made on the Templates tab, not while filling in a form.` });
+        return out;
+      }
+      const problem = tagProblem(q), better = tagSuggestion(q);
+      if (!problem) out.push({ tag: exact, fresh: true });
+      else {
+        out.push({ text: problem });
+        if (better && !T.byTag.has(better) && !tagProblem(displayTag(better))) out.push({ tag: better, fresh: true, offered: true });
+      }
+      return out;
+    }
+    function open() {
+      rows = candidates();
+      active = rows.findIndex((r) => r.tag);
+      clear(list);
+      rows.forEach((r, i) => {
+        if (!r.tag) { list.appendChild(el("li", { class: "muted note", role: "presentation", text: r.text })); return; }
+        const policy = r.info ? [r.info.cardinality === "single" && r.info.namespace !== "tag" ? "one per entry" : null, r.info.mutability === "immutable" ? "cannot be taken off again" : null, r.info.description].filter(Boolean).join(" · ") : "";
+        list.appendChild(el("li", { class: i === active ? "active" : null, role: "option", onmousedown: (e) => { e.preventDefault(); add(r.tag); } },
+          r.fresh ? el("span", { class: "muted", text: r.offered ? "Use the new tag " : "New tag: " }) : null,
+          el("strong", { text: displayTag(r.tag) }),
+          policy ? el("span", { class: "muted small", text: " " + policy }) : null));
+      });
+      list.hidden = false; input.setAttribute("aria-expanded", "true");
+    }
+    function close() { list.hidden = true; input.setAttribute("aria-expanded", "false"); }
+    function move(d) {
+      const pick = rows.map((r, i) => (r.tag ? i : -1)).filter((i) => i >= 0);
+      if (!pick.length) return;
+      const at = pick.indexOf(active);
+      active = pick[(at + d + pick.length) % pick.length];
+      [...list.children].forEach((li, i) => li.classList.toggle("active", i === active));
+      if (list.children[active]) list.children[active].scrollIntoView({ block: "nearest" });
+    }
+    input.addEventListener("focus", () => { loadTags().then(() => { if (document.activeElement === input) open(); }); });
+    input.addEventListener("input", () => { say(""); open(); });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (list.hidden) open(); else move(e.key === "ArrowDown" ? 1 : -1); }
+      else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (!list.hidden && rows[active] && rows[active].tag) add(rows[active].tag); }
+      else if (e.key === "Escape" && !list.hidden) { e.stopPropagation(); e.preventDefault(); close(); }
+    });
+    // closed a moment after the box is left, unless the focus is back by
+    // then (taking a tag off moves it away and back)
+    input.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== input) close(); }, 150));
+    draw();
+    return { node, input, get: () => chosen.slice().sort(), say };
+  }
+
+  // Which of an entry's tags are whose. FORMTAGS are the tags its form
+  // version puts on every entry; CURRENT the tags the entry has (null for
+  // an entry not stored yet). locked: the form's own, shown and not part of
+  // the choice. chosen: the others; fixed: those of them in an immutable
+  // namespace. With DROPRETIRED (a correction, which carries no retired
+  // tag) retired ones are listed in dropped instead.
+  function entryTagSets(formTags, current, dropRetired) {
+    const locked = new Map(), fixed = new Map(), chosen = [], dropped = [];
+    for (const t of formTags) if (current ? current.includes(t) : !tagRetired(t)) locked.set(t, "is put on every entry by the form");
+    for (const t of current || []) {
+      if (formTags.includes(t)) continue;
+      if (dropRetired && tagRetired(t)) { dropped.push(t); continue; }
+      chosen.push(t);
+      if ((T.byTag.get(t) || {}).mutability === "immutable") fixed.set(t, `cannot be taken off: namespace ${tagNamespace(t)} is immutable`);
+    }
+    return { locked, fixed, chosen, dropped, skipped: current ? [] : formTags.filter(tagRetired) };
+  }
+
+  // The Tags field of the entry form. FIELD.ctl is the picker once the
+  // vocabulary is here; without it the entry is sent without a tag list,
+  // and gets the form's own tags (a correction: the tags of its entry).
+  async function buildEntryTags(box, field, formTags, entry) {
+    await loadTags();
+    if (!box.isConnected) return; // the form was drawn again meanwhile
+    clear(box);
+    if (!T.at) {
+      box.appendChild(el("div", { class: "help", text: "The tags cannot be listed while the server cannot be reached. " + (entry ? "The correction keeps the tags of the entry." : "The entry gets the form's own tags, if it has any; add others later with Tags, in the list of entries.") }));
+      return;
+    }
+    const sets = entryTagSets(formTags, entry ? entry.tags || [] : null, !!entry);
+    field.ctl = tagPicker({ id: "f-tags", chosen: sets.chosen, fixed: sets.fixed, locked: sets.locked, allowNew: false });
+    box.appendChild(field.ctl.node);
+    if (sets.skipped.length) box.appendChild(el("div", { class: "help", text: `Retired, so no longer put on new entries by the form: ${sets.skipped.map(displayTag).join(", ")}.` }));
+    if (sets.dropped.length) box.appendChild(el("div", { class: "help", text: `Retired, so not carried into the correction: ${sets.dropped.map(displayTag).join(", ")}.` }));
+  }
+
+  // Change the tags of an entry already made, without a correction.
+  async function editTags(entry) {
+    let formTags = S.ctx.form.definition.tags || [];
+    if (entry.form_version !== S.ctx.form.version) {
+      try { formTags = (await api("GET", "api/form" + q({ name: entry.form_name, version: entry.form_version }))).definition.tags || []; } catch (e) { toast(e instanceof NetError ? "The server cannot be reached." : e.message, "error"); return; }
+    }
+    await loadTags(true);
+    if (!T.at) { toast("The tags cannot be listed while the server cannot be reached.", "error"); return; }
+    const sets = entryTagSets(formTags, entry.tags || [], false);
+    const picker = tagPicker({ id: "dlg-tags", chosen: sets.chosen, fixed: sets.fixed, locked: sets.locked, allowNew: false });
+    const saved = await openDialog((d, done) => {
+      d.appendChild(el("h2", { text: "Tags" }));
+      d.appendChild(el("p", { class: "muted", text: `Entry of ${entry.session_label}. Choose from the existing tags; every change is kept in the entry's tag history.${sets.locked.size ? " The form's own tags stay." : ""}` }));
+      d.appendChild(picker.node);
+      const ok = el("button", { type: "button", class: "primary", text: "Save" });
+      ok.addEventListener("click", async () => {
+        ok.disabled = true;
+        try {
+          const out = await api("POST", "api/entry/tags", { event_id: String(entry.event_id), tags: picker.get() });
+          done(out);
+        } catch (e) {
+          ok.disabled = false;
+          picker.say(e instanceof NetError ? "The server cannot be reached; change the tags when it answers again." : ((e.data && e.data.problems) || []).map((p) => p.problem).join("; ") || e.message);
+        }
+      });
+      d.appendChild(el("div", { class: "actions" }, ok, el("button", { type: "button", text: "Cancel", onclick: () => done(null) })));
+      setTimeout(() => picker.input.focus(), 0);
+    });
+    if (!saved) return;
+    noteCsv(saved.csv);
+    toast(saved.outcome === "unchanged" ? "The tags are as they were." : "Tags saved.");
+    loadHistory();
+  }
+
+  // The lab's tags for entries, on the Templates tab: where a new tag is
+  // made (lab.fn_register_tag, through api/tag/register).
+  function tagListCard() {
+    const card = el("div", { class: "card" });
+    card.appendChild(el("h2", { text: "Tags" }));
+    card.appendChild(el("p", { class: "muted", text: "The tags a template can put on every entry, and that people choose from when they fill in a form. A tag is lower case, without spaces: baseline_training, or in a namespace, topic:tonotopy. A new tag is added here or by a template, never while filling in a form." }));
+    const input = el("input", { type: "text", placeholder: "new tag, e.g. hardware_issue", spellcheck: "false", autocomplete: "off", "aria-label": "New tag" });
+    const btn = el("button", { type: "button", text: "Add tag", disabled: true });
+    const msg = el("div", { class: "msg" });
+    const offer = el("span");
+    const body = el("div", { class: "tag-groups" });
+    const check = () => {
+      const text = input.value.trim(), exists = text && T.byTag.has(canonicalTag(text)) && !tagRetired(canonicalTag(text));
+      const problem = text && !exists ? tagProblem(text) : null, better = problem ? tagSuggestion(text) : null;
+      msg.textContent = exists ? `${displayTag(canonicalTag(text))} is a tag already.` : problem || "";
+      msg.classList.toggle("warn", !!exists);
+      clear(offer);
+      if (better) offer.appendChild(el("button", { type: "button", class: "link", text: `Use ${displayTag(better)}`, onclick: () => { input.value = displayTag(better); check(); input.focus(); } }));
+      btn.disabled = !text || !!exists || !!problem;
+    };
+    const fill = () => {
+      clear(body);
+      if (!T.at) { body.appendChild(el("p", { class: "muted", text: "The tags cannot be listed while the server cannot be reached." })); return; }
+      for (const n of T.namespaces.values()) {
+        const tags = T.tags.filter((t) => t.namespace === n.namespace);
+        const policy = [n.cardinality === "single" ? "one per entry" : null, n.mutability === "immutable" ? "cannot be taken off again" : null, n.open_vocabulary ? null : "registered values only"].filter(Boolean).join(", ");
+        body.appendChild(el("div", { class: "tag-group" },
+          el("div", { class: "small" }, el("strong", { text: n.namespace === "tag" ? "Tags without a namespace" : n.namespace + ":" }), el("span", { class: "muted", text: " " + [policy, n.namespace !== "tag" ? n.description : null].filter(Boolean).join(" · ") })),
+          el("div", { class: "tag-chips" }, tags.length ? tags.map((t) => tagChip(t.tag)) : el("span", { class: "muted small", text: "none yet" }))));
+      }
+      check();
+    };
+    const add = async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        const out = await api("POST", "api/tag/register", { tag: input.value.trim() });
+        toast(out.is_new ? `Tag ${out.display} added.` : `${out.display} is a tag already.`);
+        input.value = "";
+        await loadTags(true);
+        fill();
+      } catch (e) { msg.textContent = e instanceof NetError ? "The server cannot be reached." : e.message; msg.classList.remove("warn"); btn.disabled = false; }
+    };
+    input.addEventListener("input", check);
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
+    btn.addEventListener("click", add);
+    card.appendChild(el("div", { class: "row gap" }, el("div", { class: "grow tag-new" }, input), btn, offer));
+    card.appendChild(msg);
+    card.appendChild(body);
+    loadTags(true).then(fill);
+    return card;
+  }
+
+  // The template's own tags, in the builder: given to every entry made on it.
+  function tagsEditor(b, changed) {
+    const card = el("div", { class: "card" });
+    card.appendChild(el("h2", { text: "Tags on every entry" }));
+    card.appendChild(el("p", { class: "small muted", text: "Every entry made on this template is given these tags, for example perceptual_learning. Choose existing tags, or type a new one: it joins the lab's tags when the template is published. The tags a person adds while filling in are chosen from the existing tags." }));
+    const box = el("div", null, el("div", { class: "help", text: "Loading the tags…" }));
+    card.appendChild(box);
+    loadTags().then(() => {
+      if (!box.isConnected) return;
+      const picker = tagPicker({ chosen: b.def.tags || [], allowNew: true, onChange: (tags) => { b.def.tags = tags; changed(); } });
+      clear(box).appendChild(picker.node);
+    });
+    return card;
   }
 
   // ---------------------------------------------------------- history
@@ -900,7 +1230,8 @@
     card.appendChild(el("h2", { text: `Entries on this form (${S.entries.length})` }));
     if (!S.entries.length) { card.appendChild(el("p", { class: "muted", text: "None yet." })); p.appendChild(card); return; }
     const fields = fieldsOf(S.ctx.form.definition).slice(0, 4);
-    const thead = el("tr", null, el("th", { text: "Session" }), el("th", { text: "Label" }), ...fields.map((f) => el("th", { text: f.label || (S.ctx.form.variables[f.variable] || {}).label || f.variable })), el("th", { text: "Note" }), el("th", { text: "Entered by" }), el("th", { text: "" }));
+    const thead = el("tr", null, el("th", { text: "Session" }), el("th", { text: "Label" }), ...fields.map((f) => el("th", { text: f.label || (S.ctx.form.variables[f.variable] || {}).label || f.variable })), el("th", { text: "Tags" }), el("th", { text: "Note" }), el("th", { text: "Entered by" }), el("th", { text: "" }));
+    const ownTags = S.ctx.form.definition.tags || [];
     const tbody = el("tbody");
     for (const e of S.entries) {
       const tr = el("tr", { class: "focusable", tabindex: 0 });
@@ -908,11 +1239,13 @@
       tr.appendChild(el("td", { text: fmtDateTime(e.occurred_at) }));
       tr.appendChild(el("td", { text: e.session_label }, e.supersedes ? el("span", { class: "chip", title: "corrected", text: "corrected" }) : null, e.form_version !== S.ctx.subject_form.form_version ? el("span", { class: "chip", text: "v" + e.form_version }) : null));
       for (const f of fields) tr.appendChild(el("td", { text: e.field_values[f.variable] != null ? e.field_values[f.variable] : "" }));
+      tr.appendChild(el("td", { class: "tag-cell" }, (e.tags || []).map((t) => (ownTags.includes(t) ? tagChip(t, "locked", "put on every entry by the form") : tagChip(t)))));
       tr.appendChild(el("td", { class: "note-cell", text: e.note || "" }));
       tr.appendChild(el("td", { class: "small", text: e.entered_by || e.recorded_login || "" }));
-      tr.appendChild(el("td", null, el("div", { class: "row gap" },
+      tr.appendChild(el("td", null, el("div", { class: "row gap row-actions" },
         el("button", { type: "button", onclick: () => startCorrection(e), text: "Correct" }),
         el("button", { type: "button", onclick: () => editNote(e), text: "Note", title: "Change the note (Ctrl+E)" }),
+        el("button", { type: "button", onclick: () => editTags(e), text: "Tags", title: "Change the tags" }),
         el("button", { type: "button", onclick: () => noteHistory(e), class: "link", text: "history" }),
         el("button", { type: "button", class: "danger", onclick: () => withdraw(e), text: "Withdraw" }))));
       tbody.appendChild(tr);
@@ -968,6 +1301,411 @@
     } catch (e) { toast(e instanceof NetError ? "The server cannot be reached; withdraw the entry when it answers again." : e.message, "error"); }
   }
 
+  // ------------------------------------------------------------------ plot
+  // One field of the form over the subject's sessions (design_docs/forms.md
+  // §2). The x axis is the session number: the place of an entry among the
+  // subject's entries on this form, by session time, as the server numbers
+  // it (api/series). For a number field, every other subject on the same
+  // template, and the mean per session number, can be drawn behind it. A
+  // value is placed on the axis as a number and shown, in the readout and
+  // in the table, as the text the database holds; the mean is computed by
+  // the server, exactly. Nothing is interpolated: a session without a value
+  // is a gap in the line. Drawn here as SVG, styled by forms.css: the page
+  // loads nothing from elsewhere.
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function svgEl(tag, attrs, ...children) {
+    const e = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === "text") e.textContent = v; else e.setAttribute(k, String(v));
+    }
+    for (const c of children.flat()) if (c) e.appendChild(c);
+    return e;
+  }
+  const P = { seq: 0, key: null, pending: null, data: null, error: null, observer: null, width: 0, drawn: null };
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const fieldTitle = (f) => f.label + (f.units ? ` (${f.units})` : "");
+
+  function plotField() {
+    const sel = $("plot-var");
+    const fields = (S.ctx && S.ctx.plot && S.ctx.plot.fields) || [];
+    return sel ? fields.find((f) => f.variable === sel.value && f.kind) || null : null;
+  }
+  function plotChoices() {
+    const on = (id) => { const b = $(id); return !!(b && b.checked && !b.disabled); };
+    return { all: on("plot-all"), mean: on("plot-mean"), projects: on("plot-projects") };
+  }
+
+  function renderPlotPanel() {
+    const p = clear($("plot-panel"));
+    if (P.observer) { P.observer.disconnect(); P.observer = null; }
+    P.seq++; P.key = null; P.pending = null; P.data = null; P.error = null;
+    const plot = (S.ctx && S.ctx.plot) || { fields: [], n_projects: 0 };
+    if (!plot.fields.some((f) => f.kind)) { p.hidden = true; return; }
+    p.hidden = false;
+    const formName = S.ctx.subject_form.form_name;
+    const stored = lsGet("caraslab-forms-plot-var:" + formName, "");
+    const first = plot.fields.find((f) => f.kind && f.variable === stored) || plot.fields.find((f) => f.kind === "number") || plot.fields.find((f) => f.kind);
+    const sel = el("select", { id: "plot-var" }, plot.fields.map((f) => el("option", { value: f.variable, disabled: !f.kind, selected: f === first, text: fieldTitle(f) + (f.kind ? "" : " — not a number or a choice") })));
+    const box = (id, key, text, title) => {
+      const input = el("input", { type: "checkbox", id, checked: lsGet(key, "") === "1" });
+      input.addEventListener("change", () => { lsSet(key, input.checked ? "1" : "0"); syncPlotControls(); loadPlot(); });
+      return el("label", { class: "row gap", title }, input, text);
+    };
+    const hint = el("span", { id: "plot-hint", class: "small muted" });
+    const controls = el("div", { class: "plot-controls" },
+      el("label", { class: "row gap", for: "plot-var" }, "Field", sel),
+      el("div", { class: "row plot-compare", id: "plot-compare", role: "group", "aria-label": "Compare with other subjects" },
+        el("span", { class: "muted", text: "Compare with" }),
+        box("plot-all", "caraslab-forms-plot-all", "All subjects", "Draw every other subject that uses this template behind this one"),
+        box("plot-mean", "caraslab-forms-plot-mean", "Mean of subjects", "Draw the mean, per session number, of the subjects that use this template"),
+        plot.n_projects > 1 ? box("plot-projects", "caraslab-forms-plot-projects", "Other projects too", "Compare with the subjects of every project that uses this template, not only this form's project") : null),
+      hint);
+    sel.addEventListener("change", () => { lsSet("caraslab-forms-plot-var:" + formName, sel.value); syncPlotControls(); loadPlot(); });
+    const values = el("details", { class: "plot-values", id: "plot-values" }, el("summary", { text: "Values" }), el("div", { class: "table-wrap", id: "plot-table" }));
+    values.addEventListener("toggle", drawPlotTable);
+    const card = el("details", { class: "card plot-card", id: "plot-card", open: lsGet("caraslab-forms-plot-open", "1") !== "0" },
+      el("summary", { title: "Plot a field over this subject's sessions (Alt+P)" }, el("h2", { text: "Plot over sessions" })),
+      controls,
+      el("div", { class: "plot-head" }, el("div", { class: "plot-title", id: "plot-title" }), el("div", { class: "plot-legend", id: "plot-legend" })),
+      el("div", { class: "plot-area", id: "plot-area" }),
+      el("p", { class: "plot-note small muted", id: "plot-note" }),
+      values);
+    card.addEventListener("toggle", () => { lsSet("caraslab-forms-plot-open", card.open ? "1" : "0"); if (card.open) loadPlot(); });
+    p.appendChild(card);
+    syncPlotControls();
+    // after a save the same plot is read again: keep its height meanwhile, so
+    // that the entries under it do not jump
+    if (P.drawn && P.drawn.sfId === S.sfId) $("plot-area").style.minHeight = P.drawn.height + "px";
+    if (window.ResizeObserver) {
+      P.observer = new ResizeObserver(() => {
+        const a = $("plot-area"), w = a ? Math.floor(a.clientWidth) : 0;
+        if (w && w !== P.width) requestAnimationFrame(drawPlot);
+      });
+      P.observer.observe($("plot-area"));
+    }
+    loadPlot();
+  }
+
+  // Subjects are compared on number fields only: choices have no mean. The
+  // boxes keep what was ticked, for the next number field.
+  function syncPlotControls() {
+    const f = plotField(), numeric = !!f && f.kind === "number";
+    const all = $("plot-all"), mean = $("plot-mean"), proj = $("plot-projects");
+    all.disabled = mean.disabled = !numeric;
+    if (proj) proj.disabled = !numeric || !(all.checked || mean.checked);
+    $("plot-compare").hidden = !numeric;
+    $("plot-hint").textContent = numeric ? "" : "A choice is plotted for this subject only; subjects are compared on number fields.";
+  }
+
+  function goToPlot() {
+    if (S.view !== "enter") showView("enter");
+    const card = $("plot-card");
+    if (!card || $("plot-panel").hidden) { toast(S.sfId ? "This form has no number or choice field to plot." : "Choose a subject and one of its forms first."); return; }
+    card.open = true;
+    card.scrollIntoView({ behavior: "smooth", block: "start" });
+    $("plot-var").focus({ preventScroll: true });
+  }
+
+  async function loadPlot() {
+    const card = $("plot-card"), area = $("plot-area");
+    if (!card || !card.open || !S.sfId) return;
+    const f = plotField();
+    if (!f) return;
+    const c = plotChoices();
+    const compare = f.kind === "number" && (c.all || c.mean) ? (c.projects ? "all" : "project") : "none";
+    const key = [S.sfId, f.variable, compare].join("|");
+    if (key === P.key && P.data) { drawPlot(); return; }
+    if (key === P.pending) return; // already asked for
+    const my = ++P.seq;
+    P.pending = key;
+    area.classList.add("loading"); // the last drawing stays, dimmed, until the answer is here
+    try {
+      const data = await api("GET", "api/series" + q({ subject_form: S.sfId, variable: f.variable, compare }));
+      if (my !== P.seq) return;
+      P.key = key; P.data = data; P.error = null;
+    } catch (e) {
+      if (my !== P.seq) return;
+      P.key = null; P.data = null;
+      P.error = e instanceof NetError ? "The plot is drawn from the database, and the forms server cannot be reached." : e.message;
+    }
+    P.pending = null;
+    area.classList.remove("loading");
+    area.style.minHeight = "";
+    drawPlot();
+  }
+
+  // What is drawn, from the server's answer and the boxes ticked.
+  function plotModel() {
+    const d = P.data, f = plotField(), c = plotChoices();
+    if (!d || !f || d.variable.variable !== f.variable) return null;
+    const numeric = d.variable.kind === "number";
+    // the options of a choice, then any stored value that is not one of them
+    const cats = numeric ? [] : d.variable.options.map((o) => o.value);
+    if (!numeric) for (const s of d.series) for (const pt of s.points) if (pt.value != null && !cats.includes(pt.value)) cats.push(pt.value);
+    // a number's stored text is a plain, finite decimal; a choice's is one of cats
+    const position = numeric ? (text) => Number(text) : (text) => cats.indexOf(text);
+    const build = (s) => {
+      const pts = s.points.map((pt) => ({ n: pt.session_no, y: pt.value == null ? null : position(pt.value), pt }));
+      return { s, name: d.all_projects && !s.is_self ? `${s.subject_id} · ${s.project}` : s.subject_id, pts, byN: new Map(pts.map((x) => [x.n, x])) };
+    };
+    const own = d.series.find((s) => s.is_self);
+    const self = own ? build(own) : null;
+    // of the other subjects, those that have a value of this field
+    const others = numeric && d.compare && c.all ? d.series.filter((s) => !s.is_self).map(build).filter((o) => o.pts.some((x) => x.y !== null)) : [];
+    const mean = numeric && d.compare && c.mean ? d.mean.map((m) => ({ n: m.session_no, y: Number(m.mean), m })) : [];
+    const drawn = [...(self ? self.pts : []), ...others.flatMap((o) => o.pts), ...mean];
+    const ys = drawn.filter((x) => x.y !== null).map((x) => x.y);
+    const option = (v) => d.variable.options.find((o) => o.value === v);
+    return {
+      d, f, c, numeric, cats, self, others, mean, ys,
+      meanByN: new Map(mean.map((m) => [m.n, m])),
+      maxN: drawn.reduce((a, x) => Math.max(a, x.n), 0),
+      units: d.variable.units,
+      catLabel: (v) => { const o = option(v); return o && o.label ? o.label : v; },
+      shown: (text) => {
+        if (numeric) return text + (d.variable.units ? " " + d.variable.units : "");
+        const o = option(text);
+        return o && o.label && o.label !== text ? `${o.label} (${text})` : text;
+      },
+    };
+  }
+
+  // Round tick values that cover [min, max]: steps of 1, 2 or 5 times a power of ten.
+  function niceTicks(min, max, target) {
+    if (min === max) { const pad = min === 0 ? 1 : Math.abs(min) * 0.1; min -= pad; max += pad; }
+    const raw = (max - min) / Math.max(1, target);
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const m = raw / mag;
+    const step = (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * mag;
+    const dec = Math.min(20, Math.max(0, -Math.floor(Math.log10(step) + 1e-9)));
+    const lo = Math.floor(min / step + 1e-9) * step, hi = Math.ceil(max / step - 1e-9) * step;
+    const ticks = [];
+    for (let i = 0, n = Math.round((hi - lo) / step); i <= n; i++) ticks.push((lo + i * step).toFixed(dec));
+    return { lo, hi, ticks: ticks.map((t) => (Number(t) === 0 ? (0).toFixed(dec) : t)) };
+  }
+
+  // The runs of consecutive sessions that have a value. A line joins the
+  // points of a run and never crosses a session without one.
+  function runsOf(pts) {
+    const runs = [];
+    let run = null, last = null;
+    for (const x of pts) {
+      if (x.y === null) { run = null; continue; }
+      if (!run || x.n !== last + 1) { run = []; runs.push(run); }
+      run.push(x); last = x.n;
+    }
+    return runs;
+  }
+
+  // "8 subjects"; where a subject has the template in two projects, each of
+  // its two subject forms is a series of its own, and both numbers are given.
+  function countText(nForms, nSubjects, other) {
+    const word = other ? "other " : "";
+    return nForms === nSubjects ? plural(nSubjects, word + "subject", word + "subjects") : `${nForms} ${word}subject forms of ${plural(nSubjects, "subject", "subjects")}`;
+  }
+
+  function drawPlot() {
+    const area = $("plot-area");
+    if (!area) return;
+    const legend = clear($("plot-legend")), note = $("plot-note"), title = $("plot-title");
+    const f = plotField();
+    clear(area);
+    note.textContent = "";
+    title.textContent = f ? `${fieldTitle(f)} · ${S.ctx.subject.subject_id}` : "";
+    const message = (text, cls) => area.appendChild(el("p", { class: "plot-empty" + (cls ? " " + cls : ""), text }));
+    if (P.error) { message(P.error, "error"); drawPlotTable(); return; }
+    const M = plotModel();
+    if (!M) { drawPlotTable(); return; }
+    const { d, numeric, self, others, mean } = M;
+    const scope = d.all_projects ? "in all projects" : `in project ${d.project}`;
+    const inMean = () => countText(d.mean_series, d.mean_subjects);
+    const selfValues = self ? self.pts.filter((x) => x.y !== null).length : 0;
+
+    // ---- legend: only when there is more than this subject to tell apart
+    if (others.length || mean.length) {
+      const item = (cls, text) => legend.appendChild(el("span", { class: "item" }, el("span", { class: "plot-key " + cls }), text));
+      if (selfValues) item("self", `${d.subject_id} (this subject)`);
+      if (mean.length) item("mean", `Mean of ${inMean()}`);
+      if (others.length) item("other", countText(others.length, new Set(others.map((o) => o.s.subject_id)).size, true));
+      legend.appendChild(el("span", { class: "item", text: d.all_projects ? "All projects" : `Project ${d.project}` }));
+    }
+
+    // ---- what is said under the plot
+    const notes = [];
+    if (!self) notes.push("This subject has no entry on this form yet.");
+    else if (!selfValues) notes.push(`None of this subject's ${plural(self.pts.length, "entry has", "entries have")} a value for ${f.label}.`);
+    notes.push("A session's number is its place among the subject's entries on this form, by session time. Corrected entries are drawn with their current values; withdrawn entries are not counted." + (numeric ? " A session without a value is a gap in the line." : ""));
+    if (mean.length) notes.push(`The mean at a session number is over the subjects that have a value there (n, under the axis), rounded to ${plural(d.mean_places, "decimal", "decimals")}.`);
+    if (d.compare && M.c.mean && !mean.length) notes.push("No subject has a value to take a mean of.");
+    if (d.compare && M.c.all && !others.length) notes.push(`No other subject ${scope} has a value for ${f.label}.`);
+    note.textContent = notes.join(" ");
+    if (!M.ys.length) { message(self ? `No value of ${f.label} to plot.` : "Nothing to plot yet."); drawPlotTable(); return; }
+
+    // ---- geometry
+    const top = 12, bottom = mean.length ? 58 : 42, right = 14, inset = 12;
+    const W = Math.max(300, Math.floor(area.clientWidth) || 640);
+    const H = numeric ? (W < 560 ? 250 : 320) : top + bottom + Math.max(2, M.cats.length) * 44;
+    P.width = Math.floor(area.clientWidth);
+    const scale = numeric ? niceTicks(Math.min(...M.ys), Math.max(...M.ys), H < 300 ? 4 : 5) : null;
+    const clip = (t) => (t.length > 20 ? t.slice(0, 19) + "…" : t);
+    const yLabels = numeric ? scale.ticks : M.cats.map((v) => clip(M.catLabel(v)));
+    const left = Math.min(Math.round(Math.max(...yLabels.map((t) => t.length)) * 6.6 + 18), Math.round(W * 0.4));
+    const x0 = left + inset, x1 = W - right - inset, y0 = top, y1 = H - bottom;
+    const maxN = M.maxN, unit = maxN > 1 ? (x1 - x0) / (maxN - 1) : 0;
+    const X = (n) => (maxN > 1 ? x0 + (n - 1) * unit : (x0 + x1) / 2);
+    const Y = numeric
+      ? (v) => y0 + ((scale.hi - v) / (scale.hi - scale.lo)) * (y1 - y0)
+      : (i) => y0 + ((i + 0.5) / M.cats.length) * (y1 - y0);
+    const xy = (x) => `${X(x.n).toFixed(1)} ${Y(x.y).toFixed(1)}`;
+    const path = (runs) => runs.map((r) => "M" + r.map(xy).join("L")).join("");
+    const r = unit === 0 || unit >= 14 ? 4 : unit >= 8 ? 3 : 2;
+
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", tabindex: 0,
+      "aria-label": `${fieldTitle(f)} over the sessions of ${d.subject_id}. The arrow keys read the values session by session; Values, under the plot, lists them.` });
+
+    // ---- grid and axes (recessive)
+    const grid = svgEl("g");
+    yLabels.forEach((t, i) => {
+      const y = Math.round(numeric ? Y(Number(scale.ticks[i])) : Y(i)) + 0.5;
+      grid.appendChild(svgEl("line", { class: "plot-grid", x1: left, x2: W - right, y1: y, y2: y }));
+      grid.appendChild(svgEl("text", { class: "plot-tick", x: left - 8, y, "text-anchor": "end", "dominant-baseline": "middle", text: t }));
+    });
+    grid.appendChild(svgEl("line", { class: "plot-axis", x1: left, x2: W - right, y1: y1 + 0.5, y2: y1 + 0.5 }));
+    let every = 1;
+    for (const s of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000]) { every = s; if (unit * s >= 34 || maxN === 1) break; }
+    const xTicks = [1];
+    for (let n = every; n <= maxN; n += every) if (n !== 1 && (n - 1) * unit >= 22) xTicks.push(n);
+    for (const n of xTicks) {
+      grid.appendChild(svgEl("line", { class: "plot-axis", x1: Math.round(X(n)) + 0.5, x2: Math.round(X(n)) + 0.5, y1: y1, y2: y1 + 4 }));
+      grid.appendChild(svgEl("text", { class: "plot-tick", x: X(n), y: y1 + 17, "text-anchor": "middle", text: String(n) }));
+      // how many subjects the mean is of here: it changes as subjects run out of sessions
+      if (mean.length) grid.appendChild(svgEl("text", { class: "plot-tick", x: X(n), y: y1 + 33, "text-anchor": "middle", text: String(M.meanByN.has(n) ? M.meanByN.get(n).m.n : 0) }));
+    }
+    if (mean.length) grid.appendChild(svgEl("text", { class: "plot-tick", x: left - 8, y: y1 + 33, "text-anchor": "end", text: "n" }));
+    grid.appendChild(svgEl("text", { class: "plot-tick", x: (left + W - right) / 2, y: H - 6, "text-anchor": "middle", text: "Session number" }));
+    svg.appendChild(grid);
+
+    // ---- the other subjects: thin and grey; a value with no neighbour is a dot
+    const gOthers = svgEl("g");
+    for (const o of others) {
+      const runs = runsOf(o.pts);
+      o.path = svgEl("path", { class: "plot-line other", d: path(runs) });
+      gOthers.appendChild(o.path);
+      for (const run of runs) if (run.length === 1) gOthers.appendChild(svgEl("circle", { class: "plot-dot other", cx: X(run[0].n).toFixed(1), cy: Y(run[0].y).toFixed(1), r: 1.75 }));
+    }
+    svg.appendChild(gOthers);
+
+    // ---- the mean (diamonds) and this subject (circles)
+    if (mean.length) {
+      const g = svgEl("g");
+      g.appendChild(svgEl("path", { class: "plot-line mean", d: path(runsOf(mean)) }));
+      for (const m of mean) {
+        const cx = X(m.n), cy = Y(m.y), k = r + 0.5;
+        g.appendChild(svgEl("path", { class: "plot-dot mean" + (r < 4 ? " small" : ""), d: `M${cx.toFixed(1)} ${(cy - k).toFixed(1)}L${(cx + k).toFixed(1)} ${cy.toFixed(1)}L${cx.toFixed(1)} ${(cy + k).toFixed(1)}L${(cx - k).toFixed(1)} ${cy.toFixed(1)}Z` }));
+      }
+      svg.appendChild(g);
+    }
+    if (self) {
+      const g = svgEl("g"), runs = runsOf(self.pts);
+      // a choice has no order to join its values by: dots only
+      if (numeric) g.appendChild(svgEl("path", { class: "plot-line self", d: path(runs) }));
+      for (const x of runs.flat()) g.appendChild(svgEl("circle", { class: "plot-dot self" + (r < 4 ? " small" : ""), cx: X(x.n).toFixed(1), cy: Y(x.y).toFixed(1), r }));
+      svg.appendChild(g);
+    }
+
+    // ---- the readout: a hairline at the session nearest the pointer, and
+    // what each drawn series has there
+    const cross = svgEl("line", { class: "plot-cross", y1: y0, y2: y1, visibility: "hidden" });
+    const hotDot = svgEl("circle", { class: "plot-dot hot", r: 3.5, visibility: "hidden" });
+    const hit = svgEl("rect", { class: "plot-hit", x: left, y: 0, width: W - right - left, height: H - bottom + 20 });
+    svg.appendChild(cross); svg.appendChild(hotDot); svg.appendChild(hit);
+    const tip = el("div", { class: "plot-tip", hidden: true });
+    area.appendChild(svg); area.appendChild(tip);
+    let hot = null, at = null;
+    const hide = () => { cross.setAttribute("visibility", "hidden"); hotDot.setAttribute("visibility", "hidden"); tip.hidden = true; if (hot) { hot.path.classList.remove("hot"); hot = null; } at = null; };
+    const row = (cls, name, value, sub) => {
+      tip.appendChild(el("div", { class: "tip-row" }, el("span", { class: "plot-key " + cls }), el("span", { class: "tip-name", text: name }), value === null ? el("span", { class: "muted", text: "no value" }) : el("strong", { text: value })));
+      if (sub) tip.appendChild(el("div", { class: "tip-sub muted", text: sub }));
+    };
+    // N: session number; PY: the pointer's height in the plot, or null from the keyboard
+    const showAt = (n, py) => {
+      n = Math.min(maxN, Math.max(1, n));
+      at = n;
+      const cx = Math.round(X(n)) + 0.5;
+      cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible");
+      clear(tip).appendChild(el("div", { class: "tip-head", text: `Session ${n}` }));
+      if (self) {
+        const x = self.byN.get(n);
+        if (!x) row("self", self.name, null, `has ${plural(self.pts.length, "session", "sessions")}`);
+        else {
+          const when = fmtDateTime(x.pt.occurred_at);
+          row("self", self.name, x.pt.value == null ? null : M.shown(x.pt.value), x.pt.session_label === when ? when : `${when} · ${x.pt.session_label}`);
+        }
+      }
+      const m = M.meanByN.get(n);
+      if (mean.length) row("mean", "Mean", m ? M.shown(m.m.mean) : null, m ? `${m.m.n} of ${inMean()}` : "no subject has a value here");
+      // of the other subjects, the one whose value here is nearest the pointer
+      let near = null;
+      if (py !== null) for (const o of others) { const x = o.byN.get(n); if (x && x.y !== null && (!near || Math.abs(Y(x.y) - py) < Math.abs(Y(near.x.y) - py))) near = { o, x }; }
+      if (hot && (!near || near.o !== hot)) { hot.path.classList.remove("hot"); hot = null; }
+      if (near) {
+        hot = near.o; hot.path.classList.add("hot"); gOthers.appendChild(hot.path);
+        hotDot.setAttribute("cx", X(n).toFixed(1)); hotDot.setAttribute("cy", Y(near.x.y).toFixed(1)); hotDot.setAttribute("visibility", "visible");
+        row("other hot", near.o.name, M.shown(near.x.pt.value), fmtDateTime(near.x.pt.occurred_at));
+      } else {
+        hotDot.setAttribute("visibility", "hidden");
+        if (others.length && py === null) tip.appendChild(el("div", { class: "tip-sub muted", text: "The other subjects' values are under Values." }));
+      }
+      tip.hidden = false;
+      const tw = tip.offsetWidth, th = tip.offsetHeight, k = svg.clientWidth / W;
+      const px = X(n) * k;
+      tip.style.left = Math.max(0, px + 14 + tw > svg.clientWidth ? px - 14 - tw : px + 14) + "px";
+      tip.style.top = Math.max(0, Math.min((py === null ? y0 : py * k) - th / 2, svg.clientHeight - th)) + "px";
+    };
+    const fromPointer = (e) => {
+      const box = svg.getBoundingClientRect(), k = W / box.width;
+      const n = maxN > 1 ? Math.round(((e.clientX - box.left) * k - x0) / unit) + 1 : 1;
+      showAt(n, (e.clientY - box.top) * k);
+    };
+    hit.addEventListener("pointermove", fromPointer);
+    hit.addEventListener("pointerdown", fromPointer);
+    hit.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hide(); });
+    svg.addEventListener("keydown", (e) => {
+      const last = self && self.pts.length ? self.pts[self.pts.length - 1].n : maxN;
+      const go = { ArrowLeft: (at || last + 1) - 1, ArrowRight: at === null ? last : at + 1, Home: 1, End: maxN }[e.key];
+      if (go !== undefined) { e.preventDefault(); showAt(go, null); } else if (e.key === "Escape" && at !== null) { e.stopPropagation(); hide(); }
+    });
+    svg.addEventListener("blur", hide);
+    P.drawn = { sfId: S.sfId, height: area.offsetHeight };
+    drawPlotTable();
+  }
+
+  // Every value the plot draws, as text: the stored values, and the mean as
+  // the server computed it. Built when Values is opened.
+  function drawPlotTable() {
+    const box = $("plot-table"), wrap = $("plot-values");
+    if (!box || !wrap) return;
+    clear(box);
+    const M = P.error ? null : plotModel();
+    wrap.hidden = !M || !M.ys.length;
+    if (wrap.hidden || !wrap.open) return;
+    const { d, self, others, mean } = M;
+    const units = M.units ? ` (${M.units})` : "";
+    const head = [el("th", { text: "Session" }), el("th", { text: "Session time" }), el("th", { text: "Label" }), el("th", { text: d.subject_id + units })];
+    if (mean.length) head.push(el("th", { text: "Mean" + units }), el("th", { text: "Subjects in the mean" }));
+    for (const o of others) head.push(el("th", { text: o.name + units }));
+    const tbody = el("tbody");
+    for (let n = 1; n <= M.maxN; n++) {
+      const x = self ? self.byN.get(n) : null, m = M.meanByN.get(n);
+      const tr = el("tr", null, el("td", { text: String(n) }), el("td", { text: x ? fmtDateTime(x.pt.occurred_at) : "" }), el("td", { text: x ? x.pt.session_label : "" }), el("td", { text: x && x.pt.value != null ? x.pt.value : "" }));
+      if (mean.length) { tr.appendChild(el("td", { text: m ? m.m.mean : "" })); tr.appendChild(el("td", { text: m ? String(m.m.n) : "" })); }
+      for (const o of others) { const y = o.byN.get(n); tr.appendChild(el("td", { text: y && y.pt.value != null ? y.pt.value : "" })); }
+      tbody.appendChild(tr);
+    }
+    box.appendChild(el("table", { class: "plot-table" }, el("thead", null, el("tr", null, head)), tbody));
+  }
+
   // ------------------------------------------------------------- outbox UI
   function renderOutbox(items) {
     const list = clear($("outbox-list"));
@@ -992,10 +1730,10 @@
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     if (kind === "json") { download(`unsent-entries-${stamp}.json`, "application/json", JSON.stringify({ format: "caraslab-forms-outbox/1", items }, null, 1)); return; }
     const cell = (v) => { const s = v == null ? "" : String(v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    const lines = [["made", "login", "state", "kind", "subject", "form", "session label", "session time", "note", "values", "event id", "corrects"].join(",")];
+    const lines = [["made", "login", "state", "kind", "subject", "form", "session label", "session time", "note", "tags", "values", "event id", "corrects"].join(",")];
     for (const it of items) {
       const p = it.payload;
-      lines.push([it.created_at, it.login, it.state, it.kind, it.summary.subject_id, it.summary.form, it.summary.session_label, p.occurred_at || "", p.note || "",
+      lines.push([it.created_at, it.login, it.state, it.kind, it.summary.subject_id, it.summary.form, it.summary.session_label, p.occurred_at || "", p.note || "", (p.tags || []).map(displayTag).join("; "),
         p.values ? Object.entries(p.values).map(([k, v]) => `${k}=${v}`).join("; ") : "", p.event_id, p.supersedes || ""].map(cell).join(","));
     }
     download(`unsent-entries-${stamp}.csv`, "text/csv", "﻿" + lines.join("\r\n") + "\r\n");
@@ -1026,6 +1764,7 @@
       card.appendChild(el("div", { class: "table-wrap" }, el("table", null, el("thead", null, el("tr", null, el("th", { text: "Template" }), el("th", { text: "Version" }), el("th", { text: "Subjects" }), el("th", { text: "Entries" }), el("th", { text: "" }), el("th", { text: "" }))), tbody)));
     }
     p.appendChild(card);
+    p.appendChild(tagListCard());
   }
   async function retireTemplate(f) {
     try { await api("POST", "api/form/retire", { name: f.name, retired: !f.retired_at }); loadTemplates(); } catch (e) { toast(e.message, "error"); }
@@ -1040,6 +1779,7 @@
       } catch (e) { toast(e.message, "error"); return; }
     }
     if (!b.def.header) b.def.header = [];
+    if (!b.def.tags) b.def.tags = [];
     S.builder = b;
     $("template-list").hidden = true;
     renderBuilder();
@@ -1100,6 +1840,9 @@
       });
       return sec;
     });
+    // the tags every entry is given: left out when there are none, so that
+    // a template without tags is the definition it always was
+    if (def.tags && def.tags.length) out.tags = def.tags.slice().sort();
     return out;
   }
 
@@ -1127,6 +1870,7 @@
     const cols = el("div", { class: "two-col" });
     const editor = el("div");
     editor.appendChild(headerEditor(b, changed));
+    editor.appendChild(tagsEditor(b, changed));
     b.def.sections.forEach((sec, si) => editor.appendChild(sectionEditor(b, sec, si, changed)));
     editor.appendChild(el("button", { type: "button", onclick: () => { b.def.sections.push({ title: "", fields: [] }); renderBuilder(); }, text: "+ Section" }));
     const side = el("div");
@@ -1300,7 +2044,9 @@
         grid.appendChild(fieldBox(fieldSpan(f, text), el("span", { class: "flabel" }, text, f.required ? el("span", { class: "req", text: "*" }) : null), ctl.input, f.help ? el("div", { class: "help", text: f.help }) : null));
       }
     }
-    box.appendChild(el("div", { class: "fields form-section" }, fieldBox("full", el("span", { class: "flabel", text: "Note" }), el("textarea", { rows: 2 }))));
+    box.appendChild(el("div", { class: "fields form-section" },
+      fieldBox("full", el("span", { class: "flabel", text: "Tags" }), el("div", { class: "tag-row" }, el("span", { class: "tag-chips" }, (def.tags || []).map((t) => tagChip(t, "locked"))), el("input", { type: "text", class: "tag-input grow", placeholder: "Choose a tag" }))),
+      fieldBox("full", el("span", { class: "flabel", text: "Note" }), el("textarea", { rows: 2 }))));
   }
 
   async function publishTemplate() {
@@ -1364,6 +2110,7 @@
   }
   function showHelp() {
     const rows = [["Ctrl+S", "Save the entry, or publish the template being edited"], ["Ctrl+K", "Go to the subject search"], ["Ctrl+E", "Change the note of the entry row that has focus (Tab to a row)"],
+      ["Alt+P", "Go to the plot of a field over the subject's sessions"], ["← → Home End", "In the plot: read the values session by session"],
       ["Alt+1 / Alt+2 / Alt+3", "Enter data / Templates / Unsent"], ["↑ ↓ Enter", "Choose a subject in the search results"], ["Esc", "Close a dialog or the search results"], ["Ctrl+?", "This list"]];
     infoDialog("Keyboard shortcuts", el("table", null, el("tbody", null, rows.map(([k, v]) => el("tr", null, el("td", null, el("kbd", { text: k })), el("td", { text: v }))))));
   }
@@ -1386,7 +2133,9 @@
       if (tr && tr._entry) { e.preventDefault(); editNote(tr._entry); }
       return;
     }
-    if (e.altKey && ["1", "2", "3"].includes(e.key)) { e.preventDefault(); showView(["enter", "templates", "outbox"][+e.key - 1]); }
+    if (e.altKey && ["1", "2", "3"].includes(e.key)) { e.preventDefault(); showView(["enter", "templates", "outbox"][+e.key - 1]); return; }
+    // e.code as well: with Alt (Option) held, a Mac keyboard gives another character for the key
+    if (e.altKey && !ctrl && (e.code === "KeyP" || e.key === "p" || e.key === "P")) { e.preventDefault(); if (!$("dialog").open) goToPlot(); }
   }
 
   // ------------------------------------------------------------------ boot

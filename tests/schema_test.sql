@@ -1694,6 +1694,271 @@ SELECT pg_temp.assert(lab.fn_record_observation(
     (SELECT v FROM obs_vals WHERE k = 'first'), 'Bright and alert.') = 'existing',
     'an entry stored before a rename is still recognised when it is sent again');
 
+-- ---------------------------------------------------------------------------
+-- Forms and tags: the tags a template puts on every entry, the tags chosen
+-- for an entry (existing tags only), and changing an entry's tags
+-- ---------------------------------------------------------------------------
+-- lab.fn_tag_problem: what stops a tag from being put on a kind of entity.
+INSERT INTO lab.tag (tag) VALUES ('topic:retired_topic');
+UPDATE lab.tag SET retired_at = now() WHERE tag = 'topic:retired_topic';
+SELECT pg_temp.assert(
+    lab.fn_tag_problem('event', ' Topic:Perceptual_Learning ') IS NULL
+    AND lab.fn_tag_problem('event', 'qc:pass') IS NULL
+    AND lab.fn_tag_problem('artifact', 'stage:raw') IS NULL
+    AND lab.fn_tag_problem('event', 'perceptual learning') ~ 'without spaces'
+    AND lab.fn_tag_problem('event', 'a:b:c') ~ 'is not a tag'
+    AND lab.fn_tag_problem('event', 'bad-ns:x') ~ 'the namespace, before the colon'
+    AND lab.fn_tag_problem('event', 'nosuch:x') ~ 'tag namespace nosuch does not exist'
+    AND lab.fn_tag_problem('event', 'cohort:a') ~ 'apply to subject, session only, not to event'
+    AND lab.fn_tag_problem('event', 'qc:no_such_value') ~ 'namespace qc has a closed vocabulary \(its values: .*pass.*\)'
+    AND lab.fn_tag_problem('event', 'topic:retired_topic') ~ 'is retired'
+    AND lab.fn_tag_problem('event', '  ') = 'a tag is required'
+    AND lab.fn_tag_problem('planet', 'x') ~ 'entity kind must be',
+    'fn_tag_problem accepts a tag that fits and names what is wrong with one that does not');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.tag WHERE tag = 'topic:perceptual_learning'),
+    'fn_tag_problem registers nothing');
+SELECT pg_temp.assert(
+    lab.fn_canonical_tags(ARRAY[' Topic:B ', 'zeta', NULL, '', 'topic:b', 'Alpha']) = ARRAY['tag:alpha', 'tag:zeta', 'topic:b']
+    AND lab.fn_canonical_tags(NULL) = '{}'::text[],
+    'fn_canonical_tags spells, drops blanks and repeats, and orders');
+
+-- A template's tags: every kind of fault is reported.
+CREATE TEMP TABLE form_tag_bad (tags jsonb, pattern text);
+INSERT INTO form_tag_bad VALUES
+    ('"topic:x"', 'must be a list of tags'),
+    ('[1]', 'must be text'),
+    ('["perceptual learning"]', 'without spaces'),
+    ('["Baseline"]', 'write the tag as "tag:baseline"'),
+    ('["cohort:a"]', 'not to event'),
+    ('["qc:no_such_value"]', 'closed vocabulary'),
+    ('["topic:retired_topic"]', 'is retired'),
+    ('["qc:pass", "qc:pass"]', 'is listed twice'),
+    ('["qc:pass", "qc:fail"]', 'namespace qc allows one tag on an entry'),
+    ('["topic:not_yet_registered"]', 'tag topic:not_yet_registered is not registered');
+SELECT pg_temp.assert(NOT EXISTS (
+    SELECT 1 FROM form_tag_bad b
+    WHERE NOT EXISTS (SELECT 1 FROM lab.fn_form_definition_problems(
+                          jsonb_build_object('format', 1, 'tags', b.tags, 'sections',
+                              '[{"fields": [{"widget": "text", "variable": "booth"}]}]'::jsonb), true) p
+                      WHERE p.problem ~ b.pattern AND p.path ~ '^tag')),
+    'fn_form_definition_problems reports every kind of fault in a template''s tags: ' ||
+    coalesce((SELECT string_agg(b.pattern, '; ') FROM form_tag_bad b
+              WHERE NOT EXISTS (SELECT 1 FROM lab.fn_form_definition_problems(
+                          jsonb_build_object('format', 1, 'tags', b.tags, 'sections',
+                              '[{"fields": [{"widget": "text", "variable": "booth"}]}]'::jsonb), true) p
+                                WHERE p.problem ~ b.pattern AND p.path ~ '^tag')), ''));
+SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.fn_form_definition_problems(
+    '{"format": 1, "tags": ["topic:not_yet_registered", "qc:pass", "tag:baseline_training"],
+      "sections": [{"fields": [{"widget": "text", "variable": "booth"}]}]}', false)),
+    'without p_strict a tag new to an open namespace is no problem');
+
+-- Publishing registers the template's new tags; a raw INSERT is held to the
+-- strict rule, so it cannot bring in a tag that is not registered.
+SELECT pg_temp.assert(
+    (SELECT version_number || '|' || is_new FROM lab.fn_publish_form('tagged form', $j${"format": 1,
+        "tags": ["topic:perceptual_learning", "tag:baseline_training", "qc:pending"],
+        "sections": [{"fields": [{"widget": "number", "variable": "pellets"}]}]}$j$)) = '1|true',
+    'a template with tags is published');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.tag WHERE tag IN ('topic:perceptual_learning', 'tag:baseline_training')) = 2
+    AND lab.fn_form_tags('tagged form', 1)
+        = ARRAY['qc:pending', 'tag:baseline_training', 'topic:perceptual_learning']
+    AND lab.fn_form_tags('daily check', 1) = '{}'::text[],
+    'publishing registers the template''s tags, and fn_form_tags lists them');
+SELECT pg_temp.expect_error($q$
+    INSERT INTO lab.form_version (form_name, definition) VALUES ('tagged form',
+        '{"format": 1, "tags": ["topic:smuggled"],
+          "sections": [{"fields": [{"widget": "number", "variable": "pellets"}]}]}')$q$,
+    'tag topic:smuggled is not registered');
+SELECT pg_temp.expect_error($q$
+    SELECT * FROM lab.fn_publish_form('tagged form', '{"format": 1, "tags": ["qc:pass", "qc:fail"],
+        "sections": [{"fields": [{"widget": "number", "variable": "pellets"}]}]}')$q$,
+    'allows one tag on an entry');
+
+-- A new entry is given the form's tags, also when the client sends none.
+SELECT lab.fn_add_subject_form('F1-renamed', 'tagged form') AS sft \gset
+SELECT pg_temp.assert(lab.fn_record_observation(
+    '00000000-0000-0000-0000-00000000f101', :'sft', '2026-11-20 09:00-05', 'tagged 1',
+    '{"pellets": "10"}') = 'inserted', 'an entry on a template with tags is inserted');
+SELECT pg_temp.assert(
+    (SELECT tags FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f101')
+        = ARRAY['qc:pending', 'tag:baseline_training', 'topic:perceptual_learning']
+    AND (SELECT bool_and(note = 'put on every entry by form tagged form version 1'
+                         AND applied_login = session_user)
+           FROM lab.tag_assignment WHERE event_id = '00000000-0000-0000-0000-00000000f101')
+    AND (SELECT tags FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f002')
+        = '{}'::text[],
+    'the entry has the form''s tags, each row saying where it came from; an entry without tags has none');
+SELECT pg_temp.assert(lab.fn_record_observation(
+    '00000000-0000-0000-0000-00000000f101', :'sft', '2026-11-20 14:00Z', 'tagged 1',
+    '{"pellets": "10"}') = 'existing', 'an entry sent without tags is recognised when sent again');
+
+-- Tags chosen for the entry: existing tags only, never made on the way.
+SELECT lab.fn_register_tag('hardware_issue');
+SELECT lab.fn_register_tag('topic:tonotopy');
+SELECT pg_temp.assert(lab.fn_record_observation(
+    '00000000-0000-0000-0000-00000000f102', :'sft', '2026-11-21 09:00-05', 'tagged 2',
+    '{"pellets": "12"}', p_tags => ARRAY['Hardware_Issue', 'topic:tonotopy']) = 'inserted',
+    'an entry with chosen tags is inserted');
+SELECT pg_temp.assert(
+    (SELECT tags FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f102')
+        = ARRAY['qc:pending', 'tag:baseline_training', 'tag:hardware_issue', 'topic:perceptual_learning',
+                'topic:tonotopy']
+    AND (SELECT count(*) FROM lab.tag_assignment
+          WHERE event_id = '00000000-0000-0000-0000-00000000f102' AND note IS NULL) = 2,
+    'the entry has the form''s tags and the chosen ones');
+SELECT pg_temp.assert(lab.fn_record_observation(
+    '00000000-0000-0000-0000-00000000f102', :'sft', '2026-11-21 09:00-05', 'tagged 2',
+    '{"pellets": "12"}', p_tags => ARRAY['topic:tonotopy', '', ' hardware_issue ', 'tag:hardware_issue'])
+        = 'existing',
+    'the same tags in another spelling and order are the same entry');
+SELECT pg_temp.expect_error(format($q$
+    SELECT lab.fn_record_observation('00000000-0000-0000-0000-00000000f102', %L, '2026-11-21 09:00-05',
+        'tagged 2', '{"pellets": "12"}', p_tags => ARRAY['topic:tonotopy'])$q$, :'sft'),
+    'already exists and is not this entry');
+SELECT pg_temp.expect_error(format($q$
+    SELECT lab.fn_record_observation('00000000-0000-0000-0000-00000000f102', %L, '2026-11-21 09:00-05',
+        'tagged 2', '{"pellets": "12"}')$q$, :'sft'),
+    'already exists and is not this entry');
+CREATE TEMP TABLE entry_tag_bad (tags text[], pattern text);
+INSERT INTO entry_tag_bad VALUES
+    (ARRAY['never_seen'], 'tags: tag tag:never_seen does not exist: an entry takes existing tags only'),
+    (ARRAY['topic:never_seen'], 'tag topic:never_seen does not exist'),
+    (ARRAY['hardware issue'], 'without spaces'),
+    (ARRAY['cohort:a'], 'not to event'),
+    (ARRAY['qc:no_such_value'], 'closed vocabulary'),
+    (ARRAY['topic:retired_topic'], 'is retired'),
+    (ARRAY['qc:fail'], 'namespace qc allows one tag on an entry, not qc:fail, qc:pending \(the form puts qc:pending on every entry\)');
+DO $$
+DECLARE
+    b record;
+    v_sf uuid := (SELECT subject_form_id FROM lab.subject_form
+                  WHERE subject_id = 'F1-renamed' AND form_name = 'tagged form');
+BEGIN
+    FOR b IN SELECT * FROM entry_tag_bad LOOP
+        BEGIN
+            PERFORM lab.fn_record_observation(gen_random_uuid(), v_sf, now(), 'x', '{"pellets": "1"}',
+                                              p_tags => b.tags);
+            RAISE EXCEPTION 'ASSERTION FAILED: tags % were accepted', b.tags;
+        EXCEPTION WHEN SQLSTATE 'CLB02' THEN
+            IF SQLERRM !~ b.pattern THEN
+                RAISE EXCEPTION 'ASSERTION FAILED: tags % raised "%", expected /%/', b.tags, SQLERRM, b.pattern;
+            END IF;
+        END;
+    END LOOP;
+END;
+$$;
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.tag WHERE tag IN ('tag:never_seen', 'topic:never_seen'))
+    AND (SELECT count(*) FROM lab.observation_event WHERE subject_form_id = :'sft') = 2,
+    'a refused entry is not stored, and no tag was registered for it');
+
+-- A tag of the form retired since is no longer put on new entries.
+UPDATE lab.tag SET retired_at = now() WHERE tag = 'tag:baseline_training';
+SELECT pg_temp.assert(lab.fn_record_observation(
+    '00000000-0000-0000-0000-00000000f103', :'sft', '2026-11-22 09:00-05', 'tagged 3',
+    '{"pellets": "14"}', p_tags => '{}') = 'inserted', 'an entry is inserted while a tag of its form is retired');
+UPDATE lab.tag SET retired_at = NULL WHERE tag = 'tag:baseline_training';
+SELECT pg_temp.assert(
+    (SELECT tags FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f103')
+        = ARRAY['qc:pending', 'topic:perceptual_learning'],
+    'a retired tag of the form is left out, as a retired tag cannot be assigned');
+
+-- Changing an entry's tags afterwards: chosen tags are added and removed,
+-- the form's stay, the policy of each namespace holds.
+INSERT INTO lab.tag_namespace (namespace, mutability, cardinality, open_vocabulary, applies_to)
+VALUES ('phase', 'mutable', 'single', true, ARRAY['event']);
+SELECT lab.fn_register_tag(t) FROM unnest(ARRAY['phase:early', 'phase:late', 'condition:lesion',
+                                                'condition:sham']) t;
+SELECT pg_temp.assert(
+    lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f102', ARRAY['topic:tonotopy', 'phase:early'])
+        = 'changed', 'fn_set_entry_tags changes an entry''s tags');
+SELECT pg_temp.assert(
+    (SELECT tags FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f102')
+        = ARRAY['phase:early', 'qc:pending', 'tag:baseline_training', 'topic:perceptual_learning',
+                'topic:tonotopy']
+    AND (SELECT string_agg(op, ',' ORDER BY assignment_id) FROM lab.tag_assignment
+          WHERE event_id = '00000000-0000-0000-0000-00000000f102' AND tag = 'tag:hardware_issue') = 'add,remove',
+    'a tag left out is removed, a chosen one added, the form''s tags stay');
+SELECT pg_temp.assert(
+    lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f102', ARRAY['phase:early', 'Topic:Tonotopy'])
+        = 'unchanged'
+    AND (SELECT count(*) FROM lab.tag_assignment
+          WHERE event_id = '00000000-0000-0000-0000-00000000f102') = 7,
+    'the same tags again change nothing and write nothing');
+SELECT pg_temp.assert(
+    lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f102',
+                          ARRAY['phase:late', 'topic:tonotopy', 'condition:lesion']) = 'changed',
+    'a single-valued tag is replaced by another value, an immutable one added');
+SELECT pg_temp.assert(
+    (SELECT tags FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f102')
+        = ARRAY['condition:lesion', 'phase:late', 'qc:pending', 'tag:baseline_training',
+                'topic:perceptual_learning', 'topic:tonotopy'],
+    'the entry has the new value of the single-valued namespace');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f102',
+    ARRAY['phase:late', 'topic:tonotopy'])$q$,
+    'condition:lesion cannot be removed: tag namespace condition is immutable');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f102',
+    ARRAY['condition:sham', 'phase:late', 'topic:tonotopy'])$q$,
+    'condition:lesion cannot be removed');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f102',
+    ARRAY['condition:lesion', 'phase:late', 'phase:early'])$q$,
+    'namespace phase allows one tag on an entry, not phase:early, phase:late');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f102',
+    ARRAY['condition:lesion', 'brand_new'])$q$,
+    'tag tag:brand_new does not exist: an entry takes existing tags only');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f102',
+    ARRAY['condition:lesion', 'qc:fail'])$q$,
+    'the form puts qc:pending on every entry');
+SELECT pg_temp.assert(
+    (SELECT tags FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f102')
+        = ARRAY['condition:lesion', 'phase:late', 'qc:pending', 'tag:baseline_training',
+                'topic:perceptual_learning', 'topic:tonotopy'],
+    'a refused change of tags writes nothing');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-0000000000e1', '{}')$q$,
+    'is not an entry on a form');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f001', '{}')$q$,
+    'has been corrected');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f004', '{}')$q$,
+    'has been withdrawn');
+
+-- A correction carries the entry's tags; with tags of its own it is then
+-- given exactly those beside the form's. A tag carried and then removed is
+-- not a tag that was not carried forward.
+SELECT pg_temp.expect_error(format($q$
+    SELECT lab.fn_record_observation('00000000-0000-0000-0000-00000000f104', %L, '2026-11-21 09:00-05',
+        'tagged 2', '{"pellets": "13"}', p_supersedes => '00000000-0000-0000-0000-00000000f102',
+        p_tags => ARRAY['topic:tonotopy'])$q$, :'sft'),
+    'condition:lesion cannot be removed');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.event WHERE event_id = '00000000-0000-0000-0000-00000000f104'),
+    'a correction whose tags are refused is not stored');
+SELECT pg_temp.assert(lab.fn_record_observation(
+    '00000000-0000-0000-0000-00000000f104', :'sft', '2026-11-21 09:00-05', 'tagged 2',
+    '{"pellets": "13"}', p_supersedes => '00000000-0000-0000-0000-00000000f102',
+    p_tags => ARRAY['condition:lesion', 'tag:hardware_issue']) = 'inserted',
+    'a correction with tags of its own is inserted');
+SELECT pg_temp.assert(
+    (SELECT tags FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f104')
+        = ARRAY['condition:lesion', 'qc:pending', 'tag:baseline_training', 'tag:hardware_issue',
+                'topic:perceptual_learning']
+    AND (SELECT note FROM lab.tag_assignment WHERE event_id = '00000000-0000-0000-0000-00000000f104'
+          AND tag = 'phase:late' AND op = 'remove')
+        = 'changed in the correction of 00000000-0000-0000-0000-00000000f102'
+    AND NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity() WHERE check_name = 'tag_not_carried_forward'
+                    AND subject = '00000000-0000-0000-0000-00000000f104'),
+    'the correction has the form''s tags and its own; what it dropped was carried, then removed');
+SELECT pg_temp.assert(lab.fn_record_observation(
+    '00000000-0000-0000-0000-00000000f105', :'sft', '2026-11-21 09:00-05', 'tagged 2',
+    '{"pellets": "14"}', p_supersedes => '00000000-0000-0000-0000-00000000f104') = 'inserted',
+    'a correction without tags of its own is inserted');
+SELECT pg_temp.assert(
+    (SELECT tags FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f105')
+        = ARRAY['condition:lesion', 'qc:pending', 'tag:baseline_training', 'tag:hardware_issue',
+                'topic:perceptual_learning'],
+    'a correction without tags of its own carries the entry''s tags unchanged');
+
 -- ===========================================================================
 -- Searching listed directories (lab.scan_layout, scan_directory, scan_run,
 -- scan_run_result, scan_file; lab.fn_scan_status)

@@ -341,9 +341,9 @@ RESET SESSION AUTHORIZATION;
 -- Forms (design_docs/forms.md)
 -- ---------------------------------------------------------------------------
 -- A member publishes a template, puts it to use for a subject, records and
--- corrects entries and changes an entry's note; each row carries the
--- member's login. What a template or subject form is cannot be edited, and
--- versions and entries are append-only.
+-- corrects entries, changes an entry's note and its tags; each row carries
+-- the member's login. What a template or subject form is cannot be edited,
+-- and versions and entries are append-only.
 SET SESSION AUTHORIZATION rt_member;
 SELECT pg_temp.assert(
     (SELECT version_number || '|' || is_new FROM lab.fn_publish_form('roles check',
@@ -354,17 +354,30 @@ SELECT pg_temp.assert(
         p_label => 'Roles check')) = '1|true',
     'a member may publish a template');
 SELECT lab.fn_add_subject_form('R2-renamed', 'roles check') AS rt_sf \gset
+SELECT lab.fn_register_tag('roles_flag');
 SELECT pg_temp.assert(lab.fn_record_observation(
     '00000000-0000-0000-0000-0000000000d1', :'rt_sf', now(), 'day 1',
     '{"roles depth": "1350.50", "roles side": "left"}', 'first',
-    p_attributes => '{"client": "roles_test"}') = 'inserted',
-    'a member may record an entry');
+    p_attributes => '{"client": "roles_test"}', p_tags => ARRAY['roles_flag']) = 'inserted',
+    'a member may record an entry, with a tag');
 SELECT pg_temp.assert(lab.fn_record_observation(
     '00000000-0000-0000-0000-0000000000d2', :'rt_sf', now(), 'day 1',
     '{"roles depth": "1400", "roles side": "left"}', 'first',
     p_supersedes => '00000000-0000-0000-0000-0000000000d1') = 'inserted'
     AND lab.fn_set_entry_note('00000000-0000-0000-0000-0000000000d2', 'second') = 'set',
     'a member may correct an entry and change its note');
+SELECT pg_temp.assert(
+    (SELECT tags FROM lab.observation_active
+      WHERE event_id = '00000000-0000-0000-0000-0000000000d2') = ARRAY['tag:roles_flag']
+    AND (SELECT count(*) = 2 AND bool_and(applied_login = 'rt_member'
+                                          AND applied_by = '00000000-0000-0000-0000-0000000000a1')
+           FROM lab.tag_assignment
+          WHERE event_id IN ('00000000-0000-0000-0000-0000000000d1',
+                             '00000000-0000-0000-0000-0000000000d2')),
+    'the entry''s tag is carried into its correction, under the member''s login and person');
+SELECT pg_temp.assert(
+    lab.fn_set_entry_tags('00000000-0000-0000-0000-0000000000d2', '{}') = 'changed',
+    'a member may change an entry''s tags');
 UPDATE lab.form SET description = 'described by a member', retired_at = NULL WHERE name = 'roles check';
 UPDATE lab.subject_form SET notes = 'a member''s note' WHERE subject_form_id = :'rt_sf';
 SELECT pg_temp.assert(
@@ -408,6 +421,9 @@ SET SESSION AUTHORIZATION rt_reader;
 SELECT pg_temp.assert(
     (SELECT count(*) FROM lab.observation_active) = 1
     AND (SELECT field_values->>'roles depth' || '|' || note FROM lab.observation_active) = '1400|second'
+    AND (SELECT tags FROM lab.observation_active) = '{}'::text[]
+    AND lab.fn_tag_problem('event', 'roles_flag') IS NULL
+    AND NOT EXISTS (SELECT 1 FROM lab.fn_entry_tag_problems('roles check', 1, ARRAY['roles_flag']))
     AND (SELECT count(*) FROM lab.fn_subject_project_columns('R2-renamed',
                                                              '00000000-0000-0000-0000-0000000000b1')) = 3
     AND NOT EXISTS (SELECT 1 FROM lab.fn_form_definition_problems(
@@ -426,6 +442,9 @@ SELECT pg_temp.expect_error(format($q$
     :'rt_sf'), 'permission denied');
 SELECT pg_temp.expect_error(
     $q$SELECT lab.fn_set_entry_note('00000000-0000-0000-0000-0000000000d2', 'reader')$q$,
+    'permission denied');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-0000000000d2', ARRAY['roles_flag'])$q$,
     'permission denied');
 SELECT pg_temp.expect_error($q$UPDATE lab.form SET description = 'x'$q$, 'permission denied');
 SELECT pg_temp.expect_error($q$UPDATE lab.subject_form SET notes = 'x'$q$, 'permission denied');

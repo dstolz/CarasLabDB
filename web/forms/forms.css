@@ -6,6 +6,8 @@
   --warn: #a86a00; --warn-bg: #fff4dc; --error-bg: #fdecea; --ok-bg: #e7f6ed;
   --field-bg: #ffffff; --chip: #eef1f6; --shadow: 0 1px 2px rgba(20,30,50,.06), 0 2px 8px rgba(20,30,50,.05);
   --radius: 10px;
+  /* the plot's marks (checked for colour-vision deficiency on --card, light and dark) */
+  --plot-self: #4C72B0; --plot-mean: #c8581a; --plot-other: #8d96a8;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -15,6 +17,7 @@
     --accent: #7aa2e3; --accent-text: #0b1019; --positive: #5fcf8e; --negative: #ff8a7a;
     --warn: #f0c060; --warn-bg: #3a2f14; --error-bg: #3d1f1d; --ok-bg: #173323;
     --field-bg: #121a27; --chip: #243045; --shadow: none;
+    --plot-self: #6d98df; --plot-mean: #e0803f; --plot-other: #6c7890;
     color-scheme: dark;
   }
 }
@@ -24,6 +27,7 @@
   --accent: #7aa2e3; --accent-text: #0b1019; --positive: #5fcf8e; --negative: #ff8a7a;
   --warn: #f0c060; --warn-bg: #3a2f14; --error-bg: #3d1f1d; --ok-bg: #173323;
   --field-bg: #121a27; --chip: #243045; --shadow: none;
+  --plot-self: #6d98df; --plot-mean: #e0803f; --plot-other: #6c7890;
   color-scheme: dark;
 }
 
@@ -201,6 +205,92 @@ td.note-cell { white-space: pre-wrap; max-width: 320px; }
   position: sticky; bottom: 0; z-index: 2; margin: 12px -16px -16px; padding: 10px 16px;
   background: var(--card); border-top: 1px solid var(--border); border-radius: 0 0 var(--radius) var(--radius);
 }
+
+/* the plot of a field over sessions (forms.js, "plot"): SVG marks take
+   their colours here, so they follow the theme */
+.plot-card > summary { cursor: pointer; }
+.plot-card > summary h2 { display: inline; margin: 0 0 0 4px; }
+.plot-card[open] > summary { margin-bottom: 12px; }
+.plot-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; }
+.plot-controls label { margin: 0; }
+.plot-controls select { width: auto; min-width: 200px; max-width: 100%; margin: 0; font-weight: 400; }
+.plot-compare { gap: 6px 16px; }
+.plot-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 20px; margin-top: 14px; }
+.plot-title { font-weight: 600; }
+.plot-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12.5px; color: var(--muted); }
+.plot-legend .item, .tip-row { display: flex; align-items: center; gap: 7px; }
+.plot-key { flex: none; width: 18px; height: 0; border-top: 2px solid var(--plot-self); }
+.plot-key.mean { border-top-color: var(--plot-mean); }
+.plot-key.other { border-top: 1px solid var(--plot-other); }
+.plot-key.other.hot { border-top: 2px solid var(--text); }
+.plot-area { position: relative; margin-top: 6px; }
+.plot-area svg { display: block; width: 100%; height: auto; touch-action: pan-y; border-radius: 6px; }
+.plot-area svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.plot-area.loading svg { opacity: .45; }
+.plot-empty { margin: 0; padding: 28px 0; text-align: center; color: var(--muted); }
+.plot-empty.error { color: var(--negative); }
+.plot-grid { stroke: var(--border); stroke-width: 1; }
+.plot-axis, .plot-cross { stroke: var(--border-strong); stroke-width: 1; }
+.plot-tick { fill: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.plot-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.plot-line.self { stroke: var(--plot-self); }
+.plot-line.mean { stroke: var(--plot-mean); }
+.plot-line.other { stroke: var(--plot-other); stroke-width: 1; opacity: .75; }
+.plot-line.other.hot { stroke: var(--text); stroke-width: 2; opacity: 1; }
+/* a ring in the surface colour keeps a marker legible where it crosses a line */
+.plot-dot { stroke: var(--card); stroke-width: 2; }
+/* markers too close together for a ring: it would cut the line into dots */
+.plot-dot.small { stroke: none; }
+.plot-dot.self { fill: var(--plot-self); }
+.plot-dot.mean { fill: var(--plot-mean); }
+.plot-dot.other { fill: var(--plot-other); stroke: none; }
+.plot-dot.hot { fill: var(--text); }
+.plot-hit { fill: transparent; }
+.plot-tip {
+  position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; min-width: 150px; max-width: 280px;
+  padding: 8px 10px; background: var(--card); border: 1px solid var(--border-strong); border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(0,0,0,.2); font-size: 12.5px; line-height: 1.4;
+}
+.plot-tip .tip-head { font-weight: 600; margin-bottom: 4px; }
+.plot-tip .tip-row { margin-top: 3px; }
+.plot-tip .tip-name { flex: 1 1 auto; overflow-wrap: anywhere; }
+.plot-tip .tip-row strong, .plot-tip .tip-row .muted { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.plot-tip .tip-sub { margin-left: 25px; font-size: 11.5px; }
+.plot-note { margin: 6px 0 0; }
+.plot-values { margin-top: 8px; }
+.plot-values > summary { cursor: pointer; color: var(--accent); }
+.plot-values .table-wrap { margin-top: 6px; max-height: 320px; overflow: auto; }
+.plot-table td, .plot-table th { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.plot-table thead th { position: sticky; top: 0; background: var(--card); text-transform: none; letter-spacing: 0; }
+
+/* tags (forms.js, "tags"): chosen tags as chips beside the box that lists
+   the vocabulary */
+.tag-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.tag-chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.chip.tag { display: inline-flex; align-items: center; gap: 2px; margin: 0; white-space: nowrap; }
+/* a tag that cannot be taken off here: the form's own, or one of an immutable namespace */
+.chip.tag.locked { background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong); color: var(--muted); }
+.chip.tag.retired { text-decoration: line-through; }
+.chip-x { background: none; border: none; min-height: 0; padding: 0 0 0 4px; line-height: 1; font-size: 15px; color: var(--muted); }
+.chip-x:hover { color: var(--negative); filter: none; }
+.tag-row .suggest { flex: 1 1 200px; }
+.tag-input { width: 100%; }
+.tag-picker .msg { font-size: 12.5px; color: var(--negative); margin-top: 2px; min-height: 0; }
+.tag-picker .msg.warn { color: var(--warn); }
+.tag-picker .results li.note { cursor: default; font-size: 12.5px; }
+.tag-picker .results li.note:hover { background: none; }
+td.tag-cell { max-width: 260px; }
+/* an entry's actions stay on one line, so that a row is as tall as its data */
+.row-actions { flex-wrap: nowrap; gap: 6px; }
+.row-actions button { min-height: 28px; padding: 3px 9px; white-space: nowrap; }
+.row-actions button.link { padding: 0 2px; }
+td.tag-cell .chip.tag { margin: 0 4px 4px 0; }
+.tag-groups { margin-top: 10px; display: grid; gap: 8px; }
+.tag-group .tag-chips { margin-top: 3px; }
+.tag-new input { width: 100%; }
+dialog .tag-picker { margin: 8px 0 4px; }
+/* the list of a picker in a dialog is not cut off by the dialog's edge */
+dialog:has(.tag-picker) { overflow: visible; }
 
 /* builder */
 .builder-field { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; background: var(--bg); }
