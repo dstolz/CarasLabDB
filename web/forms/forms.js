@@ -464,6 +464,7 @@
       el("h2", { text: s.subject_id }),
       el("span", { class: "muted", text: [s.species, s.sex !== "U" ? (s.sex === "F" ? "female" : "male") : "sex unknown", "project " + s.project].filter(Boolean).join(" · ") })));
     if (s.is_endpointed) card.appendChild(el("div", { class: "alert error", text: `This subject has an endpoint event (${fmtDateTime(s.endpoint_at)}). Check that you have the right animal.` }));
+    if (S.subject.baseline) card.appendChild(baselineLine());
     const forms = S.subject.subject_forms;
     if (forms.length) {
       const list = el("div", { class: "sf-list" });
@@ -530,6 +531,112 @@
       if (retired && S.sfId === String(f.subject_form_id)) { S.sfId = null; $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true; }
       await reloadSubject();
     } catch (e) { toast(e.message, "error"); }
+  }
+
+  // ------------------------------------------------------ baseline weight
+  // The subject's baseline weight (design_docs/forms.md §2.3): the subject
+  // variable "baseline weight", which the "% of baseline" at the top of a
+  // form, the MATLAB husbandry grid and the rigs read. Setting a new one
+  // appends a value through lab.fn_set_variable; every earlier one stays in
+  // the log with who set it and when. It needs the server (no outbox), and a
+  // change names the latest value the dialog showed: the server refuses it
+  // when there is another one by then, so it never replaces a value nobody
+  // saw, and a second press after a lost reply writes nothing.
+  const BASELINE = "baseline weight";
+  function withUnits(value, units) { return units ? `${value} ${units}` : value; }
+  function whoSet(r) { return r.set_by || r.set_login || ""; }
+  function baselineLine() {
+    const cur = S.subject.baseline.current;
+    return el("div", { class: "row gap baseline-line" },
+      el("span", { class: "muted", text: "Baseline weight" }),
+      el("strong", { text: cur ? withUnits(cur.value, cur.units) : "not set" }),
+      cur ? el("span", { class: "small muted", text: `set ${fmtDateTime(cur.set_at)}${whoSet(cur) ? " by " + whoSet(cur) : ""}` }) : null,
+      el("button", { type: "button", class: "link", text: cur ? "Change…" : "Set…", title: "Set a new baseline weight; the earlier ones are kept", onclick: editBaseline }));
+  }
+  // Show B (an api/baseline answer) wherever the page shows the baseline: the
+  // subject card and, without redrawing the form being filled in, its header.
+  function applyBaseline(b) {
+    if (S.subject && S.subject.subject.subject_id === b.subject_id) { S.subject.baseline = b; renderSubject(); }
+    if (S.ctx && S.ctx.subject.subject_id === b.subject_id) {
+      if (b.current) S.ctx.subject_variables[BASELINE] = b.current;
+      else delete S.ctx.subject_variables[BASELINE];
+      const old = document.querySelector("#entry-panel .header-card");
+      if (old && S.edit) old.replaceWith(renderHeaderCard(S.edit.bundle.definition));
+    }
+  }
+  async function editBaseline() {
+    const subj = S.subject.subject, sid = subj.subject_id;
+    let b;
+    try { b = await api("GET", "api/baseline" + q({ subject: sid })); } catch (e) {
+      toast(e instanceof NetError ? "The server cannot be reached; set the baseline weight when it answers again." : e.message, "error");
+      return;
+    }
+    applyBaseline(b);
+    const out = await openDialog((d, done) => {
+      d.appendChild(el("h2", { text: `Baseline weight of ${sid}` }));
+      d.appendChild(el("p", { class: "muted", text: "The subject's weights are compared with its baseline (the % of baseline at the top of a form). A new baseline applies from now on; every earlier one is kept, with who set it and when." }));
+      const now = el("div"), hist = el("div");
+      const value = el("input", { type: "text", inputmode: "decimal", autocomplete: "off", spellcheck: "false" });
+      const note = el("input", { type: "text", autocomplete: "off", placeholder: "for example: re-established after water restriction ended" });
+      const unitsText = el("span");
+      const msg = el("div", { class: "error small", role: "alert" });
+      const save = el("button", { type: "button", class: "primary", text: "Set baseline" });
+      const show = () => {
+        const cur = b.current;
+        clear(now);
+        now.appendChild(el("p", null, el("strong", { text: cur ? `Now: ${withUnits(cur.value, cur.units)}` : "No baseline weight is set." }),
+          cur ? el("span", { class: "muted", text: `, set ${fmtDateTime(cur.set_at)}${whoSet(cur) ? " by " + whoSet(cur) : ""}${cur.note ? " (" + cur.note + ")" : ""}` }) : null));
+        now.appendChild(el("p", { class: "small muted", text: subj.latest_weight_g != null ? `Latest weight: ${subj.latest_weight_g} g, ${fmtDateTime(subj.latest_weight_at)}.` : "No weight recorded." }));
+        if (b.problem) now.appendChild(el("div", { class: "alert error", text: b.problem }));
+        unitsText.textContent = b.units ? ` (${b.units})` : " (no units)";
+        value.disabled = note.disabled = save.disabled = !!b.problem;
+        clear(hist);
+        if (b.history.length) {
+          hist.appendChild(el("h3", { text: "Every value, newest first" }));
+          hist.appendChild(el("div", { class: "table-wrap baseline-history" }, el("table", null,
+            el("thead", null, el("tr", null, el("th", { text: "Set" }), el("th", { text: "Baseline" }), el("th", { text: "By" }), el("th", { text: "Note" }))),
+            el("tbody", null, b.history.map((h) => el("tr", null,
+              el("td", { class: "small", text: fmtDateTime(h.set_at) }),
+              el("td", { text: h.op === "unset" ? "(cleared)" : withUnits(h.value, b.units) }),
+              el("td", { class: "small", text: whoSet(h) }),
+              el("td", { class: "note-cell", text: h.note || "" })))))));
+        }
+      };
+      const submit = async () => {
+        if (save.disabled) return;
+        const v = value.value.trim();
+        let problem = null;
+        if (!v) problem = "Enter the new baseline weight.";
+        else if (!numberOk(v)) problem = `"${v}" is not a plain decimal number: write it like 70 or 70.5 (no exponent, leading zeros, "+", spaces or thousands separators).`;
+        else if (cmpDecimal(v, "0") <= 0) problem = "A baseline weight must be more than 0.";
+        msg.textContent = problem || "";
+        markInvalid(value, !!problem);
+        if (problem) { value.focus(); return; }
+        save.disabled = true;
+        try {
+          done(await api("POST", "api/baseline", { subject_id: sid, value: v, note: note.value.trim() ? note.value : null, expect_value_id: b.latest_value_id }));
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 409 && e.data.baseline) { b = e.data.baseline; applyBaseline(b); show(); }
+          msg.textContent = e instanceof NetError
+            ? "The server did not answer, so it is not known whether the baseline weight was set. Pressing Set baseline again is safe: it is refused if the first one arrived."
+            : e.message;
+          save.disabled = !!b.problem;
+        }
+      };
+      save.addEventListener("click", submit);
+      for (const inp of [value, note]) inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
+      show();
+      d.appendChild(now);
+      d.appendChild(el("label", null, "New baseline weight", unitsText, value));
+      d.appendChild(el("label", null, "Note (optional)", note));
+      d.appendChild(msg);
+      d.appendChild(el("div", { class: "actions" }, save, el("button", { type: "button", text: "Cancel", onclick: () => done(null) })));
+      d.appendChild(hist);
+      setTimeout(() => value.focus(), 0);
+    });
+    if (!out) return;
+    applyBaseline(out.baseline);
+    toast(`Baseline weight of ${sid} set to ${withUnits(out.baseline.current.value, out.baseline.current.units)}.`);
   }
 
   // ----------------------------------------------------- the entry form

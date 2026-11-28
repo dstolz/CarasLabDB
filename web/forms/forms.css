@@ -147,6 +147,9 @@ td.note-cell { white-space: pre-wrap; max-width: 320px; }
 .sf { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--bg); }
 .sf.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .sf .title { font-weight: 600; }
+/* the subject's baseline weight (forms.js, "baseline weight") */
+.baseline-line { margin: 2px 0 12px; }
+.baseline-history { max-height: 260px; overflow: auto; }
 
 /* the entry form */
 .header-card {

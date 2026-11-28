@@ -810,6 +810,16 @@ Work through it by hand. Nothing in CI drives the page in a browser.
       comparison is offered. Alt+P goes to the plot from anywhere on the
       page, and ← → read it session by session. Fold the plot, reload: it
       stays folded.
+- [ ] Baseline weight: on a subject with a weight and a baseline, and a
+      form whose top shows *Latest weight*, type a value in a field, then
+      *Change…* on the subject's card. The dialog shows the current
+      baseline, the latest weight and every earlier value. `1e3` and `0` are
+      refused with the reason; `68.40` with a note and Enter saves: the card
+      and the % of baseline at the top of the form change at once, the
+      typed value is still there, and *Change…* again lists `68.40` first,
+      with the note. With the dialog open, set the baseline from MATLAB
+      (`setVariable("subject", id, "baseline weight", 70)`), then save in
+      the dialog: it refuses and shows `70`.
 - [ ] `checkIntegrity()` in MATLAB (or `SELECT * FROM lab.fn_check_integrity()`)
       reports no `observation_invalid`.
 

@@ -5,8 +5,9 @@ Serves the page (forms.html, forms.js, forms.css) and a JSON API under
 /api/ that reads and writes the lab database through the SQL functions made
 for it: lab.fn_publish_form (templates), lab.fn_add_subject_form (a template
 put to use for a subject in a project), lab.fn_record_observation (an entry,
-or its correction), lab.fn_set_entry_note, lab.fn_set_entry_tags and
-lab.fn_retract. An entry takes existing tags only; a new tag is registered
+or its correction), lab.fn_set_entry_note, lab.fn_set_entry_tags,
+lab.fn_retract and lab.fn_set_variable (a subject's baseline weight,
+/api/baseline). An entry takes existing tags only; a new tag is registered
 where forms are designed (a template's own tags, or /api/tag/register). After every
 change to a subject's entries it regenerates that subject's CSV for the
 project (csv_export.py) under --csv-root. /api/series is the read behind the
@@ -412,6 +413,30 @@ SELECT sf.subject_form_id, sf.subject_id, sf.project_id
 FROM lab.observation_event o JOIN lab.subject_form sf USING (subject_form_id)
 WHERE o.event_id = %s
 """
+# The subject's baseline weight (design_docs/forms.md §2.3) is the subject
+# variable 'baseline weight', the one the forms' header, the husbandry grid
+# and labclient.SubjectCache read. Every value it has had is a row of
+# lab.variable_value; the current one is the latest row, by value_id, when
+# that row is a 'set' (as lab.variable_current has it).
+BASELINE_VARIABLE = "baseline weight"
+BASELINE_UNITS = "g"          # the units of a first value, when the variable is not defined yet
+SQL_BASELINE_DEFINITION = """
+SELECT name, label, units, value_type, applies_to, retired_at FROM lab.variable WHERE name = %s
+"""
+SQL_BASELINE_HISTORY = """
+SELECT vv.value_id, vv.op, coalesce(vv.value_text, vv.value_num::text) AS value, vv.note,
+       vv.set_at, vv.set_login, per.full_name AS set_by
+FROM lab.variable_value vv LEFT JOIN lab.person per ON per.person_id = vv.set_by
+WHERE vv.entity_kind = 'subject' AND vv.subject_id = %s AND vv.variable = %s
+ORDER BY vv.value_id DESC
+"""
+# The lock lab.fn_variable_value_policy takes for one (entity, variable): a
+# writer that holds it is the only one adding a value for that pair, so a
+# check of the latest value and the write after it are one step.
+SQL_VARIABLE_LOCK = """
+SELECT pg_advisory_xact_lock(hashtextextended(
+    concat_ws(':', 'lab.variable', %s::text, %s::text, %s::text), 0))
+"""
 
 
 # --------------------------------------------------------------------------
@@ -745,6 +770,35 @@ class App:
             out.append(r)
         return out
 
+    def baseline(self, conn, subject_id):
+        """The subject's baseline weight: the variable's definition (None when
+        it is not defined yet), every value it has had (newest first), the
+        current one (None when there is none), the id of the latest row (what
+        a change must name as the value it replaces) and, when the page cannot
+        set it, why."""
+        var = self.one(conn, SQL_BASELINE_DEFINITION, [BASELINE_VARIABLE])
+        history = self.rows(conn, SQL_BASELINE_HISTORY, [subject_id, BASELINE_VARIABLE])
+        units = var["units"] if var else BASELINE_UNITS
+        current = None
+        if history and history[0]["op"] == "set":
+            h = history[0]
+            current = {"variable": BASELINE_VARIABLE, "label": var["label"], "units": units,
+                       "value": h["value"], "set_at": h["set_at"], "set_by": h["set_by"],
+                       "set_login": h["set_login"], "note": h["note"], "value_id": h["value_id"]}
+        problem = None
+        if var is not None:
+            if var["value_type"] != "number":
+                problem = ("The variable %s holds text, not a number, so it cannot be set "
+                           "here." % BASELINE_VARIABLE)
+            elif "subject" not in var["applies_to"]:
+                problem = "The variable %s does not apply to subjects." % BASELINE_VARIABLE
+            elif var["retired_at"] is not None:
+                problem = "The variable %s is retired and takes no new values." % BASELINE_VARIABLE
+        return {"subject_id": subject_id, "variable": var, "units": units, "current": current,
+                "history": history,
+                "latest_value_id": history[0]["value_id"] if history else None,
+                "problem": problem}
+
 
 # --------------------------------------------------------------------------
 # HTTP
@@ -1059,7 +1113,15 @@ def make_handler(app):
         subject = app.one(s.conn, SQL_SUBJECT, [sid])
         if subject is None:
             raise ApiError(404, "There is no subject %s." % sid)
-        return {"subject": subject, "subject_forms": app.rows(s.conn, SQL_SUBJECT_FORMS, [sid])}
+        return {"subject": subject, "subject_forms": app.rows(s.conn, SQL_SUBJECT_FORMS, [sid]),
+                "baseline": app.baseline(s.conn, sid)}
+
+    @with_conn
+    def r_baseline(h, s, body, extra):
+        sid = need(body, "subject")
+        if app.one(s.conn, "SELECT 1 AS x FROM lab.subject WHERE subject_id = %s", [sid]) is None:
+            raise ApiError(404, "There is no subject %s." % sid)
+        return app.baseline(s.conn, sid)
 
     @with_conn
     def r_context(h, s, body, extra):
@@ -1228,6 +1290,54 @@ def make_handler(app):
         csv_status = app.csv_for(s.conn, key["subject_id"], key["project_id"])
         return {"event_id": eid, "retraction_id": rid, "csv": csv_status}
 
+    @writes
+    def r_baseline_set(h, s, body, extra):
+        """Set the subject's baseline weight (forms.md §2.3), through
+        lab.fn_set_variable. The value is the text typed, held to the forms'
+        number rule (lab.fn_form_number_ok) and stored as that number; it must
+        be more than 0. expect_value_id is the latest row the page showed (null
+        for none): when the log has another one, someone set or cleared the
+        baseline since, or this request was sent before, and nothing is
+        written (409, with the baseline as it now is)."""
+        sid = need(body, "subject_id")
+        value = need(body, "value")
+        if "expect_value_id" not in body:
+            raise ApiError(400, "expect_value_id is missing: send the id of the latest value "
+                                "the page showed, or null when it showed none.")
+        expect = body["expect_value_id"]
+        if expect is not None and (not isinstance(expect, int) or isinstance(expect, bool)):
+            raise ApiError(400, "expect_value_id must be a value id or null.")
+        note = body.get("note")
+        if note is not None and not isinstance(note, str):
+            raise ApiError(400, "note must be text.")
+        note = note if note and note.strip() else None
+        if not app.one(s.conn, "SELECT lab.fn_form_number_ok(%s) AS ok", [value])["ok"]:
+            raise ApiError(422, '"%s" is not a plain decimal number: write it like 70 or 70.5 '
+                                '(no exponent, leading zeros, "+", spaces or thousands '
+                                'separators).' % value)
+        # The text is a plain decimal now, so Decimal reads it exactly.
+        if decimal.Decimal(value) <= 0:
+            raise ApiError(422, "A baseline weight must be more than 0.")
+        with s.conn.transaction():
+            if app.one(s.conn, "SELECT 1 AS x FROM lab.subject WHERE subject_id = %s",
+                       [sid]) is None:
+                raise ApiError(404, "There is no subject %s." % sid)
+            s.conn.execute(SQL_VARIABLE_LOCK, ["subject", sid, BASELINE_VARIABLE])
+            b = app.baseline(s.conn, sid)
+            if b["problem"]:
+                raise ApiError(422, b["problem"])
+            if b["latest_value_id"] != expect:
+                raise ApiError(409, "The baseline weight of %s has changed since this page "
+                                    "read it, so nothing was set. Look at it again before "
+                                    "setting it." % sid, baseline=b)
+            first = b["variable"] is None
+            vid = app.one(s.conn, "SELECT lab.fn_set_variable('subject', %s, %s, "
+                                  "p_number => %s::numeric, p_units => %s, p_note => %s) AS id",
+                          [sid, BASELINE_VARIABLE, value, BASELINE_UNITS if first else None,
+                           note])["id"]
+            b = app.baseline(s.conn, sid)
+        return {"outcome": "set", "value_id": vid, "baseline": b}
+
     ROUTES = {
         ("GET", "/api/session"): r_session,
         ("POST", "/api/login"): r_login,
@@ -1245,6 +1355,7 @@ def make_handler(app):
         ("GET", "/api/entries"): r_entries,
         ("GET", "/api/series"): r_series,
         ("GET", "/api/note-history"): r_note_history,
+        ("GET", "/api/baseline"): r_baseline,
         ("POST", "/api/form/validate"): r_form_validate,
         ("POST", "/api/form/publish"): r_form_publish,
         ("POST", "/api/form/retire"): r_form_retire,
@@ -1255,6 +1366,7 @@ def make_handler(app):
         ("POST", "/api/entry/note"): r_entry_note,
         ("POST", "/api/entry/tags"): r_entry_tags,
         ("POST", "/api/entry/withdraw"): r_entry_withdraw,
+        ("POST", "/api/baseline"): r_baseline_set,
     }
     return Handler
 
