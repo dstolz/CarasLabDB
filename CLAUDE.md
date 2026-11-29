@@ -255,7 +255,8 @@ data. It has nine parts:
   end, never `pg_restore --list` alone;
   prunes only after success, `--check HOURS` for monitoring, which reads
   the newest dump to its end too, `--copy-to` for an off-machine copy;
-  `--pg-exec` keeps working: every program goes through the prefix),
+  `--pg-exec` keeps working: every program goes through the prefix, and
+  a dump made through it is written through a pipe, never given the file),
   `restore_lab.py` (roles +
   database into a NEW database, checked against the manifest),
   `check_schema_drift.py` (the deployed database's `pg_dump --schema-only`,

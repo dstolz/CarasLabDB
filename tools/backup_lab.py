@@ -56,6 +56,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import task_status
@@ -133,11 +134,39 @@ class Pg:
                                 stderr=subprocess.PIPE)
 
     def write_archive(self, name, args, path):
-        """Run a dump program, with its output in `path`."""
-        if self.prefix:           # the container cannot see host paths
+        """Run a dump program, with its output in `path`.
+
+        Under --pg-exec (the container cannot see host paths) the program
+        writes to its standard output, which is always a pipe that is copied
+        here into `path`, never the file itself. Given the file as its
+        standard output, pg_dump 16 (custom format) was seen to write its
+        table of contents a second time after the data, which pg_restore
+        never reads: the file was twice as large, and a copy cut short inside
+        that second copy still read as whole. Through a pipe the archive is
+        written once, front to back, as `docker exec` gives it, so a copy cut
+        short anywhere fails the read to its end."""
+        if not self.prefix:
+            return self.run(name, list(args) + ["--file=" + path], stdout=subprocess.PIPE)
+        command = self.prefix + [self.tool(name)] + list(args)
+        proc = subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        errors = []
+        reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()),
+                                  daemon=True)
+        reader.start()        # read stderr meanwhile, so that a full pipe never blocks it
+        try:
             with open(path, "wb") as out:
-                return self.run(name, args, stdout=out)
-        return self.run(name, list(args) + ["--file=" + path], stdout=subprocess.PIPE)
+                shutil.copyfileobj(proc.stdout, out, 1024 * 1024)
+        except BaseException:
+            proc.kill()
+            raise
+        finally:
+            proc.stdout.close()
+            returncode = proc.wait()
+            reader.join()
+            proc.stderr.close()
+        return subprocess.CompletedProcess(command, returncode, b"",
+                                           errors[0] if errors else b"")
 
     def read_archive(self, args, path, stdout=subprocess.PIPE):
         """Run pg_restore on the archive `path`; stdout is captured by default."""

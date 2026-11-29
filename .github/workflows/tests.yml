@@ -199,6 +199,10 @@ jobs:
           client=$(pg_dump --version | grep -oE '[0-9]+' | head -n 1)
           if [ "$client" -eq "${{ matrix.postgres }}" ]; then
             python tests/check_backup_restore.py
+            # A prefix that runs the programs here (as sudo -u postgres
+            # would): the dump must still go through a pipe, never be given
+            # the file, or a copy cut short in its end passes --check.
+            python tests/check_backup_restore.py --pg-exec env
           else
             echo "The runner's pg_dump is version $client: checked through the container only."
           fi
