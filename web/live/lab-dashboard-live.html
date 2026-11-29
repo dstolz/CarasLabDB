@@ -2719,7 +2719,11 @@ window.__initDashboard = function(){
     input_retracted:'Active events that consumed a retracted file',
     duplicate_active_path:'Two present files at one path',
     disposed_file_found:'Files recorded as gone that a later check found intact',
-    observation_invalid:'Form entries whose values break their form version’s rules'
+    observation_invalid:'Form entries whose values break their form version’s rules',
+    scan_directory_overlap:'Two NAS search directories, neither off, that are the same or one inside the other',
+    birth_parents_disagree_with_litter:'Births whose dam or sire is not the one of their litter’s breeder pair',
+    protocol_limit_exceeded:'More subjects of a species on a protocol than approved (error), or no approved number to check against (warning)',
+    subject_protocol_expired:'Live subjects whose protocol has expired'
   };
   function integrityExample(x){
     const sub=String(x.subject==null?'':x.subject);
