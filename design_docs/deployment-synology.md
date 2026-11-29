@@ -328,10 +328,11 @@ python3 /volume1/docker/caraslabdb/app/tools/backup_lab.py \
     /volume1/docker/caraslabdb/backups
 ```
 
-It writes the dump, the roles and a manifest, verifies the dump before
-keeping it, and prunes sets older than 30 days only after a new one is in
-place. A second daily task monitors it; it fails when there is no readable
-dump newer than 26 hours, and Task Scheduler can e-mail on failure:
+It writes the dump, the roles and a manifest (counted in the dump's own
+snapshot), reads the dump back to its end before keeping it, and prunes sets
+older than 30 days only after a new one is in place. A second daily task
+monitors it; it fails when there is no dump newer than 26 hours that reads
+to its end, and Task Scheduler can e-mail on failure:
 
 ```bash
 python3 /volume1/docker/caraslabdb/app/tools/backup_lab.py \

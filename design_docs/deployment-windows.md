@@ -682,9 +682,11 @@ redirected to one, and each exits non-zero on failure: have Task Scheduler
 `tools\backup_lab.py` writes a set of three files to a backup directory: the
 database (`pg_dump`, custom format), every role with its password hash and
 memberships (`.globals.sql`) and a manifest of the schema version and row
-counts. It reads the dump back before moving the set into place, copies it
-to `--copy-to` and verifies the copy, and prunes sets older than
-`--keep-days` (default 30) only after all of that succeeded. It runs as the
+counts, counted in the snapshot the dump is taken in (so the two agree
+whatever is written meanwhile). It reads the dump back to its end (every
+data block, not only its table of contents) before moving the set into
+place, copies it to `--copy-to` and verifies the copy, and prunes sets
+older than `--keep-days` (default 30) only after all of that succeeded. It runs as the
 `postgres` superuser, because only a superuser can read the role password
 hashes. Standard library only.
 
@@ -706,7 +708,8 @@ hashes. Standard library only.
   `.globals.sql` file holds the password hashes of every login.
 
 The monitoring task succeeds only if the directory holds a readable dump of
-`lab` newer than the given number of hours:
+`lab` newer than the given number of hours; it reads that dump to its end,
+as the backup does, so a file cut short or damaged since fails it:
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\backup_lab.py `
@@ -719,9 +722,9 @@ off-machine copy monitored too.
 ### 4.2 File verification
 
 `tools\verify_artifacts.py` reads every active artifact's file under the
-storage roots you name, recomputes its checksum and appends one row per file
-to `lab.artifact_verification` (`ok`, `mismatch` or `missing`). It needs a
-login inheriting `lab_rw` (`lab_verifier`), a mount of the NAS, and `psycopg`
+storage roots you name, recomputes its checksum and appends one row per
+file checked to `lab.artifact_verification` (`ok`, `mismatch` or
+`missing`). It needs a login inheriting `lab_rw` (`lab_verifier`), a mount of the NAS, and `psycopg`
 (`pip install "psycopg[binary]"`). Each `--root` maps a `lab.storage_root`
 name to where it is mounted on this machine:
 
@@ -735,11 +738,19 @@ set PGUSER=lab_verifier
 The service account needs read access to the share; a mapped drive letter
 such as `Z:\` belongs to a signed-in user's session, so use the UNC path. A
 root whose directory is missing or empty is refused, so an unmounted share
-does not record every file as missing. Only present files are checked: one
+does not record every file as missing. A file is recorded `missing` only
+when its path is not found and the root still looks as it did at the start
+(there, not empty, the same device): if the share drops during the run, the
+root's remaining files are skipped (a `STOP` line). A file the account cannot
+reach or read (permission denied, an I/O error) is listed as `SKIP` and
+nothing is recorded for it. Only present files are checked: one
 recorded as replaced, moved or deleted (`lab.artifact_disposition`) is not
 where its row says, by design. `--older-than-days 7` checks only
 files not verified in the last week and `--limit N` caps one run. Exit code
-1 means at least one file is missing or mismatched.
+1 means at least one file is missing or mismatched; 3 that none is, but a
+file could not be checked (the `SKIP` and `STOP` lines say which and why: fix
+the access and run it again); 2 a usage, connection or database error (rows
+recorded before a database error stay recorded).
 
 ### 4.3 Integrity report
 
@@ -900,8 +911,9 @@ so a drill on the live server cannot re-enable a disabled login), creates
 the database with its original owner and privileges, restores the dump in
 one transaction, and prints a report: schema version, row counts compared
 with the manifest, owners, grants and `fn_check_integrity()`. Exit code 0
-means the row counts match the manifest; 3 means restored but they differ.
-Run it as `postgres`.
+means the row counts match the manifest; 3 means restored but they differ,
+which needs investigating (the manifest was counted in the dump's own
+snapshot). Run it as `postgres`.
 
 **A restore drill** (after setup, then every few months), on the server or a
 spare machine with the same PostgreSQL major version or newer:

@@ -11,8 +11,10 @@ Registers six files -- one intact, one with a wrong checksum, one that does
 not exist, one on a storage root that is not mounted, one whose artifact
 row has been corrected, and one recorded as deleted (lab.artifact_disposition)
 -- runs the verifier, and checks what it recorded and
-what lab.fn_check_integrity() then reports. Exits non-zero on the first
-problem.
+what lab.fn_check_integrity() then reports. Then that a database error
+during the run stops it with exit 2, and that a share that drops during the
+run and a file behind a folder it may not read are skipped, not recorded as
+missing, with exit 3. Exits non-zero on the first problem.
 """
 import hashlib
 import os
@@ -40,8 +42,24 @@ def connect():
         return conn
 
 
-def run(*args):
-    proc = subprocess.run([sys.executable, VERIFIER, *args],
+def run(*args, env=None):
+    proc = subprocess.run([sys.executable, VERIFIER, *args], env=env,
+                          capture_output=True, text=True, encoding="utf-8")
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def run_patched(setup, *args):
+    """Run the verifier's main() in a new process after the Python code `setup`
+    (which sees the module as `va`), to make a share drop or a file be refused
+    at a set moment."""
+    code = "\n".join([
+        "import os, sys",
+        "sys.path.insert(0, %r)" % os.path.dirname(VERIFIER),
+        "import verify_artifacts as va",
+        setup,
+        "sys.argv = ['verify_artifacts.py'] + %r" % list(args),
+        "va.main()"])
+    proc = subprocess.run([sys.executable, "-c", code],
                           capture_output=True, text=True, encoding="utf-8")
     return proc.returncode, proc.stdout + proc.stderr
 
@@ -168,6 +186,78 @@ with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as empt
                 (bad,))
     if cur.fetchone()[0] != "ok":
         fail("a later ok check did not become the file's latest verification: %s" % out)
+
+    # A database error after the start stops the run with exit 2 and a message,
+    # not a traceback (exit 1 would read as "a file is missing or mismatched").
+    code, out = run("--root", root_arg,
+                    env=dict(os.environ, PGOPTIONS="-c default_transaction_read_only=on"))
+    if code != 2 or "Traceback" in out or "read-only" not in out:
+        fail("a database error during the run gave exit %d: %s" % (code, out))
+
+
+def verifications(artifact_ids):
+    cur.execute("SELECT artifact_id::text, status FROM lab.artifact_verification "
+                "WHERE artifact_id = ANY (%s::uuid[])", (artifact_ids,))
+    return sorted(cur.fetchall())
+
+
+# A share that drops while the run is under way: the file checked before is ok,
+# the files after it are not checked, and none is recorded as missing.
+dropping, locked_root = "drop-" + tag, "locked-" + tag
+cur.execute("INSERT INTO lab.storage_root (name) VALUES (%s), (%s)", (dropping, locked_root))
+cur.execute("SELECT name, root_id FROM lab.storage_root WHERE name IN (%s, %s)",
+            (dropping, locked_root))
+root_id.update(cur.fetchall())
+with tempfile.TemporaryDirectory() as tmp:
+    share, aside = os.path.join(tmp, "share"), os.path.join(tmp, "aside")
+    os.makedirs(os.path.join(share, subject))
+    os.makedirs(aside)
+    on_share = []
+    for i in range(3):
+        data = b"file %d on a share that drops\n" % i
+        with open(os.path.join(share, subject, "f%d.dat" % i), "wb") as fh:
+            fh.write(data)
+        on_share.append(register("f%d.dat" % i, dropping, "sha256", digest("sha256", data)))
+    # After the first file is read, the share's content goes: its mount point is
+    # left as the empty directory an unmounted share is.
+    code, out = run_patched("\n".join([
+        "real = va.checksum_of",
+        "def checksum_of(path, algo):",
+        "    out = real(path, algo)",
+        "    if not os.path.isdir(%r):" % os.path.join(aside, subject),
+        "        os.rename(%r, %r)" % (os.path.join(share, subject), os.path.join(aside, subject)),
+        "    return out",
+        "va.checksum_of = checksum_of"]), "--root", "%s=%s" % (dropping, share))
+    rows = verifications(on_share)
+    if [status for _id, status in rows] != ["ok"]:
+        fail("a share that dropped during the run recorded %s: %s" % (rows, out))
+    if code != 3 or "no longer looks mounted" not in out:
+        fail("a share that dropped during the run gave exit %d: %s" % (code, out))
+
+    # A file this account cannot reach (permission denied on its folder) is
+    # reported and skipped, not recorded as missing; the run exits 3, since
+    # nothing was found wrong but not everything could be checked.
+    locked = os.path.join(tmp, "locked")
+    os.makedirs(os.path.join(locked, subject, "private"))
+    behind = []
+    for name in ("open.dat", "private/b.dat"):
+        data = ("%s behind a folder\n" % name).encode()
+        with open(os.path.join(locked, subject, *name.split("/")), "wb") as fh:
+            fh.write(data)
+        behind.append(register(name, locked_root, "sha256", digest("sha256", data)))
+    # Patched, since a superuser (as these checks may run) is never refused.
+    code, out = run_patched("\n".join([
+        "real = os.stat",
+        "def stat(path, *args, **kwargs):",
+        "    if os.path.basename(os.path.dirname(os.fspath(path))) == 'private':",
+        "        raise PermissionError(13, 'Permission denied', os.fspath(path))",
+        "    return real(path, *args, **kwargs)",
+        "os.stat = stat"]), "--root", "%s=%s" % (locked_root, locked))
+    rows = verifications(behind)
+    if rows != [(behind[0], "ok")]:
+        fail("a file behind a folder this account cannot read recorded %s: %s" % (rows, out))
+    if code != 3 or "Permission denied" not in out:
+        fail("a file that could not be reached gave exit %d: %s" % (code, out))
 
 conn.close()
 print("check_verify_artifacts: OK")

@@ -49,7 +49,8 @@ import sys
 
 PROG = "restore_lab"
 
-# Must stay identical to MANIFEST_SQL in backup_lab.py.
+# Must stay identical to MANIFEST_SQL in backup_lab.py
+# (tests/check_backup_restore.py compares them).
 MANIFEST_SQL = """\
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT 'schema_version|' || max(version) FROM lab.schema_version;
@@ -327,8 +328,8 @@ def restore(pg, args):
         if expected.get(key) != counts.get(key):
             print("%s: %s -> %s" % (key, expected.get(key, "absent"), counts.get(key, "absent")),
                   file=sys.stderr)
-    print("%s: WARNING: the restored database does not match the manifest. Rows written "
-          "between the manifest and the dump explain a small surplus; anything else needs "
+    print("%s: WARNING: the restored database does not match the manifest, which "
+          "backup_lab.py reads in the snapshot the dump is taken in: this needs "
           "investigating." % PROG, file=sys.stderr)
     return 3
 

@@ -182,11 +182,22 @@ data. It has nine parts:
   `design_docs/mcp-server.md`.
 - **`tools/`** — Python scripts, cross-platform, standard library only except
   that the verifier and the NAS importer need psycopg: `backup_lab.py` (database + roles +
-  manifest, verified, prunes only after success, `--check HOURS` for
-  monitoring, `--copy-to` for an off-machine copy), `restore_lab.py` (roles +
+  manifest; a psql session that reads no table exports a snapshot and holds
+  it open while `pg_dump --snapshot` dumps it and the manifest is counted in
+  it, so both have the same rows; the dump is verified by reading it to its
+  end, never `pg_restore --list` alone;
+  prunes only after success, `--check HOURS` for monitoring, which reads
+  the newest dump to its end too, `--copy-to` for an off-machine copy;
+  `--pg-exec` keeps working: every program goes through the prefix),
+  `restore_lab.py` (roles +
   database into a NEW database, checked against the manifest),
   `verify_artifacts.py` (hashes the files under mounted storage roots and
-  appends `artifact_verification` rows; needs a login inheriting `lab_rw`),
+  appends `artifact_verification` rows; needs a login inheriting `lab_rw`;
+  `missing` only for a path not found while its root still looks mounted --
+  same device, not empty, looked at again before each `missing` -- any other
+  error skips the file, a root that drops skips its remaining files; exit 0
+  / 1 missing or mismatch / 3 a file not checked / 2 usage, connection or a
+  database error),
   `import_nas_files.py` with its package `tools/nas_import/` (searches the
   directories listed in `lab.scan_directory` for files not yet registered and
   registers a session, an event and `artifact` rows with `ok` verifications:
@@ -902,7 +913,11 @@ CI (`.github/workflows/tests.yml`) runs on PostgreSQL 14, 15, 16 and 17. It
 applies the schema, runs `tests/schema_test.sql`, applies `grants.sql` twice
 and runs `tests/roles_test.sql` (as members of `lab_rw` / `lab_ro`), runs the
 artifact verifier end to end
-(`tests/check_verify_artifacts.py`), runs the NAS importer's parsing check
+(`tests/check_verify_artifacts.py`), backs up `lab_test`, checks the set,
+checks that a dump cut short fails `--check` and restores it with
+`--no-roles` (`tests/check_backup_restore.py`, through the service
+container's own programs with `--pg-exec`, and with the runner's where they
+are the server's version), runs the NAS importer's parsing check
 (`tests/check_nas_import_parsing.py`, no database) and its `run`, `check`,
 `scan` and `apply` end to end against its own database
 (`tests/check_import_nas_files.py`, as the superuser: it creates throw-away
@@ -910,7 +925,8 @@ roles and backdates its own run rows), runs `lab_data.sql` and checks the JSON
 shape, checks that the live dashboard page is up to date with its generator,
 runs the forms server end to end against its own database
 (`tests/check_forms_server.py`, as the superuser: it creates throw-away
-logins), runs the MCP server's pytest suite, checks that the three clients
+logins), runs the MCP server's pytest suite (a skipped test fails the
+step), checks that the three clients
 have the same methods (`tests/check_clients.py`, text only) and runs the
 Python client's tests against its own database (`python/tests`; a skipped
 test fails the step). The `r-client` job installs `r/caraslabdb` with
@@ -943,12 +959,17 @@ to exercise the code:
   back throw-away logins).
 - **Artifact verifier**: `python tools/verify_artifacts.py --root
   <storage_root name>=<mount path>` (connection from the `PG*` environment;
-  needs psycopg). It only reads files and appends verification rows.
+  needs psycopg). It only reads files and appends verification rows. Exit
+  0 all ok; 1 a file missing or mismatched; 3 none, but a file could not be
+  checked; 2 usage, connection or a database error during the run.
 - **Backup / restore**: as a PostgreSQL superuser, `python
   tools/backup_lab.py -d lab <dir>` (`--check 26` to test freshness,
   `--copy-to <dir>` for a second copy), then `python tools/restore_lab.py
   <dir>/lab_<stamp>.dump lab_restored` (never overwrites; exit 0 when the row
-  counts match the manifest).
+  counts match the manifest). End to end: `PGDATABASE=<scratch db with
+  schema.sql and grants.sql> python tests/check_backup_restore.py
+  [--pg-exec CMD]` as a superuser (needs psycopg; commits two `lab.project`
+  rows; prints `check_backup_restore: OK`).
 - **NAS importer**: `python tests/check_nas_import_parsing.py` (standard
   library only; prints `check_nas_import_parsing: OK`). End to end:
   `createdb lab_nas && psql -X -q -v ON_ERROR_STOP=1 -d lab_nas -f

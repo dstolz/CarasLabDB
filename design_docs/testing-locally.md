@@ -10,9 +10,9 @@ can create, exercise end-to-end through both the MATLAB class and the GUI, then
 drop — repeatedly — without touching production data. The schema, the
 privileges, the Python tools and the MCP server have
 automated tests (`tests/schema_test.sql`, `tests/roles_test.sql`,
-`tests/check_verify_artifacts.py`, `tests/check_lab_data.py`,
-`tests/check_nas_import_parsing.py`, `tests/check_import_nas_files.py`,
-`mcp-server/tests/`), which CI (`.github/workflows/tests.yml`) runs on
+`tests/check_verify_artifacts.py`, `tests/check_backup_restore.py`,
+`tests/check_lab_data.py`, `tests/check_nas_import_parsing.py`,
+`tests/check_import_nas_files.py`, `mcp-server/tests/`), which CI (`.github/workflows/tests.yml`) runs on
 PostgreSQL 14, 15, 16 and 17. The MATLAB class and GUI have a
 `matlab.unittest` suite in `tests/matlab/` (§2.7), which CI runs on Linux in
 MATLAB R2024b, R2025a and the latest release; beyond it, "testing" them here
@@ -388,6 +388,20 @@ dropdb -U postgres lab_test_restored
 recent and readable`; the restore ends with `restore_lab: OK` after a report
 whose row counts match the manifest. Add `--pg-bin "C:\Program
 Files\PostgreSQL\16\bin"` if the programs are not on the PATH.
+
+`tests/check_backup_restore.py` does the same end to end, and also checks
+that `--check` fails on a dump cut short and that rows written during a
+backup (just before and just after `pg_dump`) leave the restore matching
+its manifest. It commits those rows (two `lab.project` rows named
+`backup-check-*-<random>`), so run it on a scratch database with the grants,
+as a superuser; it needs `pip install "psycopg[binary]"` and the PostgreSQL
+programs on the PATH (or `--pg-exec CMD`, passed to both tools):
+
+```powershell
+$env:PGUSER = "postgres"; $env:PGDATABASE = "lab_test"; python tests\check_backup_restore.py
+```
+
+**Pass:** `check_backup_restore: OK`.
 
 The file verifier and the live dashboard's export have end-to-end checks.
 `tests/check_verify_artifacts.py` writes rows, so give it its own database;
@@ -935,8 +949,8 @@ Run top to bottom against `lab_test` before you deploy to a server:
 - [ ] `test_rw` (a login in `lab_rw`) can `SELECT`/`INSERT`, cannot `UPDATE` an
       event, and is resolved by `lab.fn_current_person()`; `tests/roles_test.sql`
       passes on a fresh scratch database (§1.4).
-- [ ] Backup, `--check` and restore succeed, and `check_verify_artifacts.py` /
-      `check_lab_data.py` print OK (§1.5).
+- [ ] Backup, `--check` and restore succeed, and `check_backup_restore.py` /
+      `check_verify_artifacts.py` / `check_lab_data.py` print OK (§1.5).
 - [ ] `check_clients.py` prints OK, and the Python and R clients' tests pass
       against their scratch databases (§1.6).
 - [ ] MATLAB `ver` / `Database_Toolbox` / `exist('postgresql')` all check out.
