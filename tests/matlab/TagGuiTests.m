@@ -1181,7 +1181,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             mkdir(mount);
             base = "mt/" + w.Key;
             bytesL = uint8(char("in a locked folder, " + w.Key));
-            bytesU = uint8(char("an unreadable file, " + w.Key));
+            bytesU = uint8(char("an unreadable file, another size, " + w.Key));   % not l.dat's size
             TagGuiTests.writeBytes(mount, base + "/locked/l.dat", bytesL);
             TagGuiTests.writeBytes(mount, base + "/open/u.dat", bytesU);
             locked = fullfile(mount, "mt", w.Key, "locked");
