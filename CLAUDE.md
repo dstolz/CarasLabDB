@@ -219,6 +219,13 @@ data. It has nine parts:
   `--pg-exec` keeps working: every program goes through the prefix),
   `restore_lab.py` (roles +
   database into a NEW database, checked against the manifest),
+  `check_schema_drift.py` (the deployed database's `pg_dump --schema-only`,
+  privileges included, against `schema.sql` + `grants.sql` installed in a
+  scratch database it creates and drops, never one that existed; a grant to
+  a role the repository's grants do not name is deployment-specific and must
+  be listed in `--expected-grants`; exit 0 / 1 differs, report in
+  `--report-dir` / 2; `--status-dir` writes `schema_drift.json`,
+  `caraslabdb-task-status/1`, with a private writer until the shared one),
   `verify_artifacts.py` (hashes the files under mounted storage roots and
   appends `artifact_verification` rows; needs a login inheriting `lab_rw`;
   `missing` only for a path not found while its root still looks mounted --
@@ -570,11 +577,13 @@ upgraded database must give identical `pg_dump --schema-only` output — so a
 column added to an existing table goes last in its `CREATE TABLE`, where
 `ALTER TABLE ADD COLUMN` puts it, and a `SELECT *` view over that table is
 re-created in the migration); `CarasLabDB.SchemaVersionExpected`, the MCP
-server's `db.SCHEMA_VERSION` and the Python and R clients'
-`SCHEMA_VERSION_EXPECTED` / `schema_version_expected` bumped; and a CI check
-that the migrations
-reproduce a fresh install. Function and view bodies in a migration must be
-byte-identical to `schema.sql`.
+server's `db.SCHEMA_VERSION`, the Python and R clients'
+`SCHEMA_VERSION_EXPECTED` / `schema_version_expected` and the forms server's
+`SCHEMA_VERSION` bumped; and `tests/check_migrations.py` passing (CI runs it:
+the schema as launched, frozen in `design_docs/migrations/launch/` with
+`--freeze-launch`, plus every migration must give what a fresh install gives;
+`design_docs/migrations/README.md`). Function and view bodies in a migration
+must be byte-identical to `schema.sql`.
 
 ## The MATLAB interface (`@CarasLabDB`)
 
@@ -1032,6 +1041,9 @@ applies the schema, runs `tests/schema_test.sql` and, on a database of its
 own, `tests/check_schema_concurrency.py` (two writers at once: the policy
 triggers' locks), applies `grants.sql` twice
 and runs `tests/roles_test.sql` (as members of `lab_rw` / `lab_ro`), runs the
+migration check and its self-test (`tests/check_migrations.py`; the checkout
+has the full history) and the drift check end to end
+(`tests/check_schema_drift.py`), runs the
 artifact verifier end to end
 (`tests/check_verify_artifacts.py`), backs up `lab_test`, checks the set,
 checks that a dump cut short fails `--check` and restores it with
@@ -1090,6 +1102,14 @@ to exercise the code:
   schema.sql and grants.sql> python tests/check_backup_restore.py
   [--pg-exec CMD]` as a superuser (needs psycopg; commits two `lab.project`
   rows; prints `check_backup_restore: OK`).
+- **Migrations and drift**: as a superuser, `python tests/check_migrations.py`
+  (prints `check_migrations: OK (...)`; before launch it reads files only),
+  `python tests/check_migrations.py --self-test` and `python
+  tests/check_schema_drift.py [--pg-exec CMD]` (they create and drop their
+  own databases; the last also throw-away roles). The tool: `python
+  tools/check_schema_drift.py -d lab [--expected-grants F] [--report-dir D]
+  [--status-dir D]` as `postgres`, or the schema owner given `CREATEDB` (not
+  on PostgreSQL 14).
 - **NAS importer**: `python tests/check_nas_import_parsing.py` (standard
   library only; prints `check_nas_import_parsing: OK`). End to end:
   `createdb lab_nas && psql -X -q -v ON_ERROR_STOP=1 -d lab_nas -f
