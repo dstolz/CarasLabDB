@@ -274,6 +274,28 @@ classdef FakeBackend < labclient.Backend
                 end
                 mine = obj.Artifacts.produced_by_event_id == req.EventId;
                 out.OutputIds = obj.Artifacts.artifact_id(mine);
+                % as CarasLabDB.recordEvent: what the first send left out is said again,
+                % so a sender whose answer was lost still adds it -- an input the event
+                % has no edge to, a "replaces" row not recorded as replaced by the file
+                % the event registered
+                for j = 1:numel(req.Inputs)
+                    a = string(req.Inputs(j).artifact_id);
+                    if ~any(obj.Inputs.event_id == req.EventId & obj.Inputs.artifact_id == a)
+                        out.SkippedInputs(end + 1, 1) = a;
+                    end
+                end
+                for j = 1:numel(req.Outputs)
+                    o = req.Outputs(j);
+                    r = string(o.replaces);
+                    if r == ""; continue; end
+                    file = obj.Artifacts.artifact_id(mine & obj.Artifacts.storage_root_id == o.storage_root_id & ...
+                        obj.Artifacts.relative_path == o.relative_path & obj.Artifacts.checksum == lower(o.checksum));
+                    if isempty(file); continue; end   % the file was registered already: nothing was to be recorded
+                    if ~any(obj.Dispositions.artifact_id == r & obj.Dispositions.disposition == "replaced" & ...
+                            obj.Dispositions.successor_artifact_id == file(1))
+                        out.SkippedReplaces(end + 1, 1) = r;
+                    end
+                end
                 return
             end
             if strlength(req.SessionId) > 0 && ~any(obj.Sessions.session_id == req.SessionId)

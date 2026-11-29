@@ -76,7 +76,10 @@ def test_normalize_variable_name():
     assert normalize_variable_name(" Probe   Depth ") == "probe depth"
     assert normalize_variable_name("ISI_ms") == "isi_ms"
     assert normalize_variable_name("a\tb\n c") == "a b c"
-    for bad in ["", "9lives", "probe.depth", "a" * 64, "naïve", None]:
+    # Unicode white space (a no-break space pasted from a spreadsheet) is white space.
+    assert normalize_variable_name("Probe\u00a0Depth") == "probe depth"
+    assert normalize_variable_name("\u3000probe\u2003 \u2028depth\x85") == "probe depth"
+    for bad in ["", "9lives", "probe.depth", "a" * 64, "naïve", None, "probe\u200bdepth"]:
         with raises("invalidVariableName"):
             normalize_variable_name(bad)
 

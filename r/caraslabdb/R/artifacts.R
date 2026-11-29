@@ -151,6 +151,15 @@ CarasLabDB$set("public", "supersede_artifact", function(old_artifact_id, overrid
 # Retrieval
 # ---------------------------------------------------------------------------
 
+# The clause that finds the rows at RELATIVE_PATH (get_artifacts,
+# get_sessions): the path is compared as the database writes it,
+# lab.fn_normalized_path(<given>), the one definition of a path's spelling,
+# never as the text given. BOUND is the statement's binder.
+CarasLabDB$set("private", "path_where", function(relative_path, bound) {
+  paste0("relative_path = ", private$t("fn_normalized_path"), "(",
+         bound$text(relative_path, "::text"), ")")
+})
+
 # Artifacts, newest first (created_at DESC, artifact_id).
 #
 # By default only active rows are returned (neither superseded nor
@@ -162,8 +171,10 @@ CarasLabDB$set("public", "supersede_artifact", function(old_artifact_id, overrid
 #
 # checksum is matched as the database stores it (surrounding white space
 # dropped, hex lower-cased). storage_root_id and relative_path find a file by
-# where it is (the path exactly, '/' separated); path_prefix keeps the rows
-# whose relative_path starts with that text (a folder: end it with '/').
+# where it is, the path compared as the database writes it
+# (lab.fn_normalized_path: 'S1\s1\a.mat' finds 'S1/s1/a.mat'); path_prefix
+# keeps the rows whose relative_path starts with that text, exactly as given
+# (a folder: end it with '/').
 # tags / any_tags / not_tags filter on current tags (see get_events).
 CarasLabDB$set("public", "get_artifacts", function(
     artifact_id = NULL, produced_by_event_id = NULL, subject_id = NULL, session_id = NULL,
@@ -188,10 +199,11 @@ CarasLabDB$set("public", "get_artifacts", function(
     role = as_text(role, "role"),
     # The column holds lower(btrim(checksum)).
     checksum = if (is.null(checksum)) NULL else tolower(trimws(checksum)),
-    storage_root_id = as_integer(storage_root_id, "storage_root_id"),
-    relative_path = as_text(relative_path, "relative_path"))
+    storage_root_id = as_integer(storage_root_id, "storage_root_id"))
   bound <- binder()
   extra <- private$tag_where("artifact", tags, any_tags, not_tags, bound)
+  relative_path <- as_text(relative_path, "relative_path")
+  if (!is.null(relative_path)) extra <- c(extra, private$path_where(relative_path, bound))
   if (is_provided(path_prefix)) {
     # starts_with, never LIKE: '_' and '%' are ordinary characters in a path.
     extra <- c(extra, paste0("starts_with(relative_path, ",
@@ -381,16 +393,23 @@ CarasLabDB$set("public", "record_artifact_move", function(
     }
     old <- found[[1]]
     old_checksum <- stored_text(old$checksum)
+    # The new path as the database writes it (lab.fn_normalized_path, the one
+    # definition): 'G-0421\archive\raw.dat' is 'G-0421/archive/raw.dat', and
+    # 'G-0421/s1/./raw.dat' is the path the file already has.
+    given <- relative_path
+    relative_path <- private$fetch(
+      paste0("SELECT ", private$t("fn_normalized_path"), "($1::text) AS relative_path"),
+      list(given))$relative_path[1]
     if (as.numeric(stored_text(old$storage_root_id)) == storage_root_id &&
           same_text(stored_text(old$relative_path), relative_path)) {
-      invalid(relative_path, " is the path artifact ", artifact_id,
+      invalid(given, " is the path artifact ", artifact_id,
               " already has: a move is to another path.")
     }
     observed <- NULL
     if (checked) {
       observed <- tolower(trimws(as_text(observed_checksum, "observed_checksum")))
       if (!same_text(observed, old_checksum)) {
-        caras_stop("checksumMismatch", "The file at ", relative_path, " has checksum ",
+        caras_stop("checksumMismatch", "The file at ", given, " has checksum ",
                    observed, ", not the ", old_checksum, " of artifact ", artifact_id,
                    ": it is not the same bytes, so it is not where that file moved.")
       }

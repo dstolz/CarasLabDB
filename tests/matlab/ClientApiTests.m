@@ -120,9 +120,10 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             db.getSessions(StorageRootId=2, RelativePath="S-1/s");
             tc.assertSize(conn.Log, [3 1]);
             tc.verifySubstring(conn.Log(1), "storage_root_id = 2");
-            tc.verifySubstring(conn.Log(1), "relative_path = 'S-1/s/f.mat'");
+            tc.verifySubstring(conn.Log(1), "relative_path = lab.fn_normalized_path('S-1/s/f.mat')", ...
+                "a path is compared as the database writes it");
             tc.verifySubstring(conn.Log(2), "starts_with(relative_path, 'S-1/it''s/')");
-            tc.verifySubstring(conn.Log(3), "relative_path = 'S-1/s'");
+            tc.verifySubstring(conn.Log(3), "relative_path = lab.fn_normalized_path('S-1/s')");
             tc.verifySubstring(conn.Log(3), "storage_root_id = 2");
         end
 
@@ -169,6 +170,16 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
                     {ClientApiTests.InputId, ClientApiTests.InputId}))
                 "CarasLabDB:invalidValue", setfield(ok, "Attributes", struct("client_digest", "x"))
                 "CarasLabDB:invalidJson",  setfield(ok, "Attributes", CarasLabDB.jsonText('{"client_digest": 1}'))
+                "CarasLabDB:invalidJson",  setfield(ok, "Attributes", struct("max_rate", Inf))
+                "CarasLabDB:invalidJson",  setfield(ok, "Detail", struct("pipeline_name", "p", ...
+                    "parameters", struct("th", [9 NaN]), "status", "succeeded"))
+                "CarasLabDB:invalidValue", setfield(ok, "Detail", struct("finished_at", "2026-11-14 09:30"))
+                "CarasLabDB:invalidValue", setfield(ok, "Outputs", struct("storage_root_id", 1.5, ...
+                    "relative_path", "a", "checksum", ClientApiTests.Hash))
+                "CarasLabDB:invalidValue", setfield(ok, "Outputs", struct("storage_root_id", 1, ...
+                    "relative_path", "a", "checksum", ClientApiTests.Hash, "size_bytes", 10.5))
+                "CarasLabDB:invalidValue", setfield(ok, "Outputs", struct("storage_root_id", 1, ...
+                    "relative_path", "a", "checksum", ClientApiTests.Hash, "size_bytes", "10"))
                 };
             for i = 1:size(cases, 1)
                 args = namedargs2cell(cases{i, 2});
@@ -176,6 +187,14 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             end
             tc.verifyError(@() db.recordEvent("surgery", ...
                 EventId=ClientApiTests.EventId, Digest=ClientApiTests.Digest, OccurredAt=t), ?MException);
+            % A count is a whole number: PostgreSQL would round 64.6 to 65.
+            for type = ["recording", "behavior"]
+                detail = struct("n_channels", 64.6);
+                if type == "behavior"; detail = struct("trials_completed", 64.6); end
+                tc.verifyError(@() db.recordEvent(type, EventId=ClientApiTests.EventId, ...
+                    Digest=ClientApiTests.Digest, OccurredAt=t, SubjectId="S-1", Detail=detail), ...
+                    "CarasLabDB:invalidValue", type);
+            end
             tc.verifyEmpty(conn.Log, "nothing is sent for a record that fails its checks");
         end
 
@@ -222,7 +241,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyEqual(conn.Commits, 1);
             tc.verifyEqual(conn.Rollbacks, 0);
             first = @(pattern) find(contains(conn.Log, pattern), 1);
-            order = [first("AS client_digest"), first("AS current_id"), ...
+            order = [first("AS client_digest"), first("AS state"), ...
                      first("INSERT INTO lab.event "), first("INSERT INTO lab.analysis_event"), ...
                      first("INSERT INTO lab.event_input"), first("INSERT INTO lab.artifact ")];
             tc.assertNumElements(order, 6, "every step was sent");
@@ -242,14 +261,95 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             [db, conn] = ClientApiTests.recordingDb();
             conn.Results("AS client_digest") = table(ClientApiTests.Digest, "[]", ...
                 'VariableNames', {'client_digest', 'unchanged_outputs'});
-            conn.Results("AS current_id") = table(ClientApiTests.OutputId, 'VariableNames', {'current_id'});
+            conn.Results("AS state") = ClientApiTests.fileRow("S-1/s/f.mat", ClientApiTests.OutputId, "active");
+            conn.Results("FROM lab.event_input") = table(ClientApiTests.InputId, 'VariableNames', {'artifact_id'});
             t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
             args = namedargs2cell(ClientApiTests.goodArgs(t));
             out = db.recordEvent("analysis", args{:});
             tc.verifyEqual(out.Outcome, "existing");
             tc.verifyEqual(out.OutputIds, ClientApiTests.OutputId);
             tc.verifyEqual(out.Unchanged, false);
+            tc.verifyEmpty(out.SkippedInputs, "the input has its edge");
             tc.verifyFalse(any(contains(conn.Log, "INSERT")), "nothing is written again");
+        end
+
+        function recordEventSentAgainSaysWhatTheFirstSendLeftOut(tc)
+            % The first send committed, its answer was lost: sent again, the
+            % record is "existing", and the input it left out (no edge) and
+            % the replaced file it could not record are reported again.
+            [db, conn] = ClientApiTests.recordingDb();
+            conn.Results("AS client_digest") = table(ClientApiTests.Digest, "[]", ...
+                'VariableNames', {'client_digest', 'unchanged_outputs'});
+            conn.Results("AS state") = ClientApiTests.fileRow("S-1/s/f.mat", ClientApiTests.OutputId, "active");
+            conn.Results("FROM lab.event_input") = table(strings(0, 1), 'VariableNames', {'artifact_id'});
+            conn.Results("AS recorded") = table(zeros(0, 1), 'VariableNames', {'recorded'});
+            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
+            a = ClientApiTests.goodArgs(t);
+            old = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4e10";
+            a.Outputs.replaces = old;
+            args = namedargs2cell(a);
+            out = db.recordEvent("analysis", args{:}, MissingInputs="skip");
+            tc.verifyEqual(out.Outcome, "existing");
+            tc.verifyEqual(out.SkippedInputs, ClientApiTests.InputId);
+            tc.verifyEqual(out.SkippedReplaces, old);
+            tc.verifyFalse(any(contains(conn.Log, "INSERT")), "nothing is written again");
+            asked = conn.Log(find(contains(conn.Log, "AS recorded"), 1));
+            tc.verifySubstring(asked, "'" + old + "'");
+            tc.verifySubstring(asked, "'" + ClientApiTests.OutputId + "'");
+
+            % Once the edge is there and the replacement recorded, nothing is left out.
+            conn.Results("FROM lab.event_input") = table(ClientApiTests.InputId, 'VariableNames', {'artifact_id'});
+            conn.Results("AS recorded") = table(1, 'VariableNames', {'recorded'});
+            out = db.recordEvent("analysis", args{:}, MissingInputs="skip");
+            tc.verifyEmpty(out.SkippedInputs);
+            tc.verifyEmpty(out.SkippedReplaces);
+        end
+
+        function recordEventRefusesAFileWhoseRowsAreWithdrawn(tc)
+            % The file's only row was retracted (or corrected to describe
+            % another file): it is not reused, and nothing is written.
+            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
+            args = namedargs2cell(ClientApiTests.goodArgs(t));
+            old = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4e11";
+            for state = ["retracted", "superseded"]
+                [db, conn] = ClientApiTests.recordingDb();
+                conn.Results("AS state") = ClientApiTests.fileRow("S-1/s/f.mat", old, state, ...
+                    "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4e12");
+                err = [];
+                try
+                    db.recordEvent("analysis", args{:});
+                catch err
+                end
+                tc.assertNotEmpty(err, state);
+                tc.verifyEqual(string(err.identifier), "CarasLabDB:fileWithdrawn", state);
+                tc.verifySubstring(string(err.message), old, state);
+                tc.verifyFalse(any(contains(conn.Log, "INSERT")), "nothing is written: " + state);
+                tc.verifyEqual(conn.Commits, 0);
+            end
+        end
+
+        function recordEventComparesPathsAsTheDatabaseWritesThem(tc)
+            % The lookup sends the path as given into lab.fn_normalized_path;
+            % two outputs the database writes as one path are refused.
+            [db, conn] = ClientApiTests.recordingDb();
+            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
+            a = ClientApiTests.goodArgs(t);
+            a.Outputs.relative_path = "S-1\s\f.mat";
+            args = namedargs2cell(a);
+            conn.Results("RETURNING event_id") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
+            conn.Results("RETURNING artifact_id") = table(ClientApiTests.OutputId, 'VariableNames', {'artifact_id'});
+            db.recordEvent("analysis", args{:});
+            look = conn.Log(find(contains(conn.Log, "AS state"), 1));
+            tc.verifySubstring(look, "lab.fn_normalized_path(E'S-1\\s\\f.mat')");
+
+            conn.clearLog();
+            two = a;
+            two.Outputs = struct("storage_root_id", {1, 1}, "relative_path", {"S-1\s\f.mat", "S-1/s/f.mat"}, ...
+                "checksum", {ClientApiTests.Hash, string(repmat('b', 1, 64))});
+            conn.Results("AS state") = ClientApiTests.fileRow("S-1/s/f.mat", "", "none");
+            args = namedargs2cell(two);
+            tc.verifyError(@() db.recordEvent("analysis", args{:}), "CarasLabDB:invalidValue");
+            tc.verifyFalse(any(contains(conn.Log, "INSERT")), "nothing is written");
         end
 
         function recordEventRefusesAnotherRecordUnderTheSameId(tc)
@@ -269,7 +369,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             % lists the existing one.
             [db, conn] = ClientApiTests.recordingDb();
             existing = "0f8a2a5e-6c1b-4c1e-9d0e-3a1b2c3d4eff";
-            conn.Results("AS current_id") = table(existing, 'VariableNames', {'current_id'});
+            conn.Results("AS state") = ClientApiTests.fileRow("S-1/s/f.mat", existing, "active");
             conn.Results("RETURNING event_id") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
             t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
             args = namedargs2cell(ClientApiTests.goodArgs(t));
@@ -462,6 +562,11 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             out = db.recordEvent("analysis", args{:}, MissingInputs="skip");
             tc.verifyEqual(out.SkippedInputs, later);
             tc.verifyEmpty(db.getEventInputs(EventId=ids.EventId));
+            % Sent again (the answer to the first send was lost): the input is
+            % still left out, and said to be, so the caller can add it later.
+            again = db.recordEvent("analysis", args{:}, MissingInputs="skip");
+            tc.verifyEqual(again.Outcome, "existing");
+            tc.verifyEqual(again.SkippedInputs, later);
 
             eid = fx.addEvent(w);
             db.addArtifact(ArtifactId=later, ProducedByEventId=eid, StorageRootId=fx.RootId, ...
@@ -469,6 +574,48 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyTrue(db.addEventInput(EventId=ids.EventId, ArtifactId=later, IfExists="skip"));
             tc.verifyFalse(db.addEventInput(EventId=ids.EventId, ArtifactId=later, IfExists="skip"));
             tc.verifyEqual(LabScratchDb.column(db.getEventInputs(EventId=ids.EventId), "artifact_id"), later);
+            done = db.recordEvent("analysis", args{:}, MissingInputs="skip");
+            tc.verifyEmpty(done.SkippedInputs, "the edge is there now");
+        end
+
+        function recordEventFindsAFileByThePathTheDatabaseWrites(tc)
+            % A path is compared as lab.fn_normalized_path writes it; a file
+            % whose only row was withdrawn is refused; values keyed by column
+            % are held to the column's kind.
+            db = tc.requireDb();
+            fx = tc.Fx;
+            w = fx.makeWorld("spell", 1);
+            path = "mt/" + w.Key + "/spelt/out.mat";
+            [args, ids] = ClientApiTests.analysisRecord(fx, w, Path=strrep(path, "/", "\"));
+            db.recordEvent("analysis", args{:});
+            tc.verifyEqual(LabScratchDb.column(db.getArtifacts(ArtifactId=ids.OutputId), "relative_path"), path);
+            again = db.recordEvent("analysis", args{:});
+            tc.verifyEqual(again.OutputIds, ids.OutputId, "found under the path as given");
+            [args2, ~] = ClientApiTests.analysisRecord(fx, w, Path=path + "/", Checksum=ids.Checksum);
+            out = db.recordEvent("analysis", args2{:});
+            tc.verifyEqual(out.OutputIds, ids.OutputId);
+            tc.verifyTrue(out.Unchanged, "the same file, spelt another way");
+            tc.verifyEqual(LabScratchDb.column(db.getArtifacts(StorageRootId=fx.RootId, ...
+                RelativePath=strrep(path, "/", "\")), "artifact_id"), ids.OutputId);
+
+            db.retractArtifact(ids.OutputId, "a bad run");
+            [args3, ~] = ClientApiTests.analysisRecord(fx, w, Path=path, Checksum=ids.Checksum);
+            before = fx.counts();
+            tc.verifyError(@() db.recordEvent("analysis", args3{:}), "CarasLabDB:fileWithdrawn");
+            tc.verifyEqual(fx.counts(), before, "nothing written for a withdrawn file");
+
+            aid = w.ArtifactIds(1);
+            stored = LabScratchDb.column(db.getArtifacts(ArtifactId=aid), "relative_path");
+            t = datetime(2026, 11, 3, 9, 0, 0, "TimeZone", "UTC");
+            tc.verifyError(@() db.recordArtifactMove(aid, StorageRootId=fx.RootId, ...
+                RelativePath=strrep(stored, "/", "\"), OccurredAt=t), "CarasLabDB:invalidValue", ...
+                "the path it has, spelt another way, is not a move");
+            tc.verifyError(@() db.supersedeArtifact(aid, Overrides=struct("size_bytes", 10.5)), ...
+                "CarasLabDB:invalidValue", "a size is a whole number");
+            tc.verifyError(@() db.supersedeEvent(ids.EventId, ...
+                EventOverrides=struct("occurred_at", "2026-11-14 09:30")), "CarasLabDB:invalidValue", ...
+                "text is not an instant");
+            tc.verifyEqual(fx.counts(), before, "nothing written");
         end
 
         function recordEventIsAllOrNothing(tc)
@@ -721,6 +868,18 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             conn = RecordingConnection();
             db = CarasLabDB(Connection=conn, PersonId=ClientApiTests.PersonId);
             conn.clearLog();
+        end
+
+        function T = fileRow(path, id, state, supersededBy)
+            %FILEROW What recordEvent's file lookup reads: the path as stored, a row and its state.
+            arguments
+                path (1,1) string
+                id (1,1) string
+                state (1,1) string
+                supersededBy (1,1) string = ""
+            end
+            T = table(path, id, state, supersededBy, 'VariableNames', ...
+                {'relative_path', 'artifact_id', 'state', 'superseded_by'});
         end
 
         function s = goodArgs(t)

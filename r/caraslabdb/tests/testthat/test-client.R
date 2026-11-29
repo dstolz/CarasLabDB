@@ -1040,10 +1040,12 @@ test_that("a moved file is recorded in one transaction", {
   expect_equal(db$get_artifacts(artifact_id = artifact)$artifact_id, artifact)
   expect_equal(nrow(db$get_artifacts(artifact_id = artifact, present_only = TRUE)), 0)
 
-  # A second file moving to a path whose row exists uses that row.
+  # A second file moving to a path whose row exists uses that row, also when
+  # the path is spelt another way (compared as lab.fn_normalized_path writes it).
   other <- w$artifact(recording, "copy.dat", content = paste0(w$subject, "raw.dat"))
   count <- w$count("artifact")
-  again <- db$record_artifact_move(other, storage_root_id = w$root, relative_path = there,
+  again <- db$record_artifact_move(other, storage_root_id = w$root,
+                                   relative_path = paste0(gsub("/", "\\\\", there), "\\"),
                                    occurred_at = when(18))
   expect_equal(again$successor_artifact_id, moved$artifact_id)
   expect_false(again$registered)
@@ -1062,6 +1064,10 @@ test_that("a moved file is recorded in one transaction", {
   expect_caras(db$record_artifact_move(third, storage_root_id = w$root,
                                        occurred_at = when(19),
                                        relative_path = paste0(w$subject, "/s1/third.dat")),
+               "invalidValue")
+  expect_caras(db$record_artifact_move(third, storage_root_id = w$root,   # ... spelt another way
+                                       occurred_at = when(19),
+                                       relative_path = paste0(w$subject, "\\s1\\./third.dat")),
                "invalidValue")
   expect_caras(move(id = new_id()), "artifactNotFound")
   expect_db_error(db$record_artifact_move(artifact, storage_root_id = w$root,
@@ -1220,6 +1226,102 @@ test_that("record_event can leave out what the database does not have yet", {
   expect_equal(out$skipped_inputs, missing)
   expect_equal(out$skipped_replaces, gone)
   expect_equal(db$get_event_inputs(event_id = event)$artifact_id, raw)
+
+  # Sent again (the answer to the first send was lost): what that send left
+  # out is still out, and is said again, so the caller can still add it.
+  again <- send_record(w, event, sha("r"), inputs = inputs, outputs = outputs,
+                       missing_inputs = "skip")
+  expect_equal(again$outcome, "existing")
+  expect_equal(again$skipped_inputs, missing)
+  expect_equal(again$skipped_replaces, gone)
+  # Once the input's file is there and its edge added, it is no longer left out.
+  db$add_artifact(artifact_id = missing, produced_by_event_id = w$recording(),
+                  storage_root_id = w$root, relative_path = paste0(w$subject, "/s1/late.dat"),
+                  checksum = sha("late input"), session_id = w$session)
+  expect_equal(send_record(w, event, sha("r"), inputs = inputs, outputs = outputs,
+                           missing_inputs = "skip")$skipped_inputs, missing)   # no edge yet
+  db$add_event_input(event_id = event, artifact_id = missing, if_exists = "skip")
+  done <- send_record(w, event, sha("r"), inputs = inputs, outputs = outputs,
+                      missing_inputs = "skip")
+  expect_equal(done$skipped_inputs, character())
+  expect_equal(done$skipped_replaces, gone)
+})
+
+test_that("record_event compares paths as the database writes them", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  windows <- paste0(w$subject, "\\s1\\paths\\out.mat")          # fullfile on Windows
+  stored <- paste0(w$subject, "/s1/paths/out.mat")
+  output <- list(storage_root_id = w$root, relative_path = windows, checksum = sha("p1"))
+  event <- new_id()
+  first <- send_record(w, event, sha("paths 1"), outputs = list(output))
+  expect_equal(w$text("SELECT relative_path AS v FROM lab.artifact WHERE artifact_id = $1",
+                      first$output_ids), stored)
+  # Sent again: the file it registered is found under the path as given.
+  again <- send_record(w, event, sha("paths 1"), outputs = list(output))
+  expect_equal(c(again$outcome, again$output_ids), c("existing", first$output_ids))
+  # Another record of the same bytes, spelt another way: the same row, unchanged.
+  for (spelling in c(windows, paste0(stored, "/"),
+                     paste0(" ", w$subject, "//s1/./paths/out.mat\t"))) {
+    out <- send_record(w, new_id(), sha(paste("paths", spelling)),
+                       outputs = list(utils::modifyList(output, list(relative_path = spelling))))
+    expect_equal(out$output_ids, first$output_ids)
+    expect_true(out$unchanged)
+  }
+  # Two outputs that are one file are refused, also when spelt differently.
+  count <- w$count("event")
+  expect_caras(send_record(w, new_id(), sha("paths twice"), outputs = list(
+    utils::modifyList(output, list(checksum = sha("p2"))),
+    utils::modifyList(output, list(relative_path = stored, checksum = sha("p3"))))),
+    "invalidValue")
+  expect_equal(w$count("event"), count)
+  # The getters compare the same way.
+  expect_equal(db$get_artifacts(storage_root_id = w$root, relative_path = windows)$artifact_id,
+               first$output_ids)
+  expect_equal(db$get_sessions(storage_root_id = w$root,
+                               relative_path = paste0(w$subject, "\\s1\\"))$session_id,
+               w$session)
+})
+
+test_that("record_event refuses a file whose rows are withdrawn", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  output <- list(storage_root_id = w$root, relative_path = paste0(w$subject, "/s1/withdrawn.mat"),
+                 checksum = sha("w1"))
+  row <- send_record(w, new_id(), sha("w run 1"), outputs = list(output))$output_ids
+  before <- w$count("event")
+
+  # Retracted: the row is not reused (the new event would produce nothing,
+  # and no active row would describe the file).
+  db$retract_artifact(row, "a bad run")
+  refused <- tryCatch(send_record(w, new_id(), sha("w run 2"), outputs = list(output)),
+                      error = function(e) e)
+  expect_s3_class(refused, "CarasLabDB_fileWithdrawn")
+  expect_match(conditionMessage(refused), row, fixed = TRUE)
+  expect_match(conditionMessage(refused), "retracted", fixed = TRUE)
+  expect_equal(w$count("event"), before)
+
+  # Corrected to describe another file: the row there is not this file's.
+  other <- list(storage_root_id = w$root, relative_path = paste0(w$subject, "/s1/moved.mat"),
+                checksum = sha("w2"))
+  moved_from <- send_record(w, new_id(), sha("w run 3"), outputs = list(other))$output_ids
+  before <- w$count("event")
+  moved_to <- db$supersede_artifact(moved_from, overrides = list(
+    relative_path = paste0(w$subject, "/s1/elsewhere/moved.mat")))
+  refused <- tryCatch(send_record(w, new_id(), sha("w run 4"), outputs = list(other)),
+                      error = function(e) e)
+  expect_s3_class(refused, "CarasLabDB_fileWithdrawn")
+  expect_match(conditionMessage(refused), moved_from, fixed = TRUE)
+  expect_match(conditionMessage(refused), moved_to, fixed = TRUE)
+  expect_equal(w$count("event"), before)
+
+  # Superseding the retracted row restores it: then it is reused.
+  restored <- db$supersede_artifact(row)
+  out <- send_record(w, new_id(), sha("w run 5"), outputs = list(output))
+  expect_equal(out$output_ids, restored)
+  expect_true(out$unchanged)
 })
 
 test_that("record_event checks everything before it writes", {

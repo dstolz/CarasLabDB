@@ -29,7 +29,11 @@ function newEventId = supersedeEvent(obj, oldEventId, opts)
 %
 %   Override struct field names must be actual database column names (e.g.
 %   "subject_id", "weight_g"). A field holding missing, string(missing), NaN,
-%   NaT or [] sets that column to NULL. Every column not overridden is
+%   NaT or [] sets that column to NULL. A value is held to its column's kind
+%   before anything is written: a column ending in _at takes a datetime with
+%   its time zone (CarasLabDB:unzonedTime; text is refused), and n_channels,
+%   trials_completed and form_version a whole number (CarasLabDB:invalidValue;
+%   the database would round 64.6 to 65). Every column not overridden is
 %   carried forward from the superseded row exactly as stored -- read as the
 %   text Postgres prints for it and written back as that text, so numbers
 %   keep their digits and timestamps their instant and microseconds (see
@@ -105,13 +109,13 @@ function newEventId = supersedeEvent(obj, oldEventId, opts)
         base.notes = opts.Notes;
     end
     base = obj.pSet(base, "recorded_by", obj.pCreatedBy(string(missing)));
-    base = obj.pMergeOverrides(base, opts.EventOverrides);
+    base = obj.pMergeOverrides(base, opts.EventOverrides, "EventOverrides");
     base.supersedes = oldEventId;   % always point at the row we replace
 
     % --- the new detail row: every column carried forward, then overrides
     % (event_id and event_type are set by pInsertEvent) ---
     detail = rmfield(D, intersect(fieldnames(D), {'event_id', 'event_type'}));
-    detail = obj.pMergeOverrides(detail, opts.DetailOverrides);
+    detail = obj.pMergeOverrides(detail, opts.DetailOverrides, "DetailOverrides");
 
     % base.supersedes makes pInsertEvent carry the old event's provenance
     % forward -- its input edges (unless CarryInputs=false), the files it

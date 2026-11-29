@@ -324,18 +324,20 @@ CarasLabDB$set("public", "get_subject_current", function(subject_id = NULL) {
                       order_by = "subject_id")
 })
 
-# relative_path is matched exactly, '/' separated.
+# relative_path is compared as the database writes it (lab.fn_normalized_path:
+# 'S1\s1' and 'S1/s1/' find 'S1/s1').
 CarasLabDB$set("public", "get_sessions", function(session_id = NULL, subject_id = NULL,
                                                   label = NULL, storage_root_id = NULL,
                                                   relative_path = NULL, tags = NULL,
                                                   any_tags = NULL, not_tags = NULL) {
   bound <- binder()
+  extra <- private$tag_where("session", tags, any_tags, not_tags, bound)
+  relative_path <- as_text(relative_path, "relative_path")
+  if (!is.null(relative_path)) extra <- c(extra, private$path_where(relative_path, bound))
   private$select_from(
     "session", list(session_id = check_uuid(session_id, "session_id"),
                     subject_id = as_text(subject_id, "subject_id"),
                     label = as_text(label, "label"),
-                    storage_root_id = as_integer(storage_root_id, "storage_root_id"),
-                    relative_path = as_text(relative_path, "relative_path")),
-    order_by = "subject_id, label", bound = bound,
-    extra = private$tag_where("session", tags, any_tags, not_tags, bound))
+                    storage_root_id = as_integer(storage_root_id, "storage_root_id")),
+    order_by = "subject_id, label", bound = bound, extra = extra)
 })

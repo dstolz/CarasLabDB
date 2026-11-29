@@ -249,7 +249,8 @@ formats a value into SQL text, and the names that do go into the text
   whole-number columns (`n_channels`, `trials_completed`, `size_bytes`,
   `storage_root_id`, `form_version`) take a whole number: PostgreSQL would
   read the text in the session's time zone and round `64.5` to `65` without
-  a word. Anything else is `invalidValue`, before a statement is sent.
+  a word. Anything else is `invalidValue`, before a statement is sent. The
+  MATLAB class holds them to the same rule (`pColumnValue`).
 - **JSON.** A dict or list (Python) or a named list (R) is encoded by the
   client, numbers with every digit. `JsonText` / `json_text` sends JSON text
   as written, like `CarasLabDB.jsonText`: use it for a document read from a
@@ -278,7 +279,13 @@ These are the MATLAB class's workflows, unchanged:
   `lab.fn_retract`.
 - `record_event` writes an event, its inputs and its output files once,
   keyed by an id and a digest the caller mints; sending it again is
-  `"existing"`, another record under the id is `idConflict`.
+  `"existing"` (and says again what the first send left out:
+  `skipped_inputs`, `skipped_replaces`), another record under the id is
+  `idConflict`. An output already registered with the same bytes at the same
+  path keeps the file's active row; one whose rows are all withdrawn is
+  refused (`fileWithdrawn`). Paths are compared as the database writes them
+  (`lab.fn_normalized_path`), here and in `record_artifact_move` and the
+  `relative_path` filter of `get_artifacts` / `get_sessions`.
 - `record_artifact_move`, `add_artifact_disposition`,
   `add_artifact_verification`, `add_husbandry_batch` (a list of dicts or a
   DataFrame in Python, a data frame in R) and the scan-directory methods
@@ -324,8 +331,6 @@ are `CarasLabDBWarning` (Python) and conditions of class
 | `normalizeTag`, `displayTag`, `normalizeVariableName` | arrays | one value | vectors |
 | Progress while hashing a file | `ProgressFcn=` | `progress=` | none |
 | A connection handed over | Database Toolbox connection | psycopg, in autocommit mode | DBI, not inside a transaction |
-| Text for an `_at` column in overrides or `recordEvent`'s Detail | sent as text; the database reads it in the session's zone | refused (`invalidValue`) | refused (`invalidValue`) |
-| A fraction for a whole-number column there | sent; the database rounds it | refused (`invalidValue`) | refused (`invalidValue`) |
 | Two result columns of one name (`run_query`) | as the Database Toolbox returns them | refused (`duplicateColumns`) | as DBI returns them |
 
 `run_read_only_query` refuses a text that holds several commands in both

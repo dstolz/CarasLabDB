@@ -178,10 +178,13 @@ CREATE TABLE lab.project_artifact (
     CONSTRAINT project_artifact_path_ck CHECK (
         relative_path IS NULL OR (
                 relative_path <> ''
-            AND relative_path = btrim(relative_path)
+            AND relative_path = btrim(relative_path, E' \t\n\r\f\x0B')
             AND relative_path !~ '^([/\\]|[A-Za-z]:)'
             AND relative_path !~ '\\'
-            AND relative_path !~ '(^|/)\.\.(/|$)')
+            AND relative_path !~ '(^|/)\.\.(/|$)'
+            AND relative_path !~ '(^|/)\.(/|$)'
+            AND relative_path !~ '//'
+            AND relative_path !~ '/$')
     )
 );
 
@@ -209,18 +212,26 @@ CREATE TABLE lab.subject (
 -- lab.project_artifact, lab.scan_directory and lab.scan_file). Paths are
 -- stored *relative* to a storage root so they resolve on every machine that
 -- mounts the NAS, which only works if the stored text is genuinely relative
--- and canonical:
---   * non-empty and not whitespace-padded;
+-- and canonical -- one folder or file, one spelling:
+--   * non-empty and not padded with white space (space, tab, CR, LF, FF, VT);
 --   * no leading '/' or '\' and no 'C:' drive letter — an absolute path baked
 --     in from one workstation resolves nowhere else;
 --   * forward slashes only — a Windows client writing 'GERB042\sess01' and a
 --     Linux client writing 'GERB042/sess01' are the same folder, but the
 --     UNIQUE constraints below would see two different rows, which defeats
---     both the session-to-folder mapping and artifact de-duplication.
---     Backslashes are rewritten to '/' on insert by trg_*_normalize_path, so
---     the CHECK's backslash clause is a post-normalization invariant rather
---     than something a caller normally trips over;
+--     both the session-to-folder mapping and artifact de-duplication;
+--   * no empty segment ('//'), no '.' segment and no trailing '/', for the
+--     same reason: 'C1/sess01', 'C1//sess01', 'C1/./sess01' and 'C1/sess01/'
+--     are one folder;
 --   * no '..' segments, which would let a stored path escape its storage root.
+-- trg_*_normalize_path rewrites a path on the way in with
+-- lab.fn_normalized_path (backslashes to '/', the white space at either end,
+-- runs of '/', '.' segments and a trailing '/' removed), so most of these
+-- clauses are post-normalization invariants rather than something a caller
+-- normally trips over; what normalizing cannot repair (an absolute path, a
+-- drive letter, a '..' segment, nothing left) is refused. A client that looks
+-- a row up by a path it was given compares with lab.fn_normalized_path(<given>),
+-- the one definition, never with the text as given.
 -- The predicate is inlined rather than factored into a helper function so that
 -- the constraints carry no dependency on restore order in a pg_dump/pg_restore.
 CREATE TABLE lab.session (
@@ -244,10 +255,13 @@ CREATE TABLE lab.session (
                                           OR ended_at >= started_at),
     CONSTRAINT session_path_ck CHECK (
             relative_path <> ''
-        AND relative_path = btrim(relative_path)
+        AND relative_path = btrim(relative_path, E' \t\n\r\f\x0B')
         AND relative_path !~ '^([/\\]|[A-Za-z]:)'
         AND relative_path !~ '\\'
-        AND relative_path !~ '(^|/)\.\.(/|$)')
+        AND relative_path !~ '(^|/)\.\.(/|$)'
+        AND relative_path !~ '(^|/)\.(/|$)'
+        AND relative_path !~ '//'
+        AND relative_path !~ '/$')
 );
 
 -- ---------------------------------------------------------------------------
@@ -491,10 +505,13 @@ CREATE TABLE lab.artifact (
     -- See "Relative-path rules" above CREATE TABLE lab.session.
     CONSTRAINT artifact_path_ck CHECK (
             relative_path <> ''
-        AND relative_path = btrim(relative_path)
+        AND relative_path = btrim(relative_path, E' \t\n\r\f\x0B')
         AND relative_path !~ '^([/\\]|[A-Za-z]:)'
         AND relative_path !~ '\\'
-        AND relative_path !~ '(^|/)\.\.(/|$)')
+        AND relative_path !~ '(^|/)\.\.(/|$)'
+        AND relative_path !~ '(^|/)\.(/|$)'
+        AND relative_path !~ '//'
+        AND relative_path !~ '/$')
 );
 CREATE UNIQUE INDEX uq_artifact_supersedes
     ON lab.artifact (supersedes) WHERE supersedes IS NOT NULL;
@@ -945,10 +962,10 @@ CREATE TABLE lab.observation_event (
 
 -- One directory to search, under a registered storage root.
 --   relative_path      the directory, by the relative-path rules above
---                      lab.session and three more that make one directory one
---                      spelling: no '.' segment, no empty segment ('//') and
---                      no trailing '/'. The storage root itself cannot be
---                      listed (the path is not empty): list its folders.
+--                      lab.session, which make one directory one spelling
+--                      (no '.' segment, no empty segment ('//'), no trailing
+--                      '/'). The storage root itself cannot be listed (the
+--                      path is not empty): list its folders.
 --   layout             the module of the tool that reads it.
 --   rig                recorded on the sessions registered from it.
 --   pair_with          another directory on the same storage root whose
@@ -1027,12 +1044,13 @@ CREATE TABLE lab.scan_directory (
             AND window_start < time '24:00' AND window_end < time '24:00'
             AND extract(second FROM window_start) = 0
             AND extract(second FROM window_end) = 0)),
-    -- The session / artifact rule, then the three clauses that leave one
+    -- The session / artifact rule, whose last three clauses leave one
     -- spelling per directory. Without them 'a/./b', 'a//b' and 'a/b/' would
-    -- be three more rows for 'a/b' that the nesting rule cannot recognise.
+    -- be three more rows for 'a/b' that the nesting rule cannot recognise
+    -- (trg_scan_directory_normalize_path writes them as 'a/b').
     CONSTRAINT scan_directory_path_ck CHECK (
             relative_path <> ''
-        AND relative_path = btrim(relative_path)
+        AND relative_path = btrim(relative_path, E' \t\n\r\f\x0B')
         AND relative_path !~ '^([/\\]|[A-Za-z]:)'
         AND relative_path !~ '\\'
         AND relative_path !~ '(^|/)\.\.(/|$)'
@@ -1172,10 +1190,13 @@ CREATE TABLE lab.scan_file (
     -- See "Relative-path rules" above CREATE TABLE lab.session.
     CONSTRAINT scan_file_path_ck CHECK (
             relative_path <> ''
-        AND relative_path = btrim(relative_path)
+        AND relative_path = btrim(relative_path, E' \t\n\r\f\x0B')
         AND relative_path !~ '^([/\\]|[A-Za-z]:)'
         AND relative_path !~ '\\'
-        AND relative_path !~ '(^|/)\.\.(/|$)')
+        AND relative_path !~ '(^|/)\.\.(/|$)'
+        AND relative_path !~ '(^|/)\.(/|$)'
+        AND relative_path !~ '//'
+        AND relative_path !~ '/$')
 );
 
 -- ---------------------------------------------------------------------------
@@ -1536,13 +1557,37 @@ CREATE TRIGGER trg_verification_normalize
 -- folder that already has one. Normalizing means one folder is one row no
 -- matter which OS registered it. The path CHECKs still reject the things that
 -- cannot be repaired by rewriting -- absolute paths, drive letters, and '..'
--- escapes -- and their backslash clause remains as a post-normalization
--- invariant.
+-- escapes -- and their other clauses remain as post-normalization
+-- invariants.
+--
+-- lab.fn_normalized_path is the one definition of the spelling, used by the
+-- trigger and by every client that looks a row up by a path it was given
+-- (WHERE relative_path = lab.fn_normalized_path(<given>)). In order:
+-- backslashes become '/'; the white space at either end (space, tab, CR, LF,
+-- FF, VT) is removed; a run of '/' becomes one; '.' segments are removed;
+-- a trailing '/' is removed. Nothing else is rewritten: a leading '/', a
+-- drive letter and '..' are kept, for the CHECKs to refuse (removing them
+-- would turn an absolute path, or one that leaves its root, into another
+-- relative path), and so is anything odd inside a name. On a path the
+-- CHECKs accept it changes nothing.
+CREATE OR REPLACE FUNCTION lab.fn_normalized_path(p_path text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT regexp_replace(                                  -- a trailing '/'
+             regexp_replace(                                -- inner and last '.' segments
+               regexp_replace(                              -- leading './' segments
+                 regexp_replace(                            -- runs of '/'
+                   btrim(replace(p_path, '\', '/'), E' \t\n\r\f\x0B'),
+                   '/{2,}', '/', 'g'),
+                 '^(\./)+', ''),
+               '/\.(?=/|$)', '', 'g'),
+             '/$', '');
+$$;
+
 CREATE OR REPLACE FUNCTION lab.fn_normalize_path() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF NEW.relative_path IS NOT NULL THEN
-        NEW.relative_path := btrim(replace(NEW.relative_path, '\', '/'));
+        NEW.relative_path := lab.fn_normalized_path(NEW.relative_path);
     END IF;
     RETURN NEW;
 END;

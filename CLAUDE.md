@@ -584,7 +584,9 @@ Key behaviors baked into the class:
   Kind=)`, `getVariableDefinitions`, `updateVariableDefinition`,
   `retireVariable` (inline). Writes go through `lab.fn_set_variable` /
   `fn_unset_variable` / `fn_define_variable`; static `normalizeVariableName`
-  mirrors `fn_canonical_variable`.
+  mirrors `fn_canonical_variable` (white space is the Unicode White_Space
+  set in all three clients: the database's `\s` follows its locale, so the
+  clients fold every character it may fold and send the canonical name).
 - Retraction and housekeeping: `retractEvent(id, reason)` /
   `retractArtifact(id, reason)` (through `lab.fn_retract`), `checkIntegrity()`
   (`lab.fn_check_integrity()`), `addHusbandryBatch(T, OccurredAt=)` (one
@@ -599,12 +601,29 @@ Key behaviors baked into the class:
   safe to send again: the digest is stored in `event.attributes.client_digest`;
   the same id and digest is "existing", another digest
   `CarasLabDB:idConflict`; a file already registered with the same bytes at
-  the same path is reused and listed in `attributes.unchanged_outputs`;
-  `MissingInputs="skip"` leaves out inputs not yet in the database
-  (`addEventInput(..., IfExists="skip")` adds them later). Its Detail and
+  the same path is reused (its *active* row, in `artifact_active`) and listed
+  in `attributes.unchanged_outputs`, and a file whose rows are all withdrawn
+  (retracted, or corrected to another file) is refused
+  (`CarasLabDB:fileWithdrawn`), never reused; `MissingInputs="skip"` leaves
+  out inputs not yet in the database (`addEventInput(..., IfExists="skip")`
+  adds them later), and an "existing" answer reports again the inputs that
+  still have no edge and the `replaces` rows not recorded (`SkippedInputs`,
+  `SkippedReplaces`), so a sender whose first answer was lost still queues
+  them (`FakeBackend` does the same). Its Detail and
   Outputs field names are checked against fixed column lists (the Detail
-  columns are `CarasLabDB.recordEventColumns(type)`, static, the one list). Every datetime
-  it is given must be zoned (`CarasLabDB:unzonedTime`).
+  columns are `CarasLabDB.recordEventColumns(type)`, static, the one list),
+  and their values, like a correction's overrides (`pMergeOverrides`), are
+  held to the column's kind by `pColumnValue` (the clients' `column_value`
+  rule: `_at` a zoned datetime, never text; the whole-number columns a whole
+  number). Every datetime it is given must be zoned (`CarasLabDB:unzonedTime`);
+  a NaN or Inf in a struct sent to jsonb is `CarasLabDB:invalidJson`, never
+  null. **A path is looked up as the database writes it**:
+  `lab.fn_normalized_path` (backslashes to `/`, white space at the ends, `//`,
+  `.` segments and a trailing `/` removed) is the one definition, applied by
+  the `trg_*_normalize_path` triggers; every client lookup by a given path
+  (`recordEvent` outputs, `recordArtifactMove`, `RelativePath=` of
+  `getArtifacts` / `getSessions`, in all three clients) compares with
+  `lab.fn_normalized_path(<given>)` in SQL, never with the text as given.
   `CarasLabDB.jsonText(text)` (a `CarasLabDBJson` value, at the repository
   root) sends JSON text to a jsonb column as written, never through
   `jsonencode`. The constructor takes `ConnectTimeout=` (sets

@@ -18,6 +18,8 @@ function newArtifactId = supersedeArtifact(obj, oldArtifactId, opts)
 %   Override struct field names must be actual database column names. Any
 %   column not overridden is carried forward from the superseded row. A field
 %   holding missing, string(missing), NaN, NaT or [] sets that column to NULL.
+%   size_bytes and storage_root_id take a whole number, and a column ending
+%   in _at a datetime with its time zone (see SUPERSEDEEVENT).
 %
 %   A correction may keep the same file (storage_root_id, relative_path,
 %   checksum) -- e.g. to fix role/format/session, or to re-point
@@ -54,7 +56,7 @@ function newArtifactId = supersedeArtifact(obj, oldArtifactId, opts)
     end
 
     s = obj.pArtifactSuccessor(A{1});
-    s = obj.pMergeOverrides(s, opts.Overrides);
+    s = obj.pMergeOverrides(s, opts.Overrides, "Overrides");
 
     % The new row and its carried-forward tags commit together or not at all.
     newArtifactId = obj.pTransact(@() obj.pInsertArtifact(s));

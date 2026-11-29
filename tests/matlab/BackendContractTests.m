@@ -235,6 +235,54 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifyEqual(height(tc.Be.artifacts(struct("StorageRootId", tc.RootId, "RelativePath", tc.rel("s1.mat")))), 1);
         end
 
+        function anInputLeftOutIsAddedAlsoWhenTheFirstAnswerWasLost(tc, Kind)
+            % A record whose input file is not in the database yet: the first send commits
+            % and leaves the input out, but what was to follow it (the record of the edge to
+            % add later) is lost -- here the test discards it. Sent again, the record is
+            % "existing", and the backend says again that the input was left out: the edge's
+            % record is made, and the edge added once the input's file is registered.
+            tc.start(Kind);
+            src = tc.file("lost-input.mat", 2);
+            inId = labclient.Bundles.newId();
+            in = labclient.Bundles.item(src, Role="raw", Kind="session", ArtifactId=inId, ...
+                Sha256=labclient.fileSha256(src), Root=tc.Root, Rel=tc.rel("lost-input.mat"));
+            f = tc.file("lost.mat", 1);
+            a = labclient.Bundles.newId();
+            out = labclient.Bundles.item(f, Role="raw", Kind="session", ArtifactId=a, ...
+                Sha256=labclient.fileSha256(f), Root=tc.Root, Rel=tc.rel("lost.mat"));
+            b = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 12), Inputs=in, Outputs=out, ...
+                SubjectId=tc.Subject));
+            tc.send(b);
+            tc.assertEqual(labclient.Outbox.stateOf(b.bundle_id), "done", tc.said(b.bundle_id));
+            E = labclient.Outbox.list();
+            edges = E.id(E.type == "edges" & E.state == "pending");
+            tc.assertNumElements(edges, 1, "the input's edge waits for its file");
+            labclient.Outbox.move(edges(1), "discarded", Reason="lost, as if MATLAB stopped after the commit");
+
+            labclient.Outbox.move(b.bundle_id, "pending", Reason="sent again by the test");
+            labclient.Sync.flush(Budget=30);
+            tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done", tc.said(b.bundle_id));
+            reason = labclient.Outbox.note(b.bundle_id, "done").reason;
+            tc.verifySubstring(reason, "already in the database");
+            tc.verifySubstring(reason, "1 input(s) sent later", "the backend says the input is still left out");
+            E = labclient.Outbox.list();
+            tc.verifyNumElements(E.id(E.type == "edges" & E.state == "pending"), 1, "the edge's record is made again");
+
+            % The input's file comes in, with a record of its own: the edge is added.
+            it = labclient.Bundles.item(src, Role="raw", Kind="session", ArtifactId=inId, ...
+                Sha256=labclient.fileSha256(src), Root=tc.Root, Rel=tc.rel("lost-input.mat"));
+            tc.send(labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 3), Outputs=it, SubjectId=tc.Subject)));
+            tc.assertEqual(height(tc.Be.artifacts(struct("ArtifactId", inId))), 1, "the input's file is registered");
+            L = tc.Be.lineage(a, "up");
+            tc.verifyTrue(any(string(L.artifact_id) == inId), "the edge the lost answer would have queued");
+            E = labclient.Outbox.list();
+            tc.verifyEmpty(E.id(E.type == "edges" & E.state == "pending"), "nothing waits");
+        end
+
         function aWeighingIsTheSubjectsLatestWeight(tc, Kind)
             tc.start(Kind);
             b = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), EventType="husbandry", ...

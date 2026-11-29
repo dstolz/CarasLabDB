@@ -934,6 +934,36 @@ def test_variables(world):
         db.set_variable("probe", world.session, name, 1)
 
 
+def test_variable_names_fold_what_the_database_folds(db):
+    # Every character lab.fn_canonical_variable reads as white space here
+    # (its \s follows the database's locale) is white space to the client
+    # too, so no name the database accepts is refused locally; a character
+    # the client folds and this database does not leaves a name the database
+    # refuses, so the client's spelling is the only one stored.
+    pattern = "^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$"
+    db_folds = set(db.run_query(
+        "SELECT c FROM generate_series(1, 1114111) AS c WHERE c NOT BETWEEN 55296 AND 57343 "
+        "AND lab.fn_canonical_variable('probe' || chr(c) || 'depth') = 'probe depth'").column("c"))
+    assert {9, 10, 11, 12, 13, 32} <= db_folds
+    client_folds = set()
+    for c in range(1, 0x110000):
+        if 0xD800 <= c <= 0xDFFF:
+            continue
+        try:
+            if CarasLabDB.normalize_variable_name("probe" + chr(c) + "depth") == "probe depth":
+                client_folds.add(c)
+        except Exception:
+            pass
+    assert db_folds <= client_folds
+    extra = sorted(client_folds - db_folds)
+    if extra:
+        refused = db.run_query(
+            "SELECT count(*) AS n FROM unnest(%s::int[]) AS c "
+            "WHERE lab.fn_canonical_variable('probe' || chr(c) || 'depth') ~ %s",
+            [extra, pattern])[0]["n"]
+        assert refused == 0, "the database would store another spelling"
+
+
 def test_variable_definitions(world):
     db = world.db
     name = unique("isi ")
@@ -1071,10 +1101,12 @@ def test_record_artifact_move(world):
     assert db.get_artifacts(artifact_id=artifact).column("artifact_id") == [artifact]
     assert db.get_artifacts(artifact_id=artifact, present_only=True) == []
 
-    # A second file moving to a path whose row exists uses that row.
+    # A second file moving to a path whose row exists uses that row, also when
+    # the path is spelt another way (compared as lab.fn_normalized_path writes it).
     other = world.artifact(recording, "copy.dat", content=world.subject + "raw.dat")
     count = db.run_query("SELECT count(*) AS n FROM lab.artifact")[0]["n"]
-    again = db.record_artifact_move(other, storage_root_id=world.root, relative_path=there,
+    again = db.record_artifact_move(other, storage_root_id=world.root,
+                                    relative_path=there.replace("/", "\\") + "\\",
                                     occurred_at=when(18))
     assert again == {"successor_artifact_id": moved["artifact_id"], "registered": False,
                      "verification_id": None, "disposition_id": again["disposition_id"]}
@@ -1093,6 +1125,9 @@ def test_record_artifact_move(world):
     with raises("invalidValue"):                    # the path it already has
         db.record_artifact_move(third, storage_root_id=world.root, occurred_at=when(19),
                                 relative_path=f"{world.subject}/s1/third.dat")
+    with raises("invalidValue"):                    # ... spelt another way
+        db.record_artifact_move(third, storage_root_id=world.root, occurred_at=when(19),
+                                relative_path=f"{world.subject}\\s1\\./third.dat")
     with raises("artifactNotFound"):
         db.record_artifact_move(new_id(), **args)
     with pytest.raises(psycopg.Error):              # already recorded as moved
@@ -1204,6 +1239,88 @@ def test_record_event_missing_inputs(world):
     out = record(world, event, sha("r"), missing_inputs="skip", **args)
     assert out["skipped_inputs"] == [missing] and out["skipped_replaces"] == [gone]
     assert db.get_event_inputs(event_id=event).column("artifact_id") == [raw]
+
+    # Sent again (the answer to the first send was lost): what that send left
+    # out is still out, and is said again, so the caller can still add it.
+    again = record(world, event, sha("r"), missing_inputs="skip", **args)
+    assert again["outcome"] == "existing"
+    assert again["skipped_inputs"] == [missing] and again["skipped_replaces"] == [gone]
+    # Once the input's file is there and its edge added, it is no longer left out.
+    db.add_artifact(artifact_id=missing, produced_by_event_id=world.recording(),
+                    storage_root_id=world.root, relative_path=f"{world.subject}/s1/late.dat",
+                    checksum=sha("late input"), session_id=world.session)
+    assert record(world, event, sha("r"), missing_inputs="skip", **args)[
+        "skipped_inputs"] == [missing]                              # no edge yet
+    db.add_event_input(event_id=event, artifact_id=missing, if_exists="skip")
+    done = record(world, event, sha("r"), missing_inputs="skip", **args)
+    assert done["skipped_inputs"] == [] and done["skipped_replaces"] == [gone]
+
+
+def test_record_event_compares_paths_as_the_database_writes_them(world):
+    db = world.db
+    windows = f"{world.subject}\\s1\\paths\\out.mat"           # fullfile on Windows
+    stored = f"{world.subject}/s1/paths/out.mat"
+    output = {"storage_root_id": world.root, "relative_path": windows, "checksum": sha("p1")}
+    event = new_id()
+    first = record(world, event, sha("paths 1"), outputs=[output])
+    assert world.text("SELECT relative_path AS v FROM lab.artifact WHERE artifact_id = %s",
+                      first["output_ids"]) == stored
+    # Sent again: the file it registered is found under the path as given.
+    again = record(world, event, sha("paths 1"), outputs=[output])
+    assert (again["outcome"], again["output_ids"]) == ("existing", first["output_ids"])
+    # Another record of the same bytes, spelt another way: the same row, unchanged.
+    for spelling in (windows, stored + "/", f" {world.subject}//s1/./paths/out.mat\t"):
+        out = record(world, new_id(), sha("paths " + spelling),
+                     outputs=[dict(output, relative_path=spelling)])
+        assert (out["output_ids"], out["unchanged"]) == (first["output_ids"], [True])
+    # Two outputs that are one file are refused, also when spelt differently.
+    count = db.run_query("SELECT count(*) AS n FROM lab.event")[0]["n"]
+    with raises("invalidValue"):
+        record(world, new_id(), sha("paths twice"),
+               outputs=[dict(output, checksum=sha("p2")),
+                        dict(output, relative_path=stored, checksum=sha("p3"))])
+    assert db.run_query("SELECT count(*) AS n FROM lab.event")[0]["n"] == count
+    # The getters compare the same way.
+    assert db.get_artifacts(storage_root_id=world.root, relative_path=windows).column(
+        "artifact_id") == first["output_ids"]
+    assert db.get_sessions(storage_root_id=world.root,
+                           relative_path=f"{world.subject}\\s1\\").column(
+        "session_id") == [world.session]
+
+
+def test_record_event_refuses_a_file_whose_rows_are_withdrawn(world):
+    db = world.db
+    path = f"{world.subject}/s1/withdrawn.mat"
+    output = {"storage_root_id": world.root, "relative_path": path, "checksum": sha("w1")}
+    first = record(world, new_id(), sha("w run 1"), outputs=[output])
+    row = first["output_ids"][0]
+    count = lambda: db.run_query("SELECT count(*) AS n FROM lab.event")[0]["n"]  # noqa: E731
+    before = count()
+
+    # Retracted: the row is not reused (the new event would produce nothing,
+    # and no active row would describe the file).
+    db.retract_artifact(row, "a bad run")
+    with raises("fileWithdrawn") as info:
+        record(world, new_id(), sha("w run 2"), outputs=[output])
+    assert row in str(info.value) and "retracted" in str(info.value)
+    assert count() == before
+
+    # Corrected to describe another file: the row there is not this file's.
+    other = {"storage_root_id": world.root, "relative_path": f"{world.subject}/s1/moved.mat",
+             "checksum": sha("w2")}
+    moved_from = record(world, new_id(), sha("w run 3"), outputs=[other])["output_ids"][0]
+    before = count()
+    moved_to = db.supersede_artifact(moved_from, overrides={
+        "relative_path": f"{world.subject}/s1/elsewhere/moved.mat"})
+    with raises("fileWithdrawn") as info:
+        record(world, new_id(), sha("w run 4"), outputs=[other])
+    assert moved_from in str(info.value) and moved_to in str(info.value)
+    assert count() == before
+
+    # Superseding the retracted row restores it: then it is reused.
+    restored = db.supersede_artifact(row)
+    out = record(world, new_id(), sha("w run 5"), outputs=[output])
+    assert (out["output_ids"], out["unchanged"]) == ([restored], [True])
 
 
 def test_record_event_checks_before_it_writes(world):
