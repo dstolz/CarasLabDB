@@ -7,8 +7,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
 %   Covered: user-defined variables (set, update, unset, history, units and
 %   type mismatches, definitions), retraction, the current person taken from
 %   the database login, ActiveOnly=false reading the *_version views,
-%   checkIntegrity, addHusbandryBatch, and addArtifactFromFile /
-%   fileChecksum against known hashes.
+%   checkIntegrity, addHusbandryBatch, addArtifactFromFile /
+%   fileChecksum against known hashes, and getProjectBadge.
 %
 %   Like TAGTESTS, the tests tagged "Database" run against the scratch
 %   database of the shared fixture LABSCRATCHDB (opt-in; see "help
@@ -98,7 +98,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
                 @() db.defineVariable("depth", ValueType="integer")
                 @() db.getRetractions(Kind="subject")
                 @() db.retractEvent(id, "   ")
-                @() db.retractArtifact(id, string(missing))};
+                @() db.retractArtifact(id, string(missing))
+                @() db.getProjectBadge("not a uuid")
+                @() db.getProjectBadge(string(missing))};
             for i = 1:numel(calls)
                 tc.verifyError(calls{i}, ?MException, func2str(calls{i}));
             end
@@ -152,7 +154,10 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
                 @() db.getRetractions(Kind="event")
                 "FROM lab.retraction WHERE entity_kind = 'event' ORDER BY retraction_id"
                 @() db.checkIntegrity()
-                "FROM lab.fn_check_integrity() ORDER BY (severity = 'error') DESC"};
+                "FROM lab.fn_check_integrity() ORDER BY (severity = 'error') DESC"
+                @() db.getProjectBadge("ABCDEF00-0000-0000-0000-000000000002")
+                "SELECT svg FROM lab.project_badge WHERE project_id = " + ...
+                    "'abcdef00-0000-0000-0000-000000000002'::uuid"};
             for i = 1:2:numel(want)
                 conn.clearLog();
                 try
@@ -730,6 +735,30 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
             tc.verifyEqual(double(A.size_bytes), 3);
             tc.verifyEqual(height(db.getArtifacts(Checksum=upper(VariableTests.AbcSha256), ...
                 SessionId=w.SessionId)), 1);
+        end
+
+        function projectBadgeIsTheStoredText(tc)
+            % getProjectBadge returns the SVG text the database drew for a
+            % new project, exactly as stored, and File= writes those bytes.
+            db = tc.requireDb();
+            w = tc.Fx.makeWorld("badge", 0);
+            svg = db.getProjectBadge(upper(w.ProjectId));
+            q = " FROM lab.project_badge WHERE project_id = '" + w.ProjectId + "'";
+            tc.verifyEqual(svg, string(tc.Fx.scalar("SELECT svg" + q)));
+            tc.verifyEqual(svg, string(tc.Fx.scalar( ...
+                "SELECT lab.fn_project_badge_svg(project_id, design_no)" + q)));
+            tc.verifyTrue(startsWith(svg, "<svg ") && endsWith(svg, "</svg>"));
+
+            folder = tc.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture).Folder;
+            file = VariableTests.writeBytes(fullfile(folder, "badge.svg"), uint8('an older file'));
+            tc.verifyEqual(db.getProjectBadge(w.ProjectId, File=file), svg);
+            fid = fopen(file, "r");
+            bytes = fread(fid, Inf, "*uint8")';
+            fclose(fid);
+            tc.verifyEqual(bytes, unicode2native(char(svg), 'UTF-8'), "the file holds the text, byte for byte");
+
+            err = tc.errorOf(@() db.getProjectBadge("00000000-0000-0000-0000-00000000ffff"));
+            tc.verifyEqual(string(err.identifier), "CarasLabDB:projectNotFound");
         end
     end
 

@@ -317,6 +317,30 @@ refused(second.finish(), "is already on protocol " + pb,
 check(one("SELECT protocol_code FROM lab.protocol_assignment_current WHERE subject_id = %s",
           (subject,)) == pb,
       "after the withdrawal the subject is not back on the protocol before it")
+
+
+# ---------------------------------------------------------------------------
+# Two projects created at once: the second badge is chosen after the first is
+# committed, so it is one of the least-used designs counting the first.
+# ---------------------------------------------------------------------------
+create = "INSERT INTO lab.project (name) VALUES (%s) RETURNING project_id::text"
+p1 = first.execute(create, ("cq badge 1 " + tag,)).fetchone()[0]
+second = Second(create, ("cq badge 2 " + tag,))
+second.waits("two projects created at once")
+first.commit()
+second.finish()
+check(second.error is None, "badges: the second project was refused: %s" % second.error)
+p2 = second.result[0]
+check(one("""
+    WITH uses AS (
+        SELECT d, (SELECT count(*) FROM lab.project_badge b
+                   WHERE b.design_no = d AND b.project_id <> %s::uuid) AS n
+        FROM generate_series(0, 127) AS d)
+    SELECT (SELECT n FROM uses
+            WHERE d = (SELECT design_no FROM lab.project_badge WHERE project_id = %s::uuid))
+         = (SELECT min(n) FROM uses)
+       AND EXISTS (SELECT 1 FROM lab.project_badge WHERE project_id = %s::uuid)""", (p2, p2, p1)),
+      "badges: the second project's design is not one of the least used, counting the first's")
 first.close()
 
 print("check_schema_concurrency: OK")

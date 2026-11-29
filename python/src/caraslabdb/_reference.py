@@ -310,6 +310,27 @@ class Reference:
              "kind": V.as_text(kind, "kind")},
             order_by="project_id, created_at, project_artifact_id")
 
+    def get_project_badge(self, project_id: str, *, file: Any = None) -> str:
+        """A project's badge: its picture, as SVG text, exactly as the database stores it.
+
+        The database draws every project's badge when the project is created
+        (lab.project_badge). file= also writes the text to that path, byte for
+        byte (an existing file is replaced). The badge is not an identifier:
+        two projects may share a design. Errors: "projectNotFound".
+        """
+        checked = V.check_uuid(project_id, "project_id")
+        if checked is None:
+            raise V.invalid("project_id is required.")
+        rows = self._fetch(f"SELECT svg FROM {self._t('project_badge')} WHERE project_id = %s::uuid",
+                           [checked])
+        if not rows:
+            raise CarasLabDBError("projectNotFound", f"No project with id {project_id}.")
+        svg = rows[0]["svg"]
+        if V.is_provided(file):
+            with open(file, "wb") as handle:
+                handle.write(svg.encode("utf-8"))
+        return svg
+
     def get_subjects(self, *, subject_id: str | None = None, project_id: str | None = None,
                      species_code: str | None = None, sex: str | None = None,
                      tags: Any = None, any_tags: Any = None, not_tags: Any = None) -> Rows:

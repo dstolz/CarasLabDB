@@ -109,6 +109,13 @@ GRANT INSERT (person_id, full_name, email, role, is_active, created_at)
 -- types arrive with a migration.
 REVOKE INSERT ON lab.event_type FROM lab_rw;
 
+-- And except lab.project_badge: the database draws a project's badge when the
+-- project is created (lab.fn_assign_project_badge, SECURITY DEFINER, from
+-- trg_project_badge), and only the owner changes one afterwards. No UPDATE on
+-- it is granted below. A member who could write it could put any markup in
+-- front of every client that shows the picture.
+REVOKE INSERT ON lab.project_badge FROM lab_rw;
+
 -- And except everything about the unattended search for new files
 -- (design_docs/nas-import.md). The scan logs decide what the search does
 -- next: a member who could write lab.scan_run could postpone a directory's
@@ -185,9 +192,10 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT SELECT ON TABLES TO lab_rw, lab_ro;
 ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT INSERT ON TABLES TO lab_rw;
 ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT USAGE, SELECT ON SEQUENCES TO lab_rw;
 
--- Every function except lab.fn_rename_subject keeps PostgreSQL's default
--- EXECUTE for PUBLIC. None is SECURITY DEFINER but the row_history trigger
--- and lab.fn_rename_subject, so lab.fn_tag, lab.fn_register_tag,
+-- Every function except lab.fn_rename_subject, lab.fn_assign_project_badge
+-- and lab.fn_project_badge_on_insert keeps PostgreSQL's default EXECUTE for
+-- PUBLIC. None is SECURITY DEFINER but the row_history trigger and those
+-- three, so lab.fn_tag, lab.fn_register_tag,
 -- lab.fn_set_variable, lab.fn_unset_variable, lab.fn_retract,
 -- lab.fn_assign_protocol and lab.fn_withdraw_protocol_assignment write with
 -- the caller's privileges: lab_rw can use them, and lab_ro calling them is
@@ -204,3 +212,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT USAGE, SELECT ON SEQUENCES TO lab_r
 -- lab.maintenance_log -- with those they could rename by a plain UPDATE that
 -- leaves no maintenance_log row, or forge one. trg_subject_id_guard lets
 -- only a role holding that EXECUTE change a subject id.
+--
+-- lab.fn_assign_project_badge (a new badge for a project, or the design
+-- named) is the owner's alone and is granted to no one. Its trigger function,
+-- lab.fn_project_badge_on_insert, is REVOKEd as well, so that no member can
+-- attach it to a table of their own and reach the badges through it.

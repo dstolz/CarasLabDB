@@ -904,6 +904,42 @@ classdef CarasLabDB < handle
             T = obj.pSelectFrom(obj.pT("project_artifact"), f, ...
                 OrderBy="project_id, created_at, project_artifact_id");
         end
+
+        function svg = getProjectBadge(obj, projectId, opts)
+            %GETPROJECTBADGE A project's badge: its picture, as SVG text.
+            %   svg = db.getProjectBadge(pid)
+            %   db.getProjectBadge(pid, File="badge.svg"); uiimage(fig, ImageSource="badge.svg")
+            %
+            %   The database draws every project's badge when the project is
+            %   created and stores it (lab.project_badge); this returns that
+            %   text exactly as stored. File= also writes it to that file,
+            %   byte for byte (an existing file is replaced). The badge is
+            %   not an identifier: two projects may share a design. Only the
+            %   database's owner changes a badge (lab.fn_assign_project_badge).
+            %
+            %   Errors: CarasLabDB:projectNotFound (no project with that id),
+            %   CarasLabDB:fileNotWritable (File= could not be opened).
+            arguments
+                obj (1,1) CarasLabDB
+                projectId (1,1) string {mustBeNonmissing}
+                opts.File (1,1) string = string(missing)
+            end
+            id = obj.sqlLiteral(CarasLabDB.pCheckUuid(projectId, "ProjectId")) + "::uuid";
+            T = obj.pSelect("SELECT svg FROM " + obj.pT("project_badge") + ...
+                " WHERE project_id = " + id);
+            if height(T) == 0
+                error("CarasLabDB:projectNotFound", "No project with id %s.", projectId);
+            end
+            svg = string(T.svg(1));
+            if obj.pIsProvided(opts.File)
+                fid = fopen(char(opts.File), 'w');
+                if fid < 0
+                    error("CarasLabDB:fileNotWritable", "Could not open %s for writing.", opts.File);
+                end
+                closeFile = onCleanup(@() fclose(fid)); %#ok<NASGU>
+                fwrite(fid, unicode2native(char(svg), 'UTF-8'), 'uint8');
+            end
+        end
     end
 
     % ==================================================================

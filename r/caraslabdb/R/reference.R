@@ -305,6 +305,23 @@ CarasLabDB$set("public", "get_project_artifacts", function(project_artifact_id =
     order_by = "project_id, created_at, project_artifact_id")
 })
 
+# A project's badge: its picture, as SVG text, exactly as the database stores
+# it. The database draws every project's badge when the project is created
+# (lab.project_badge). file = also writes the text to that path, byte for
+# byte (an existing file is replaced). The badge is not an identifier: two
+# projects may share a design. Errors: CarasLabDB_projectNotFound.
+CarasLabDB$set("public", "get_project_badge", function(project_id, file = NULL) {
+  checked <- required(check_uuid(project_id, "project_id"), "project_id")
+  bound <- binder()
+  sql <- paste0("SELECT svg FROM ", private$t("project_badge"),
+                " WHERE project_id = ", bound$text(checked, "::uuid"))
+  rows <- private$fetch(sql, bound$values())
+  if (!nrow(rows)) caras_stop("projectNotFound", "No project with id ", project_id, ".")
+  svg <- rows$svg[1]
+  if (is_provided(file)) writeBin(charToRaw(enc2utf8(svg)), file)
+  svg
+})
+
 CarasLabDB$set("public", "get_subjects", function(subject_id = NULL, project_id = NULL,
                                                   species_code = NULL, sex = NULL, tags = NULL,
                                                   any_tags = NULL, not_tags = NULL) {

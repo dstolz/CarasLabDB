@@ -23,7 +23,7 @@ data. It has nine parts:
   `scan_directory`, `scan_run`, `scan_run_result`, `scan_file`) and the
   colony and protocol tables (`breeder_pair`, `litter`, `protocol`,
   `protocol_species_limit`, `protocol_assignment`,
-  `protocol_assignment_withdrawal`); `design_docs/tagging.md`, `design_docs/variables.md`,
+  `protocol_assignment_withdrawal`) and `project_badge`; `design_docs/tagging.md`, `design_docs/variables.md`,
   `design_docs/forms.md` and `design_docs/nas-import.md` are the user-facing
   guides.
 - **`@CarasLabDB/`** — a MATLAB class-folder wrapper (`CarasLabDB` class) that
@@ -656,6 +656,24 @@ records:
   never an update. Expired is `lab.fn_protocol_expired` (in force through
   `expires_on`, by the date in America/New_York, never `current_date`).
   `protocol_usage` counts per protocol and species.
+- **Project badges** (`database-design.md` §3.2). `project_badge` holds
+  each project's picture as SVG text, one row per project (mutable, in
+  `row_history`). The database draws it: `trg_project_badge` (AFTER INSERT on
+  `lab.project`) calls `lab.fn_assign_project_badge`, which under one
+  advisory lock takes the least-used of the 128 designs (`design_no`: 4
+  background colours x 8 motifs of flat, overlapping shapes x 4 colourings,
+  in a five-colour palette; ties by SHA-256 of the project id and the
+  design) and stores
+  `lab.fn_project_badge_svg`'s text. Rules a change must keep: clients only read the text
+  (`getProjectBadge` / `get_project_badge`, `File=` writes it byte for byte)
+  and never draw a badge; only the owner changes one (`fn_assign_project_badge`
+  and the SECURITY DEFINER trigger function are REVOKEd from PUBLIC, `lab_rw`
+  has no INSERT or UPDATE on the table); a badge is not an identifier (designs
+  are shared past 128 projects); the drawing rules of a `generator_version`
+  never change (`schema_test.sql` pins a digest of version 1); a change is a
+  new version, and stored badges stay as drawn; a page shows the SVG as an
+  image (`<img src="data:image/svg+xml,...">`), never as markup inserted into
+  the page.
 - `lab.fn_check_integrity()` has 19 checks (see `database-design.md` §4.2);
   a new invariant that a constraint cannot enforce gets a check there.
 

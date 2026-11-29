@@ -157,6 +157,25 @@ test_that("projects, members and documents", {
   expect_db_error(db$add_project_artifact(project_id = w$project, title = "x", kind = "url"))
 })
 
+test_that("a project's badge is the text the database stores", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  svg <- db$get_project_badge(w$project)
+  expect_identical(svg, w$text("SELECT svg AS v FROM lab.project_badge WHERE project_id = $1",
+                               w$project))
+  expect_identical(svg, w$text(paste("SELECT lab.fn_project_badge_svg(project_id, design_no) AS v",
+                                     "FROM lab.project_badge WHERE project_id = $1"), w$project))
+  expect_true(startsWith(svg, "<svg ") && endsWith(svg, "</svg>"))
+  path <- tempfile(fileext = ".svg")
+  writeBin(charToRaw("an older file"), path)
+  expect_identical(db$get_project_badge(toupper(w$project), file = path), svg)
+  expect_identical(readBin(path, "raw", file.size(path)), charToRaw(enc2utf8(svg)))
+  expect_caras(db$get_project_badge(new_id()), "projectNotFound")
+  expect_caras(db$get_project_badge("not a uuid"), "invalidValue")
+  expect_caras(db$get_project_badge(NULL), "invalidValue")
+})
+
 test_that("subjects and sessions are added and edited in place", {
   skip_without_db()
   w <- new_world()

@@ -223,6 +223,36 @@ SELECT pg_temp.expect_error(
 SELECT pg_temp.expect_error(
     $q$ALTER TABLE lab.event DISABLE TRIGGER trg_immutable_event$q$, 'must be owner');
 
+-- A project a member creates gets its badge from the database; the member
+-- may read it but not write it, ask for another, or reach the badges through
+-- the trigger function.
+INSERT INTO lab.project (project_id, name)
+VALUES ('00000000-0000-0000-0000-0000000000b2', 'roles-test-member-project');
+SELECT pg_temp.assert(
+    (SELECT svg = lab.fn_project_badge_svg(project_id, design_no)
+       FROM lab.project_badge WHERE project_id = '00000000-0000-0000-0000-0000000000b2')
+    AND (SELECT count(DISTINCT design_no) FROM lab.project_badge) = 2,
+    'a project a member creates gets a badge of its own');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.project_badge (project_id, design_no, generator_version, svg)
+       VALUES ('00000000-0000-0000-0000-0000000000b1', 0, 1, '<svg x></svg>')$q$,
+    'permission denied');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.project_badge SET svg = '<svg onload="x"></svg>'$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.project_badge$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_assign_project_badge('00000000-0000-0000-0000-0000000000b2')$q$,
+    'permission denied');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_assign_project_badge('00000000-0000-0000-0000-0000000000b2', 3)$q$,
+    'permission denied');
+CREATE TEMP TABLE project (project_id uuid);
+SELECT pg_temp.expect_error(
+    $q$CREATE TRIGGER t AFTER INSERT ON pg_temp.project
+       FOR EACH ROW EXECUTE FUNCTION lab.fn_project_badge_on_insert()$q$,
+    'permission denied');
+DROP TABLE pg_temp.project;
+
 -- May not rename a subject: not through the function, not with a plain
 -- UPDATE, and not by setting the maintenance flags by hand.
 SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('R1', 'R1x')$q$, 'permission denied');
@@ -375,6 +405,13 @@ SELECT pg_temp.assert(
     AND lab.fn_tag_match('subject', 'R1', ARRAY['topic:roles_test'])
     AND NOT EXISTS (SELECT 1 FROM lab.fn_tag_filter_problems('subject', ARRAY['topic:roles_test'])),
     'the read-only login reads tables, views and the read-only functions');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.project_badge
+      WHERE svg = lab.fn_project_badge_svg(project_id, design_no)) = 2,
+    'the read-only login reads the badges and may draw one');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_assign_project_badge('00000000-0000-0000-0000-0000000000b1')$q$,
+    'permission denied');
 SELECT pg_temp.expect_error(
     $q$INSERT INTO lab.event (event_type, subject_id, occurred_at) VALUES ('husbandry', 'R1', now())$q$,
     'permission denied');
