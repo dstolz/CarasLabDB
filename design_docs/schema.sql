@@ -3378,18 +3378,15 @@ REVOKE ALL ON FUNCTION lab.fn_rename_subject(text, text) FROM PUBLIC;
 --     degrees from SHA-256 of the project id, so two projects that share a
 --     design usually still differ;
 --   * a thin cream rim, which keeps the navy circle visible on a dark page.
--- The palette keeps a CIEDE2000 difference of at least 16.8 between any two
--- of its colours under simulated protanopia, deuteranopia and tritanopia
--- (Machado et al. 2009, full severity; the closest pair is coral and amber
--- under deuteranopia). Every coordinate is a constant, so the text is the
--- same on every server. The picture has no id, script, style or text: it is
+-- The palette is the one of the reference design the lab chose. Every
+-- coordinate is a constant, so the text is the same on every server. The picture has no id, script, style or text: it is
 -- the same as a file, an <img> or markup put into a page.
 CREATE OR REPLACE FUNCTION lab.fn_project_badge_svg(p_project_id uuid, p_design_no integer)
 RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     -- teal, coral, amber, navy, cream
-    palette constant text[] := ARRAY['#2A9D8F', '#E4634A', '#F6C14B', '#1D3557', '#F3EBD3'];
+    palette constant text[] := ARRAY['#33A49D', '#F2775A', '#F7AA36', '#1D355B', '#F1E8C9'];
     v_bg     integer;   -- index into palette
     v_motif  integer;
     v_others integer[];
@@ -3456,7 +3453,7 @@ BEGIN
     RETURN '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">'
         || '<circle cx="32" cy="32" r="32" fill="' || palette[v_bg] || '"/>'
         || v_inner
-        || '<circle cx="32" cy="32" r="31.25" fill="none" stroke="#F3EBD3" stroke-width="1.5"/>'
+        || '<circle cx="32" cy="32" r="31.25" fill="none" stroke="#F1E8C9" stroke-width="1.5"/>'
         || '</svg>';
 END;
 $$;

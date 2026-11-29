@@ -204,8 +204,8 @@ recorded, with its previous value, in `row_history` (§3.6).
 
 **Badges.** A badge is one of 128 designs (`design_no`, 0–127), each a 64 × 64
 circle drawn by `lab.fn_project_badge_svg` in flat, overlapping shapes and a
-five-colour palette: teal `#2A9D8F`, coral `#E4634A`, amber `#F6C14B`, navy
-`#1D3557`, cream `#F3EBD3`.
+five-colour palette, the one of the reference design the lab chose: teal
+`#33A49D`, coral `#F2775A`, amber `#F7AA36`, navy `#1D355B`, cream `#F1E8C9`.
 
 | Part | From | Values |
 |---|---|---|
@@ -215,9 +215,6 @@ five-colour palette: teal `#2A9D8F`, coral `#E4634A`, amber `#F6C14B`, navy
 | Turn | SHA-256 of the project id | quadrants, arc, split diamond and rings turned by 0, 90, 180 or 270° |
 | Rim | — | a thin cream ring, which keeps a navy badge visible on a dark page |
 
-Under simulated protanopia, deuteranopia and tritanopia (Machado et al. 2009,
-full severity), no two colours of the palette are closer than a CIEDE2000
-difference of 16.8; the closest pair is coral and amber under deuteranopia.
 At small sizes (about 24 px) the background and the motif are what tell
 badges apart: 32 combinations, each in four colourings.
 

@@ -662,8 +662,8 @@ records:
   `lab.project`) calls `lab.fn_assign_project_badge`, which under one
   advisory lock takes the least-used of the 128 designs (`design_no`: 4
   background colours x 8 motifs of flat, overlapping shapes x 4 colourings,
-  in a five-colour palette checked under simulated colour-vision
-  deficiencies; ties by SHA-256 of the project id and the design) and stores
+  in a five-colour palette; ties by SHA-256 of the project id and the
+  design) and stores
   `lab.fn_project_badge_svg`'s text. Rules a change must keep: clients only read the text
   (`getProjectBadge` / `get_project_badge`, `File=` writes it byte for byte)
   and never draw a badge; only the owner changes one (`fn_assign_project_badge`

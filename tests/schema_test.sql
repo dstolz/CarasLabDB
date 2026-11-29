@@ -3830,7 +3830,7 @@ SELECT pg_temp.assert(
 SELECT pg_temp.assert(
     (SELECT md5(string_agg(lab.fn_project_badge_svg('00000000-0000-0000-0000-0000000000b1', d),
                            '' ORDER BY d))
-       FROM generate_series(0, 127) AS d) = '08068f0cf8fc5f83d6b5dcffe0558b6e',
+       FROM generate_series(0, 127) AS d) = 'de9c9e39e46b78e2a87e7a417b1a0031',
     'the version-1 drawing rules give the text they always gave');
 SELECT pg_temp.expect_error(
     $q$SELECT lab.fn_project_badge_svg('00000000-0000-0000-0000-0000000000b1', 128)$q$,
