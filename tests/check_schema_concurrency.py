@@ -277,6 +277,46 @@ first.commit()
 second.finish()
 check(second.error is not None and second.error.sqlstate == "CLB03",
       "two corrections of one entry: the second is not CLB03: %r" % second.error)
+
+
+# ---------------------------------------------------------------------------
+# A subject's protocol assignments and withdrawals: one writer at a time per
+# subject, so each is decided on what the one before it committed, and the
+# subject's protocol now is the assignment the policy accepted last.
+# ---------------------------------------------------------------------------
+pa, pb = "CQ-PA-" + tag, "CQ-PB-" + tag
+s.execute("INSERT INTO lab.protocol (code) VALUES (%s), (%s)", (pa, pb))
+assign = "SELECT lab.fn_assign_protocol(%s, %s)"
+first.execute(assign, (subject, pa))
+second = Second(assign, (subject, pa))
+second.waits("two assignments of one subject to one protocol")
+first.commit()
+refused(second.finish(), "is already on protocol " + pa,
+        "two assignments of one subject to one protocol")
+check(one("SELECT count(*) FROM lab.protocol_assignment WHERE subject_id = %s", (subject,)) == 1,
+      "a subject was put on one protocol twice by two writers")
+
+first.execute(assign, (subject, pb))
+second = Second(assign, (subject, pa))
+second.waits("assignments of one subject to two protocols")
+first.commit()
+second.finish()
+check(second.error is None, "protocol order: the second assignment was refused: %s" % second.error)
+check(one("SELECT protocol_code FROM lab.protocol_assignment_current WHERE subject_id = %s",
+          (subject,)) == pa,
+      "protocol order: the assignment accepted last is not the subject's protocol now")
+
+latest = one("SELECT assignment_id FROM lab.protocol_assignment_current WHERE subject_id = %s",
+             (subject,))
+first.execute("SELECT lab.fn_withdraw_protocol_assignment(%s, 'entered in error')", (latest,))
+second = Second(assign, (subject, pb))
+second.waits("a withdrawal, then an assignment of the same subject")
+first.commit()
+refused(second.finish(), "is already on protocol " + pb,
+        "a withdrawal, then an assignment of the same subject")
+check(one("SELECT protocol_code FROM lab.protocol_assignment_current WHERE subject_id = %s",
+          (subject,)) == pb,
+      "after the withdrawal the subject is not back on the protocol before it")
 first.close()
 
 print("check_schema_concurrency: OK")

@@ -265,6 +265,156 @@ CREATE TABLE lab.session (
 );
 
 -- ---------------------------------------------------------------------------
+-- Breeding colony and IACUC protocols
+-- ---------------------------------------------------------------------------
+-- The colony's breeder pairs and their litters, and the IACUC protocols the
+-- animals are used under. The pairs, litters, protocols and the approved
+-- numbers of animals are records the lab keeps up to date, so they are
+-- mutable and every change goes to lab.row_history, like lab.subject. Which
+-- protocol an animal is on is not: it is an append-only log
+-- (lab.protocol_assignment) whose latest row that is not withdrawn is the
+-- animal's protocol now, so the history of every animal on every protocol is
+-- kept, as tags and variables keep theirs.
+
+-- A breeding pair. Its dam and sire are subjects (BF-n, BM-n), so a subject
+-- rename cascades here; the table is mutable, so the cascade is an ordinary
+-- UPDATE that lab.row_history records. Either parent may be unrecorded.
+CREATE TABLE lab.breeder_pair (
+    pair_code       text PRIMARY KEY,            -- 'A' .. 'FF'
+    dam_subject_id  text REFERENCES lab.subject(subject_id) ON UPDATE CASCADE,
+    sire_subject_id text REFERENCES lab.subject(subject_id) ON UPDATE CASCADE,
+    arrived_on      date,
+    retired_on      date,
+    notes           text,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    created_by      uuid REFERENCES lab.person(person_id),
+    -- The subject_id rule: a code with a stray space is a second pair that
+    -- looks the same.
+    CONSTRAINT breeder_pair_code_ck CHECK (pair_code <> '' AND pair_code = btrim(pair_code)),
+    CONSTRAINT breeder_pair_parents_distinct_ck CHECK (
+        dam_subject_id IS NULL OR sire_subject_id IS NULL OR dam_subject_id <> sire_subject_id),
+    CONSTRAINT breeder_pair_dates_ck CHECK (
+        retired_on IS NULL OR arrived_on IS NULL OR retired_on >= arrived_on)
+);
+
+-- A litter of a pair. n_pups is the count the breeding record gives, which
+-- can be fewer than the animals filed under the litter; it is kept as the
+-- record has it and never derived from them. scheduled_wean_on is the date
+-- the record plans for weaning, not an event: a wean that happened is a
+-- husbandry event. lab.birth_event.litter_id refers to this table, so a
+-- litter with births can be neither deleted nor given another id.
+CREATE TABLE lab.litter (
+    litter_id         text PRIMARY KEY,          -- 'LITTER-ID-1'
+    pair_code         text REFERENCES lab.breeder_pair(pair_code) ON UPDATE CASCADE,
+    litter_number     integer,                   -- the pair's 1st, 2nd, ... litter
+    born_on           date,
+    n_pups            integer,
+    scheduled_wean_on date,
+    claimed_by        uuid REFERENCES lab.person(person_id),
+    notes             text,
+    created_at        timestamptz NOT NULL DEFAULT now(),
+    created_by        uuid REFERENCES lab.person(person_id),
+    CONSTRAINT litter_id_ck CHECK (litter_id <> '' AND litter_id = btrim(litter_id)),
+    CONSTRAINT litter_number_ck CHECK (litter_number IS NULL OR litter_number > 0),
+    CONSTRAINT litter_n_pups_ck CHECK (n_pups IS NULL OR n_pups >= 0),
+    CONSTRAINT uq_litter_pair_number UNIQUE (pair_code, litter_number)
+);
+
+-- An IACUC protocol, keyed by its code ('R-JUN-22-31'). The animals on it
+-- refer to the code (lab.protocol_assignment), so once it has an assignment
+-- its code never changes. A protocol is in force through expires_on, the
+-- last day of its approval; lab.fn_protocol_expired is the one definition of
+-- "expired".
+CREATE TABLE lab.protocol (
+    code        text PRIMARY KEY,
+    title       text,
+    description text,
+    approved_on date,
+    expires_on  date,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    created_by  uuid REFERENCES lab.person(person_id),
+    CONSTRAINT protocol_code_ck CHECK (code <> '' AND code = btrim(code)),
+    CONSTRAINT protocol_dates_ck CHECK (
+        expires_on IS NULL OR approved_on IS NULL OR expires_on >= approved_on)
+);
+
+-- How many animals of one species a protocol is approved for, as the
+-- approval letter states it (typed in by hand). lab.protocol_usage compares
+-- it with the animals assigned; lab.fn_check_integrity reports a protocol
+-- that has more of a species than approved, or animals of a species it has
+-- no row for (protocol_limit_exceeded).
+CREATE TABLE lab.protocol_species_limit (
+    protocol_code text NOT NULL REFERENCES lab.protocol(code) ON UPDATE CASCADE,
+    species_code  text NOT NULL REFERENCES lab.species(code),
+    approved_n    integer NOT NULL,
+    note          text,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    created_by    uuid REFERENCES lab.person(person_id),
+    PRIMARY KEY (protocol_code, species_code),
+    CONSTRAINT protocol_species_limit_n_ck CHECK (approved_n >= 0)
+);
+
+-- Which protocol a subject is on, from when: an append-only log, one row per
+-- assignment. A subject's protocol now is its latest assignment that has not
+-- been withdrawn (lab.protocol_assignment_current); moving an animal to
+-- another protocol is a new row, and the earlier ones stay as its history.
+--   assigned_on     the date the animal went onto the protocol, as the record
+--                   says. NULL when the record gives no date (the Master Log
+--                   has none): "not recorded", never a date made up.
+--   attributes      where the row came from, for an importer
+--                   ({"import": {...}}), like lab.event.attributes.
+--   assignment_id,  the database's, whatever the client sends: drawn and set
+--   assigned_at     by trg_protocol_assignment_policy once it holds its lock
+--                   per subject, so "latest" is the order in which the
+--                   database took the rows (see lab.tag_assignment).
+--   assigned_by,    the person, as the client names them, else the person
+--   assigned_login  mapped to the login; and the login itself, stamped by
+--                   trg_protocol_assignment_stamp_login.
+-- An assignment entered in error is withdrawn by a row of
+-- lab.protocol_assignment_withdrawal, never by changing this one.
+--
+-- No stored or derived id beyond subject_id, for the reason given at
+-- lab.tag_assignment: a subject rename cascades into subject_id here, and
+-- fn_forbid_mutation admits that cascade only if every other column is
+-- unchanged.
+CREATE TABLE lab.protocol_assignment (
+    assignment_id  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    subject_id     text NOT NULL REFERENCES lab.subject(subject_id) ON UPDATE CASCADE,
+    protocol_code  text NOT NULL REFERENCES lab.protocol(code),
+    assigned_on    date,
+    note           text,
+    attributes     jsonb NOT NULL DEFAULT '{}'::jsonb,
+    assigned_at    timestamptz NOT NULL DEFAULT now(),
+    assigned_by    uuid REFERENCES lab.person(person_id),
+    assigned_login text,
+    CONSTRAINT protocol_assignment_attributes_object_ck CHECK (jsonb_typeof(attributes) = 'object')
+);
+
+-- The withdrawal of an assignment entered in error -- a wrong animal, a
+-- wrong protocol, an assignment made twice. It has the shape of
+-- lab.retraction, which withdraws an event or an artifact: one row per
+-- withdrawn assignment (uq), a stated reason, who and when. A withdrawn
+-- assignment stays in the log but is neither a subject's current protocol
+-- nor counted against a protocol's approved number; withdrawing a subject's
+-- latest assignment makes the one before it current again. A withdrawal is
+-- permanent: to put the animal back on the protocol, assign it again.
+--   withdrawal_id,  the database's (trg_protocol_assignment_withdrawal_policy,
+--   withdrawn_at    under the assignment's subject lock).
+--   withdrawn_by,   as assigned_by / assigned_login
+--   withdrawn_login (trg_protocol_assignment_withdrawal_stamp_login).
+CREATE TABLE lab.protocol_assignment_withdrawal (
+    withdrawal_id   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    assignment_id   bigint NOT NULL REFERENCES lab.protocol_assignment(assignment_id),
+    reason          text NOT NULL,
+    withdrawn_at    timestamptz NOT NULL DEFAULT now(),
+    withdrawn_by    uuid REFERENCES lab.person(person_id),
+    withdrawn_login text,
+    CONSTRAINT uq_protocol_assignment_withdrawal UNIQUE (assignment_id),
+    -- A withdrawal with no stated reason is indistinguishable from data loss.
+    CONSTRAINT protocol_assignment_withdrawal_reason_ck CHECK (btrim(reason) <> '')
+);
+
+-- ---------------------------------------------------------------------------
 -- Event base
 -- ---------------------------------------------------------------------------
 CREATE TABLE lab.event (
@@ -324,7 +474,11 @@ CREATE TABLE lab.birth_event (
     event_type      text NOT NULL DEFAULT 'birth' CHECK (event_type = 'birth'),
     dam_subject_id  text REFERENCES lab.subject(subject_id) ON UPDATE CASCADE,
     sire_subject_id text REFERENCES lab.subject(subject_id) ON UPDATE CASCADE,
-    litter_id       text,
+    -- The litter the animal was born in. No cascade: this row is
+    -- append-only, so a litter with births keeps its id. A birth whose dam
+    -- or sire is not its litter's pair's is reported
+    -- (birth_parents_disagree_with_litter).
+    litter_id       text REFERENCES lab.litter(litter_id),
     birth_weight_g  numeric CHECK (birth_weight_g IS NULL OR birth_weight_g > 0),
     CONSTRAINT birth_parents_distinct_ck CHECK (dam_subject_id IS NULL
                                                 OR sire_subject_id IS NULL
@@ -1227,8 +1381,9 @@ CREATE TABLE lab.maintenance_log (
 );
 
 -- Prior versions of rows in the *mutable* tables (the reference tables,
--- project tables, subject, session, the tag vocabulary and the list of
--- directories to search). Those tables are
+-- project tables, subject, session, the tag vocabulary, the list of
+-- directories to search, the breeding colony and the protocols). Those
+-- tables are
 -- deliberately editable in place, but an in-place edit with no record of the
 -- previous value or of who made it is the same provenance gap the event log
 -- exists to close. One row per UPDATE that changed something, or per DELETE.
@@ -1332,6 +1487,14 @@ CREATE INDEX ix_scan_file_group ON lab.scan_file (storage_root_id, group_key, sc
     WHERE group_key IS NOT NULL;
 CREATE INDEX ix_scan_run_directory ON lab.scan_run (scan_directory_id, scan_run_id DESC);
 
+-- A subject's assignments, latest first (lab.protocol_assignment_current,
+-- the policy trigger, and the rename cascade), and a protocol's
+-- (lab.protocol_usage). A litter's births, for the foreign key.
+CREATE INDEX ix_protocol_assignment_subject
+    ON lab.protocol_assignment (subject_id, assignment_id DESC);
+CREATE INDEX ix_protocol_assignment_protocol ON lab.protocol_assignment (protocol_code);
+CREATE INDEX ix_birth_event_litter ON lab.birth_event (litter_id) WHERE litter_id IS NOT NULL;
+
 -- ---------------------------------------------------------------------------
 -- Immutability + validation triggers
 -- ---------------------------------------------------------------------------
@@ -1409,6 +1572,17 @@ BEGIN
           TG_OP, TG_TABLE_SCHEMA, TG_TABLE_NAME;
     END IF;
 
+    IF TG_TABLE_NAME IN ('protocol_assignment', 'protocol_assignment_withdrawal') THEN
+        -- The generic advice below (a superseding row) cannot be followed
+        -- here: an assignment is withdrawn, not superseded.
+        RAISE EXCEPTION USING
+            MESSAGE = format('%s on lab.%s is not allowed: this table is an append-only log.',
+                             TG_OP, TG_TABLE_NAME),
+            HINT    = 'Withdraw an assignment entered in error '
+                      '(lab.fn_withdraw_protocol_assignment), and assign again '
+                      '(lab.fn_assign_protocol).';
+    END IF;
+
     IF TG_TABLE_NAME = 'form_version' THEN
         RAISE EXCEPTION USING
             MESSAGE = format('%s on lab.form_version is not allowed: a published form version '
@@ -1443,7 +1617,8 @@ BEGIN
         'artifact_verification','maintenance_log','row_history','schema_version',
         'tag_assignment','variable_value','retraction','artifact_disposition',
         'form_version',
-        'scan_run','scan_run_result','scan_file'
+        'scan_run','scan_run_result','scan_file',
+        'protocol_assignment','protocol_assignment_withdrawal'
     ] LOOP
         EXECUTE format(
           'DROP TRIGGER IF EXISTS trg_immutable_%1$s ON lab.%1$s;', t);
@@ -2054,9 +2229,10 @@ CREATE TRIGGER trg_artifact_matches_event
 
 -- Record the database login on every row of the append-only logs, whatever
 -- the client sends. recorded_by / created_by / verified_by / applied_by /
--- retracted_by name the *person* and are supplied by the client; the *_login
--- columns are the login that was actually connected, which with per-person
--- logins identifies the writer without client cooperation -- the same
+-- retracted_by / assigned_by / withdrawn_by name the *person* and are
+-- supplied by the client; the *_login columns are the login that was
+-- actually connected, which with per-person logins identifies the writer
+-- without client cooperation -- the same
 -- guarantee row_history gives for the mutable tables. session_user, not
 -- current_user: SET ROLE does not change it.
 --
@@ -2104,6 +2280,12 @@ BEGIN
         NEW.created_by := coalesce(NEW.created_by, lab.fn_current_person());
     ELSIF TG_TABLE_NAME = 'scan_run' THEN
         NEW.run_login := session_user;
+    ELSIF TG_TABLE_NAME = 'protocol_assignment' THEN
+        NEW.assigned_login := session_user;
+        NEW.assigned_by := coalesce(NEW.assigned_by, lab.fn_current_person());
+    ELSIF TG_TABLE_NAME = 'protocol_assignment_withdrawal' THEN
+        NEW.withdrawn_login := session_user;
+        NEW.withdrawn_by := coalesce(NEW.withdrawn_by, lab.fn_current_person());
     ELSE
         RAISE EXCEPTION 'lab.fn_stamp_login is not defined for table %', TG_TABLE_NAME;
     END IF;
@@ -2149,6 +2331,14 @@ CREATE TRIGGER trg_scan_directory_stamp_login
 
 CREATE TRIGGER trg_scan_run_stamp_login
     BEFORE INSERT ON lab.scan_run
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
+CREATE TRIGGER trg_protocol_assignment_stamp_login
+    BEFORE INSERT ON lab.protocol_assignment
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
+CREATE TRIGGER trg_protocol_assignment_withdrawal_stamp_login
+    BEFORE INSERT ON lab.protocol_assignment_withdrawal
     FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
 
 -- subject_id is the natural key every append-only table refers to, so only a
@@ -2868,6 +3058,133 @@ CREATE TRIGGER trg_scan_file_policy
     BEFORE INSERT ON lab.scan_file
     FOR EACH ROW EXECUTE FUNCTION lab.fn_scan_file_policy();
 
+-- What a protocol assignment may say, however it is written
+-- (lab.fn_assign_protocol or a raw INSERT). Refused:
+--   * a subject or a protocol that does not exist (named in the message,
+--     before the foreign key would name only the constraint);
+--   * the protocol the subject is on now: an assignment that repeats the
+--     current one says nothing new, and one meant to correct its date or
+--     note would leave two rows that both claim to be the start. Withdraw
+--     it and assign again;
+--   * an assigned_on earlier than that of the subject's current assignment.
+--     The current protocol is the latest row, so an older assignment entered
+--     after a newer one would silently become the animal's protocol now.
+--     When either date is not recorded the order cannot be told, and the
+--     row entered last is taken as the latest, as for every log here.
+-- Not refused, because the record is a fact the database must be able to
+-- hold: an animal that is endpointed, a protocol that has expired or is not
+-- approved yet, more animals than the protocol's approved number. The last
+-- two are what lab.fn_check_integrity reports (subject_protocol_expired,
+-- protocol_limit_exceeded).
+--
+-- One writer at a time per subject (an advisory lock held to the end of the
+-- transaction, which lab.fn_protocol_assignment_withdrawal_policy takes
+-- too), so the current assignment read here is the one the row follows.
+-- assignment_id is drawn once the lock is held, and assigned_at set to the
+-- database's clock, whatever the client sent: lab.protocol_assignment_current
+-- takes the latest row by id (see trg_tag_assignment_policy).
+CREATE OR REPLACE FUNCTION lab.fn_protocol_assignment_policy() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_current_id   bigint;
+    v_current_code text;
+    v_current_on   date;
+BEGIN
+    IF NEW.subject_id IS NOT NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.protocol_assignment', NEW.subject_id), 0));
+    END IF;
+    NEW.assignment_id := nextval(pg_get_serial_sequence('lab.protocol_assignment',
+                                                        'assignment_id'));
+    NEW.assigned_at := now();
+    IF NEW.subject_id IS NULL OR NEW.protocol_code IS NULL THEN
+        RETURN NEW;     -- the NOT NULL constraints report it
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM lab.subject s WHERE s.subject_id = NEW.subject_id) THEN
+        RAISE EXCEPTION 'subject % does not exist', NEW.subject_id;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM lab.protocol p WHERE p.code = NEW.protocol_code) THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('protocol %s is not registered', NEW.protocol_code),
+            HINT    = 'Add it to lab.protocol first. A protocol code is matched exactly, '
+                      'case and spaces included.';
+    END IF;
+
+    SELECT c.assignment_id, c.protocol_code, c.assigned_on
+      INTO v_current_id, v_current_code, v_current_on
+    FROM lab.protocol_assignment_current c
+    WHERE c.subject_id = NEW.subject_id;
+    IF v_current_id IS NULL THEN
+        RETURN NEW;
+    END IF;
+    IF v_current_code = NEW.protocol_code THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('subject %s is already on protocol %s (assignment %s)',
+                             NEW.subject_id, NEW.protocol_code, v_current_id),
+            HINT    = 'To correct that assignment (its date or its note), withdraw it with '
+                      'lab.fn_withdraw_protocol_assignment and assign again.';
+    END IF;
+    IF NEW.assigned_on < v_current_on THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('subject %s has been on protocol %s since %s (assignment %s); an '
+                             'assignment to %s on %s, which is earlier, would become its '
+                             'protocol now', NEW.subject_id, v_current_code, v_current_on,
+                             v_current_id, NEW.protocol_code, NEW.assigned_on),
+            HINT    = 'A subject''s protocol now is the assignment entered last. Enter them in '
+                      'the order they happened: withdraw the later one, assign the earlier '
+                      'one, then assign the later one again.';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_protocol_assignment_policy
+    BEFORE INSERT ON lab.protocol_assignment
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_protocol_assignment_policy();
+
+-- A withdrawal names an assignment that exists and has not been withdrawn
+-- (uq_protocol_assignment_withdrawal is the declarative half). It takes the
+-- lock of the assignment's subject that trg_protocol_assignment_policy
+-- takes, so a withdrawal and an assignment of one subject happen one after
+-- the other: a withdrawal that makes an earlier assignment current again,
+-- and an assignment that is refused as that one's repeat, are decided on
+-- the same rows. withdrawal_id and withdrawn_at are the database's.
+CREATE OR REPLACE FUNCTION lab.fn_protocol_assignment_withdrawal_policy() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_subject text;
+BEGIN
+    SELECT a.subject_id INTO v_subject
+    FROM lab.protocol_assignment a WHERE a.assignment_id = NEW.assignment_id;
+    IF v_subject IS NOT NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.protocol_assignment', v_subject), 0));
+    END IF;
+    NEW.withdrawal_id := nextval(pg_get_serial_sequence('lab.protocol_assignment_withdrawal',
+                                                        'withdrawal_id'));
+    NEW.withdrawn_at := now();
+    IF NEW.assignment_id IS NULL THEN
+        RETURN NEW;     -- the NOT NULL constraint reports it
+    END IF;
+    IF v_subject IS NULL THEN
+        RAISE EXCEPTION 'protocol assignment % does not exist', NEW.assignment_id;
+    END IF;
+    IF EXISTS (SELECT 1 FROM lab.protocol_assignment_withdrawal w
+               WHERE w.assignment_id = NEW.assignment_id) THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('protocol assignment %s is already withdrawn', NEW.assignment_id),
+            HINT    = 'A withdrawal is permanent. To put the subject back on the protocol, '
+                      'assign it again.';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_protocol_assignment_withdrawal_policy
+    BEFORE INSERT ON lab.protocol_assignment_withdrawal
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_protocol_assignment_withdrawal_policy();
+
 -- Edit history for the mutable tables (see lab.row_history). SECURITY DEFINER
 -- so that clients need no INSERT privilege on row_history and cannot write
 -- forged history rows; the trigger arguments name the table's primary-key
@@ -2914,7 +3231,11 @@ BEGIN
         ('form',               '''name'''),
         ('subject_form',       '''subject_form_id'''),
         ('scan_layout',        '''code'''),
-        ('scan_directory',     '''scan_directory_id''')
+        ('scan_directory',     '''scan_directory_id'''),
+        ('breeder_pair',       '''pair_code'''),
+        ('litter',             '''litter_id'''),
+        ('protocol',           '''code'''),
+        ('protocol_species_limit', '''protocol_code'', ''species_code''')
     ) AS v(tbl, pk_args) LOOP
         EXECUTE format(
           'DROP TRIGGER IF EXISTS trg_history_%1$s ON lab.%1$s;', r.tbl);
@@ -3242,6 +3563,85 @@ CREATE VIEW lab.scan_held AS
         LIMIT 1
     ) h
     WHERE l.status = 'held';
+
+-- Each subject's protocol now: its latest assignment, in the order the
+-- database took them (assignment_id), that has not been withdrawn. One row
+-- per subject that has such an assignment. "Latest" is insertion order, not
+-- assigned_on, for the reason lab.tag_current gives and because assigned_on
+-- may not be recorded; trg_protocol_assignment_policy refuses an assignment
+-- whose date is known to be earlier than the current one's.
+CREATE VIEW lab.protocol_assignment_current AS
+    SELECT DISTINCT ON (a.subject_id)
+           a.assignment_id, a.subject_id, a.protocol_code, a.assigned_on, a.note,
+           a.attributes, a.assigned_at, a.assigned_by, a.assigned_login
+    FROM lab.protocol_assignment a
+    WHERE NOT EXISTS (SELECT 1 FROM lab.protocol_assignment_withdrawal w
+                      WHERE w.assignment_id = a.assignment_id)
+    ORDER BY a.subject_id, a.assignment_id DESC;
+
+-- Every assignment, withdrawn or not, with what became of it: is_withdrawn
+-- and the withdrawal (reason, who, when), and is_current (it is its
+-- subject's protocol now). The full history, as lab.event_version is for
+-- events, so that a reader of the log cannot take a withdrawn row for one in
+-- force.
+CREATE VIEW lab.protocol_assignment_history AS
+    SELECT a.assignment_id, a.subject_id, a.protocol_code, a.assigned_on, a.note,
+           a.attributes, a.assigned_at, a.assigned_by, a.assigned_login,
+           (w.withdrawal_id IS NOT NULL) AS is_withdrawn,
+           (c.assignment_id IS NOT NULL) AS is_current,
+           w.withdrawal_id, w.reason AS withdrawal_reason, w.withdrawn_at, w.withdrawn_by,
+           w.withdrawn_login
+    FROM lab.protocol_assignment a
+    LEFT JOIN lab.protocol_assignment_withdrawal w ON w.assignment_id = a.assignment_id
+    LEFT JOIN lab.protocol_assignment_current c ON c.assignment_id = a.assignment_id;
+
+-- How each protocol is used, per species: one row for every (protocol,
+-- species) that has an approved number or an animal assigned.
+--   approved_n       the approved number (lab.protocol_species_limit); NULL
+--                    when none is recorded for the species.
+--   n_ever_assigned  the distinct subjects of the species ever assigned to
+--                    the protocol and not withdrawn, alive or not, on it now
+--                    or moved on: what the approved number counts. A subject
+--                    assigned twice counts once.
+--   n_current_alive  the subjects of the species whose protocol now is this
+--                    one and that are not endpointed (lab.subject_current's
+--                    is_endpointed: no active endpoint event).
+--   n_remaining      approved_n - n_ever_assigned; below 0 when the protocol
+--                    has more animals than approved.
+-- The species is the subject's (lab.subject.species_code). Subjects with no
+-- species recorded are a row of their own, with species_code NULL, which no
+-- approved number can apply to.
+CREATE VIEW lab.protocol_usage AS
+    WITH used AS (
+        SELECT a.protocol_code, s.species_code, count(DISTINCT a.subject_id) AS n
+        FROM lab.protocol_assignment a
+        JOIN lab.subject s ON s.subject_id = a.subject_id
+        WHERE NOT EXISTS (SELECT 1 FROM lab.protocol_assignment_withdrawal w
+                          WHERE w.assignment_id = a.assignment_id)
+        GROUP BY a.protocol_code, s.species_code
+    ), alive AS (
+        SELECT c.protocol_code, sc.species_code, count(*) AS n
+        FROM lab.protocol_assignment_current c
+        JOIN lab.subject_current sc ON sc.subject_id = c.subject_id
+        WHERE NOT sc.is_endpointed
+        GROUP BY c.protocol_code, sc.species_code
+    ), k AS (
+        SELECT l.protocol_code, l.species_code FROM lab.protocol_species_limit l
+        UNION
+        SELECT u.protocol_code, u.species_code FROM used u
+    )
+    SELECT k.protocol_code, k.species_code, l.approved_n,
+           coalesce(u.n, 0)::integer AS n_ever_assigned,
+           coalesce(n.n, 0)::integer AS n_current_alive,
+           l.approved_n - coalesce(u.n, 0)::integer AS n_remaining,
+           l.note AS limit_note
+    FROM k
+    LEFT JOIN lab.protocol_species_limit l
+      ON l.protocol_code = k.protocol_code AND l.species_code = k.species_code
+    LEFT JOIN used u
+      ON u.protocol_code = k.protocol_code AND u.species_code IS NOT DISTINCT FROM k.species_code
+    LEFT JOIN alive n
+      ON n.protocol_code = k.protocol_code AND n.species_code IS NOT DISTINCT FROM k.species_code;
 
 -- ---------------------------------------------------------------------------
 -- Correction chains and the recursive lineage function
@@ -5778,6 +6178,97 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- ---------------------------------------------------------------------------
+-- IACUC protocols: the expiry rule and the assignment log's write path
+-- ---------------------------------------------------------------------------
+-- Whether a protocol whose approval ends on p_expires_on has expired at the
+-- instant p_at (default now): true when the lab's calendar date at p_at is
+-- later than p_expires_on. A protocol is in force through its expiration
+-- date, the last day of its approval period. The lab's date is the date in
+-- America/New_York, the zone the lab works in and the one the Master Log's
+-- dates are read in; the instant is converted to that zone by name, so the
+-- answer never depends on the session's TimeZone (current_date would: at
+-- 21:00 in Maryland it is already the next day in UTC). NULL when
+-- p_expires_on is NULL: an expiry that is not recorded is not taken as
+-- passed. A lab in another zone changes the one name here.
+CREATE OR REPLACE FUNCTION lab.fn_protocol_expired(
+    p_expires_on date,
+    p_at         timestamptz DEFAULT now()
+) RETURNS boolean
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT (coalesce(p_at, now()) AT TIME ZONE 'America/New_York')::date > p_expires_on;
+$$;
+
+-- The one write entry point for putting a subject on a protocol, used by
+-- every client:
+--
+--     SELECT lab.fn_assign_protocol('G-0421', 'R-JUN-22-31', DATE '2026-03-02');
+--     SELECT lab.fn_assign_protocol('SUBJ-ID-7', 'R-JUN-22-31',
+--                p_attributes => '{"import": {"sheet": "CarasLab Master Log"}}');
+--
+-- p_assigned_on is the date the record gives; leave it NULL when the record
+-- gives none ("not recorded"). p_by is the person entering it (default: the
+-- person mapped to the login). Everything else -- an unknown subject or
+-- protocol, the protocol the subject is on already, a date earlier than the
+-- current assignment's -- is left to trg_protocol_assignment_policy, so a raw
+-- INSERT behaves the same. Returns the assignment_id.
+CREATE OR REPLACE FUNCTION lab.fn_assign_protocol(
+    p_subject_id    text,
+    p_protocol_code text,
+    p_assigned_on   date  DEFAULT NULL,
+    p_note          text  DEFAULT NULL,
+    p_attributes    jsonb DEFAULT NULL,
+    p_by            uuid  DEFAULT NULL
+) RETURNS bigint
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_out bigint;
+BEGIN
+    IF p_subject_id IS NULL THEN
+        RAISE EXCEPTION 'a subject id is required';
+    END IF;
+    IF p_protocol_code IS NULL THEN
+        RAISE EXCEPTION 'a protocol code is required';
+    END IF;
+    INSERT INTO lab.protocol_assignment (subject_id, protocol_code, assigned_on, note,
+                                         attributes, assigned_by)
+    VALUES (p_subject_id, p_protocol_code, p_assigned_on, p_note,
+            coalesce(p_attributes, '{}'::jsonb), p_by)
+    RETURNING assignment_id INTO v_out;
+    RETURN v_out;
+END;
+$$;
+
+-- Withdraw an assignment entered in error, with the reason:
+--
+--     SELECT lab.fn_withdraw_protocol_assignment(42, 'entered for the wrong animal');
+--
+-- The row stays in the log; it is no longer anyone's current protocol and no
+-- longer counted (lab.protocol_assignment_current, lab.protocol_usage). An
+-- assignment is withdrawn once (trg_protocol_assignment_withdrawal_policy).
+-- Returns the withdrawal_id.
+CREATE OR REPLACE FUNCTION lab.fn_withdraw_protocol_assignment(
+    p_assignment_id bigint,
+    p_reason        text,
+    p_by            uuid DEFAULT NULL
+) RETURNS bigint
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_out bigint;
+BEGIN
+    IF p_assignment_id IS NULL THEN
+        RAISE EXCEPTION 'an assignment id is required';
+    END IF;
+    IF p_reason IS NULL OR btrim(p_reason) = '' THEN
+        RAISE EXCEPTION USING
+            MESSAGE = 'a reason is required to withdraw a protocol assignment',
+            HINT    = 'Say why the assignment was entered in error.';
+    END IF;
+    INSERT INTO lab.protocol_assignment_withdrawal (assignment_id, reason, withdrawn_by)
+    VALUES (p_assignment_id, p_reason, p_by)
+    RETURNING withdrawal_id INTO v_out;
+    RETURN v_out;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Integrity report
 -- ---------------------------------------------------------------------------
 -- Class-table inheritance has one hole no declarative constraint can close:
@@ -6003,7 +6494,73 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
      AND (   lower(b.relative_path) = lower(a.relative_path)
           OR starts_with(lower(b.relative_path), lower(a.relative_path) || '/')
           OR starts_with(lower(a.relative_path), lower(b.relative_path) || '/'))
-    WHERE a.mode <> 'off' AND b.mode <> 'off';
+    WHERE a.mode <> 'off' AND b.mode <> 'off'
+
+    UNION ALL
+    -- Active births whose dam or sire is not the one of the pair their
+    -- litter is of: one of the two records is wrong. A parent that one side
+    -- does not record is not a disagreement. A warning, like
+    -- artifact_event_mismatch: nothing is lost, a person decides which
+    -- record is right.
+    SELECT 'warning', 'birth_parents_disagree_with_litter', e.event_id::text,
+           format('litter %s is of pair %s (dam %s, sire %s), but the birth names dam %s, '
+                  'sire %s', l.litter_id, p.pair_code, coalesce(p.dam_subject_id, 'not recorded'),
+                  coalesce(p.sire_subject_id, 'not recorded'),
+                  coalesce(b.dam_subject_id, 'not recorded'),
+                  coalesce(b.sire_subject_id, 'not recorded'))
+    FROM lab.event_active e
+    JOIN lab.birth_event b ON b.event_id = e.event_id
+    JOIN lab.litter l ON l.litter_id = b.litter_id
+    JOIN lab.breeder_pair p ON p.pair_code = l.pair_code
+    WHERE (b.dam_subject_id <> p.dam_subject_id)
+       OR (b.sire_subject_id <> p.sire_subject_id)
+
+    UNION ALL
+    -- More distinct subjects of a species have been assigned to a protocol
+    -- (and not withdrawn) than it is approved for (lab.protocol_usage). An
+    -- error: either the lab used more animals than its approval allows, or
+    -- a record -- an assignment, a subject's species, the approved number --
+    -- is wrong; either way it must be acted on, and it does not go away by
+    -- itself. Reported against the protocol code, one row per species.
+    SELECT 'error', 'protocol_limit_exceeded', u.protocol_code,
+           format('%s subjects of species %s have been assigned to protocol %s, which is '
+                  'approved for %s', u.n_ever_assigned, u.species_code, u.protocol_code,
+                  u.approved_n)
+    FROM lab.protocol_usage u
+    WHERE u.n_ever_assigned > u.approved_n
+
+    UNION ALL
+    -- Subjects assigned to a protocol whose approved number for their
+    -- species is not recorded, or whose species is not recorded at all: the
+    -- count cannot be checked. A warning: it may only mean that the number
+    -- has not been typed in from the approval letter yet; if the protocol
+    -- does not approve the species, the animals are on the wrong protocol.
+    SELECT 'warning', 'protocol_limit_exceeded', u.protocol_code,
+           CASE WHEN u.species_code IS NULL THEN
+               format('%s subjects with no species recorded have been assigned to protocol %s; '
+                      'no approved number can apply to them', u.n_ever_assigned, u.protocol_code)
+           ELSE
+               format('%s subjects of species %s have been assigned to protocol %s, which has no '
+                      'approved number recorded for that species (lab.protocol_species_limit)',
+                      u.n_ever_assigned, u.species_code, u.protocol_code)
+           END
+    FROM lab.protocol_usage u
+    WHERE u.approved_n IS NULL AND u.n_ever_assigned > 0
+
+    UNION ALL
+    -- Subjects that are not endpointed (lab.subject_current) whose protocol
+    -- now has expired (lab.fn_protocol_expired: the lab's date is past its
+    -- expiration date). An error: an animal on a protocol whose approval has
+    -- ended must be moved to one in force, or its endpoint recorded if it is
+    -- dead. A protocol with no expiration date recorded is not taken as
+    -- expired.
+    SELECT 'error', 'subject_protocol_expired', c.subject_id,
+           format('on protocol %s (assignment %s), whose approval ended on %s',
+                  c.protocol_code, c.assignment_id, p.expires_on)
+    FROM lab.protocol_assignment_current c
+    JOIN lab.protocol p ON p.code = c.protocol_code
+    JOIN lab.subject_current s ON s.subject_id = c.subject_id
+    WHERE NOT s.is_endpointed AND lab.fn_protocol_expired(p.expires_on);
 $$;
 
 -- ---------------------------------------------------------------------------

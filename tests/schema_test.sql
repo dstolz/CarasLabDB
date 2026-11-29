@@ -3319,6 +3319,368 @@ SELECT pg_temp.assert(
     NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity() WHERE check_name = 'scan_directory_overlap'),
     'with one of the two off the overlap is gone');
 
+-- ===========================================================================
+-- The breeding colony and IACUC protocols (lab.breeder_pair, litter,
+-- protocol, protocol_species_limit, protocol_assignment and its withdrawals)
+-- ===========================================================================
+-- Its own subjects, in the test project: two breeders and a spare sire,
+-- two pups, a mouse and an animal with no species recorded.
+INSERT INTO lab.subject (subject_id, project_id, species_code, sex) VALUES
+    ('BF-T1',    '00000000-0000-0000-0000-0000000000b1', 'meriones_unguiculatus', 'F'),
+    ('BM-T1',    '00000000-0000-0000-0000-0000000000b1', 'meriones_unguiculatus', 'M'),
+    ('BM-T2',    '00000000-0000-0000-0000-0000000000b1', 'meriones_unguiculatus', 'M'),
+    ('PUP-T1',   '00000000-0000-0000-0000-0000000000b1', 'meriones_unguiculatus', 'U'),
+    ('PUP-T2',   '00000000-0000-0000-0000-0000000000b1', 'meriones_unguiculatus', 'U'),
+    ('MOUSE-T1', '00000000-0000-0000-0000-0000000000b1', 'mus_musculus', 'U'),
+    ('NOSP-T1',  '00000000-0000-0000-0000-0000000000b1', NULL, 'U');
+
+-- A pair: its code is held to the subject-id rule, its parents are two
+-- subjects, its dates are in order.
+INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, sire_subject_id, arrived_on, notes)
+VALUES ('A', 'BF-T1', 'BM-T1', '2025-01-10', 'from CR');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.breeder_pair (pair_code) VALUES ('B ')$q$, 'breeder_pair_code_ck');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.breeder_pair (pair_code) VALUES ('')$q$, 'breeder_pair_code_ck');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, sire_subject_id)
+       VALUES ('C', 'BF-T1', 'BF-T1')$q$, 'breeder_pair_parents_distinct_ck');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.breeder_pair (pair_code, arrived_on, retired_on)
+       VALUES ('D', '2025-02-01', '2025-01-31')$q$, 'breeder_pair_dates_ck');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.breeder_pair (pair_code, dam_subject_id) VALUES ('E', 'NO-SUCH-ANIMAL')$q$,
+    'breeder_pair_dam_subject_id_fkey');
+
+-- A litter of the pair. Its pup count is the record's, kept as given even
+-- when it is fewer than the animals filed under the litter (two below).
+INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on, n_pups, scheduled_wean_on,
+                        claimed_by, notes)
+VALUES ('LITTER-ID-1', 'A', 1, '2025-05-01', 1, '2025-06-01',
+        '00000000-0000-0000-0000-0000000000a1', 'pups verbatim');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.litter (litter_id) VALUES (' LITTER-ID-2')$q$, 'litter_id_ck');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.litter (litter_id, n_pups) VALUES ('LITTER-ID-2', -1)$q$, 'litter_n_pups_ck');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.litter (litter_id, litter_number) VALUES ('LITTER-ID-2', 0)$q$,
+    'litter_number_ck');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.litter (litter_id, pair_code, litter_number) VALUES ('LITTER-ID-2', 'A', 1)$q$,
+    'uq_litter_pair_number');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.litter (litter_id, pair_code) VALUES ('LITTER-ID-2', 'ZZ')$q$,
+    'litter_pair_code_fkey');
+
+-- A birth names a litter that exists, and a litter with births keeps its id.
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at) VALUES
+    ('00000000-0000-0000-0000-0000000bb0e1', 'birth', 'PUP-T1', '2025-05-01 12:00 America/New_York'),
+    ('00000000-0000-0000-0000-0000000bb0e2', 'birth', 'PUP-T2', '2025-05-01 12:00 America/New_York');
+INSERT INTO lab.birth_event (event_id, dam_subject_id, sire_subject_id, litter_id) VALUES
+    ('00000000-0000-0000-0000-0000000bb0e1', 'BF-T1', 'BM-T1', 'LITTER-ID-1'),
+    ('00000000-0000-0000-0000-0000000bb0e2', NULL, NULL, 'LITTER-ID-1');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at)
+       VALUES ('00000000-0000-0000-0000-0000000bb0e3', 'birth', 'PUP-T1', now());
+       INSERT INTO lab.birth_event (event_id, litter_id)
+       VALUES ('00000000-0000-0000-0000-0000000bb0e3', 'LITTER-ID-404')$q$,
+    'birth_event_litter_id_fkey');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.litter SET litter_id = 'LITTER-ID-1b' WHERE litter_id = 'LITTER-ID-1'$q$,
+    'birth_event_litter_id_fkey');
+SELECT pg_temp.expect_error(
+    $q$DELETE FROM lab.litter WHERE litter_id = 'LITTER-ID-1'$q$, 'birth_event_litter_id_fkey');
+
+-- A pair code corrected in place follows into its litters; both edits are
+-- recorded.
+UPDATE lab.breeder_pair SET pair_code = 'AA' WHERE pair_code = 'A';
+SELECT pg_temp.assert(
+    (SELECT pair_code FROM lab.litter WHERE litter_id = 'LITTER-ID-1') = 'AA'
+    AND (SELECT old_row ->> 'pair_code' || '>' || (new_row ->> 'pair_code') FROM lab.row_history
+          WHERE table_name = 'breeder_pair') = 'A>AA'
+    AND (SELECT row_key FROM lab.row_history WHERE table_name = 'litter')
+        = '{"litter_id": "LITTER-ID-1"}'::jsonb,
+    'a pair code changed in place cascades into its litters, and both are in row_history');
+
+-- The births agree with their litter's pair; one that records no parents
+-- does not disagree. A new sire on the pair makes the first birth disagree.
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity()
+                WHERE check_name = 'birth_parents_disagree_with_litter'),
+    'births that agree with their litter''s pair, or record no parent, are not reported');
+UPDATE lab.breeder_pair SET sire_subject_id = 'BM-T2' WHERE pair_code = 'AA';
+SELECT pg_temp.assert(
+    (SELECT string_agg(severity || '|' || subject || '|' || detail, '; ')
+     FROM lab.fn_check_integrity() WHERE check_name = 'birth_parents_disagree_with_litter')
+    = 'warning|00000000-0000-0000-0000-0000000bb0e1|litter LITTER-ID-1 is of pair AA (dam BF-T1, '
+      'sire BM-T2), but the birth names dam BF-T1, sire BM-T1',
+    'a birth whose sire is not its litter''s pair''s is reported, once');
+-- A correction of the birth to the pair's sire clears it: only active
+-- births are judged.
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at, supersedes) VALUES
+    ('00000000-0000-0000-0000-0000000bb0e4', 'birth', 'PUP-T1', '2025-05-01 12:00 America/New_York',
+     '00000000-0000-0000-0000-0000000bb0e1');
+INSERT INTO lab.birth_event (event_id, dam_subject_id, sire_subject_id, litter_id) VALUES
+    ('00000000-0000-0000-0000-0000000bb0e4', 'BF-T1', 'BM-T2', 'LITTER-ID-1');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity()
+                WHERE check_name = 'birth_parents_disagree_with_litter'),
+    'the corrected birth agrees, and the superseded one is not judged');
+
+-- Renaming a breeder follows into its pair (an edit row_history records)
+-- and into the births that name it.
+SELECT lab.fn_rename_subject('BF-T1', 'BF-T1x');
+SELECT pg_temp.assert(
+    (SELECT dam_subject_id FROM lab.breeder_pair WHERE pair_code = 'AA') = 'BF-T1x'
+    AND (SELECT count(*) FROM lab.birth_event WHERE dam_subject_id = 'BF-T1x') = 2
+    AND EXISTS (SELECT 1 FROM lab.row_history WHERE table_name = 'breeder_pair'
+                AND old_row ->> 'dam_subject_id' = 'BF-T1' AND new_row ->> 'dam_subject_id' = 'BF-T1x'),
+    'a breeder rename cascades into breeder_pair (recorded) and birth_event');
+
+-- Protocols and the numbers they are approved for.
+INSERT INTO lab.protocol (code, title, description, approved_on, expires_on) VALUES
+    ('R-OLD-19', 'Old protocol', 'expired', '2019-06-26', '2022-06-25'),
+    ('R-NEW-25', 'New protocol', 'in force', '2025-06-26', '2099-06-25'),
+    ('R-UNDATED', 'No dates recorded', NULL, NULL, NULL);
+INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n, note)
+VALUES ('R-NEW-25', 'meriones_unguiculatus', 2, 'approval letter of 2025-06-26');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.protocol (code) VALUES ('R-X ')$q$, 'protocol_code_ck');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.protocol (code, approved_on, expires_on)
+       VALUES ('R-X', '2025-01-02', '2025-01-01')$q$, 'protocol_dates_ck');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n)
+       VALUES ('R-OLD-19', 'meriones_unguiculatus', -1)$q$, 'protocol_species_limit_n_ck');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n)
+       VALUES ('R-NEW-25', 'meriones_unguiculatus', 3)$q$, 'protocol_species_limit_pkey');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n)
+       VALUES ('R-NEW-25', 'no_such_species', 3)$q$, 'protocol_species_limit_species_code_fkey');
+UPDATE lab.protocol SET title = 'Old protocol (closed)' WHERE code = 'R-OLD-19';
+UPDATE lab.protocol_species_limit SET note = 'approval letter of 26 June 2025'
+WHERE protocol_code = 'R-NEW-25';
+SELECT pg_temp.assert(
+    (SELECT row_key FROM lab.row_history WHERE table_name = 'protocol') = '{"code": "R-OLD-19"}'::jsonb
+    AND (SELECT row_key FROM lab.row_history WHERE table_name = 'protocol_species_limit')
+        = '{"protocol_code": "R-NEW-25", "species_code": "meriones_unguiculatus"}'::jsonb,
+    'edits of a protocol and of an approved number are recorded with their keys');
+
+-- Assignments, through lab.fn_assign_protocol. A date the record does not
+-- give is NULL; where the row came from goes in attributes.
+SELECT lab.fn_assign_protocol('PUP-T1', 'R-OLD-19') AS pa1 \gset
+SELECT lab.fn_assign_protocol('PUP-T2', 'R-OLD-19', NULL, 'from the Master Log',
+           '{"import": {"tab": "Master Animal Log", "source_value": "R-OLD-19"}}') AS pa2 \gset
+SELECT pg_temp.assert(
+    (SELECT assigned_on IS NULL AND assigned_at = now() AND assigned_login = session_user::text
+            AND attributes -> 'import' ->> 'source_value' = 'R-OLD-19'
+            AND note = 'from the Master Log'
+     FROM lab.protocol_assignment WHERE assignment_id = :pa2),
+    'an assignment with no date recorded stores NULL, its source, and the database''s time and login');
+
+-- A raw INSERT is held to the same rules: the id, the time and the login
+-- are the database's, whatever the client sends.
+INSERT INTO lab.protocol_assignment (assignment_id, subject_id, protocol_code, assigned_on,
+                                     assigned_at, assigned_login)
+    OVERRIDING SYSTEM VALUE
+    VALUES (9000000000000000000, 'MOUSE-T1', 'R-NEW-25', '2025-07-01', '2000-01-01Z', 'someone_else');
+SELECT pg_temp.assert(
+    (SELECT assignment_id < 9000000000000000000 AND assigned_at = now()
+            AND assigned_login = session_user::text
+     FROM lab.protocol_assignment WHERE subject_id = 'MOUSE-T1'),
+    'an assignment''s id, time and login are the database''s');
+
+-- What is refused, whichever way it is written.
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_assign_protocol('NO-SUCH-ANIMAL', 'R-NEW-25')$q$,
+    'subject NO-SUCH-ANIMAL does not exist');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_assign_protocol('PUP-T1', 'r-new-25')$q$, 'protocol r-new-25 is not registered');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_assign_protocol('PUP-T1', 'R-OLD-19')$q$,
+    'PUP-T1 is already on protocol R-OLD-19');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.protocol_assignment (subject_id, protocol_code) VALUES ('PUP-T1', 'R-OLD-19')$q$,
+    'PUP-T1 is already on protocol R-OLD-19');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_assign_protocol(NULL, 'R-NEW-25')$q$, 'a subject id is required');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_assign_protocol('PUP-T1', NULL)$q$, 'a protocol code is required');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.protocol_assignment (subject_id, protocol_code, attributes)
+       VALUES ('NOSP-T1', 'R-NEW-25', '[]')$q$, 'protocol_assignment_attributes_object_ck');
+
+-- Moved to another protocol: the new row is the subject's protocol now, the
+-- earlier one its history.
+SELECT lab.fn_assign_protocol('PUP-T1', 'R-NEW-25', DATE '2025-07-01', 'moved') AS pa3 \gset
+SELECT pg_temp.assert(
+    (SELECT assignment_id || '|' || protocol_code FROM lab.protocol_assignment_current
+      WHERE subject_id = 'PUP-T1') = :pa3 || '|R-NEW-25'
+    AND (SELECT string_agg(assignment_id || ':' || is_current, ',' ORDER BY assignment_id)
+         FROM lab.protocol_assignment_history WHERE subject_id = 'PUP-T1')
+        = :pa1 || ':false,' || :pa3 || ':true',
+    'the latest assignment is current; the earlier one stays in the history');
+-- An assignment dated before the current one would silently become the
+-- protocol now: refused. With either date not recorded the order cannot be
+-- told, and the row entered last is the latest.
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_assign_protocol('PUP-T1', 'R-OLD-19', DATE '2025-06-30')$q$,
+    'which is earlier, would become its protocol now');
+SELECT lab.fn_assign_protocol('PUP-T2', 'R-NEW-25', DATE '2020-01-01') AS pa4 \gset
+
+-- Withdrawal: a reason is required, the row stays, the assignment before it
+-- is current again, and an assignment is withdrawn once.
+SELECT pg_temp.expect_error(
+    format($q$SELECT lab.fn_withdraw_protocol_assignment(%s, '  ')$q$, :pa4), 'a reason is required');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_withdraw_protocol_assignment(NULL, 'x')$q$, 'an assignment id is required');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_withdraw_protocol_assignment(-5, 'x')$q$, 'protocol assignment -5 does not exist');
+SELECT pg_temp.expect_error(
+    format($q$INSERT INTO lab.protocol_assignment_withdrawal (assignment_id, reason)
+              VALUES (%s, ' ')$q$, :pa4), 'protocol_assignment_withdrawal_reason_ck');
+SELECT lab.fn_withdraw_protocol_assignment(:pa4, 'entered for the wrong animal') AS pw1 \gset
+SELECT pg_temp.assert(
+    (SELECT assignment_id FROM lab.protocol_assignment_current WHERE subject_id = 'PUP-T2') = :pa2
+    AND (SELECT is_withdrawn AND NOT is_current AND withdrawal_id = :pw1
+                AND withdrawal_reason = 'entered for the wrong animal'
+                AND withdrawn_login = session_user::text AND withdrawn_at = now()
+         FROM lab.protocol_assignment_history WHERE assignment_id = :pa4)
+    AND EXISTS (SELECT 1 FROM lab.protocol_assignment WHERE assignment_id = :pa4),
+    'a withdrawn assignment stays in the log, marked, and the one before it is current again');
+SELECT pg_temp.expect_error(
+    format($q$SELECT lab.fn_withdraw_protocol_assignment(%s, 'again')$q$, :pa4),
+    'is already withdrawn');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_assign_protocol('PUP-T2', 'R-OLD-19')$q$,
+    'PUP-T2 is already on protocol R-OLD-19');
+
+-- Both logs are append-only; the error says what to do instead.
+DO $$
+DECLARE t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['protocol_assignment', 'protocol_assignment_withdrawal'] LOOP
+        PERFORM pg_temp.expect_error(format('DELETE FROM lab.%I', t), 'append-only log');
+        PERFORM pg_temp.expect_error(format('TRUNCATE lab.%I CASCADE', t), 'append-only log');
+    END LOOP;
+    PERFORM pg_temp.expect_error('UPDATE lab.protocol_assignment SET note = ''x''', 'append-only log');
+    PERFORM pg_temp.expect_error('UPDATE lab.protocol_assignment_withdrawal SET reason = ''x''',
+                                 'append-only log');
+    PERFORM pg_temp.expect_error('TRUNCATE lab.protocol CASCADE', 'not allowed');
+END;
+$$;
+
+-- Usage per protocol and species. PUP-T1 moved from R-OLD-19 to R-NEW-25 and
+-- counts on both; PUP-T2's assignment to R-NEW-25 was withdrawn and counts on
+-- neither its count nor the alive one. A species with no approved number
+-- has approved_n NULL.
+SELECT pg_temp.assert(
+    (SELECT string_agg(protocol_code || '/' || species_code || ':' || coalesce(approved_n::text, '-')
+                       || ':' || n_ever_assigned || ':' || n_current_alive || ':'
+                       || coalesce(n_remaining::text, '-'), ' ' ORDER BY protocol_code, species_code)
+     FROM lab.protocol_usage WHERE protocol_code IN ('R-OLD-19', 'R-NEW-25'))
+    = 'R-NEW-25/meriones_unguiculatus:2:1:1:1 R-NEW-25/mus_musculus:-:1:1:- '
+      'R-OLD-19/meriones_unguiculatus:-:2:1:-',
+    'protocol_usage counts distinct subjects not withdrawn, and the ones on it now and alive');
+
+-- A subject assigned to a protocol twice counts once; an endpoint takes it
+-- out of the alive count only.
+SELECT lab.fn_assign_protocol('PUP-T1', 'R-OLD-19', DATE '2025-08-01');
+SELECT lab.fn_assign_protocol('PUP-T1', 'R-NEW-25', DATE '2025-09-01');
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at)
+VALUES ('00000000-0000-0000-0000-0000000bb0e5', 'endpoint', 'PUP-T1', '2025-10-01 12:00Z');
+INSERT INTO lab.endpoint_event (event_id, method) VALUES ('00000000-0000-0000-0000-0000000bb0e5', 'perfusion');
+SELECT pg_temp.assert(
+    (SELECT n_ever_assigned || ':' || n_current_alive FROM lab.protocol_usage
+      WHERE protocol_code = 'R-NEW-25' AND species_code = 'meriones_unguiculatus') = '1:0',
+    'a subject assigned twice counts once, and an endpointed one is not alive');
+
+-- Integrity. Over the approved number: an error, per protocol and species.
+-- Animals of a species with no approved number, or with no species: a
+-- warning. Within the number: nothing.
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity()
+                WHERE check_name = 'protocol_limit_exceeded' AND severity = 'error'),
+    'a protocol within its approved number is not reported');
+SELECT lab.fn_assign_protocol('BM-T2', 'R-NEW-25');
+SELECT lab.fn_assign_protocol('BF-T1x', 'R-NEW-25');
+SELECT lab.fn_assign_protocol('NOSP-T1', 'R-NEW-25');
+SELECT pg_temp.assert(
+    (SELECT string_agg(severity || '|' || subject || '|' || detail, '; ' ORDER BY severity, detail)
+     FROM lab.fn_check_integrity()
+     WHERE check_name = 'protocol_limit_exceeded' AND subject IN ('R-OLD-19', 'R-NEW-25'))
+    = 'error|R-NEW-25|3 subjects of species meriones_unguiculatus have been assigned to protocol '
+      'R-NEW-25, which is approved for 2; '
+      'warning|R-NEW-25|1 subjects of species mus_musculus have been assigned to protocol R-NEW-25, '
+      'which has no approved number recorded for that species (lab.protocol_species_limit); '
+      'warning|R-NEW-25|1 subjects with no species recorded have been assigned to protocol R-NEW-25; '
+      'no approved number can apply to them; '
+      'warning|R-OLD-19|2 subjects of species meriones_unguiculatus have been assigned to protocol '
+      'R-OLD-19, which has no approved number recorded for that species (lab.protocol_species_limit)',
+    'protocol_limit_exceeded: an error over the approved number, a warning where none is recorded');
+-- Withdrawing the assignment that went over clears the error.
+SELECT lab.fn_withdraw_protocol_assignment(
+    (SELECT assignment_id FROM lab.protocol_assignment_current WHERE subject_id = 'BF-T1x'),
+    'BF-T1x is a breeder, not on this protocol');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity()
+                WHERE check_name = 'protocol_limit_exceeded' AND severity = 'error'),
+    'a withdrawn assignment is not counted against the approved number');
+
+-- A live subject on an expired protocol: an error. PUP-T2 is on R-OLD-19,
+-- which ended in 2022; PUP-T1 was there too but is endpointed and has moved
+-- on; a protocol with no expiration date recorded is not taken as expired.
+SELECT lab.fn_assign_protocol('MOUSE-T1', 'R-UNDATED');
+SELECT pg_temp.assert(
+    (SELECT string_agg(severity || '|' || subject || '|' || detail, '; ')
+     FROM lab.fn_check_integrity()
+     WHERE check_name = 'subject_protocol_expired'
+       AND subject IN ('PUP-T1', 'PUP-T2', 'MOUSE-T1', 'BM-T2', 'NOSP-T1'))
+    = 'error|PUP-T2|on protocol R-OLD-19 (assignment ' || :pa2 || '), whose approval ended on 2022-06-25',
+    'a live subject on an expired protocol is reported; an endpointed one or an undated protocol is not');
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at)
+VALUES ('00000000-0000-0000-0000-0000000bb0e6', 'endpoint', 'PUP-T2', '2025-10-01 12:00Z');
+INSERT INTO lab.endpoint_event (event_id, method) VALUES ('00000000-0000-0000-0000-0000000bb0e6', 'overdose');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity()
+                WHERE check_name = 'subject_protocol_expired' AND subject = 'PUP-T2'),
+    'an endpointed subject is not reported on an expired protocol');
+
+-- The expiry rule: a protocol is in force through its expiration date, in
+-- the lab's zone (America/New_York), whatever the session's TimeZone.
+SELECT current_setting('TimeZone') AS tz_saved \gset
+SET LOCAL TimeZone = 'Pacific/Kiritimati';
+SELECT pg_temp.assert(
+    NOT lab.fn_protocol_expired('2022-06-25', '2022-06-26 03:59:59.999999Z')
+    AND lab.fn_protocol_expired('2022-06-25', '2022-06-26 04:00Z')
+    AND NOT lab.fn_protocol_expired('2026-01-10', '2026-01-11 04:59:59Z')
+    AND lab.fn_protocol_expired('2026-01-10', '2026-01-11 05:00Z')
+    AND lab.fn_protocol_expired(NULL, '2026-01-11 05:00Z') IS NULL,
+    'fn_protocol_expired: the end of the expiration day in New York (EDT, EST), at UTC+14');
+SET LOCAL TimeZone = 'Etc/GMT+12';
+SELECT pg_temp.assert(
+    NOT lab.fn_protocol_expired('2022-06-25', '2022-06-26 03:59:59.999999Z')
+    AND lab.fn_protocol_expired('2022-06-25', '2022-06-26 04:00Z')
+    AND (SELECT count(*) FROM lab.fn_check_integrity() WHERE check_name = 'subject_protocol_expired'
+           AND subject IN ('PUP-T1', 'PUP-T2', 'MOUSE-T1', 'BM-T2', 'NOSP-T1')) = 0,
+    'fn_protocol_expired: the same instants, the same answers, at UTC-12');
+SET LOCAL TimeZone = :'tz_saved';
+
+-- Renaming a subject with assignments and a withdrawal: the log follows the
+-- subject (the rename hatch admits the cascade), and the withdrawal still
+-- names its assignment.
+SELECT lab.fn_rename_subject('PUP-T2', 'PUP-T2x');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.protocol_assignment WHERE subject_id = 'PUP-T2')
+    AND (SELECT string_agg(assignment_id || ':' || is_withdrawn || ':' || is_current, ','
+                           ORDER BY assignment_id)
+         FROM lab.protocol_assignment_history WHERE subject_id = 'PUP-T2x')
+        = :pa2 || ':false:true,' || :pa4 || ':true:false'
+    AND (SELECT assignment_id FROM lab.protocol_assignment_withdrawal WHERE withdrawal_id = :pw1)
+        = :pa4,
+    'a subject rename carries its protocol assignments along, withdrawals included');
+
 -- ---------------------------------------------------------------------------
 -- "Latest" is the database's order: the policy triggers draw the ids
 -- ---------------------------------------------------------------------------
@@ -3403,14 +3765,17 @@ SELECT pg_temp.assert(
 CREATE TEMP TABLE probe_before AS
 SELECT (SELECT count(*) FROM lab.variable_value) AS n_values,
        (SELECT count(*) FROM lab.variable)       AS n_variables,
-       (SELECT count(*) FROM lab.tag_assignment) AS n_tags;
+       (SELECT count(*) FROM lab.tag_assignment) AS n_tags,
+       (SELECT count(*) FROM lab.protocol_assignment) AS n_protocol;
 SELECT * FROM (SELECT lab.fn_set_variable('subject', 'G2-renamed', 'probe test', 1.0) AS value_id) as temp LIMIT 0;
 SELECT * FROM (SELECT 1 AS ok FROM lab.fn_set_variable('subject', 'G2-renamed', 'probe test', 2.0)) as temp LIMIT 0;
 SELECT * FROM (SELECT lab.fn_tag('subject', 'G2-renamed', 'topic:probe_test', 'add') AS assignment_id) as temp LIMIT 0;
+SELECT * FROM (SELECT lab.fn_assign_protocol('G2-renamed', 'R-NEW-25') AS assignment_id) as temp LIMIT 0;
 SELECT pg_temp.assert(
     (SELECT count(*) FROM lab.variable_value) = (SELECT n_values FROM probe_before)
     AND (SELECT count(*) FROM lab.variable) = (SELECT n_variables FROM probe_before)
-    AND (SELECT count(*) FROM lab.tag_assignment) = (SELECT n_tags FROM probe_before),
+    AND (SELECT count(*) FROM lab.tag_assignment) = (SELECT n_tags FROM probe_before)
+    AND (SELECT count(*) FROM lab.protocol_assignment) = (SELECT n_protocol FROM probe_before),
     'a LIMIT 0 probe around a write function writes nothing');
 
 ROLLBACK;

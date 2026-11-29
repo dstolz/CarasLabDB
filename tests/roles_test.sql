@@ -108,6 +108,12 @@ WHERE person_id = '00000000-0000-0000-0000-0000000000a1';
 SELECT version_number FROM lab.fn_publish_form('roles fixture',
     '{"format": 1, "sections": [{"fields": [{"widget": "text", "variable": "roles fixture value"}]}]}');
 SELECT lab.fn_add_subject_form('R2', 'roles fixture') AS rt_fixture_sf \gset
+-- A breeder pair and a protocol assignment of R3, so that the rename below
+-- also cascades through lab.breeder_pair and the append-only
+-- lab.protocol_assignment.
+INSERT INTO lab.protocol (code, title, expires_on) VALUES ('RT-P0', 'Roles fixture', '2099-01-01');
+INSERT INTO lab.breeder_pair (pair_code, dam_subject_id) VALUES ('RT-FIX', 'R3');
+SELECT lab.fn_assign_protocol('R3', 'RT-P0') AS rt_fixture_pa \gset
 
 -- ---------------------------------------------------------------------------
 -- A lab member (lab_rw)
@@ -315,6 +321,11 @@ SELECT pg_temp.assert(
     AND (SELECT count(*) FROM probe_log) = 0,
     'EXECUTE alone lets a delegate rename, logged under the delegate''s login, '
     'and the function ran none of the caller''s code');
+SELECT pg_temp.assert(
+    (SELECT subject_id FROM lab.protocol_assignment WHERE assignment_id = :rt_fixture_pa)
+        = 'R3-renamed'
+    AND (SELECT dam_subject_id FROM lab.breeder_pair WHERE pair_code = 'RT-FIX') = 'R3-renamed',
+    'the delegate''s rename cascades into the protocol log and the breeder pair');
 SELECT pg_temp.assert(
     NOT has_table_privilege('rt_renamer', 'lab.maintenance_log', 'INSERT')
     AND NOT has_column_privilege('rt_renamer', 'lab.subject', 'subject_id', 'UPDATE')
@@ -760,6 +771,92 @@ SELECT pg_temp.expect_error(format($q$
     INSERT INTO lab.scan_run (scan_directory_id, command, mode, due_at, started_at)
     VALUES (%s, 'run', 'register', now() + interval '300 days', now() + interval '300 days')$q$,
     :rt_dir), 'scan_run_due_ck');
+RESET SESSION AUTHORIZATION;
+
+-- ---------------------------------------------------------------------------
+-- The breeding colony and IACUC protocols (database-design.md §3.11)
+-- ---------------------------------------------------------------------------
+-- A member adds and edits the colony records, the protocols and their
+-- approved numbers (each edit in row_history under the member's login), and
+-- appends to the protocol log and its withdrawals, which no one changes or
+-- removes. The id, the time and the login of an assignment are the
+-- database's; the person is the one the member names, else the login's.
+SET SESSION AUTHORIZATION rt_member;
+INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, sire_subject_id) VALUES ('RT-A', 'R1', 'R2-renamed');
+INSERT INTO lab.litter (litter_id, pair_code, litter_number, n_pups) VALUES ('RT-L1', 'RT-A', 1, 4);
+INSERT INTO lab.protocol (code, title, approved_on, expires_on)
+VALUES ('RT-P1', 'Roles test', '2025-01-01', '2099-01-01');
+INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n)
+VALUES ('RT-P1', 'meriones_unguiculatus', 10);
+UPDATE lab.breeder_pair SET notes = 'edited by a member' WHERE pair_code = 'RT-A';
+UPDATE lab.litter SET n_pups = 5 WHERE litter_id = 'RT-L1';
+UPDATE lab.protocol SET title = 'Roles test, renewed' WHERE code = 'RT-P1';
+UPDATE lab.protocol_species_limit SET approved_n = 12 WHERE protocol_code = 'RT-P1';
+SELECT lab.fn_assign_protocol('R2-renamed', 'RT-P1') AS rt_pa1 \gset
+INSERT INTO lab.protocol_assignment (subject_id, protocol_code, assigned_by, assigned_login,
+                                     assigned_at)
+VALUES ('R1', 'RT-P1', '00000000-0000-0000-0000-0000000000a2', 'someone_else', '2000-01-01Z');
+INSERT INTO lab.protocol_assignment (assignment_id, subject_id, protocol_code)
+    OVERRIDING SYSTEM VALUE VALUES (9000000000000000000, 'R3-renamed', 'RT-P1');
+SELECT lab.fn_withdraw_protocol_assignment(:rt_pa1, 'entered for the wrong animal') AS rt_pw1 \gset
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.row_history
+      WHERE table_name IN ('breeder_pair', 'litter', 'protocol', 'protocol_species_limit')
+        AND changed_by = 'rt_member') = 4
+    AND (SELECT assigned_login || '|' || assigned_by FROM lab.protocol_assignment
+          WHERE assignment_id = :rt_pa1) = 'rt_member|00000000-0000-0000-0000-0000000000a1'
+    AND (SELECT assigned_login || '|' || assigned_by || '|' || (assigned_at = now())
+         FROM lab.protocol_assignment WHERE subject_id = 'R1')
+        = 'rt_member|00000000-0000-0000-0000-0000000000a2|true'
+    AND (SELECT max(assignment_id) FROM lab.protocol_assignment) < 9000000000000000000
+    AND (SELECT withdrawn_login || '|' || withdrawn_by FROM lab.protocol_assignment_withdrawal
+          WHERE withdrawal_id = :rt_pw1) = 'rt_member|00000000-0000-0000-0000-0000000000a1',
+    'a member keeps the colony and protocol records, and assigns and withdraws; '
+    'each row carries the member''s login, the database''s id and time');
+SELECT pg_temp.expect_error($q$UPDATE lab.protocol_assignment SET note = 'x'$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.protocol_assignment$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.protocol_assignment_withdrawal SET reason = 'x'$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.protocol_assignment_withdrawal$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.breeder_pair$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.litter$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.protocol$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.protocol_species_limit$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$TRUNCATE lab.protocol_species_limit$q$, 'permission denied');
+RESET SESSION AUTHORIZATION;
+
+-- The read-only login reads all of it, through the views and the expiry
+-- rule, and writes none of it.
+SET SESSION AUTHORIZATION rt_reader;
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.breeder_pair) = 2
+    AND (SELECT count(*) FROM lab.litter) = 1
+    AND (SELECT count(*) FROM lab.protocol) = 2
+    AND (SELECT count(*) FROM lab.protocol_species_limit) = 1
+    AND (SELECT count(*) FROM lab.protocol_assignment_history WHERE protocol_code = 'RT-P1') = 3
+    AND (SELECT count(*) FROM lab.protocol_assignment_history WHERE is_withdrawn) = 1
+    AND (SELECT count(*) FROM lab.protocol_assignment_withdrawal) = 1
+    AND (SELECT count(*) FROM lab.protocol_assignment_current WHERE protocol_code = 'RT-P1') = 2
+    AND (SELECT approved_n FROM lab.protocol_usage
+          WHERE protocol_code = 'RT-P1' AND species_code = 'meriones_unguiculatus') = 12
+    AND (SELECT n_ever_assigned FROM lab.protocol_usage
+          WHERE protocol_code = 'RT-P1' AND species_code IS NULL) = 2
+    AND lab.fn_protocol_expired('2000-01-01')
+    AND (SELECT count(*) FROM lab.fn_check_integrity() WHERE check_name = 'protocol_limit_exceeded') = 2,
+    'the read-only login reads the colony, the protocols, the log and its views');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.breeder_pair (pair_code) VALUES ('RT-B')$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.litter (litter_id) VALUES ('RT-L2')$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.protocol SET title = 'x' WHERE code = 'RT-P1'$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.protocol_species_limit SET approved_n = 1$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_assign_protocol('R1', 'RT-P0')$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    format($q$SELECT lab.fn_withdraw_protocol_assignment(%s, 'x')$q$, :rt_fixture_pa),
+    'permission denied');
 RESET SESSION AUTHORIZATION;
 
 ROLLBACK;
