@@ -60,13 +60,28 @@ data. It has nine parts:
   exact (`decMean`, BigInt, half away from zero, `MEAN_EXTRA_PLACES` more
   decimals, the same result as the forms server's `mean_text`) with its n;
   more than `PLOT_LIMIT` rows is refused, never cut short; text variables
-  are not compared across subjects.
+  are not compared across subjects. **Numbers** -- rules a change must
+  keep: an event's `detail` numbers (and its jsonb columns) are the text
+  the database stores, in the live payload and in the synthetic data alike
+  (`numText`), shown and exported as that text; a number is read from the
+  text only to draw or sort; kHz is the text with its point moved
+  (`decShift`), the variable dialog's range is by exact comparison
+  (`decCmp`) and its mean `decMean` with n; *% of baseline* is the forms
+  page's exact rule (`percentText`: BigInt, g or no units only, never on the
+  other side of 80 or 85). "On NAS", the storage chart and the Integrity
+  tiles count present files (`isArtifactPresent`, each file once) and a
+  tile lists exactly the rows it counts; Age is calendar days to the
+  viewer's date at `NOW` (`ageDays`). Lineage follows
+  `fn_artifact_lineage`: every node the end of its correction chain,
+  retracted ones included and marked.
 - **`web/live/`** — a *live* variant of that dashboard. It reuses the exact
   markup and render logic from the offline demo, but a loader fetches
   `/api/data` (served by `web/live/server.py`, which runs `web/live/lab_data.sql`
   against the `lab` schema) and assigns the result to `window.LAB_DATA` instead
   of generating it. The SQL emits the whole `LAB_DATA` shape as one JSON object
-  — one array per table, each event with its detail row as `detail`, each
+  — one array per table, each event with its detail row as `detail` (every
+  number in it as the text PostgreSQL prints, every jsonb column as its
+  JSON text: never a JSON number, which the browser reads as a double), each
   artifact with its file's latest `verification`, the tag vocabulary as
   `tagNamespaces`/`tags` and the whole tag log as `tagAssignments`, the
   variable definitions as `variables` and the whole value log as
