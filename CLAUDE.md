@@ -260,6 +260,24 @@ data. It has nine parts:
   error skips the file, a root that drops skips its remaining files; exit 0
   / 1 missing or mismatch / 3 a file not checked / 2 usage, connection or a
   database error),
+  `pitr_lab.py` (point-in-time recovery, a tool of its own: `init-archive`
+  marks the WAL archive folder with the server's system identifier, which
+  the helpers require; `archive-wal` / `restore-wal` are the server's
+  `archive_command` / `restore_command` -- a temporary file, fsync, placed
+  without ever replacing a file, the same bytes again is success, a segment
+  whose header is not its name's or the archive's system is refused;
+  `restore-wal` exits 1 only for a file not archived and 126, which stops
+  recovery, for anything else; `base-backup` is `pg_basebackup` plain with
+  a SHA-256 manifest, `pg_verifybackup`, and prunes base backups and older
+  WAL only once the archive holds the new backup's last segment; `check`
+  for monitoring; `prepare-restore` builds a NEW data directory recovered
+  to a zoned time or the end of the archive, pausing at the target, never in
+  a non-empty folder; no `--pg-exec`: it runs where the cluster's files
+  are), `task_status.py` (the status files of the scheduled tasks,
+  `--status-dir DIR` writes `DIR/<task>.json`, format
+  `caraslabdb-task-status/1`, atomically, whatever the outcome; a failure to
+  write one never changes the exit code; `run_task(task, body, argv)` and
+  `write_status(...)` are its API, `DEFAULT_STALE_HOURS` the task names),
   `import_nas_files.py` with its package `tools/nas_import/` (searches the
   directories listed in `lab.scan_directory` for files not yet registered and
   registers a session, an event and `artifact` rows with `ok` verifications:
@@ -1096,8 +1114,9 @@ artifact verifier end to end
 checks that a dump cut short fails `--check` and restores it with
 `--no-roles` (`tests/check_backup_restore.py`, through the service
 container's own programs with `--pg-exec`, and with the runner's where they
-are the server's version), runs the NAS importer's parsing check
-(`tests/check_nas_import_parsing.py`, no database) and its `run`, `check`,
+are the server's version), runs the point-in-time recovery drill once, with
+the runner's own PostgreSQL programs (`tests/check_pitr.py`), runs the NAS
+importer's parsing check (`tests/check_nas_import_parsing.py`, no database) and its `run`, `check`,
 `scan` and `apply` end to end against its own database
 (`tests/check_import_nas_files.py`, as the superuser: it creates throw-away
 roles and backdates its own run rows), runs `lab_data.sql` and checks the JSON
@@ -1149,6 +1168,13 @@ to exercise the code:
   schema.sql and grants.sql> python tests/check_backup_restore.py
   [--pg-exec CMD]` as a superuser (needs psycopg; commits two `lab.project`
   rows; prints `check_backup_restore: OK`).
+- **Point-in-time recovery**: `python tests/check_pitr.py [--pg-bin DIR]`
+  as an account that is not root, with the PostgreSQL server programs
+  installed (`initdb`, `pg_ctl`, `pg_basebackup`, `pg_verifybackup`, ...);
+  it builds its own clusters on free ports and uses no `PG*` variable
+  (prints `check_pitr: OK`). The tool: `python tools/pitr_lab.py
+  init-archive | archive-wal | restore-wal | base-backup | check |
+  prepare-restore` (its docstring; deployment-windows.md §4.5, §5.1).
 - **NAS importer**: `python tests/check_nas_import_parsing.py` (standard
   library only; prints `check_nas_import_parsing: OK`). End to end:
   `createdb lab_nas && psql -X -q -v ON_ERROR_STOP=1 -d lab_nas -f
