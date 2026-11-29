@@ -142,7 +142,7 @@ def test_schema_map_matches_the_catalog(seed):
 
 def test_tool_surface_is_read_only_and_takes_no_identifiers(seed):
     tools = asyncio.run(app.list_tools())
-    assert len(tools) == 35
+    assert len(tools) == 40
     for tool in tools:
         assert tool.name.startswith("get_") or tool.name in ("find_by_tags", "find_by_variable"), \
             tool.name
@@ -160,7 +160,7 @@ def test_every_list_tool_is_bounded_and_puts_the_flags_first(seed, seed5):
         "get_counts": {"question": "events_by_type"},
     }
     tools = [t.name for t in asyncio.run(app.list_tools()) if t.name != "get_event_detail"]
-    assert len(tools) == 34
+    assert len(tools) == 39
     for name in tools:
         args = required.get(name, {})
         res = call(name, limit=10**9, **args)
@@ -941,13 +941,15 @@ def test_integrity_docstring_lists_every_check(seed):
     with psycopg.connect(dbname=TEST_DB) as conn:
         source = conn.execute(
             "SELECT pg_get_functiondef('lab.fn_check_integrity()'::regprocedure)").fetchone()[0]
+    # (severity, name) pairs: protocol_limit_exceeded is reported with two
+    # severities, so there is one pair more than there are checks.
     checks = set(re.findall(r"SELECT '(error|warning)', '([a-z_]+)'", source))
-    assert len(checks) == 16
+    assert len({name for _, name in checks}) == 19 and len(checks) == 20
     doc = {t.name: t.description for t in asyncio.run(app.list_tools())}["get_integrity_report"]
-    assert "The 16 checks" in doc
+    assert "The 19 checks" in doc
     for severity, name in checks:
         assert f"- {name} ({severity})" in doc, name
-    assert len(re.findall(r"^\s*- [a-z_]+ \((?:error|warning)\)", doc, re.M)) == 16
+    assert len(re.findall(r"^\s*- [a-z_]+ \((?:error|warning)\)", doc, re.M)) == 20
 
 
 def test_artifact_file_lookup(seed5):
@@ -1036,7 +1038,8 @@ def test_pageable_key_columns_are_not_null(seed):
     tables = {"event": db.ORDER_BY_EVENT, "artifact": db.ORDER_BY_ARTIFACT,
               "artifact_verification": db.ORDER_BY_VERIFICATION, "subject": db.ORDER_BY_SUBJECT,
               "session": db.ORDER_BY_SESSION, "tag_assignment": db.ORDER_BY_TAG_ASSIGNMENT,
-              "variable_value": db.ORDER_BY_VARIABLE_VALUE}
+              "variable_value": db.ORDER_BY_VARIABLE_VALUE,
+              "protocol_assignment": db.ORDER_BY_PROTOCOL_ASSIGNMENT}
     with psycopg.connect(dbname=TEST_DB) as conn:
         for table, order in tables.items():
             for column, _, _ in db.PAGE_KEYS[order]:
@@ -1267,3 +1270,105 @@ def test_the_path_filter_spells_a_path_as_the_database_does():
         for given in cases:
             stored = conn.execute("SELECT lab.fn_normalized_path(%s)", [given]).fetchone()[0]
             assert normalized_path(given) == stored, given
+
+
+# ---------------------------------------------------------------------------
+# The breeding colony and IACUC protocols
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def seed_colony(seed):
+    """A pair with a litter, two protocols (one expired) and an assignment log.
+
+    PUP1 was on the old protocol and moved to the new one; PUP2 is on the old
+    one, its assignment to the new one withdrawn; neither is endpointed.
+    """
+    import psycopg
+
+    tag = uuid.uuid4().hex[:8]
+    ids = {"dam": f"BF-{tag}", "sire": f"BM-{tag}", "pup1": f"PUP1-{tag}",
+           "pup2": f"PUP2-{tag}", "pair": f"P-{tag}", "litter": f"L-{tag}",
+           "old": f"R-OLD-{tag}", "new": f"R-NEW-{tag}"}
+    with psycopg.connect(dbname=TEST_DB, autocommit=True) as conn:
+        q = conn.execute
+        for key in ("dam", "sire", "pup1", "pup2"):
+            q("INSERT INTO lab.subject (subject_id, project_id, species_code) "
+              "VALUES (%s, %s, 'meriones_unguiculatus')", [ids[key], seed["project"]])
+        q("INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, sire_subject_id) "
+          "VALUES (%s, %s, %s)", [ids["pair"], ids["dam"], ids["sire"]])
+        q("INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on, n_pups) "
+          "VALUES (%s, %s, 1, '2025-05-01', 1)", [ids["litter"], ids["pair"]])
+        q("INSERT INTO lab.protocol (code, title, approved_on, expires_on) VALUES "
+          "(%s, 'Old', '2019-06-26', '2022-06-25'), (%s, 'New', '2025-06-26', '2099-06-25')",
+          [ids["old"], ids["new"]])
+        q("INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n) "
+          "VALUES (%s, 'meriones_unguiculatus', 5)", [ids["new"]])
+
+        def assign(subject, code, on=None):
+            return q("SELECT lab.fn_assign_protocol(%s, %s, %s::date)",
+                     [ids[subject], ids[code], on]).fetchone()[0]
+
+        ids["a1"] = assign("pup1", "old")
+        ids["a2"] = assign("pup1", "new", "2025-07-01")
+        ids["a3"] = assign("pup2", "old")
+        ids["a4"] = assign("pup2", "new")
+        q("SELECT lab.fn_withdraw_protocol_assignment(%s, 'entered for the wrong animal')",
+          [ids["a4"]])
+    return {k: str(v) for k, v in ids.items()}
+
+
+def test_breeder_pairs_and_litters(seed_colony):
+    c = seed_colony
+    for subject in (c["dam"], c["sire"]):
+        rows = call("get_breeder_pairs", subject_id=subject)["rows"]
+        assert [r["pair_code"] for r in rows] == [c["pair"]], subject
+    assert call("get_breeder_pairs", subject_id=c["pup1"])["row_count"] == 0
+    assert call("get_breeder_pairs", pair_code=c["pair"], subject_id=c["dam"])["row_count"] == 1
+    assert call("get_breeder_pairs", pair_code=c["pair"].lower())["row_count"] == 0
+    rows = call("get_litters", pair_code=c["pair"])["rows"]
+    assert [(r["litter_id"], r["litter_number"], r["n_pups"]) for r in rows] == [
+        (c["litter"], 1, 1)]
+    assert call("get_litters", litter_id=c["litter"])["rows"][0]["pair_code"] == c["pair"]
+
+
+def test_protocols_say_whether_they_have_expired(seed_colony):
+    c = seed_colony
+    rows = {r["code"]: r for r in call("get_protocols", limit=1000)["rows"]}
+    assert rows[c["old"]]["is_expired"] is True and rows[c["new"]]["is_expired"] is False
+    one = call("get_protocols", code=c["old"])
+    assert one["row_count"] == 1 and list(one["rows"][0])[-1] == "is_expired"
+
+
+def test_protocol_assignments_current_and_history(seed_colony):
+    c = seed_colony
+    now = call("get_protocol_assignments", subject_id=c["pup1"])["rows"]
+    assert [(r["assignment_id"], r["protocol_code"]) for r in now] == [(int(c["a2"]), c["new"])]
+    # PUP2's assignment to the new protocol was withdrawn: it is on the old one.
+    on_new = call("get_protocol_assignments", protocol_code=c["new"])["rows"]
+    assert [r["subject_id"] for r in on_new] == [c["pup1"]]
+    history = call("get_protocol_assignments", subject_id=c["pup2"], current_only=False)["rows"]
+    assert [(r["assignment_id"], r["is_withdrawn"], r["is_current"]) for r in history] == [
+        (int(c["a3"]), False, True), (int(c["a4"]), True, False)]
+    assert history[1]["withdrawal_reason"] == "entered for the wrong animal"
+    assert history[0]["assigned_on"] is None            # not recorded, not made up
+    # The log pages in its order: every row once.
+    rows = page_through("get_protocol_assignments", protocol_code=c["old"], current_only=False)
+    assert [r["assignment_id"] for r in rows] == [int(c["a1"]), int(c["a3"])]
+
+
+def test_protocol_usage_and_integrity(seed_colony):
+    c = seed_colony
+    usage = call("get_protocol_usage", protocol_code=c["new"])["rows"]
+    assert [(r["species_code"], r["approved_n"], r["n_ever_assigned"], r["n_current_alive"],
+             r["n_remaining"]) for r in usage] == [("meriones_unguiculatus", 5, 1, 1, 4)]
+    usage = call("get_protocol_usage", protocol_code=c["old"],
+                 species_code="meriones_unguiculatus")["rows"]
+    assert [(r["approved_n"], r["n_ever_assigned"], r["n_current_alive"]) for r in usage] == [
+        (None, 2, 1)]
+    report = call("get_integrity_report", limit=1000)["rows"]
+    expired = [r for r in report if r["check_name"] == "subject_protocol_expired"
+               and r["subject"] in (c["pup1"], c["pup2"])]
+    assert [(r["severity"], r["subject"]) for r in expired] == [("error", c["pup2"])]
+    unlimited = [r for r in report if r["check_name"] == "protocol_limit_exceeded"
+                 and r["subject"] == c["old"]]
+    assert [r["severity"] for r in unlimited] == ["warning"]
