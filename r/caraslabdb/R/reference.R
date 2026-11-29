@@ -308,8 +308,8 @@ CarasLabDB$set("public", "get_project_artifacts", function(project_artifact_id =
 # A project's badge: its picture, as SVG text, exactly as the database stores
 # it. The database draws every project's badge when the project is created
 # (lab.project_badge). file = also writes the text to that path, byte for
-# byte (an existing file is replaced). The badge is not an identifier: two
-# projects may share a design. Errors: CarasLabDB_projectNotFound.
+# byte (an existing file is replaced). The badge is not an identifier (the
+# name is). Errors: CarasLabDB_projectNotFound.
 CarasLabDB$set("public", "get_project_badge", function(project_id, file = NULL) {
   checked <- required(check_uuid(project_id, "project_id"), "project_id")
   bound <- binder()

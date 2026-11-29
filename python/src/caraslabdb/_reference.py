@@ -315,8 +315,8 @@ class Reference:
 
         The database draws every project's badge when the project is created
         (lab.project_badge). file= also writes the text to that path, byte for
-        byte (an existing file is replaced). The badge is not an identifier:
-        two projects may share a design. Errors: "projectNotFound".
+        byte (an existing file is replaced). The badge is not an identifier
+        (the name is). Errors: "projectNotFound".
         """
         checked = V.check_uuid(project_id, "project_id")
         if checked is None:

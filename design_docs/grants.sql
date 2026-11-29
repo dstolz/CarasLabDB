@@ -216,7 +216,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT USAGE, SELECT ON SEQUENCES TO lab_r
 -- only a role holding that EXECUTE change a subject id.
 --
 -- lab.fn_assign_project_badge (a new badge for a project, or the design
--- named) is the owner's alone and is granted to no one.
+-- named, when no other project has it) is the owner's alone and is granted to no one.
 --
 -- The two SECURITY DEFINER trigger functions, lab.fn_log_row_change and
 -- lab.fn_project_badge_on_insert, are granted to no one either. PostgreSQL

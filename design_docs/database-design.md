@@ -202,37 +202,40 @@ These four tables are the schema's mutable layer. They are intentionally
 current-state facts, not a log of events. Every change to them is still
 recorded, with its previous value, in `row_history` (§3.6).
 
-**Badges.** A badge is one of 128 designs (`design_no`, 0–127), each a 64 × 64
-circle drawn by `lab.fn_project_badge_svg` in flat, overlapping shapes and a
-five-colour palette, the one of the reference design the lab chose: teal
-`#33A49D`, coral `#F2775A`, amber `#F7AA36`, navy `#1D355B`, cream `#F1E8C9`.
+**Badges.** A badge is one of 276 480 designs (`design_no`, 0–276 479), each
+a 100 × 100 circle of radius 46 with a dark outline (`#232B35`), drawn by
+`lab.fn_project_badge_svg` in three outlined layers clipped to the circle, in
+a five-colour palette: muted teal `#5E9B95`, terracotta coral `#E37A5B`, warm
+ochre `#E6A756`, deep slate navy `#2E3D4F`, warm cream `#EFE8D8`. It is the
+text of the generator the lab chose, with the project id as its seed text.
 
-| Part | From | Values |
+| Part | Choices | Values |
 |---|---|---|
-| Background colour | `design_no / 32` | teal, coral, amber, navy |
-| Motif | `(design_no / 4) % 8` | crown (a disc and three overlapping triangles), quadrants (three quarters of a disc and a dot), faceted hexagon, eye, target (concentric discs), arc (a half ring over a triangle, with two dots), split diamond (two halves, a disc and a dot), rings (two overlapping discs, their lens and a dot) |
-| Colours of the motif | `design_no % 4` | its four parts, largest first, in the four colours other than the background, taken in palette order from the (`design_no % 4`)th: every badge has all five colours, and no part has the background's |
-| Turn | SHA-256 of the project id | quadrants, arc, split diamond and rings turned by 0, 90, 180 or 270° |
-| Rim | — | a thin cream ring, which keeps a navy badge visible on a dark page |
+| Colours | 5 × 4 × 3 × 2 | the background, the backdrop, the emblem and the centre: four different colours of the five |
+| Backdrop | 4 | half-disc, quadrant wedge, offset circle, thick band |
+| Its turn | 8 | 0, 45, … 315° |
+| Emblem | 6 | triangle, square on its corner, hexagon, disc, split disc (half in the background colour), lens |
+| Its turn | 4 | 0, 30, 60, 90° |
+| Centre | 3 | a dot, a ring around a dark dot, nothing |
 
-At small sizes (about 24 px) the background and the motif are what tell
-badges apart: 32 combinations, each in four colourings.
-
-A new project takes the design the fewest other projects have: one no other
-project has while any of the 128 is left, and after that the least-used one.
-Among those it takes one whose background and motif (`design_no / 4`) the
-fewest other projects have, since at a small size that pair is what tells two
-badges apart: the first 32 projects have 32 different pairs. Remaining ties are
-broken by SHA-256 of the project id and the design, the same on every server. One advisory lock covers every assignment, so two projects created at
-once do not take the same unused design. Two projects may share a design (the
-turn usually still differs where the motif has one), so a badge is never an
-identifier: the name is. `lab.fn_assign_project_badge(project_id)` gives a project another design,
-and `lab.fn_assign_project_badge(project_id, design_no)` the one named; EXECUTE
-on it is the owner's alone (`grants.sql`), and `lab_rw` may not write
-`project_badge`. `generator_version` names the drawing rules `svg` was made
-with. The rules of version 1 never change (`tests/schema_test.sql` holds a
-digest of them): a change is a new version, and the badges already drawn
-stay as they are. The picture has no id, script, style or text. A page shows
+`design_no` holds the nine choices as one number in that mixed radix (the
+colours as the position, in the palette, of those not taken yet).
+`lab.fn_project_badge_attempt(project_id, n)` is the design attempt `n` draws:
+the first nine bytes of SHA-256 of the project id as text (then `#n` after
+the first attempt), each modulo its number of choices. A new project takes the
+design of its first attempt that no other project has, so no two projects
+share a design (`UNIQUE` on `design_no`). One advisory lock covers every
+assignment, so two projects created at once do not take the same design. A
+badge is still not an identifier: the name is.
+`lab.fn_assign_project_badge(project_id)` gives a project another design (the
+first attempt that is neither another project's nor its own now), and
+`lab.fn_assign_project_badge(project_id, design_no)` the one named, unless
+another project has it; EXECUTE on it is the owner's alone (`grants.sql`),
+and `lab_rw` may not write `project_badge`. `generator_version` names the
+drawing rules `svg` was made with. The rules of version 1 never change
+(`tests/schema_test.sql` holds a digest of all its designs): a change is a
+new version, and the badges already drawn
+stay as they are. The picture has one id (its clip path's) and no script, style or text. A page shows
 it as an image (`<img src="data:image/svg+xml,…">`), never as markup inserted
 into the page.
 

@@ -3817,8 +3817,10 @@ SELECT pg_temp.assert(
 -- ---------------------------------------------------------------------------
 -- Every project has its badge from the moment it is created, drawn by the
 -- database. The drawing rules of generator_version 1 never change: the digest
--- below is of the 128 designs for one project id, and a change to the rules
--- is a new generator_version, which leaves the badges already drawn alone.
+-- below is of all 276480 designs for one project id (the text of the lab's
+-- generator, checked against it byte for byte when the rules were written),
+-- and a change to the rules is a new generator_version, which leaves the
+-- badges already drawn alone.
 SELECT pg_temp.assert(
     NOT EXISTS (SELECT 1 FROM lab.project p
                 WHERE NOT EXISTS (SELECT 1 FROM lab.project_badge b
@@ -3830,70 +3832,93 @@ SELECT pg_temp.assert(
 SELECT pg_temp.assert(
     (SELECT md5(string_agg(lab.fn_project_badge_svg('00000000-0000-0000-0000-0000000000b1', d),
                            '' ORDER BY d))
-       FROM generate_series(0, 127) AS d) = 'de9c9e39e46b78e2a87e7a417b1a0031',
+       FROM generate_series(0, 276479) AS d) = 'c835bfbffb40ce8b38c34650111b1b92',
     'the version-1 drawing rules give the text they always gave');
 SELECT pg_temp.expect_error(
-    $q$SELECT lab.fn_project_badge_svg('00000000-0000-0000-0000-0000000000b1', 128)$q$,
-    'badge design 128 is not one of 0 to 127');
+    $q$SELECT lab.fn_project_badge_svg('00000000-0000-0000-0000-0000000000b1', 276480)$q$,
+    'badge design 276480 is not one of 0 to 276479');
+-- The design an attempt draws: the first nine bytes of SHA-256 of the seed
+-- text, each modulo its radix, as one number.
+SELECT pg_temp.assert(
+    lab.fn_project_badge_attempt('00000000-0000-0000-0000-0000000000b1', 0)
+      = (SELECT ((((((((get_byte(h, 0) % 5) * 4 + get_byte(h, 1) % 4) * 3 + get_byte(h, 2) % 3)
+                      * 2 + get_byte(h, 3) % 2) * 4 + get_byte(h, 4) % 4) * 8 + get_byte(h, 5) % 8)
+                   * 6 + get_byte(h, 6) % 6) * 4 + get_byte(h, 7) % 4) * 3 + get_byte(h, 8) % 3
+           FROM (SELECT sha256(convert_to('00000000-0000-0000-0000-0000000000b1', 'UTF8')) AS h) AS x)
+    AND lab.fn_project_badge_attempt('00000000-0000-0000-0000-0000000000b1', 2)
+      = (SELECT ((((((((get_byte(h, 0) % 5) * 4 + get_byte(h, 1) % 4) * 3 + get_byte(h, 2) % 3)
+                      * 2 + get_byte(h, 3) % 2) * 4 + get_byte(h, 4) % 4) * 8 + get_byte(h, 5) % 8)
+                   * 6 + get_byte(h, 6) % 6) * 4 + get_byte(h, 7) % 4) * 3 + get_byte(h, 8) % 3
+           FROM (SELECT sha256(convert_to('00000000-0000-0000-0000-0000000000b1#2', 'UTF8')) AS h) AS x),
+    'an attempt''s design comes from SHA-256 of the id, then ''#'' and the attempt after the first');
 
--- While any of the 128 designs is unused, a new project takes one no other
--- project has; after that, the least-used one. Among those, the background
--- and motif (design_no / 4) fewest projects have: 32 projects have 32
--- different pairs, 64 have every pair twice.
+-- No two projects share a design.
 INSERT INTO lab.project (name)
-SELECT 'badge pair test ' || n FROM generate_series(1, 32 - (SELECT count(*) FROM lab.project)) AS n;
+SELECT 'badge test ' || n FROM generate_series(1, 256) AS n;
 SELECT pg_temp.assert(
-    (SELECT count(*) FROM lab.project_badge) = 32
-    AND (SELECT count(DISTINCT design_no / 4) FROM lab.project_badge) = 32,
-    '32 projects have 32 different backgrounds and motifs');
-INSERT INTO lab.project (name)
-SELECT 'badge pair test more ' || n FROM generate_series(1, 32) AS n;
-SELECT pg_temp.assert(
-    (SELECT count(*) FROM lab.project_badge) = 64
-    AND (SELECT count(DISTINCT design_no) FROM lab.project_badge) = 64
-    AND (SELECT bool_and(n = 2) AND count(*) = 32
-           FROM (SELECT count(*) AS n FROM lab.project_badge GROUP BY design_no / 4) AS s),
-    '64 projects have 64 different designs, every background and motif twice');
-INSERT INTO lab.project (name)
-SELECT 'badge test ' || n FROM generate_series(1, 128 - (SELECT count(*) FROM lab.project)) AS n;
-SELECT pg_temp.assert(
-    (SELECT count(*) FROM lab.project_badge) = 128
-    AND (SELECT count(DISTINCT design_no) FROM lab.project_badge) = 128,
-    '128 projects have 128 different designs');
-INSERT INTO lab.project (name)
-SELECT 'badge test more ' || n FROM generate_series(1, 128) AS n;
-SELECT pg_temp.assert(
-    (SELECT count(*) FROM lab.project_badge) = 256
-    AND (SELECT bool_and(n = 2) AND count(*) = 128
-           FROM (SELECT count(*) AS n FROM lab.project_badge GROUP BY design_no) AS s),
-    'once all 128 are taken, designs are shared, the least-used first');
+    (SELECT count(*) FROM lab.project_badge) = (SELECT count(*) FROM lab.project)
+    AND (SELECT count(DISTINCT design_no) FROM lab.project_badge)
+      = (SELECT count(*) FROM lab.project_badge),
+    'every project has a design no other project has');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.project_badge SET design_no = (SELECT design_no FROM lab.project_badge
+                                                  WHERE project_id = '00000000-0000-0000-0000-0000000000b1')
+       WHERE project_id <> '00000000-0000-0000-0000-0000000000b1'$q$,
+    'duplicate key');
 
--- Asking again gives another design; the owner may also name one. Each change
--- is in row_history, and the picture is redrawn.
+-- A new project takes its first attempt's design, or, when another project has
+-- that one, the next attempt's.
+SELECT lab.fn_project_badge_attempt('00000000-0000-0000-0000-00000000badc', 0) AS badge_first \gset
+SELECT lab.fn_assign_project_badge('00000000-0000-0000-0000-0000000000b1', :badge_first);
+INSERT INTO lab.project (project_id, name)
+VALUES ('00000000-0000-0000-0000-00000000badc', 'badge collision test');
+SELECT pg_temp.assert(
+    (SELECT design_no FROM lab.project_badge WHERE project_id = '00000000-0000-0000-0000-00000000badc')
+      = (SELECT lab.fn_project_badge_attempt('00000000-0000-0000-0000-00000000badc', k)
+           FROM generate_series(1, 100) AS k
+          WHERE NOT EXISTS (SELECT 1 FROM lab.project_badge b
+                            WHERE b.project_id <> '00000000-0000-0000-0000-00000000badc'
+                              AND b.design_no = lab.fn_project_badge_attempt(
+                                      '00000000-0000-0000-0000-00000000badc', k))
+          ORDER BY k LIMIT 1)
+    AND (SELECT design_no FROM lab.project_badge
+          WHERE project_id = '00000000-0000-0000-0000-00000000badc') <> :badge_first,
+    'a design another project has is passed over for the next attempt''s');
+
+-- Asking again gives another design; the owner may also name one that no
+-- other project has. Each change is in row_history, and the picture is
+-- redrawn.
 SELECT design_no AS badge_before FROM lab.project_badge
-WHERE project_id = '00000000-0000-0000-0000-0000000000b1' \gset
-SELECT lab.fn_assign_project_badge('00000000-0000-0000-0000-0000000000b1') AS badge_again \gset
+WHERE project_id = '00000000-0000-0000-0000-00000000badc' \gset
+SELECT lab.fn_assign_project_badge('00000000-0000-0000-0000-00000000badc') AS badge_again \gset
 SELECT pg_temp.assert(
     :badge_again <> :badge_before
     AND (SELECT design_no = :badge_again
                 AND svg = lab.fn_project_badge_svg(project_id, design_no)
-           FROM lab.project_badge WHERE project_id = '00000000-0000-0000-0000-0000000000b1'),
+           FROM lab.project_badge WHERE project_id = '00000000-0000-0000-0000-00000000badc'),
     'asking for a badge again gives another design');
-SELECT lab.fn_assign_project_badge('00000000-0000-0000-0000-0000000000b1', 77) AS badge_named \gset
+SELECT d AS badge_free FROM generate_series(0, 276479) AS d
+WHERE NOT EXISTS (SELECT 1 FROM lab.project_badge WHERE design_no = d) ORDER BY d LIMIT 1 \gset
+SELECT lab.fn_assign_project_badge('00000000-0000-0000-0000-00000000badc', :badge_free) AS badge_named \gset
 SELECT pg_temp.assert(
-    :badge_named = 77
-    AND (SELECT design_no = 77 AND svg = lab.fn_project_badge_svg(project_id, 77)
-           FROM lab.project_badge WHERE project_id = '00000000-0000-0000-0000-0000000000b1')
+    :badge_named = :badge_free
+    AND (SELECT design_no = :badge_free AND svg = lab.fn_project_badge_svg(project_id, :badge_free)
+           FROM lab.project_badge WHERE project_id = '00000000-0000-0000-0000-00000000badc')
     AND (SELECT count(*) FROM lab.row_history
           WHERE table_name = 'project_badge' AND operation = 'UPDATE'
-            AND row_key = '{"project_id": "00000000-0000-0000-0000-0000000000b1"}') = 2
+            AND row_key = '{"project_id": "00000000-0000-0000-0000-00000000badc"}') = 2
     AND (SELECT (old_row ->> 'design_no')::integer FROM lab.row_history
           WHERE table_name = 'project_badge'
+            AND row_key = '{"project_id": "00000000-0000-0000-0000-00000000badc"}'
           ORDER BY history_id LIMIT 1) = :badge_before,
     'the owner may name a design; every change of a badge is in row_history');
 SELECT pg_temp.expect_error(
+    format($q$SELECT lab.fn_assign_project_badge('00000000-0000-0000-0000-00000000badc', %s)$q$,
+           :badge_first),
+    format('badge design %s is another project''s', :badge_first));
+SELECT pg_temp.expect_error(
     $q$SELECT lab.fn_assign_project_badge('00000000-0000-0000-0000-0000000000b1', -1)$q$,
-    'badge design -1 is not one of 0 to 127');
+    'badge design -1 is not one of 0 to 276479');
 SELECT pg_temp.expect_error(
     $q$SELECT lab.fn_assign_project_badge('00000000-0000-0000-0000-00000000ffff')$q$,
     'project 00000000-0000-0000-0000-00000000ffff does not exist');
