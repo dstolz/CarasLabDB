@@ -13,8 +13,9 @@ Two passes, both exiting non-zero on the first problem:
    database happens to contain (an empty table makes pass 1 vacuous). The
    fixture has a corrected event, a corrected artifact with a verification,
    a provenance edge, a tag, variables set, updated and unset (numbers whose
-   exact text matters among them) and a retraction, and the values that come
-   back are compared with the ones that went in; the integrity summary is
+   exact text matters among them), detail rows with numbers and jsonb whose
+   exact text matters, and a retraction, and the values that come back are
+   compared, as text, with the ones that went in; the integrity summary is
    compared with lab.fn_check_integrity() run in the same transaction.
    Nothing is left behind. It needs ``psql`` on PATH and a role that may
    insert; ``--no-fixture`` skips it.
@@ -108,6 +109,8 @@ TS = re.compile(r"^\d{4,}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{6})?Z$")
 # These two order rows in the page, so they must keep their microseconds.
 TS_MICRO = re.compile(r"^\d{4,}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
 MICROSECOND_KEYS = {("events", "occurred_at"), ("tagAssignments", "applied_at")}
+# The jsonb columns of the detail tables: each arrives as its JSON text.
+DETAIL_JSON_KEYS = {"hardware_config", "parameters", "environment"}
 
 
 def fail(msg):
@@ -151,6 +154,17 @@ def check_shape(data, source):
     for e in data["events"]:
         if not isinstance(e["detail"], dict):
             bad("event %s has no detail object" % e["event_id"])
+        # Every number of a detail row arrives as the text the database
+        # stores, and every jsonb column as its JSON text: the browser would
+        # read a JSON number as a double (70.10 as 70.1).
+        for k, v in e["detail"].items():
+            if isinstance(v, (int, float, dict, list)) and not isinstance(v, bool):
+                bad("event %s detail.%s is %r, a JSON %s, not the stored text"
+                    % (e["event_id"], k, v, type(v).__name__))
+            if k in DETAIL_JSON_KEYS and v is not None:
+                if not isinstance(v, str) or not isinstance(json.loads(v), dict):
+                    bad("event %s detail.%s is %r, not the JSON text of an object"
+                        % (e["event_id"], k, v))
         if e["supersedes"] is not None and not isinstance(e["supersedes"], str):
             bad("event %s supersedes is not an id" % e["event_id"])
     for a in data["artifacts"]:
@@ -304,7 +318,9 @@ BEGIN
     -- a recording, its file, and one integrity check of that file
     INSERT INTO lab.event (event_type, session_id, occurred_at)
         VALUES ('recording', sess, '%(occurred)s') RETURNING event_id INTO e1;
-    INSERT INTO lab.recording_event (event_id, sample_rate_hz) VALUES (e1, 30000);
+    INSERT INTO lab.recording_event (event_id, sample_rate_hz, n_channels, duration_s,
+                                     hardware_config)
+        VALUES (e1, 30000, 64, 3600.50, '{"serial": 12345678901234567890, "gain": 1.50}');
     INSERT INTO lab.artifact (produced_by_event_id, session_id, storage_root_id,
                               relative_path, checksum, size_bytes, role)
         VALUES (e1, sess, root, '%(path)s', repeat('ab', 32), %(size)d, 'raw')
@@ -321,7 +337,8 @@ BEGIN
     -- an analysis that consumed the file, and a tag on it
     INSERT INTO lab.event (event_type, occurred_at)
         VALUES ('analysis', '2020-01-03T00:00:00Z') RETURNING event_id INTO an;
-    INSERT INTO lab.analysis_event (event_id, status) VALUES (an, 'succeeded');
+    INSERT INTO lab.analysis_event (event_id, status, parameters)
+        VALUES (an, 'succeeded', '{"thr": 1.50, "seed": 12345678901234567890, "win": [0.10, -2]}');
     INSERT INTO lab.event_input (event_id, artifact_id, role) VALUES (an, a2, 'raw');
     PERFORM lab.fn_tag('artifact', a2::text, 'stage:raw');
     -- the analysis's output, later removed by a clean-up
@@ -342,6 +359,15 @@ BEGIN
                                 12345678901234567890.123456789);
     -- the analysis withdrawn
     PERFORM lab.fn_retract('event', an, 'check_lab_data retraction');
+    -- a weight and a surgery whose numbers do not survive a double
+    INSERT INTO lab.event (event_type, subject_id, occurred_at)
+        VALUES ('husbandry', '%(subject)s', '2020-01-03T00:00:00Z') RETURNING event_id INTO e1;
+    INSERT INTO lab.husbandry_event (event_id, measure, weight_g, water_ml)
+        VALUES (e1, 'weight', 70.10, 0);
+    INSERT INTO lab.event (event_type, subject_id, occurred_at)
+        VALUES ('surgery', '%(subject)s', '2020-01-01T00:00:00Z') RETURNING event_id INTO e1;
+    INSERT INTO lab.surgery_event (event_id, stereotax_ap_mm, stereotax_ml_mm, stereotax_dv_mm)
+        VALUES (e1, -1.50, 0.1234567890123456789, 12345678901234567890.5);
     -- a form entry (an observation event), then its correction
     PERFORM lab.fn_publish_form('check_lab_data form',
         '{"format": 1, "sections": [{"fields": [
@@ -397,7 +423,7 @@ def check_fixture(data, integrity_counts):
         bad("expected 1 fixture session, found %d" % len(sessions))
 
     recs = [e for e in data["events"]
-            if e["subject_id"] == FX_SUBJECT and e["event_type"] != "observation"]
+            if e["subject_id"] == FX_SUBJECT and e["event_type"] == "recording"]
     if len(recs) != 2 or any(e["event_type"] != "recording" for e in recs):
         bad("expected the 2 fixture recording events, found %d" % len(recs))
     new = [e for e in recs if e["supersedes"] is not None]
@@ -410,9 +436,27 @@ def check_fixture(data, integrity_counts):
             bad("occurred_at came back as %r, sent %r" % (e["occurred_at"], FX_OCCURRED))
         if e["session_id"] != sessions[0]["session_id"]:
             bad("event %s lost its session" % e["event_id"])
-    rates = sorted(float(e["detail"].get("sample_rate_hz") or 0) for e in recs)
-    if rates != [24414.0625, 30000.0]:
+    # a detail row's numbers and jsonb come back as the exact text stored
+    rates = sorted(e["detail"].get("sample_rate_hz") for e in recs)
+    if rates != ["24414.0625", "30000"]:
         bad("detail.sample_rate_hz came back as %r" % rates)
+    d = old[0]["detail"]
+    got = (d["n_channels"], d["duration_s"], d["hardware_config"])
+    if got != ("64", "3600.50", '{"gain": 1.50, "serial": 12345678901234567890}'):
+        bad("the first recording's n_channels, duration_s, hardware_config came back as %r"
+            % (got,))
+    if new[0]["detail"]["hardware_config"] is not None:
+        bad("a NULL hardware_config came back as %r" % (new[0]["detail"]["hardware_config"],))
+    by_type = {e["event_type"]: e["detail"] for e in data["events"]
+               if e["subject_id"] == FX_SUBJECT and e["event_type"] in ("husbandry", "surgery")}
+    h = by_type.get("husbandry", {})
+    if (h.get("weight_g"), h.get("water_ml")) != ("70.10", "0"):
+        bad("detail weight_g, water_ml came back as %r, sent 70.10, 0"
+            % ((h.get("weight_g"), h.get("water_ml")),))
+    s = by_type.get("surgery", {})
+    got = (s.get("stereotax_ap_mm"), s.get("stereotax_ml_mm"), s.get("stereotax_dv_mm"))
+    if got != ("-1.50", "0.1234567890123456789", "12345678901234567890.5"):
+        bad("detail stereotax_*_mm came back as %r" % (got,))
 
     arts = [a for a in data["artifacts"] if a["relative_path"] == FX_PATH]
     if len(arts) != 2:
@@ -442,6 +486,11 @@ def check_fixture(data, integrity_counts):
     if len(consumer) != 1 or consumer[0]["event_type"] != "analysis" \
             or consumer[0]["detail"].get("status") != "succeeded":
         bad("the consuming analysis event is not exported with its detail row")
+    params = consumer[0]["detail"].get("parameters")
+    if params != '{"thr": 1.50, "win": [0.10, -2], "seed": 12345678901234567890}':
+        bad("detail.parameters came back as %r" % (params,))
+    if consumer[0]["detail"].get("environment") is not None:
+        bad("a NULL environment came back as %r" % (consumer[0]["detail"].get("environment"),))
 
     tags = [r for r in data["tagAssignments"]
             if r["entity_kind"] == "artifact" and r["entity_id"] == a_new[0]["artifact_id"]]
@@ -490,7 +539,7 @@ def check_fixture(data, integrity_counts):
         d = e["detail"]
         if set(d) != {"subject_form_id", "form_name", "form_version", "session_label"} \
                 or (d["form_name"], d["form_version"], d["session_label"]) \
-                != ("check_lab_data form", 1, "day 5"):
+                != ("check_lab_data form", "1", "day 5"):
             bad("form entry %s detail came back as %r" % (e["event_id"], d))
     # the subject form both entries were made on: the subject's own project
     proj = [s["project_id"] for s in data["subjects"] if s["subject_id"] == FX_SUBJECT][0]
