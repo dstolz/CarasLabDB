@@ -211,6 +211,12 @@ NEW_HOWTO = '''  <details class="howto" id="howto">
       the <code>*_active</code> views. The Integrity panel summarises
       <code>lab.fn_check_integrity()</code>; the server recomputes it every few minutes,
       not on every load, because it is as expensive as the rest of the export.
+      The System status panel shows the status files the scheduled tasks write
+      (<code>server.py --status-dir</code>, read every 5 minutes), WAL archiving and the
+      NAS search (<code>web/live/lab_status.sql</code>); Needs attention lists what in it is
+      not ok, with the live subjects whose latest weight is at or below 80% of their
+      baseline weight. <i>Lab web tools</i> links the data-entry forms page
+      (<code>--forms-url</code>, by default <code>forms/</code>).
       The address bar always holds the tab, the filters and the open record, so a
       record can be linked from a notebook. Hit <b>↻ Refresh</b> to re-query the database.</p>
       <p>Run it from the repo root (with the schema applied to database <code>lab</code>):</p>

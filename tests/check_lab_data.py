@@ -5,18 +5,22 @@ Two passes, both exiting non-zero on the first problem:
 
 1. Through the live server's own data path (server.fetch_payload: lab_data.sql
    plus the integrity summary of lab_integrity.sql, spliced in as
-   ``integrity``), against whatever rows the database holds: every
-   collection is present, and every row of every collection has exactly the
-   keys the page uses, with timestamps in the form it parses.
+   ``integrity``, the System status panel's ``status``, lab_status.sql and
+   the task status files, and ``links``), against whatever rows the database
+   holds: every collection is present, and every row of every collection
+   has exactly the keys the page uses, with timestamps in the form it parses.
 2. Through ``psql``, against a known fixture inserted and rolled back in the
    same transaction as the export, so the result does not depend on what the
    database happens to contain (an empty table makes pass 1 vacuous). The
    fixture has a corrected event, a corrected artifact with a verification,
    a provenance edge, a tag, variables set, updated and unset (numbers whose
    exact text matters among them), detail rows with numbers and jsonb whose
-   exact text matters, and a retraction, and the values that come back are
-   compared, as text, with the ones that went in; the integrity summary is
-   compared with lab.fn_check_integrity() run in the same transaction.
+   exact text matters, a retraction, a form whose template marks a body-weight
+   field and a NAS directory whose search failed, and the values that come
+   back are compared, as text, with the ones that went in; the integrity
+   summary is compared with lab.fn_check_integrity() run in the same
+   transaction. The status pass reads a status folder written here, with a
+   good, a failed, a malformed and a foreign file and the other tasks absent.
    Nothing is left behind. It needs ``psql`` on PATH and a role that may
    insert; ``--no-fixture`` skips it.
 
@@ -28,6 +32,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "web", "live"))
@@ -81,11 +86,26 @@ ROW_KEYS = {
                      "occurred_at", "recorded_at", "recorded_by", "recorded_login", "note"},
     "subjectForms": {"subject_form_id", "subject_id", "project_id", "form_name", "form_label",
                      "form_version", "notes", "retired_at", "created_at", "created_by"},
+    "bodyWeightFields": {"form_name", "form_version", "variable"},
 }
 ARRAYS = tuple(ROW_KEYS) + ("roleMeta",)
 VERIFICATION_KEYS = {"status", "verified_at", "verified_artifact_id"}
 INTEGRITY_KEYS = {"computed_at", "example_limit", "checks"}
 CHECK_KEYS = {"severity", "check_name", "count", "examples"}
+# The System status panel (server.py status_json, lab_status.sql, read_task_status)
+DB_STATUS_KEYS = {"computed_at", "archive", "scan_directories"}
+ARCHIVE_KEYS = {"mode", "timeout", "archived_count", "last_archived_wal", "last_archived_time",
+                "failed_count", "last_failed_wal", "last_failed_time", "stats_reset"}
+SCAN_KEYS = {"scan_directory_id", "storage_root", "relative_path", "layout", "rig", "mode",
+             "scan_interval_min", "last_run_id", "last_run_command", "last_run_started_at",
+             "last_run_outcome", "last_run_finished_at", "last_run_message",
+             "last_ok_finished_at", "due_at", "is_due", "is_overdue", "is_running",
+             "n_pending", "n_held"}
+SCAN_TIMES = ("last_run_started_at", "last_run_finished_at", "last_ok_finished_at", "due_at")
+TASKS_KEYS = {"configured", "read_at", "problem", "expected", "files"}
+TASK_FILE_KEYS = {"task", "file", "expected", "problem", "status", "modified_at"}
+LINK_KEYS = {"kind", "label", "href", "description"}
+TS_STATUS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$")
 ENTITY_KINDS = ("event", "artifact", "subject", "session", "project")
 
 # collection -> {timestamp key: may it be null}
@@ -122,7 +142,7 @@ def check_shape(data, source):
     def bad(msg):
         fail("[%s] %s" % (source, msg))
 
-    expected = set(ARRAYS) | {"NOW", "integrity"}
+    expected = set(ARRAYS) | {"NOW", "integrity", "status", "links"}
     if set(data) != expected:
         bad("keys differ: missing %s, extra %s"
             % (sorted(expected - set(data)), sorted(set(data) - expected)))
@@ -292,6 +312,95 @@ def check_shape(data, source):
         if any(not isinstance(x, dict) or set(x) != {"subject", "detail"} for x in ex):
             bad("check %s examples are not {subject, detail} objects" % c["check_name"])
 
+    # body-weight fields: each names a defined variable, at most one per version
+    seen = set()
+    for r in data["bodyWeightFields"]:
+        v = r["form_version"]
+        if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+            bad("body-weight field of %r has form_version %r" % (r["form_name"], v))
+        if not isinstance(r["form_name"], str) or r["variable"] not in names:
+            bad("body-weight field %r names no defined variable" % (r,))
+        if (r["form_name"], v) in seen:
+            bad("form %r version %r has more than one body-weight field" % (r["form_name"], v))
+        seen.add((r["form_name"], v))
+
+    check_status(data["status"], bad)
+    links = data["links"]
+    if not isinstance(links, list):
+        bad("links is not an array")
+    for x in links:
+        if not isinstance(x, dict) or set(x) != LINK_KEYS:
+            bad("link %r has other keys than %s" % (x, sorted(LINK_KEYS)))
+        if server.link_problem(x["href"]) or not str(x["label"]).strip():
+            bad("link %r is not one the page can show" % (x,))
+
+
+def check_status(status, bad):
+    """The status object: its database part from lab_status.sql and its
+    tasks part from read_task_status."""
+    if not isinstance(status, dict) or set(status) != {"database", "tasks"}:
+        bad("status is %r, not {database, tasks}" % (status,))
+    db = status["database"]
+    if not isinstance(db, dict):
+        bad("status.database is not an object")
+    if "error" in db:
+        bad("database status unavailable: %s" % db["error"])
+    if set(db) != DB_STATUS_KEYS:
+        bad("status.database keys differ: %s" % sorted(db))
+    if not TS.match(str(db["computed_at"])):
+        bad("status.database.computed_at is %r" % db["computed_at"])
+    a = db["archive"]
+    if not isinstance(a, dict) or set(a) != ARCHIVE_KEYS:
+        bad("status.database.archive is %r" % (a,))
+    if a["mode"] not in ("off", "on", "always") or not isinstance(a["timeout"], str):
+        bad("archive mode / timeout is %r / %r" % (a["mode"], a["timeout"]))
+    for k in ("archived_count", "failed_count"):
+        if isinstance(a[k], bool) or not isinstance(a[k], int) or a[k] < 0:
+            bad("archive %s is %r" % (k, a[k]))
+    for k in ("last_archived_time", "last_failed_time", "stats_reset"):
+        if a[k] is not None and not TS.match(a[k]):
+            bad("archive %s is %r" % (k, a[k]))
+    if not isinstance(db["scan_directories"], list):
+        bad("status.database.scan_directories is not an array")
+    for r in db["scan_directories"]:
+        if not isinstance(r, dict) or set(r) != SCAN_KEYS:
+            bad("scan directory keys differ: missing %s, extra %s"
+                % (sorted(SCAN_KEYS - set(r)), sorted(set(r) - SCAN_KEYS)))
+        for k in SCAN_TIMES:
+            if r[k] is not None and not TS.match(r[k]):
+                bad("scan directory %s %s is %r" % (r["scan_directory_id"], k, r[k]))
+        for k in ("is_due", "is_overdue", "is_running"):
+            if not isinstance(r[k], bool):
+                bad("scan directory %s %s is %r" % (r["scan_directory_id"], k, r[k]))
+        if r["mode"] not in ("off", "report", "register"):
+            bad("scan directory %s mode is %r" % (r["scan_directory_id"], r["mode"]))
+        if r["last_run_outcome"] not in (None, "ok", "partial", "failed", "unreachable"):
+            bad("scan directory %s outcome is %r" % (r["scan_directory_id"], r["last_run_outcome"]))
+
+    t = status["tasks"]
+    if not isinstance(t, dict) or set(t) != TASKS_KEYS:
+        bad("status.tasks is %r" % (t,))
+    if t["expected"] != list(server.STATUS_TASKS):
+        bad("status.tasks.expected is %r" % (t["expected"],))
+    if not t["configured"]:
+        if t["files"] or t["read_at"] is not None:
+            bad("an unconfigured status folder lists files or a read time")
+        return
+    if not TS_STATUS.match(str(t["read_at"])):
+        bad("status.tasks.read_at is %r" % (t["read_at"],))
+    files = t["files"]
+    if [f["task"] for f in files[:len(t["expected"])]] != t["expected"]:
+        bad("the expected tasks are not listed first, in order: %r" % [f.get("task") for f in files])
+    for f in files:
+        if not isinstance(f, dict) or set(f) != TASK_FILE_KEYS:
+            bad("status file entry %r has other keys" % (f,))
+        if (f["problem"] is None) == (f["status"] is None):
+            bad("status file %s has both or neither of a problem and a status" % f["file"])
+        if f["status"] is not None:
+            if server.status_problems(f["status"], f["task"]):
+                bad("status file %s is passed on although %s" % (
+                    f["file"], server.status_problems(f["status"], f["task"])))
+
 
 # --------------------------------------------------------------------------
 # Pass 2: a known fixture, inserted and rolled back around the export.
@@ -307,6 +416,7 @@ DO $fx$
 DECLARE
     proj uuid; root smallint; sess uuid;
     e1 uuid; e2 uuid; a1 uuid; a2 uuid; a3 uuid; an uuid;
+    scan integer; run bigint;
 BEGIN
     INSERT INTO lab.project (name) VALUES ('check_lab_data ' || gen_random_uuid())
         RETURNING project_id INTO proj;
@@ -368,11 +478,14 @@ BEGIN
         VALUES ('surgery', '%(subject)s', '2020-01-01T00:00:00Z') RETURNING event_id INTO e1;
     INSERT INTO lab.surgery_event (event_id, stereotax_ap_mm, stereotax_ml_mm, stereotax_dv_mm)
         VALUES (e1, -1.50, 0.1234567890123456789, 12345678901234567890.5);
-    -- a form entry (an observation event), then its correction
+    -- a form entry (an observation event), then its correction; the template
+    -- marks a body-weight field, which these entries leave empty
     PERFORM lab.fn_publish_form('check_lab_data form',
         '{"format": 1, "sections": [{"fields": [
             {"widget": "number", "variable": "cld obs depth", "units": "um"},
-            {"widget": "text", "variable": "cld obs side"}]}]}');
+            {"widget": "text", "variable": "cld obs side"}]},
+            {"fields": [{"widget": "number", "variable": "cld obs weight", "units": "g",
+                         "body_weight": true}]}]}');
     PERFORM lab.fn_record_observation(
         '%(obs1)s', lab.fn_add_subject_form('%(subject)s', 'check_lab_data form'),
         '2020-01-05T10:00:00Z', 'day 5',
@@ -382,6 +495,15 @@ BEGIN
         '2020-01-05T10:00:00Z', 'day 5',
         '{"cld obs depth": "1350.50", "cld obs side": "left"}', 'a note',
         p_supersedes => '%(obs1)s');
+    -- a NAS directory to search, whose one search (by hand) failed
+    INSERT INTO lab.scan_directory (storage_root_id, relative_path, layout, time_zone,
+                                    scan_interval_min, mode)
+        VALUES (root, 'check_lab_data/scan', 'epsych', 'UTC', 60, 'report')
+        RETURNING scan_directory_id INTO scan;
+    INSERT INTO lab.scan_run (scan_directory_id, command, mode) VALUES (scan, 'run', 'report')
+        RETURNING scan_run_id INTO run;
+    INSERT INTO lab.scan_run_result (scan_run_id, outcome, message)
+        VALUES (run, 'failed', 'check_lab_data: a folder could not be listed');
 END
 $fx$;
 """ % {"subject": FX_SUBJECT, "path": FX_PATH, "occurred": FX_OCCURRED, "size": FX_SIZE,
@@ -393,10 +515,12 @@ def export_with_fixture():
     env.setdefault("PGDATABASE", "lab")
     env["PGTZ"] = server.SESSION_TIME_ZONE
     env["PGCLIENTENCODING"] = "UTF8"
-    # The export, the integrity summary and fn_check_integrity's own counts,
-    # all in the fixture's transaction: three lines of output.
+    # The export, the integrity summary, the database status and
+    # fn_check_integrity's own counts, all in the fixture's transaction: four
+    # lines of output.
     script = ("BEGIN;\n" + FIXTURE + server.SQL.rstrip() + "\n"
               + server.INTEGRITY_SQL.rstrip() + "\n"
+              + server.STATUS_SQL.rstrip() + "\n"
               + "SELECT coalesce(json_object_agg(severity || '/' || check_name, n), '{}'::json)"
               " FROM (SELECT severity, check_name, count(*) AS n"
               " FROM lab.fn_check_integrity() GROUP BY 1, 2) c;\n"
@@ -406,10 +530,44 @@ def export_with_fixture():
     if proc.returncode != 0:
         fail("[fixture] psql failed: " + (proc.stderr.strip() or "no message"))
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
-    if len(lines) < 3:
-        fail("[fixture] psql returned %d rows, expected 3" % len(lines))
-    data = json.loads(server.merge_payload(lines[-3], lines[-2]))
+    if len(lines) < 4:
+        fail("[fixture] psql returned %d rows, expected 4" % len(lines))
+    with tempfile.TemporaryDirectory() as folder:
+        write_status_folder(folder)
+        tasks = json.dumps(server.read_task_status(folder))
+    links = json.dumps(server.tool_links("forms/", [("Wiki", "https://example.edu/wiki")]))
+    data = json.loads(server.merge_payload(lines[-4], lines[-3],
+                                           server.status_json(lines[-2], tasks), links))
     return data, json.loads(lines[-1])
+
+
+FX_TASK_TIME = "2020-01-06T03:04:05.123456+00:00"
+
+
+def fx_status(task, **changes):
+    obj = {"format": server.STATUS_FORMAT, "task": task, "host": "check-host",
+           "started_at": "2020-01-06T03:00:00.000001+00:00", "finished_at": FX_TASK_TIME,
+           "exit_code": 0, "ok": True, "summary": "check_lab_data <b>as written</b>",
+           "stale_after_hours": 26}
+    obj.update(changes)
+    return obj
+
+
+def write_status_folder(folder):
+    """A good file, a failed one, a malformed one, one of another format, one
+    the dashboard does not expect, one that is not JSON; the rest absent."""
+    files = {
+        "backup.json": json.dumps(fx_status("backup")),
+        "verify_artifacts.json": json.dumps(fx_status("verify_artifacts", exit_code=1, ok=False)),
+        "base_backup.json": json.dumps(fx_status("base_backup", ok=False)),
+        "wal_check.json": json.dumps(fx_status("wal_check", format="caraslabdb-task-status/2")),
+        "extra_task.json": json.dumps(fx_status("extra_task")),
+        "forms_csv_rebuild.json": '{"format": "caraslabdb-task-status/1",',
+        "notes.txt": "not a status file",
+    }
+    for name, text in files.items():
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
 
 
 def check_fixture(data, integrity_counts):
@@ -563,6 +721,61 @@ def check_fixture(data, integrity_counts):
     if got_obs != want_obs:
         bad("the form entries' values came back as %r" % got_obs)
 
+    # the body-weight field of the fixture's template, by its version
+    bw = [(r["form_name"], r["form_version"], r["variable"]) for r in data["bodyWeightFields"]
+          if r["form_name"] == "check_lab_data form"]
+    if bw != [("check_lab_data form", 1, "cld obs weight")]:
+        bad("the fixture's body-weight field came back as %r" % bw)
+    units = {v["name"]: v["units"] for v in data["variables"]}.get("cld obs weight")
+    if units != "g":
+        bad("the body-weight field's variable has units %r, not g" % units)
+
+    # the NAS directory and its failed search, as lab.scan_directory_status has it
+    scans = [r for r in data["status"]["database"]["scan_directories"]
+             if r["relative_path"] == "check_lab_data/scan"]
+    if len(scans) != 1:
+        bad("the fixture's scan directory came back %d times" % len(scans))
+    r = scans[0]
+    got = (r["mode"], r["layout"], r["last_run_command"], r["last_run_outcome"],
+           r["last_run_message"], r["is_running"], r["last_ok_finished_at"], r["n_held"])
+    if got != ("report", "epsych", "run", "failed", "check_lab_data: a folder could not be listed",
+               False, None, 0):
+        bad("the fixture's scan directory came back as %r" % (got,))
+    a = data["status"]["database"]["archive"]
+    mode = subprocess.run(["psql", "-tAXq", "-c", "SHOW archive_mode"], capture_output=True,
+                          text=True).stdout.strip()
+    if a["mode"] != mode:
+        bad("archive mode came back as %r; SHOW archive_mode says %r" % (a["mode"], mode))
+
+    # the status files: every expected task, then the others by name, each
+    # with what is wrong with it or the object as written
+    t = data["status"]["tasks"]
+    by_file = {f["file"]: f for f in t["files"]}
+    if [f["file"] for f in t["files"]] != [x + ".json" for x in server.STATUS_TASKS] + [
+            "extra_task.json"]:
+        bad("the status files listed are %r" % [f["file"] for f in t["files"]])
+    if by_file["backup.json"]["status"] != fx_status("backup"):
+        bad("backup.json came back as %r" % (by_file["backup.json"],))
+    v = by_file["verify_artifacts.json"]
+    if v["problem"] is not None or (v["status"]["exit_code"], v["status"]["ok"]) != (1, False):
+        bad("the failed task came back as %r" % (v,))
+    problems = {name: by_file[name]["problem"] for name in
+                ("base_backup.json", "wal_check.json", "forms_csv_rebuild.json",
+                 "backup_check.json", "schema_drift.json")}
+    want = {"base_backup.json": "ok is false but exit_code is 0",
+            "wal_check.json": 'the file is of another format, "caraslabdb-task-status/2" '
+                              '(this dashboard reads caraslabdb-task-status/1)',
+            "backup_check.json": "no file", "schema_drift.json": "no file"}
+    for name, text in want.items():
+        if problems[name] != text:
+            bad("%s: problem %r, expected %r" % (name, problems[name], text))
+    if not str(problems["forms_csv_rebuild.json"]).startswith("the file is not valid JSON"):
+        bad("a file that is not JSON came back as %r" % problems["forms_csv_rebuild.json"])
+    if by_file["extra_task.json"]["expected"] or by_file["extra_task.json"]["problem"]:
+        bad("the unexpected task's file came back as %r" % (by_file["extra_task.json"],))
+    if [x["href"] for x in data["links"]] != ["forms/", "https://example.edu/wiki"]:
+        bad("the links came back as %r" % data["links"])
+
     # the integrity summary agrees with lab.fn_check_integrity() itself
     got = {"%s/%s" % (c["severity"], c["check_name"]): c["count"]
            for c in data["integrity"]["checks"]}
@@ -574,9 +787,11 @@ def check_fixture(data, integrity_counts):
 def main():
     data = json.loads(server.fetch_payload())
     check_shape(data, "database")
-    summary = "%d events, %d artifacts, %d tag assignments, %d variable values, %d checks" % (
-        len(data["events"]), len(data["artifacts"]), len(data["tagAssignments"]),
-        len(data["variableValues"]), len(data["integrity"]["checks"]))
+    summary = ("%d events, %d artifacts, %d tag assignments, %d variable values, %d checks, "
+               "%d scan directories" % (
+                   len(data["events"]), len(data["artifacts"]), len(data["tagAssignments"]),
+                   len(data["variableValues"]), len(data["integrity"]["checks"]),
+                   len(data["status"]["database"]["scan_directories"])))
     if "--no-fixture" in sys.argv[1:]:
         print("check_lab_data: OK (%s; fixture pass skipped)" % summary)
         return

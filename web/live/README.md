@@ -12,6 +12,7 @@ web/live/
 ├── server.py                 tiny stdlib HTTP server: the page + /api/data
 ├── lab_data.sql              one query that emits the LAB_DATA payload
 ├── lab_integrity.sql         one query that summarises lab.fn_check_integrity()
+├── lab_status.sql            one query for the System status panel: WAL archiving, the NAS search
 └── README.md                 this file
 ```
 
@@ -32,9 +33,11 @@ web/live/
    whole value log); `retractions` is `lab.retraction`; `subjectForms` is
    `lab.subject_form` with each template's label (how a subject is
    associated with a project other than its own); timestamps are UTC
-   ISO-8601 strings and `NOW` is epoch milliseconds). The server adds one
-   more key, `integrity`, from `lab_integrity.sql` (see *The integrity
-   summary* below).
+   ISO-8601 strings and `NOW` is epoch milliseconds; `bodyWeightFields`
+   names, per form template version, the field marked `"body_weight": true`).
+   The server adds three more keys: `integrity`, from `lab_integrity.sql`
+   (see *The integrity summary* below); `status`, for the System status panel
+   (see *System status* below); and `links`, the lab's other web tools.
 3. The page's loader assigns the response to `window.LAB_DATA` and boots the
    dashboard. Everything downstream — filters, KPIs, charts, timelines,
    provenance lineage — is the same code the offline demo runs.
@@ -51,9 +54,13 @@ What the page derives is meant to equal what the database's own views and
 functions return, so the same question gets the same answer in MATLAB, in the
 MCP server and here:
 
-- **Latest weight** per subject uses the order of `lab.subject_current`
-  (`occurred_at`, then `event_id`); `occurred_at` is exported with its
-  microseconds for that reason.
+- **Latest weight** per subject is the forms page's (`design_docs/forms.md`
+  §2.3; the forms server's `SQL_LATEST_WEIGHT`): the newest, by session time
+  and then event id as `lab.subject_current` orders, of the subject's active
+  husbandry weights and the values of its active form entries in the field
+  their template version marks `"body_weight": true`. It is therefore not
+  `lab.subject_current.latest_weight_g`, which reads husbandry weights only.
+  `occurred_at` is exported with its microseconds for that order.
 - **Verification** is each artifact's row in `lab.artifact_verification_latest`:
   the latest check of the *file*, so a corrected artifact row keeps its file's
   state instead of reading "unverified".
@@ -79,11 +86,19 @@ MCP server and here:
   only to draw and sort.
 - **Age** is the number of calendar days from the date of birth to the
   viewer's own date at the time of the data.
-- **% of baseline** (the weight table and the subject page) is computed as
-  the forms page does it (`design_docs/forms.md` §2.3): exactly, on the
-  decimal text, only in g (a baseline without units is taken as g and the
-  page says so), and with as many decimals as it takes never to show a
-  value on the other side of 80% or 85% from the exact one.
+- **% of baseline** and the **weight alert** follow one rule, the forms
+  page's (`design_docs/forms.md` §2.3) and the MATLAB husbandry grid's
+  (`CarasLabDBApp.weightBand`): the latest weight against the subject's
+  current `baseline weight` variable, exactly (the decimal texts as whole
+  numbers, BigInt), only in g: a baseline without units is taken as g and
+  the page says so; one in kg or any other unit, one stored as text and one
+  not more than 0 are listed as not compared, never converted. At 80% or
+  lower the weight is critical (red), below 85% low (orange). A percentage
+  is shown with as many decimals as it takes never to sit on the other side
+  of 80% or 85% from the exact value, which is in its tooltip.
+  `weightStatus()` in the page is the one implementation; the alert, the
+  Subjects table, the subject's page and dialog, the project page and the
+  project export all read it.
 - The **Variables** dialog's range is the lowest and highest value as
   stored, by exact decimal comparison, and its mean is exact (as in the
   plot below), with its n.
@@ -105,6 +120,32 @@ MCP server and here:
 
 ## What the page shows
 
+- **The Overview** leads with what a person acts on:
+  - **Needs attention** (`a`): every live (not endpointed) subject whose
+    latest weight is at or below 80% of its baseline weight, each with a
+    link to its page, the weight as stored, when and from where (husbandry,
+    or a form and its session), the baseline and the percentage; below 85%
+    folded under it (watch), and the live subjects that cannot be judged
+    (no baseline, a baseline not in g, no weight) folded and said; then the
+    System status items that are not ok, and the checks
+    `lab.fn_check_integrity()` reported, with links to their rows. It is
+    lab-wide, whatever the filters.
+  - **Projects** (links to their pages) and **Lab web tools**: the data-entry
+    forms page (`e`) and any other tool the server is given (below).
+  - **Recently active**: the latest subjects (by their latest event),
+    sessions and form entries in the current selection; a subject links to
+    its page, a session or entry opens a quick look.
+  - **System status**, then **Integrity** and **Tags**.
+  - **Summary figures** (`s`), the KPIs and the three charts, last and
+    folded. The choice is remembered for the viewer (`localStorage`); the
+    charts are built the first time the section is opened, and the notice
+    replaces them when Chart.js does not load.
+- **Weight alert on the pages**: a subject's page says in its header when
+  its latest weight is low, and its Weight section lists every weight
+  (husbandry and the forms' body-weight field) with its percentage; a
+  project's page lists its subjects at or below 80% first. The Subjects
+  tables have *Latest weight* and *% of baseline* columns, the low ones
+  marked.
 - **Project and subject pages** (`#page=project:<id>`, `#page=subject:<id>`):
   everything the data holds about one project or one subject, in sections
   (summary figures, subjects, a plot of variables, subject variables, forms
@@ -154,11 +195,12 @@ MCP server and here:
   it counts), then every
   check `lab.fn_check_integrity()` reported, errors first, with its count and
   up to 20 examples (ids link to their records).
-- **Weight plot** in the subject dialog: weights from the subject's active
-  husbandry events over time; a current `baseline weight` variable (in g;
-  never converted from kg; without units taken as g) is drawn as a reference
-  line and each weight is also given as a percent of it, exactly (see *%
-  of baseline* above). Without Chart.js the same data is a table.
+- **Weight plot** in the subject dialog and page: every weight of the
+  subject (husbandry, and the body-weight field of its form entries) over
+  time, those in g plotted; a current `baseline weight` variable that can be
+  compared is drawn as a reference line and each weight is also given as a
+  percent of it, exactly (see *% of baseline* above). Without Chart.js the
+  same data is a table.
 - **Deep links**: the address bar always holds the tab, the filters, the
   current tab's search and the open record, e.g.
   `#tab=events&subject=G-0421&active=0&open=event:<uuid>`, or a page with its
@@ -205,6 +247,17 @@ same ones `psql` uses — so there is nothing app-specific to configure:
 
 `--db NAME` is a shortcut for setting `PGDATABASE`.
 
+### Options for the Overview
+
+| Option | |
+| ------ | - |
+| `--status-dir DIR` | The folder the scheduled tools write their status files to (see *System status*). Without it the panel says the folder is not configured. |
+| `--forms-url URL` | The data-entry forms page, relative to the dashboard or an `http(s)` address. Default `forms/`, where the deployment guide's reverse proxy serves it beside the dashboard; an empty value leaves the link out. |
+| `--link LABEL=URL` | Another lab web tool to link from the Overview (repeatable). |
+
+Only a relative path or an `http(s)` address is accepted as a link
+(never `javascript:`, `file:` or `//host`), and the page checks it again.
+
 ### Data-access backends
 
 `server.py` reads the database through whichever of these is available, in
@@ -246,6 +299,48 @@ query fails, the payload carries `{"error": ...}` in its place (the cause is
 in the server log), the panel says so, and the rest of the page is unaffected;
 it is retried after 30 s.
 
+### System status
+
+The panel shows four kinds of item, each **ok**, **failed**, **overdue** or
+**not reporting** (and, where it applies, *off* or *running*), with its time
+and its text as written; what is not ok is also in Needs attention.
+
+- **Scheduled tasks.** Each tool writes `DIR/<task>.json`, one UTF-8 JSON
+  object with exactly the keys `format` (`"caraslabdb-task-status/1"`),
+  `task`, `host`, `started_at` and `finished_at` (UTC ISO 8601 with
+  microseconds and `+00:00`), `exit_code` (a whole number), `ok` (true
+  exactly when `exit_code` is 0), `summary` (one line, at most 500
+  characters) and `stale_after_hours` (a whole number). The expected tasks
+  are `backup`, `backup_check`, `verify_artifacts`, `base_backup`,
+  `wal_check`, `forms_csv_rebuild` and `schema_drift`; each is listed whether
+  its file is there or not. A task is *failed* when `exit_code` is not 0,
+  *overdue* when it finished more than `stale_after_hours` before the files
+  were read (exactly, to the microsecond), and *not reporting* when its file
+  is absent, unreadable, not UTF-8 JSON, has a byte-order mark, a key too
+  many or too few, a value of the wrong kind, `ok` that disagrees with
+  `exit_code`, or another `format`; the server says which (it never drops a
+  file). Any other `*.json` in the folder is listed too, marked as not
+  expected. `server.py` reads the folder every 5 minutes
+  (`TASK_STATUS_CACHE_SECONDS`) and the panel says when.
+- **WAL archiving**, from `lab_status.sql`: `archive_mode` and
+  `pg_stat_archiver`, which the `lab_ro` login may read. *off* when
+  `archive_mode` is off (the database can then be restored only to its last
+  dump); *failed* when the latest failure is newer than the latest archived
+  segment; *not reporting* when nothing has been archived since the
+  statistics were reset; else *ok*, with the last segment and the counts.
+  Whether archiving keeps up is not judged here (a quiet server archives
+  nothing for hours): the `wal_check` task reports it.
+- **NAS search**, from `lab.scan_directory_status` (`lab.fn_scan_status` is
+  the one definition of the schedule): *failed* when a directory's latest
+  search ended `failed` or `unreachable` (with the message it ended with),
+  *overdue* as the view says, *running*, *off*.
+- **Integrity**: the summary above, errors as *failed*.
+
+The database part is read on its own cache of 1 minute
+(`DB_STATUS_CACHE_SECONDS`); if it fails, the payload says so in its place
+and the rest of the page is unaffected. Without `server.py` (lab_data.sql
+alone) the panel says the status is not part of the data.
+
 ### Caching and what is served
 
 A finished export is reused for 5 seconds (`CACHE_SECONDS` in `server.py`),
@@ -275,10 +370,11 @@ the page `no-cache`, so an upgraded page is picked up on the next load.
 
 Chart.js (pinned version, with a Subresource Integrity hash) is the one thing
 the page loads from outside, from `cdn.jsdelivr.net`. It is loaded without
-blocking: the tables and KPIs render at once, the charts appear when the
-library arrives, and if it fails or has not arrived 8 seconds after the page
-started loading, a "Charts unavailable" notice takes their place. Nothing else
-depends on it.
+blocking: the tables render at once, and the Overview's charts are built when
+its *Summary figures* section is opened and the library has arrived; if it
+fails or has not arrived 8 seconds after the page started loading, a "Charts
+unavailable" notice takes their place. The weight plot uses it too (a table
+without it); nothing else depends on it.
 
 ## Static export (no server)
 
