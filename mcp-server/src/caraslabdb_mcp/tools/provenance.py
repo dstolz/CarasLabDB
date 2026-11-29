@@ -47,12 +47,13 @@ def register(app):
         it replaced), and ids it returns may be superseded (check with
         get_artifacts(active_only=False) -> is_current).
 
-        Retracted rows (see get_retractions): with follow_corrections=True a
-        "down" walk skips retracted consumers and products, but an "up" walk
-        still returns a retracted ancestor -- it is what the artifact was in
-        fact made from; get_artifacts(artifact_id=..., active_only=False)
-        shows is_retracted, and get_integrity_report flags such inputs
-        (input_retracted).
+        Retracted rows (see get_retractions): a walk goes through a
+        retracted event or artifact in both directions and returns it like
+        any other node -- what was made from it, and what it was made from,
+        is still its lineage. The rows do not say which are retracted:
+        get_artifacts(artifact_id=..., active_only=False) shows is_retracted,
+        and get_integrity_report flags inputs and producers that were
+        retracted (input_retracted, artifact_producer_retracted).
 
         An unknown artifact_id returns no rows (an existing one always has
         its depth-0 row). The walk stops at depth 64.
