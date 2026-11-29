@@ -444,16 +444,15 @@ try{
   .pg-head-top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;}
   .pg-head h2{font-size:22px;font-weight:720;letter-spacing:-.2px;line-height:1.2;}
   .pg-head h2.mono{font-size:21px;}
-  /* a project's badge (the stored SVG, as an image) before its name */
-  .proj-badge{display:inline-block;vertical-align:middle;margin:-2px 6px 0 0;border-radius:50%;flex:none;}
-  .pg-head h2.pg-proj-title{display:flex;align-items:center;gap:4px;}
-  .pg-head h2.pg-proj-title .proj-badge{margin:0 8px 0 0;}
-  #modal-title .proj-badge{margin-right:8px;}
   .pg-kind{font-size:10.5px;text-transform:uppercase;letter-spacing:.7px;font-weight:700;color:var(--text-secondary);margin-bottom:2px;}
   .pg-sub{font-size:13px;color:var(--text-secondary);margin-top:4px;}
   .pg-desc{font-size:13.5px;margin-top:10px;max-width:900px;}
   .pg-tags{margin-top:8px;}
   .pg-projects{font-size:13px;line-height:1.7;text-align:right;}
+  .pbadge{width:18px;height:18px;border-radius:50%;vertical-align:-4px;margin-right:5px;}
+  .pbadge.pbadge-card{width:24px;height:24px;vertical-align:-7px;}
+  .pbadge.pbadge-title{width:26px;height:26px;vertical-align:-6px;margin-right:8px;}
+  .pbadge.pbadge-page{width:40px;height:40px;vertical-align:middle;margin-right:10px;}
   .pg-export{border:none;margin:0;padding:0;}
   .pg-kpis{margin-bottom:12px;}
   .pg-toc{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12.5px;margin-bottom:var(--gap);position:sticky;top:0;z-index:20;
@@ -721,10 +720,10 @@ try{
       <pre>window.LAB_DATA = {
   people:[], probes:[], pipelines:[], storageRoots:[], species:[],
   projects:[ /* {project_id,name,description,started_on,is_active,created_by} */ ],
-  projectBadges:[ /* {project_id, svg}: lab.project_badge's SVG text, as stored */ ],
   projectMembers:[ /* {project_id, person_id, role} */ ],
   projectArtifacts:[ /* {project_artifact_id,project_id,title,kind,content_type,
                         uri,storage_root_id,relative_path} */ ],
+  projectBadges:[ /* {project_id, design_no, svg}: lab.project_badge */ ],
   subjects:[ /* {subject_id, project_id, species_code, ...} */ ], sessions:[],
   events:[ /* {event_id,event_type,subject_id,session_id,occurred_at,
                recorded_at,recorded_by,supersedes,notes,detail:{...}} */ ],
@@ -1008,20 +1007,17 @@ try{
     {project_id:uuid(), name:'Thalamocortical development', description:'Developmental refinement of thalamocortical circuits',             started_on:'2024-09-10', is_active:true,  created_by:PI.person_id},
     {project_id:uuid(), name:'Behavioral training pilots',  description:'Method development for go/nogo appetitive training',               started_on:'2026-01-20', is_active:false, created_by:PI.person_id}
   ];
-
-  // Each project's badge. The page never draws one: the database does
-  // (lab.fn_project_badge_svg, generator_version 1, through trg_project_badge),
-  // and these are the texts it stored for these four project ids, created in
-  // started_on order on a fresh database, copied byte for byte. A project
-  // whose id is not here (the generator above changed) has no badge.
-  const STORED_BADGES = {
-    "21755384-980c-4da9-8a6f-78671c0db8b9": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\"><circle cx=\"32\" cy=\"32\" r=\"32\" fill=\"#F7AA36\"/><path d=\"M6 32Q32 6 58 32Q32 58 6 32Z\" fill=\"#33A49D\"/><circle cx=\"32\" cy=\"32\" r=\"11\" fill=\"#F2775A\"/><circle cx=\"32\" cy=\"32\" r=\"5.5\" fill=\"#1D355B\"/><circle cx=\"35.5\" cy=\"28.5\" r=\"2\" fill=\"#F1E8C9\"/><circle cx=\"32\" cy=\"32\" r=\"31.25\" fill=\"none\" stroke=\"#F1E8C9\" stroke-width=\"1.5\"/></svg>",
-    "4e4868b3-4d9b-42e4-8c9c-ffcd16fb817e": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\"><circle cx=\"32\" cy=\"32\" r=\"32\" fill=\"#F7AA36\"/><polygon points=\"32,10 51.05,21 51.05,43 32,54 12.95,43 12.95,21\" fill=\"#F1E8C9\"/><polygon points=\"12.95,21 32,32 12.95,43\" fill=\"#33A49D\"/><polygon points=\"32,10 51.05,21 32,32\" fill=\"#F2775A\"/><polygon points=\"32,32 51.05,43 32,54\" fill=\"#1D355B\"/><circle cx=\"32\" cy=\"32\" r=\"31.25\" fill=\"none\" stroke=\"#F1E8C9\" stroke-width=\"1.5\"/></svg>",
-    "6fb796eb-9a1e-4528-a091-b4407f6c6006": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\"><circle cx=\"32\" cy=\"32\" r=\"32\" fill=\"#F2775A\"/><path d=\"M9 34A23 23 0 0 1 55 34H45A13 13 0 0 0 19 34Z\" fill=\"#F7AA36\"/><polygon points=\"17,50 32,24 47,50\" fill=\"#1D355B\"/><circle cx=\"32\" cy=\"41\" r=\"5\" fill=\"#F1E8C9\"/><circle cx=\"32\" cy=\"17\" r=\"3\" fill=\"#33A49D\"/><circle cx=\"32\" cy=\"32\" r=\"31.25\" fill=\"none\" stroke=\"#F1E8C9\" stroke-width=\"1.5\"/></svg>",
-    "fdea1813-20cb-41ff-8bb3-7b1e241b3305": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" viewBox=\"0 0 64 64\"><circle cx=\"32\" cy=\"32\" r=\"32\" fill=\"#F7AA36\"/><circle cx=\"25\" cy=\"32\" r=\"15\" fill=\"#33A49D\"/><circle cx=\"39\" cy=\"32\" r=\"15\" fill=\"#F2775A\"/><path d=\"M32 18.73A15 15 0 0 1 32 45.27A15 15 0 0 1 32 18.73Z\" fill=\"#1D355B\"/><circle cx=\"32\" cy=\"32\" r=\"3\" fill=\"#F1E8C9\"/><circle cx=\"32\" cy=\"32\" r=\"31.25\" fill=\"none\" stroke=\"#F1E8C9\" stroke-width=\"1.5\"/></svg>",
-  };
-  const projectBadges = projects.filter(p=>Object.prototype.hasOwnProperty.call(STORED_BADGES,p.project_id))
-    .map(p=>({project_id:p.project_id, svg:STORED_BADGES[p.project_id]}));
+  // Each project's badge (lab.project_badge). The database draws a badge when
+  // a project is created; these are the texts lab.fn_project_badge_svg drew
+  // for the four projects above, created in this order in a scratch database
+  // (ids 4e4868b3…, 6fb796eb…, 21755384…, fdea1813…), so the demo shows what the live page would.
+  // Nothing in the page draws a badge.
+  const projectBadges = [
+    {design_no:75, svg:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#F7AA36"/><polygon points="32,10 51.05,21 51.05,43 32,54 12.95,43 12.95,21" fill="#F1E8C9"/><polygon points="12.95,21 32,32 12.95,43" fill="#33A49D"/><polygon points="32,10 51.05,21 32,32" fill="#F2775A"/><polygon points="32,32 51.05,43 32,54" fill="#1D355B"/><circle cx="32" cy="32" r="31.25" fill="none" stroke="#F1E8C9" stroke-width="1.5"/></svg>'},
+    {design_no:53, svg:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#F2775A"/><path d="M9 34A23 23 0 0 1 55 34H45A13 13 0 0 0 19 34Z" fill="#F7AA36"/><polygon points="17,50 32,24 47,50" fill="#1D355B"/><circle cx="32" cy="41" r="5" fill="#F1E8C9"/><circle cx="32" cy="17" r="3" fill="#33A49D"/><circle cx="32" cy="32" r="31.25" fill="none" stroke="#F1E8C9" stroke-width="1.5"/></svg>'},
+    {design_no:76, svg:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#F7AA36"/><path d="M6 32Q32 6 58 32Q32 58 6 32Z" fill="#33A49D"/><circle cx="32" cy="32" r="11" fill="#F2775A"/><circle cx="32" cy="32" r="5.5" fill="#1D355B"/><circle cx="35.5" cy="28.5" r="2" fill="#F1E8C9"/><circle cx="32" cy="32" r="31.25" fill="none" stroke="#F1E8C9" stroke-width="1.5"/></svg>'},
+    {design_no:92, svg:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#F7AA36"/><circle cx="25" cy="32" r="15" fill="#33A49D"/><circle cx="39" cy="32" r="15" fill="#F2775A"/><path d="M32 18.73A15 15 0 0 1 32 45.27A15 15 0 0 1 32 18.73Z" fill="#1D355B"/><circle cx="32" cy="32" r="3" fill="#F1E8C9"/><circle cx="32" cy="32" r="31.25" fill="none" stroke="#F1E8C9" stroke-width="1.5"/></svg>'}
+  ].map((b,i)=>({project_id:projects[i].project_id, design_no:b.design_no, svg:b.svg}));
 
   // membership is many-to-many; the PI is on every project, plus a rotating subset.
   const projectMembers = [];
@@ -1894,7 +1890,7 @@ try{
   // expose
   window.LAB_DATA = {
     people, probes, pipelines, storageRoots, species,
-    projects, projectBadges, projectMembers, projectArtifacts,
+    projects, projectMembers, projectArtifacts, projectBadges,
     eventTypeMeta, roleMeta, subjects, sessions, events, artifacts, eventInputs,
     tagNamespaces, tags, tagAssignments, variables, variableValues, retractions, dispositions, subjectForms,
     bodyWeightFields, integrity, status, NOW
@@ -1913,7 +1909,7 @@ try{
   // the live variant). A single dropped key would blow up the first .map()
   // below and leave a white screen, so default every collection to empty.
   ['people','probes','pipelines','storageRoots','species','projects','projectMembers',
-   'projectArtifacts','subjects','sessions','events','artifacts','eventInputs',
+   'projectArtifacts','projectBadges','subjects','sessions','events','artifacts','eventInputs',
    'eventTypeMeta','roleMeta','tagNamespaces','tags','tagAssignments',
    'variables','variableValues','retractions','dispositions','subjectForms','bodyWeightFields'].forEach(k=>{ if(!Array.isArray(D[k])) D[k]=[]; });
   const NOW = D.NOW;
@@ -1929,9 +1925,7 @@ try{
   const artifactById = new Map(D.artifacts.map(a=>[a.artifact_id,a]));
   const etLabel = new Map(D.eventTypeMeta.map(e=>[e.code,e.label]));
   const projectById = new Map((D.projects||[]).map(p=>[p.project_id,p]));
-  // each project's badge: the SVG text lab.project_badge stores (projectBadges)
-  const badgeByProject = new Map((D.projectBadges||[])
-    .filter(b=>b && typeof b.svg==='string').map(b=>[b.project_id,b.svg]));
+  const badgeByProject = new Map(D.projectBadges.map(b=>[b.project_id,b.svg]));
 
   // project membership + documents, grouped for quick lookup
   const membersByProject = new Map();   // project_id -> [person_id]
@@ -2658,7 +2652,7 @@ try{
     });
     document.getElementById('projects-meta').textContent = `${rows.length} project${rows.length!==1?'s':''}`;
     const cols=[
-      {key:'name',label:'Project',render:p=>projectLink(p.project_id,`<span style="font-weight:600">${esc(p.name)}</span>`)},
+      {key:'name',label:'Project',render:p=>projectBadge(p.project_id)+projectLink(p.project_id,`<span style="font-weight:600">${esc(p.name)}</span>`)},
       {key:'description',label:'Description',sortable:false,render:p=>`<span class="truncate" style="max-width:320px;display:inline-block;vertical-align:bottom" title="${esc(p.description||'')}">${esc(p.description||'—')}</span>`},
       {key:'_members',label:'Members',cls:'num',sortVal:p=>(membersByProject.get(p.project_id)||[]).length,render:p=>(membersByProject.get(p.project_id)||[]).length},
       {key:'_subjects',label:'Subjects',cls:'num',sortVal:p=>(subjectCountByProject.get(p.project_id)||0)+guestCount(p.project_id),
@@ -2997,7 +2991,7 @@ try{
     body+=listCapped(projArtifacts, 80,
       a=>`<div class="lineage-node"><span class="pill">${esc(a.role||'')}</span><span class="mono truncate" style="flex:1" title="${esc(a.relative_path)}">${esc(a.relative_path)}</span><span class="muted">${fmtBytes(a.size_bytes)}</span>${artifactOpenLinks(a)}</div>`);
 
-    openModal(projectBadge(pid,26)+esc(p.name), `${p.is_active?'active':'inactive'} project · ${subs.length} subject${subs.length!==1?'s':''} · ${projArtifacts.length} file${projArtifacts.length!==1?'s':''}`, body, {kind:'project', id:pid});
+    openModal(projectBadge(pid,'pbadge-title')+esc(p.name), `${p.is_active?'active':'inactive'} project · ${subs.length} subject${subs.length!==1?'s':''} · ${projArtifacts.length} file${projArtifacts.length!==1?'s':''}`, body, {kind:'project', id:pid});
     document.getElementById('modal-body').querySelectorAll('[data-export]').forEach(el=>el.onclick=()=>{
       const fmt=el.dataset.export;
       if(fmt==='csv') exportProjectCSV(pid);
@@ -4119,22 +4113,18 @@ try{
   const pageLink = (kind,id,html,title) =>
     `<a class="link" href="${esc(pageHref(kind,id))}" data-page-kind="${esc(kind)}" data-page-id="${esc(id)}"${title?` title="${esc(title)}"`:''}>${html}</a>`;
   const subjectLink = (sid,html) => pageLink('subject', sid, html==null?`<span class="mono">${esc(sid)}</span>`:html, `Open the page of subject ${sid}`);
-  // A project's badge as an image of the stored SVG text: an <img> of a data:
-  // URL, never the SVG put into the page as markup, and never one drawn here.
-  // A project with no badge in the data has none ('').
-  function projectBadge(pid, size){
-    const svg=badgeByProject.get(pid);
-    if(svg==null) return '';
-    const px=size||16;
-    return `<img class="proj-badge" src="${esc('data:image/svg+xml,'+encodeURIComponent(svg))}" width="${px}" height="${px}" alt="" aria-hidden="true">`;
-  }
-  const projectLink = (pid,html,size) => projectById.has(pid)
-    ? pageLink('project', pid, projectBadge(pid,size)+(html==null?esc(projectName(pid)):html), `Open the page of project ${projectName(pid)}`) : esc(projectName(pid));
+  const projectLink = (pid,html) => projectById.has(pid)
+    ? pageLink('project', pid, html==null?esc(projectName(pid)):html, `Open the page of project ${projectName(pid)}`) : esc(projectName(pid));
+  // A project's badge: the SVG text the database drew (lab.project_badge),
+  // shown as an image from a data: URL, never as markup put into the page.
+  // Nothing when the project has none.
+  const projectBadge = (pid,cls) => { const svg=badgeByProject.get(pid);
+    return svg ? `<img class="pbadge${cls?' '+cls:''}" alt="" title="${esc('Project '+projectName(pid))}" src="${esc('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg))}">` : ''; };
   // the projects of a subject as links: its own, then "+ Other (via a form)"
   function subjectProjectLinks(sid, opts){
     const ps=subjectProjects(sid);
     if(!ps.length) return '—';
-    return ps.map(x=>projectLink(x.project_id)+(x.home ? (opts&&opts.mark?' <span class="muted">(own)</span>':'')
+    return ps.map(x=>(opts&&opts.badge?projectBadge(x.project_id):'')+projectLink(x.project_id)+(x.home ? (opts&&opts.mark?' <span class="muted">(own)</span>':'')
       : ` <span class="muted" title="${esc(x.forms.map(f=>f.form_label||f.form_name).join(', '))}">(via ${x.forms.length===1?esc(formLabel(x.forms[0].form_name))+' form':x.forms.length+' forms'})</span>`)).join(opts&&opts.sep||' · ');
   }
 
@@ -4815,7 +4805,7 @@ try{
     const icon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>';
     SECTIONS.length=0;
     let h=crumbs([{view:'projects',label:'Projects'},{html:esc(p.name)}]);
-    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Project</div><h2 class="pg-proj-title">${projectBadge(pid,40)}${esc(p.name)}</h2>
+    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Project</div><h2>${projectBadge(pid,'pbadge-page')}${esc(p.name)}</h2>
       <div class="pg-sub">${p.is_active?'<span class="pill active">active</span>':'<span class="pill superseded">inactive</span>'} · started ${esc(fmtDate(p.started_on))}${p.created_by?' · created by '+esc(personName(p.created_by)):''}</div></div>
       <div class="export-bar pg-export"><span class="export-label">Export all data</span>
         <button class="btn-export" data-export="csv" title="Download every table of this project as one CSV file">${icon}CSV</button>
@@ -4936,7 +4926,7 @@ try{
     let h=crumbs([{view:'subjects',label:'Subjects'},{html:`<span class="mono">${esc(sid)}</span>`}]);
     h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Subject</div><h2 class="mono">${esc(sid)}</h2>
       <div class="pg-sub">${esc(speciesName(s.species_code))} · ${esc(s.sex)} · ${sc.is_endpointed?`<span class="pill superseded">endpointed ${esc(fmtDate(sc.endpoint_at))}</span>`:'<span class="pill active">active</span>'}${wst.live&&wst.pct&&wst.band!=='ok'?' · '+weightPill(wst):''}</div></div>
-      <div class="pg-projects"><div class="pg-kind">Projects</div>${subjectProjectLinks(sid,{mark:true,sep:'<br>'})}${formsLinkHtml(' <span class="muted">·</span> ')}</div></div>
+      <div class="pg-projects"><div class="pg-kind">Projects</div>${subjectProjectLinks(sid,{mark:true,sep:'<br>',badge:true})}${formsLinkHtml(' <span class="muted">·</span> ')}</div></div>
       ${weightBanner(wst)}
       ${s.notes?`<p class="pg-desc">${esc(s.notes)}</p>`:''}
       ${entityTags('subject',sid).length?`<div class="pg-tags">${tagChips('subject',sid)}</div>`:''}</div>`;
@@ -4992,7 +4982,7 @@ try{
           {key:'_by',label:'Recorded by',render:e=>esc(personName(e.recorded_by))},
           {key:'_state',label:'State',sortVal:e=>eventState(e),render:e=>statePill('event',e,{quiet:true})},
           tagCol('event')];
-        body+=`<h4>${esc(formLabel(f.form_name))} <span class="muted mono">${esc(f.form_name)}</span> · ${f._unknown?'subject form not in this data':`in ${projectLink(f.project_id)} · version ${esc(f.form_version)}${f.retired_at?` · <span class="pill superseded">retired ${esc(fmtDate(f.retired_at))}</span>`:''}`} · ${plural(act.length,'entry','entries')}</h4>`+
+        body+=`<h4>${esc(formLabel(f.form_name))} <span class="muted mono">${esc(f.form_name)}</span> · ${f._unknown?'subject form not in this data':`in ${projectBadge(f.project_id)}${projectLink(f.project_id)} · version ${esc(f.form_version)}${f.retired_at?` · <span class="pill superseded">retired ${esc(fmtDate(f.retired_at))}</span>`:''}`} · ${plural(act.length,'entry','entries')}</h4>`+
           pageTable('entries'+i, list, cols, e=>[e.detail.session_label,stripTags(fields.map(n=>(currentRow('event',e.event_id,n)||{}).value||'').join(' ')),(currentRow('event',e.event_id,'entry note')||{}).value||'',tagText('event',e.event_id)].join(' '),
             {defaultSort:'occurred_at', defaultDir:'desc', rowAttrs:e=>`data-event="${esc(e.event_id)}"`, onClick:d=>openEvent(d.event)});
       });
@@ -5087,7 +5077,7 @@ try{
     const rows=filteredProjects().slice().sort((a,b)=>(b.is_active-a.is_active) || a.name.localeCompare(b.name));
     if(!rows.length){ box.innerHTML='<div class="lineage-empty">No project matches the tag filter.</div>'; return; }
     box.innerHTML=rows.map(p=>{ const g=guestCount(p.project_id);
-      return `<div class="proj-link">${projectLink(p.project_id,`<span class="proj-name">${esc(p.name)}</span>`,24)} ${p.is_active?'':'<span class="pill superseded">inactive</span>'}
+      return `<div class="proj-link">${projectBadge(p.project_id,'pbadge-card')}${projectLink(p.project_id,`<span class="proj-name">${esc(p.name)}</span>`)} ${p.is_active?'':'<span class="pill superseded">inactive</span>'}
         <div class="muted">${plural(subjectCountByProject.get(p.project_id)||0,'subject','subjects')}${g?` (+${fmtNum(g)} through a form)`:''} · ${plural(sessionCountByProject.get(p.project_id)||0,'session','sessions')} · ${plural(artifactCountByProject.get(p.project_id)||0,'file','files')}</div>
         ${p.description?`<div class="proj-desc" title="${esc(p.description)}">${esc(p.description)}</div>`:''}</div>`; }).join('');
   }

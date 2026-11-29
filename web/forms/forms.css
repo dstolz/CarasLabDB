@@ -157,6 +157,9 @@ td.note-cell { white-space: pre-wrap; max-width: 320px; }
 .sf { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--bg); }
 .sf.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .sf .title { font-weight: 600; }
+/* A project's badge (badgeImg): the database's picture, round. */
+.pbadge { width: 18px; height: 18px; border-radius: 50%; vertical-align: -4px; margin-right: 5px; }
+.pbadge.lg { width: 28px; height: 28px; vertical-align: middle; margin-right: 8px; }
 /* the subject's baseline weight (forms.js, "baseline weight") */
 .baseline-line { margin: 2px 0 4px; }
 /* its latest weight against the baseline (forms.js, "weight against

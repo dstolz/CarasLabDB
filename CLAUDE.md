@@ -85,7 +85,13 @@ data. It has nine parts:
   other side of 80 or 85). "On NAS", the storage chart and the Integrity
   tiles count present files (`isArtifactPresent`, each file once) and a
   tile lists exactly the rows it counts; Age is calendar days to the
-  viewer's date at `NOW` (`ageDays`). Lineage follows
+  viewer's date at `NOW` (`ageDays`). A subject page shows each of its
+  projects' badge, and so do the Projects table, the Overview's project
+  cards, a project page's heading, the project dialog's title and the Go to
+  results (`projectBadges`, `projectBadge`: an `img` from a `data:`
+  URL of the stored SVG text, never markup); the demo's four are the texts
+  the database drew for its synthetic projects, embedded, never drawn in the
+  page. Lineage follows
   `fn_artifact_lineage`: every node the end of its correction chain,
   retracted ones included and marked.
 - **`web/live/`** — a *live* variant of that dashboard. It reuses the exact
@@ -98,11 +104,11 @@ data. It has nine parts:
   JSON text: never a JSON number, which the browser reads as a double), each
   artifact with its file's latest `verification`, the tag vocabulary as
   `tagNamespaces`/`tags` and the whole tag log as `tagAssignments`, the
-  variable definitions as `variables` and the whole value log as
+  variable definitions as `variables`, the project badges as
+  `projectBadges` (`svg` as stored), the whole value log as
   `variableValues` (values as text, exactly as stored), `retractions`,
   `dispositions` and `subjectForms` (`lab.subject_form` with the template's
-  label: a subject's association with a project other than its own),
-  `projectBadges` (each project's stored badge SVG), and
+  label: a subject's association with a project other than its own), and
   `bodyWeightFields` (each template version's `"body_weight": true` field).
   Current tags, current variable values and "active" are derived in the
   browser, in the same way as `tag_current`, `variable_current` and the
@@ -223,7 +229,11 @@ data. It has nine parts:
   `kg`, which is not converted), a baseline without units is taken as g (as
   the husbandry grid and `SubjectCache` take it) and the page says so,
   anything else is said, not guessed; the server returns the
-  text stored and does no arithmetic. The MATLAB husbandry grid colours a
+  text stored and does no arithmetic. **Project badges**: `api/subject`
+  and `api/context` carry `project_badge` (the stored SVG text, NULL when
+  none) on the subject and each subject form; `badgeImg` shows it on the
+  subject card, each subject form and the entry form's title, as an `img`
+  from a `data:` URL, never as markup. The MATLAB husbandry grid colours a
   typed weight by the same rule (`CarasLabDBApp.weightBand`, BigDecimal):
   keep the two in step.
 - **`mcp-server/`** — a Python **read-only** Model Context Protocol server
@@ -438,7 +448,15 @@ records:
   a member could have planted a better-matching overload of a built-in.
   `grants.sql` also takes CREATE on schema `public` from PUBLIC (granted by
   PostgreSQL 14). Any new function must pin it (`tests/roles_test.sql`
-  asserts both). Checks that are triggers rather than
+  asserts both). **A `SECURITY DEFINER` function is REVOKEd from PUBLIC**
+  in `schema.sql` (`roles_test.sql` asserts it for every one in schema
+  `lab`), a trigger function too: PostgreSQL checks EXECUTE on a trigger
+  function only when a trigger is created, so a member could otherwise
+  attach it to a table of their own and run it with the owner's privileges
+  (`fn_log_row_change` would append forged `row_history`). Such a trigger
+  function also refuses a table it was not written for (`fn_log_row_change`:
+  outside schema `lab`; `fn_project_badge_on_insert`: other than
+  `lab.project`). Checks that are triggers rather than
   constraints (tag policy, one active row per file, acyclic provenance) take
   a transaction-level advisory lock so they hold under concurrent writers.
 - **Renaming a subject** is `lab.fn_rename_subject` only. `grants.sql` gives
@@ -663,8 +681,9 @@ records:
   `lab.project`) calls `lab.fn_assign_project_badge`, which under one
   advisory lock takes the least-used of the 128 designs (`design_no`: 4
   background colours x 8 motifs of flat, overlapping shapes x 4 colourings,
-  in a five-colour palette; ties by SHA-256 of the project id and the
-  design) and stores
+  in a five-colour palette), of those the one whose background and motif
+  (`design_no / 4`) the fewest projects have (ties by SHA-256 of the project
+  id and the design), and stores
   `lab.fn_project_badge_svg`'s text. Rules a change must keep: clients only read the text
   (`getProjectBadge` / `get_project_badge`, `File=` writes it byte for byte)
   and never draw a badge; only the owner changes one (`fn_assign_project_badge`
@@ -674,10 +693,8 @@ records:
   never change (`schema_test.sql` pins a digest of version 1); a change is a
   new version, and stored badges stay as drawn; a page shows the SVG as an
   image (`<img src="data:image/svg+xml,...">`), never as markup inserted into
-  the page. The dashboards show them beside project names (`projectBadge()`;
-  the live payload's `projectBadges`, `{project_id, svg}` as stored; the
-  offline demo embeds the texts the database stored for its four synthetic
-  project ids), and the MATLAB app on the Subjects tab's `project_id` cells
+  the page. The dashboards and the forms page show them (above, and
+  `web/forms/`), and the MATLAB app on the Subjects tab's `project_id` cells
   and in the subject editor's Project list (`pProjectBadgeFiles`: written
   with `getProjectBadge(File=)` into a folder of the app's own, read once
   per session, again on Refresh).

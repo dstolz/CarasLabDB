@@ -17,7 +17,8 @@ Two passes, both exiting non-zero on the first problem:
    exact text matters among them), detail rows with numbers and jsonb whose
    exact text matters, a retraction, a form whose template marks a body-weight
    field and a NAS directory whose search failed, and the values that come
-   back are compared, as text, with the ones that went in; the integrity
+   back are compared, as text, with the ones that went in (every project's
+   badge with lab.project_badge's svg as stored); the integrity
    summary is compared with lab.fn_check_integrity() run in the same
    transaction. The status pass reads a status folder written here, with a
    good, a failed, a malformed and a foreign file and the other tasks absent.
@@ -51,8 +52,8 @@ ROW_KEYS = {
     "species": {"code", "common_name"},
     "projects": {"project_id", "name", "description", "started_on", "is_active",
                  "created_by"},
-    "projectBadges": {"project_id", "svg"},
     "projectMembers": {"project_id", "person_id", "role"},
+    "projectBadges": {"project_id", "design_no", "svg"},
     "projectArtifacts": {"project_artifact_id", "project_id", "title", "kind",
                          "content_type", "uri", "storage_root_id", "relative_path",
                          "description", "created_at", "created_by"},
@@ -260,21 +261,24 @@ def check_shape(data, source):
         if (r["disposition"] == "moved") != (succ is not None) and r["disposition"] != "replaced":
             bad("disposition %r: a move names its successor, a deletion or restore none" % did)
 
-    # every project has one badge (trg_project_badge draws it), and each badge
-    # is SVG text: the page shows it as an image
-    project_ids = {p["project_id"] for p in data["projects"]}
-    badged = [b["project_id"] for b in data["projectBadges"]]
-    if sorted(badged) != sorted(project_ids):
-        bad("projectBadges names %d projects, projects has %d (or other ids)"
-            % (len(badged), len(project_ids)))
-    for b in data["projectBadges"]:
-        if not isinstance(b["svg"], str) or not b["svg"].startswith("<svg ") \
-                or not b["svg"].endswith("</svg>"):
-            bad("the badge of project %s is not SVG text" % b["project_id"])
-
     # every form entry names a subject form that is in the export, of the same
     # template and subject: the pages read an entry's project from it
     forms = {r["subject_form_id"]: r for r in data["subjectForms"]}
+    project_ids = {p["project_id"] for p in data["projects"]}
+
+    # a badge belongs to one project in the export; its picture is SVG text
+    badge_projects = [b["project_id"] for b in data["projectBadges"]]
+    if len(set(badge_projects)) != len(badge_projects):
+        bad("a project has more than one badge")
+    for b in data["projectBadges"]:
+        if b["project_id"] not in project_ids:
+            bad("badge of %r names a project not in the export" % b["project_id"])
+        n = b["design_no"]
+        if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 127:
+            bad("badge of %s has design_no %r" % (b["project_id"], n))
+        if not isinstance(b["svg"], str) or not b["svg"].startswith("<svg ") \
+                or not b["svg"].endswith("</svg>"):
+            bad("badge of %s is not SVG text" % b["project_id"])
     subject_ids = {s["subject_id"] for s in data["subjects"]}
     for r in data["subjectForms"]:
         v = r["form_version"]
@@ -527,18 +531,17 @@ def export_with_fixture():
     env.setdefault("PGDATABASE", "lab")
     env["PGTZ"] = server.SESSION_TIME_ZONE
     env["PGCLIENTENCODING"] = "UTF8"
-    # The stored badges, the export, the integrity summary, the database
-    # status and fn_check_integrity's own counts, all in the fixture's
-    # transaction: five lines of output.
-    script = ("BEGIN;\n" + FIXTURE
-              + "SELECT coalesce(json_object_agg(project_id, svg), '{}'::json)"
-              " FROM lab.project_badge;\n"
-              + server.SQL.rstrip() + "\n"
+    # The export, the integrity summary, the database status,
+    # fn_check_integrity's own counts and the badges as stored, all in the
+    # fixture's transaction: five lines of output.
+    script = ("BEGIN;\n" + FIXTURE + server.SQL.rstrip() + "\n"
               + server.INTEGRITY_SQL.rstrip() + "\n"
               + server.STATUS_SQL.rstrip() + "\n"
               + "SELECT coalesce(json_object_agg(severity || '/' || check_name, n), '{}'::json)"
               " FROM (SELECT severity, check_name, count(*) AS n"
               " FROM lab.fn_check_integrity() GROUP BY 1, 2) c;\n"
+              + "SELECT coalesce(json_object_agg(project_id, svg), '{}'::json)"
+              " FROM lab.project_badge;\n"
               + "ROLLBACK;\n")
     proc = subprocess.run(["psql", "-tAXq", "-v", "ON_ERROR_STOP=1"], input=script,
                           capture_output=True, text=True, encoding="utf-8", env=env)
@@ -551,9 +554,9 @@ def export_with_fixture():
         write_status_folder(folder)
         tasks = json.dumps(server.read_task_status(folder))
     links = json.dumps(server.tool_links("forms/", [("Wiki", "https://example.edu/wiki")]))
-    data = json.loads(server.merge_payload(lines[-4], lines[-3],
-                                           server.status_json(lines[-2], tasks), links))
-    return data, json.loads(lines[-1]), json.loads(lines[-5])
+    data = json.loads(server.merge_payload(lines[-5], lines[-4],
+                                           server.status_json(lines[-3], tasks), links))
+    return data, json.loads(lines[-2]), json.loads(lines[-1])
 
 
 FX_TASK_TIME = "2020-01-06T03:04:05.123456+00:00"
@@ -589,17 +592,13 @@ def check_fixture(data, integrity_counts, stored_badges):
     def bad(msg):
         fail("[fixture] " + msg)
 
-    # every badge, the fixture project's among them, is the text stored
-    exported = {b["project_id"]: b["svg"] for b in data["projectBadges"]}
-    if exported != stored_badges:
-        bad("projectBadges differs from lab.project_badge's svg for %d projects"
-            % len(set(exported.items()) ^ set(stored_badges.items())))
-    proj = [s["project_id"] for s in data["subjects"] if s["subject_id"] == FX_SUBJECT]
-    if not proj or proj[0] not in exported:
-        bad("the fixture project has no badge in projectBadges")
-
     if not any(s["subject_id"] == FX_SUBJECT for s in data["subjects"]):
         bad("the fixture subject is not in subjects")
+    # every badge, the fixture project's among them, is the text stored
+    fx_project = next(s["project_id"] for s in data["subjects"] if s["subject_id"] == FX_SUBJECT)
+    exported = {b["project_id"]: b["svg"] for b in data["projectBadges"]}
+    if fx_project not in exported or exported != stored_badges:
+        bad("projectBadges is not lab.project_badge's svg as stored")
     sessions = [s for s in data["sessions"] if s["subject_id"] == FX_SUBJECT]
     if len(sessions) != 1:
         bad("expected 1 fixture session, found %d" % len(sessions))

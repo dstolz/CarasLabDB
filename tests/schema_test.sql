@@ -3837,7 +3837,23 @@ SELECT pg_temp.expect_error(
     'badge design 128 is not one of 0 to 127');
 
 -- While any of the 128 designs is unused, a new project takes one no other
--- project has; after that, the least-used one.
+-- project has; after that, the least-used one. Among those, the background
+-- and motif (design_no / 4) fewest projects have: 32 projects have 32
+-- different pairs, 64 have every pair twice.
+INSERT INTO lab.project (name)
+SELECT 'badge pair test ' || n FROM generate_series(1, 32 - (SELECT count(*) FROM lab.project)) AS n;
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.project_badge) = 32
+    AND (SELECT count(DISTINCT design_no / 4) FROM lab.project_badge) = 32,
+    '32 projects have 32 different backgrounds and motifs');
+INSERT INTO lab.project (name)
+SELECT 'badge pair test more ' || n FROM generate_series(1, 32) AS n;
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.project_badge) = 64
+    AND (SELECT count(DISTINCT design_no) FROM lab.project_badge) = 64
+    AND (SELECT bool_and(n = 2) AND count(*) = 32
+           FROM (SELECT count(*) AS n FROM lab.project_badge GROUP BY design_no / 4) AS s),
+    '64 projects have 64 different designs, every background and motif twice');
 INSERT INTO lab.project (name)
 SELECT 'badge test ' || n FROM generate_series(1, 128 - (SELECT count(*) FROM lab.project)) AS n;
 SELECT pg_temp.assert(
@@ -3889,6 +3905,23 @@ SELECT pg_temp.expect_error(
     $q$INSERT INTO badge_probe VALUES ('00000000-0000-0000-0000-0000000000b1')$q$,
     'is the trigger of lab.project only');
 DROP TABLE badge_probe;
+
+-- The row_history trigger function records changes to tables of schema lab
+-- only: on any other table it refuses, even for the owner, who may attach it
+-- (roles_test.sql: a member may not).
+CREATE TEMP TABLE history_probe (subject_id text PRIMARY KEY, notes text);
+INSERT INTO history_probe VALUES ('FORGED', 'a');
+CREATE TRIGGER trg_history_probe AFTER UPDATE OR DELETE ON history_probe
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_log_row_change('subject_id');
+SELECT pg_temp.expect_error(
+    $q$UPDATE history_probe SET notes = 'b'$q$,
+    'records changes to tables of schema lab only, not pg_temp_[0-9]+\.history_probe');
+SELECT pg_temp.expect_error(
+    $q$DELETE FROM history_probe$q$, 'records changes to tables of schema lab only');
+DROP TABLE history_probe;
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.row_history WHERE row_key ->> 'subject_id' = 'FORGED'),
+    'no row_history row was written for a table outside schema lab');
 
 -- ---------------------------------------------------------------------------
 -- Client metadata probes
