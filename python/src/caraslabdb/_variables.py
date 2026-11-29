@@ -116,16 +116,20 @@ class Variables:
         columns variable, label, value (the value as text, exact digits),
         value_num, value_text, units, value_type, note, set_at, set_by,
         set_login. history=True reads the lab.variable_value log: every
-        'set' and 'unset' ever written for the row, oldest first.
+        'set' and 'unset' ever written for the row, oldest first, with
+        columns value_id, variable, op, value (the value as text, exact
+        digits; None for an 'unset'), value_num, value_text, note, set_at,
+        set_by, set_login.
         """
         pk = V.ENTITY_PK[V.check_kind(kind)]
         where = f" WHERE x.entity_kind = %s AND x.{pk} = %s"
         params = [kind, V.as_text(entity_id, "entity_id")]
         if history:
             return self._fetch(
-                "SELECT x.value_id, x.variable, x.op, x.value_num, x.value_text, x.note, "
-                f"x.set_at, x.set_by, x.set_login FROM {self._t('variable_value')} x{where} "
-                "ORDER BY x.value_id", params)
+                "SELECT x.value_id, x.variable, x.op, "
+                "coalesce(x.value_text, x.value_num::text) AS value, x.value_num, x.value_text, "
+                f"x.note, x.set_at, x.set_by, x.set_login FROM {self._t('variable_value')} "
+                f"x{where} ORDER BY x.value_id", params)
         return self._fetch(
             "SELECT x.variable, x.label, x.value, x.value_num, x.value_text, x.units, "
             "x.value_type, x.note, x.set_at, x.set_by, x.set_login "

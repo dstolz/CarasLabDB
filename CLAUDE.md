@@ -643,7 +643,8 @@ Key behaviors baked into the class:
   `CarasLabDBApp.weightBand`), a NAS-directory dialog (Ctrl+Shift+D,
   toolbar "Scan directories…", `showScanDirectoriesDialog`: the list with its
   schedule, a form for `addScanDirectory` / `updateScanDirectory` (an existing
-  directory's update sends only what changed) -- interval and minimum age as
+  directory's update sends only the fields edited since the form was loaded,
+  never a stored value the form shows trimmed) -- interval and minimum age as
   number and unit, hours `HH:mm`, root / path / layout / time zone disabled
   once the directory has runs -- and tabs of its runs and held files; Ctrl+S,
   Ctrl+N, Ctrl+R, Esc; read-only unless `canEditScanDirectories`) and an

@@ -910,6 +910,9 @@ def test_variables(world):
     history = db.get_variables("session", world.session, history=True)
     assert [r["value_num"] for r in history if r["variable"] == name] == [1200, 1350.25]
     assert history[0]["note"] == "first pass" and history[0]["op"] == "set"
+    # The log's values as the text stored, as the current values have them.
+    assert [r["value"] for r in history if r["variable"] == name] == ["1200", "1350.25"]
+    assert [r["value"] for r in history if r["variable"] == exact] == ["0.3000"]
 
     values = db.get_variable_values(name.upper())
     assert values.column("entity_id") == [world.session] and values[0]["units"] == "um"
@@ -918,7 +921,8 @@ def test_variables(world):
     unset = db.unset_variable("session", world.session, name, note="wrong probe")
     assert unset > second
     assert name not in db.get_variables("session", world.session).column("variable")
-    assert db.get_variables("session", world.session, history=True).column("op")[-1] == "unset"
+    last = db.get_variables("session", world.session, history=True)[-1]
+    assert (last["op"], last["value"]) == ("unset", None)
     with pytest.raises(psycopg.Error):              # nothing to unset
         db.unset_variable("session", world.session, name)
     with pytest.raises(psycopg.Error):              # other units

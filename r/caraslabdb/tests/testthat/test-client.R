@@ -883,6 +883,9 @@ test_that("variables are set, updated and cleared", {
   history <- db$get_variables("session", w$session, history = TRUE)
   expect_equal(history$value_num[history$variable == name], c(1200, 1350.25))
   expect_equal(c(history$note[1], history$op[1]), c("first pass", "set"))
+  # The log's values as the text stored, as the current values have them.
+  expect_equal(history$value[history$variable == name], c("1200", "1350.25"))
+  expect_equal(history$value[history$variable == exact], "0.30000000000000004")
 
   values <- db$get_variable_values(toupper(name))
   expect_equal(c(values$entity_id, values$units), c(w$session, "um"))
@@ -891,8 +894,9 @@ test_that("variables are set, updated and cleared", {
   unset <- db$unset_variable("session", w$session, name, note = "wrong probe")
   expect_gt(unset, second)
   expect_false(name %in% db$get_variables("session", w$session)$variable)
-  expect_equal(utils::tail(db$get_variables("session", w$session, history = TRUE)$op, 1),
-               "unset")
+  last <- utils::tail(db$get_variables("session", w$session, history = TRUE), 1)
+  expect_equal(last$op, "unset")
+  expect_true(is.na(last$value))
   expect_db_error(db$unset_variable("session", w$session, name))         # nothing to unset
   expect_db_error(db$set_variable("session", w$session, name, 1.2, units = "mm"))
   expect_db_error(db$set_variable("session", w$session, name, "deep"))

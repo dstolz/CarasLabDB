@@ -317,7 +317,7 @@ db.unsetVariable("session", sid, "probe depth");
 |---|---|
 | `setVariable(kind, id, name, value, Units=, Label=, Description=, Note=)` | Set (and on first use define) a value; returns the `value_id`. |
 | `unsetVariable(kind, id, name)` | Clear the current value. |
-| `getVariables(kind, id, History=false)` | `variable_current` rows of one entity, or its log. |
+| `getVariables(kind, id, History=false)` | `variable_current` rows of one entity, or its log (`History=true`: every `set` and `unset`, oldest first, with `value` the text stored, as in `variable_current`). |
 | `getVariableValues(name, Kind=)` | Current values of one variable across entities. |
 | `defineVariable(name, ...)` | Define ahead of use (value type, units, label, description, applies-to). |
 | `getVariableDefinitions(...)` | Read the definitions. |

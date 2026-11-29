@@ -24,13 +24,15 @@ function showScanDirectoriesDialog(obj)
 %   wraps midnight); the time zone of a new directory starts as that of an
 %   existing one, else this computer's. Save (Ctrl+S) writes it --
 %   CarasLabDB.addScanDirectory for a new one, updateScanDirectory with only
-%   what changed for an existing one -- and keeps it selected. The form is
-%   checked first (required fields, HH:mm, both or neither window time, a
-%   positive interval in whole minutes) and what is wrong is said under it;
-%   nothing is written then. A refusal by the database (another directory
-%   that is the same, contains it or lies inside it; a frozen column; a
-%   time zone the server does not know) is shown with the database's own
-%   message.
+%   the fields edited since it was loaded for an existing one (a stored rig
+%   or note with spaces around it, which the form reads trimmed, is not
+%   rewritten by a save that changed something else) -- and keeps it
+%   selected. The form is checked first (required fields, HH:mm, both or
+%   neither window time, a positive interval in whole minutes) and what is
+%   wrong is said under it; nothing is written then. A refusal by the
+%   database (another directory that is the same, contains it or lies
+%   inside it; a frozen column; a time zone the server does not know) is
+%   shown with the database's own message.
 %
 %   A directory that has been searched keeps its storage root, path, layout
 %   and time zone (the database freezes them): those controls are disabled
@@ -101,8 +103,8 @@ function showScanDirectoriesDialog(obj)
     % State shared with the nested callbacks.
     dirs = local_noDirs();          % the listed directories (getScanDirectories)
     editingId = NaN;                % the directory in the form; NaN = a new one
-    orig = struct();                % its stored values, to send only what changed
-    loaded = struct();              % the form as loaded, to tell unsaved edits
+    orig = struct();                % its stored values
+    loaded = struct();              % the form as loaded, to tell (and send only) what was edited
     busy = false;
 
     % ---- window -----------------------------------------------------------
@@ -715,7 +717,12 @@ function showScanDirectoriesDialog(obj)
                 savedId = db.addScanDirectory(args{:});
                 done = "Added directory " + string(savedId) + ".";
             else
-                args = local_changes(v, orig);
+                % Compared with the form as it was loaded, not with the
+                % stored values: the form reads its text trimmed, so a
+                % stored ' rig G ' would differ from it and be rewritten
+                % by a save that changed something else.
+                was = local_parseForm(loaded, UNITS, UNIT_MIN);
+                args = local_changes(v, was);
                 if isempty(args)
                     busy = false;
                     setMessage("Nothing changed: nothing was written.", false);
@@ -915,53 +922,55 @@ function T = local_heldTable(H)
         'VariableNames', cellstr(cols));
 end
 
-function args = local_changes(v, orig)
-    %LOCAL_CHANGES The Name=Value arguments of updateScanDirectory for what changed.
+function args = local_changes(v, was)
+    %LOCAL_CHANGES The Name=Value arguments of updateScanDirectory for what was edited.
+    %   V is the form now and WAS the form as it was loaded, both as
+    %   LOCAL_PARSEFORM gives them: a column nobody edited is not sent.
     args = {};
     clearCols = strings(1, 0);
-    if v.RootId ~= orig.RootId
+    if v.RootId ~= was.RootId
         args = [args, {"StorageRootId", v.RootId}];
     end
-    if v.Path ~= orig.Path
+    if v.Path ~= was.Path
         args = [args, {"RelativePath", v.Path}];
     end
-    if v.Layout ~= orig.Layout
+    if v.Layout ~= was.Layout
         args = [args, {"Layout", v.Layout}];
     end
-    if v.TimeZone ~= orig.TimeZone
+    if v.TimeZone ~= was.TimeZone
         args = [args, {"TimeZone", v.TimeZone}];
     end
-    if v.IntervalMin ~= orig.IntervalMin
+    if v.IntervalMin ~= was.IntervalMin
         args = [args, {"ScanIntervalMin", v.IntervalMin}];
     end
-    if v.AgeMin ~= orig.AgeMin
+    if v.AgeMin ~= was.AgeMin
         args = [args, {"MinAgeMin", v.AgeMin}];
     end
-    if v.Mode ~= orig.Mode
+    if v.Mode ~= was.Mode
         args = [args, {"Mode", v.Mode}];
     end
-    if v.Start ~= orig.Start || v.End ~= orig.End
+    if v.Start ~= was.Start || v.End ~= was.End
         if strlength(v.Start) == 0
             clearCols(end+1) = "window";
         else
             args = [args, {"WindowStart", v.Start, "WindowEnd", v.End}];
         end
     end
-    if v.Rig ~= orig.Rig
+    if v.Rig ~= was.Rig
         if strlength(v.Rig) == 0
             clearCols(end+1) = "rig";
         else
             args = [args, {"Rig", v.Rig}];
         end
     end
-    if v.PairWith ~= orig.PairWith
+    if v.PairWith ~= was.PairWith
         if v.PairWith <= 0
             clearCols(end+1) = "pair_with";
         else
             args = [args, {"PairWith", v.PairWith}];
         end
     end
-    if v.Notes ~= orig.Notes
+    if v.Notes ~= was.Notes
         if strlength(v.Notes) == 0
             clearCols(end+1) = "notes";
         else

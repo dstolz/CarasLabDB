@@ -3,9 +3,10 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
 %
 %   The class also holds the app's other GUI tests that share this fixture:
 %   the browse filters and columns, the toolbar and shortcut list, the typed
-%   number rule (CarasLabDBApp.parseNumber), the variables editor, the
-%   integrity report's file actions with the find-files dialog, and the
-%   scan directories dialog (Ctrl+Shift+D).
+%   number rule (CarasLabDBApp.parseNumber) and typed time of day
+%   (CarasLabDBApp.wallClockTime), the variables editor, the file-disposition
+%   dialog, the integrity report's file actions with the find-files dialog,
+%   and the scan directories dialog (Ctrl+Shift+D).
 %
 %   results = runtests("tests/matlab/TagGuiTests.m")
 %
@@ -609,6 +610,63 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             tc.dismissAlertDialog(m.Fig);
         end
 
+        function fileDispositionSaveRecordsItAndSaysSo(tc)
+            % Save in the file-disposition dialog writes one disposition, at
+            % the day picked and the time typed as a clock in this
+            % computer's zone shows them; the dialog returns true, and once
+            % its window is gone the main window says what was recorded
+            % (on the Custom SQL tab, which nothing re-reads) or reads its
+            % browse tab again. A file recorded as deleted can only be
+            % restored.
+            db = tc.Fx.Db;
+            fx = tc.Fx;
+            m = tc.mainParts();
+            w = fx.makeWorld("gui-disp", 1);
+            aid = w.ArtifactIds(1);
+
+            tc.chooseTab("sql");
+            obs = tc.withWindow("File disposition", ...
+                @() setappdata(groot, "TagGuiTests_saved", tc.App.showFileDispositionDialog(aid)), ...
+                @(f, obs) local_steps(f, obs, "deleted", "14:05"));
+            tc.verifyEqual(obs("choices"), ["deleted"; "moved"; "replaced"], "a present file");
+            tc.verifyTrue(getappdata(groot, "TagGuiTests_saved"), "Save wrote a disposition");
+            tc.verifyEqual(string(m.Status.Text), "Recorded the file of artifact " + aid + ...
+                " as deleted (its row stays active)");
+            L = db.getArtifactDispositions(ArtifactId=aid);
+            tc.assertEqual(height(L), 1);
+            tc.verifyEqual(string(L.disposition(1)), "deleted");
+            % 2026-11-01: the clocks went back that morning in North America.
+            tc.verifyEqual(string(fx.scalar("SELECT to_char(occurred_at, 'YYYY-MM-DD HH24:MI') " + ...
+                "FROM lab.artifact_disposition WHERE artifact_id = " + LabScratchDb.quote(aid))), ...
+                "2026-11-01 14:05", "the day picked and the time typed, in this computer's zone");
+
+            tc.chooseTab("artifacts");
+            later = fx.addArtifact(w, w.EventId);   % not on the tab until it is read again
+            shown = @() ismember(later, LabScratchDb.column(m.Tables.artifacts.Data, "artifact_id"));
+            tc.assertFalse(shown());
+            obs = tc.withWindow("File disposition", ...
+                @() setappdata(groot, "TagGuiTests_saved", tc.App.showFileDispositionDialog(aid)), ...
+                @(f, obs) local_steps(f, obs, "restored", "09:30"));
+            saved = getappdata(groot, "TagGuiTests_saved");
+            rmappdata(groot, "TagGuiTests_saved");
+            tc.verifyEqual(obs("choices"), "restored", "a file recorded as deleted");
+            tc.verifyTrue(saved, "Save wrote a disposition");
+            tc.verifyTrue(shown(), "the Artifacts tab was read again");
+            tc.verifyEqual(LabScratchDb.column(db.getArtifactDispositions(ArtifactId=aid), "disposition"), ...
+                ["restored"; "deleted"], "newest first");
+
+            function local_steps(f, obs, kind, hhmm)
+                kindDd = findall(f, "Type", "uidropdown");
+                obs("choices") = reshape(string(kindDd.Items), [], 1);
+                tc.chooseIn(kindDd, kind);
+                day = findall(f, "Type", "uidatepicker");
+                day.Value = datetime(2026, 11, 1, "TimeZone", "local");
+                tc.typeIn(findall(f, "Type", "uieditfield", "Tooltip", ...
+                    "The time it happened, HH:mm (24-hour)"), hhmm);
+                tc.pressOn(findall(f, "Type", "uibutton", "Text", "Save"));
+            end
+        end
+
         function integrityReportOffersTheFileActions(tc)
             % The integrity report has File… (Ctrl+Shift+F) and Find files…
             % (Ctrl+F). File… needs a finding about a file; Ctrl+F on such
@@ -1059,6 +1117,32 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             tc.verifyEqual([band, pct], ["", ""], "a baseline of 0 compares nothing");
         end
 
+        function typedTimesAreTheClockTimeOfThePickedDay(tc)
+            % CarasLabDBApp.wallClockTime is the "when" of the file-
+            % disposition and find-files dialogs: HH:mm typed for a picked
+            % day is that clock time on that day, also on a day the clocks
+            % change (time elapsed since midnight would be an hour off
+            % then), whether the picker's day is zoned or not.
+            zone = "America/New_York";
+            zoned = @(text, z) datetime(text, "InputFormat", "yyyy-MM-dd HH:mm", "TimeZone", z);
+            for d = ["2026-11-01", "2026-03-08", "2026-07-15"]  % clocks back, forward, neither
+                want = zoned(d + " 14:05", zone);
+                picked = {datetime(d, "InputFormat", "yyyy-MM-dd"), zoned(d + " 00:00", zone), ...
+                    zoned(d + " 23:30", zone)};
+                for k = 1:numel(picked)
+                    what = d + ", picked day " + k;
+                    t = CarasLabDBApp.wallClockTime(picked{k}, 14, 5, TimeZone=zone);
+                    tc.verifyTrue(t == want, what + ": " + string(t, "yyyy-MM-dd HH:mm xxx"));
+                    tc.verifyEqual(string(t, "yyyy-MM-dd HH:mm"), d + " 14:05", what);
+                    tc.verifyEqual(string(t.TimeZone), zone, what);
+                end
+            end
+            t = CarasLabDBApp.wallClockTime(datetime(2026, 11, 1), 0, 59);
+            tc.verifyEqual(string(t.TimeZone), string(datetime("now", "TimeZone", "local").TimeZone), ...
+                "this computer's zone by default");
+            tc.verifyEqual(string(t, "yyyy-MM-dd HH:mm"), "2026-11-01 00:59");
+        end
+
         function variablesEditorWritesOnlyOnSave(tc)
             % Ctrl+L opens the variables editor for the selected row. It
             % lists the row's variables; selecting one shows its current
@@ -1115,6 +1199,36 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
                 obs("rowsAfterSameValue") = logRows();
                 TagGuiTests.key(f, "escape", {});
                 obs("escResumed") = TagGuiTests.resumed(f);
+            end
+        end
+
+        function variablesHistoryShowsTheValuesAsStored(tc)
+            % History in the variables editor lists every value as the text
+            % stored, as the current values are listed: 1.50 (as a form
+            % entry stores it) is 1.50 there, never 1.5.
+            db = tc.Fx.Db;
+            w = tc.Fx.makeWorld("gui-varlog", 0);
+            name = "gui exact " + tc.Fx.next();
+            db.setVariable("subject", w.SubjectId, name, 2, Units="g");
+            db.runCommand("DO $d$ BEGIN PERFORM lab.fn_set_variable('subject', " + ...
+                LabScratchDb.quote(w.SubjectId) + ", " + LabScratchDb.quote(name) + ...
+                ", p_number => 1.50); END $d$");
+            obs = tc.withWindow("Variables ", @() tc.App.showVariableEditor("subject", w.SubjectId), ...
+                @(f, obs) local_steps(f, obs));
+            tc.verifyEqual(obs("current"), "1.50 g", "the current value, as stored");
+            tc.verifyEqual(obs("history"), ["2 g"; "1.50 g"], "the log, oldest first, as stored");
+
+            function local_steps(f, obs)
+                list = findall(f, "Type", "uitable");
+                D = list.Data;
+                obs("current") = string(D.Value(string(D.Name) == name));
+                box = findall(f, "Type", "uicheckbox", "Text", "History");
+                mark = TagGuiTests.track(box, "ValueChangedFcn");
+                tc.press(box);
+                TagGuiTests.await(mark, @() logical(box.Value), "ticking History");
+                D = list.Data;
+                obs("history") = reshape(string(D.Value(string(D.Name) == name)), [], 1);
+                TagGuiTests.key(f, "escape", {});
             end
         end
     end
@@ -1290,6 +1404,47 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
                 if ~isempty(sel) && istable(list.Data) && sel(1) <= height(list.Data)
                     id = string(list.Data.Id(sel(1)));
                 end
+            end
+        end
+
+        function savingAnEditSendsOnlyTheEditedColumns(tc)
+            % The form reads its text trimmed, so a stored rig and note
+            % with spaces around them differ from what it reads. A save
+            % that changes the mode sends the mode only: the rig and the
+            % note stay as they were stored, not trimmed.
+            fx = tc.Fx;
+            adm = fx.Admin;
+            delete(tc.App);
+            tc.App = CarasLabDBApp(adm);
+            base = "scan/gui-" + fx.next();
+            tc.addTeardown(@() ScanDirectoryTests.switchOff(adm, base));
+            rig = " rig H ";
+            notes = "  kept as it was typed ";
+            id = adm.addScanDirectory(StorageRootId=fx.RootId, RelativePath=base + "/epsych", ...
+                Layout="epsych", TimeZone="America/New_York", ScanIntervalMin=60, ...
+                Rig=rig, Notes=notes);
+            obs = tc.withWindow("Scan directories", ...
+                @() TagGuiTests.key(tc.App.Fig, "d", {'control', 'shift'}, char(4)), ...
+                @(f, obs) local_steps(f, obs));
+
+            tc.verifyEqual(obs("rigShown"), rig, "the form shows the rig as stored");
+            tc.verifySubstring(obs("message"), "Saved directory " + string(id));
+            T = adm.runQuery("SELECT mode, rig, notes FROM lab.scan_directory " + ...
+                "WHERE scan_directory_id = " + string(id));
+            tc.verifyEqual(LabScratchDb.column(T, "mode"), "register", "the edit was saved");
+            tc.verifyEqual(LabScratchDb.column(T, "rig"), rig, "the rig nobody edited is as stored");
+            tc.verifyEqual(LabScratchDb.column(T, "notes"), notes, "so is the note");
+
+            function local_steps(f, obs)
+                c = @(tag) findall(f, "Tag", tag);
+                list = c("scan:list");
+                r = find(string(list.Data.Id) == string(id), 1);
+                tc.chooseIn(list, [r 1]);
+                obs("rigShown") = string(c("scan:rig").Value);
+                tc.chooseIn(c("scan:mode"), "register");
+                tc.pressOn(c("scan:save"));
+                obs("message") = string(c("scan:message").Text);
+                TagGuiTests.key(f, "escape", {});
             end
         end
     end
@@ -1470,6 +1625,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             TagGuiTests.closeEditors();
             TagGuiTests.closeWindows("Variables ");
             TagGuiTests.closeWindows("Find files");
+            TagGuiTests.closeWindows("File disposition");
             TagGuiTests.closeWindows("Scan directories");
             setappdata(groot, "TagGuiTests_confirmAnswer", []);
             if ~isempty(tc.App) && isvalid(tc.App)
