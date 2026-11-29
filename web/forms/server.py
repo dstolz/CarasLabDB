@@ -37,6 +37,14 @@ JSON, at most 1 MiB,
 and may not contain a JSON number with a fraction or exponent: a value is
 sent as the text the user typed, and the database stores that text.
 
+Every JSON answer also says whether the browser has a live session and how
+many seconds it has left (X-CarasLab-Session-Login, -Expires-In): the page
+keeps the last statement, and while this server cannot be reached it lets
+entries into its outbox only for that login and only until then. The
+service worker forms-sw.js, served with the SHA-256 of each file it keeps
+written into it, keeps a copy of the page (never an answer of /api/), so that
+the page opens while this server cannot be reached.
+
 Run it bound to 127.0.0.1 (the default) behind the reverse proxy that gives
 the lab HTTPS and its campus sign-in (design_docs/deployment-windows.md);
 the cookie is marked Secure unless --insecure-cookie is given for testing
@@ -64,8 +72,10 @@ Usage:
     PGDATABASE=lab python web/forms/server.py --csv-root D:\\LabForms
     # then open http://127.0.0.1:8779/  (with --insecure-cookie when testing over http)
 
-    # regenerate every subject's CSV and exit (as the PG* login):
+    # regenerate every subject's CSV and exit (as the PG* login), leaving a
+    # status file (caraslabdb-task-status/1, task_status.py) for monitoring:
     PGDATABASE=lab PGUSER=lab_forms python web/forms/server.py --csv-root D:\\LabForms --rebuild-csv
+        --status-dir C:\\ProgramData\\CarasLabDB\\status
 """
 
 import argparse
@@ -82,11 +92,12 @@ import time
 import traceback
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import csv_export  # noqa: E402
+import task_status  # noqa: E402
 
 SCHEMA_VERSION = 1
 MAX_BODY = 1 << 20
@@ -118,9 +129,31 @@ STATIC = {
     "/forms.js": ("forms.js", "text/javascript; charset=utf-8"),
     "/forms.css": ("forms.css", "text/css; charset=utf-8"),
 }
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-       "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; "
-       "frame-ancestors 'none'")
+# The service worker (forms-sw.js) keeps a copy of the page so that it opens
+# while this server cannot be reached. It is served from the page's own
+# folder, so its scope is the page's folder (/forms/ behind the proxy). The
+# server writes into it, in place of WORKER_MANIFEST_SLOT, the SHA-256 of each
+# file it keeps, as this server would serve them now: a changed file changes
+# the worker's bytes, so the browser installs it again and the worker keeps
+# the new copy, in a cache of its own version, checked against those hashes.
+WORKER = "/forms-sw.js"
+WORKER_FILE = "forms-sw.js"
+WORKER_MANIFEST_SLOT = b"/*CARASLAB-FORMS-MANIFEST*/null"
+# The files the worker keeps, by the address relative to the page's folder
+# ("./" is the page itself).
+WORKER_KEEPS = (("./", "forms.html"), ("forms.js", "forms.js"), ("forms.css", "forms.css"))
+CSP = ("default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; "
+       "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+       "form-action 'none'; frame-ancestors 'none'")
+# Every JSON answer says whether this browser has a live session, and until
+# when, as the server sees it now: the login (percent-encoded) and the
+# whole seconds left before the session ends (the earlier of --idle-minutes
+# after its last request and --max-hours after its sign-in). Without the
+# two, the browser has none. The page keeps the last such statement, and
+# while the server cannot be reached it lets entries be made only for that
+# login and only until then (design_docs/forms.md §7, §8).
+SESSION_LOGIN_HEADER = "X-CarasLab-Session-Login"
+SESSION_EXPIRES_HEADER = "X-CarasLab-Session-Expires-In"
 
 # The SQLSTATEs whose message is written by the schema for people to read
 # (lab.fn_* RAISE EXCEPTION, constraint and privilege errors). Anything else
@@ -216,6 +249,22 @@ class SessionStore:
             if s is not None:
                 s.last_used = time.monotonic()
             return s
+
+    def peek(self, token):
+        """The live session TOKEN names, or None; unlike get, not a use of
+        it (its idle time is not reset)."""
+        if not token:
+            return None
+        with self._lock:
+            self._expire_locked()
+            return self._sessions.get(self._key(token))
+
+    def expires_in(self, session):
+        """Seconds until SESSION ends if nothing uses it meanwhile: the
+        earlier of its idle limit and its maximum age."""
+        now = time.monotonic()
+        return max(0.0, min(session.last_used + self.idle_seconds,
+                            session.created + self.max_seconds) - now)
 
     def remove(self, token):
         with self._lock:
@@ -680,8 +729,10 @@ class App:
 
     def rebuild_all(self, conn):
         """Regenerate every subject's CSV; move files no subject form owns any
-        more into _moved/. Returns (counts by status, list of moved paths)."""
-        counts = {}
+        more into _moved/. Returns (counts by status, list of moved paths,
+        list of the files set aside on the way: renamed .edited-, or moved
+        into _moved/ after a project was renamed)."""
+        counts, set_aside = {}, []
         with conn.transaction():
             cur = conn.cursor()
             cur.execute("SELECT DISTINCT subject_id, project_id FROM lab.subject_form "
@@ -690,8 +741,9 @@ class App:
         for subject_id, project_id in keys:
             st = self.csv_for(conn, subject_id, project_id)
             counts[st["status"]] = counts.get(st["status"], 0) + 1
+            set_aside.extend(st.get("set_aside") or ())
         moved = csv_export.move_stale(self.csv_root, csv_export.stale_entries(conn, self.csv_root))
-        return counts, moved
+        return counts, moved, set_aside
 
     # ---- queries ----
     @staticmethod
@@ -903,8 +955,20 @@ def make_handler(app):
         def _send_json(self, status, obj, extra=()):
             body = json.dumps(obj, default=_json_default).encode("utf-8")
             self._headers(status, "application/json; charset=utf-8", len(body),
-                          [("Cache-Control", "no-store")] + list(extra))
+                          [("Cache-Control", "no-store")] + self._session_headers()
+                          + list(extra))
             self.wfile.write(body)
+
+        def _session_headers(self):
+            """The browser's session as it stands now (SESSION_LOGIN_HEADER):
+            the cookie's, or the one this request began or ended. Whoever the
+            request names, it is the cookie's session that is stated, so that
+            a page learns that another login has signed in since."""
+            s = app.sessions.peek(getattr(self, "_token", None))
+            if s is None:
+                return []
+            return [(SESSION_LOGIN_HEADER, quote(s.login, safe="")),
+                    (SESSION_EXPIRES_HEADER, "%d" % int(app.sessions.expires_in(s)))]
 
         def _cookie(self):
             raw = self.headers.get("Cookie", "")
@@ -982,14 +1046,18 @@ def make_handler(app):
 
         # ---- dispatch ----
         def do_GET(self):
+            self._token = self._cookie()
             path, _, query = self.path.partition("?")
             if path in STATIC:
                 return self._static(*STATIC[path])
+            if path == WORKER:
+                return self._worker()
             if not path.startswith("/api/"):
                 return self._send_json(404, {"error": "Not found."})
             self._api("GET", path, parse_qs(query, keep_blank_values=True))
 
         def do_POST(self):
+            self._token = self._cookie()
             path = self.path.partition("?")[0]
             if not path.startswith("/api/"):
                 return self._send_json(404, {"error": "Not found."})
@@ -1005,6 +1073,18 @@ def make_handler(app):
             except OSError:
                 return self._send_json(404, {"error": "Not found."})
             self._headers(200, ctype, len(body), [("Cache-Control", "no-cache")])
+            self.wfile.write(body)
+
+        def _worker(self):
+            try:
+                body = worker_script()
+            except (OSError, ValueError) as exc:
+                _log("cannot serve %s: %s" % (WORKER_FILE, exc))
+                return self._send_json(404, {"error": "Not found."})
+            # no-cache: the browser asks for it again at every check for an
+            # update, so a changed page reaches the copy it keeps
+            self._headers(200, "text/javascript; charset=utf-8", len(body),
+                          [("Cache-Control", "no-cache")])
             self.wfile.write(body)
 
         def _api(self, method, path, query):
@@ -1085,14 +1165,22 @@ def make_handler(app):
         except (ValueError, TypeError, AttributeError):
             raise ApiError(400, "%s is not an id." % what)
 
+    def session_limits(s):
+        """How SESSION ends, as this server will end it (also in the headers
+        of every answer, SESSION_EXPIRES_HEADER)."""
+        return {"idle_minutes": app.sessions.idle_seconds / 60.0,
+                "max_hours": app.sessions.max_seconds / 3600.0,
+                "expires_in": int(app.sessions.expires_in(s))}
+
     def r_session(h, body, extra):
         s = app.sessions.get(h._cookie())
         if s is None:
             return {"signed_in": False}
-        return {"signed_in": True, "login": s.login, "person_id": s.person_id,
-                "person_name": s.person_name, "can_write": s.can_write,
-                "idle_minutes": app.sessions.idle_seconds / 60.0,
-                "csv": app.csv_root is not None}
+        out = {"signed_in": True, "login": s.login, "person_id": s.person_id,
+               "person_name": s.person_name, "can_write": s.can_write,
+               "csv": app.csv_root is not None}
+        out.update(session_limits(s))
+        return out
 
     def r_login(h, body, extra):
         login = need(body, "login").strip()
@@ -1130,13 +1218,15 @@ def make_handler(app):
             raise ApiError(403, "Login %s is not a lab member's login (it does not inherit "
                                 "lab_rw), so it cannot record data." % login)
         app.sessions.record_failure(login, False)
-        token = app.sessions.add(Session(conn, who["session_user"], who["person_id"],
-                                         who["person_name"], who["can_write"]))
+        session = Session(conn, who["session_user"], who["person_id"], who["person_name"],
+                          who["can_write"])
+        token = app.sessions.add(session)
+        h._token = token
         extra.append(h._set_cookie(token))
         out = {"signed_in": True, "login": who["session_user"], "person_id": who["person_id"],
                "person_name": who["person_name"], "can_write": who["can_write"],
-               "idle_minutes": app.sessions.idle_seconds / 60.0,
                "csv": app.csv_root is not None}
+        out.update(session_limits(session))
         if who["person_id"] is None:
             out["warning"] = ("Your login is not mapped to a person in lab.person, so entries "
                               "name no person; ask the database administrator to set your "
@@ -1147,6 +1237,7 @@ def make_handler(app):
         tok = h._cookie()
         if tok:
             app.sessions.remove(tok)
+        h._token = None
         extra.append(h._set_cookie("", clear=True))
         return {"signed_in": False}
 
@@ -1344,11 +1435,32 @@ def make_handler(app):
                                 "in another time zone.")
         supersedes = opt(body, "supersedes")
         tags = tag_list(body, False)
+        # The version of the template the page showed (optional): a new entry
+        # is stored on the version its subject form uses when it arrives, and
+        # an entry kept in the outbox (offline, or imported from a file) may
+        # arrive after the subject form has moved to another one. It is then
+        # refused rather than stored on a version nobody filled in.
+        form_version = opt(body, "form_version", int)
         attributes = {"client": "caraslabdb-forms"}
         entered_at = opt(body, "entered_at")
         if entered_at:
             attributes["entered_at"] = entered_at
         with s.conn.transaction():
+            # An entry the database has already (a resend after a lost reply)
+            # is answered by lab.fn_record_observation as it always is.
+            if form_version is not None and not supersedes and app.one(
+                    s.conn, "SELECT 1 AS x FROM lab.event WHERE event_id = %s", [eid]) is None:
+                # FOR SHARE: a change of the subject form's version waits
+                # until this entry is stored on the version checked here.
+                now = app.one(s.conn, "SELECT form_version FROM lab.subject_form "
+                                      "WHERE subject_form_id = %s FOR SHARE", [sfid])
+                if now is not None and now["form_version"] != form_version:
+                    raise ApiError(409, "This entry was made on version %d of the form, and the "
+                                        "subject's form now uses version %d, so it was not "
+                                        "saved. Enter it again on version %d."
+                                   % (form_version, now["form_version"], now["form_version"]),
+                                   code="form_version_changed",
+                                   form_version=now["form_version"])
             outcome = app.one(s.conn, """
                 SELECT lab.fn_record_observation(
                     %s::uuid, %s::uuid, %s::timestamptz, %s, %s::jsonb, %s,
@@ -1510,10 +1622,120 @@ def db_error(exc):
                           "cause.", "code": state}
 
 
+def worker_manifest():
+    """What the service worker keeps: {"version", "files": {address: SHA-256}},
+    from the files as this server serves them now. The version changes with
+    any of them and with the worker's own script."""
+    files = {}
+    for address, name in WORKER_KEEPS:
+        with open(os.path.join(HERE, name), "rb") as fh:
+            files[address] = hashlib.sha256(fh.read()).hexdigest()
+    with open(os.path.join(HERE, WORKER_FILE), "rb") as fh:
+        template = fh.read()
+    version = hashlib.sha256(json.dumps(files, sort_keys=True).encode("ascii")
+                             + hashlib.sha256(template).digest()).hexdigest()[:20]
+    return {"version": version, "files": files}, template
+
+
+def worker_script():
+    """forms-sw.js as it is served: its manifest written in (WORKER_MANIFEST_SLOT)."""
+    manifest, template = worker_manifest()
+    if template.count(WORKER_MANIFEST_SLOT) != 1:
+        raise ValueError("%s does not have its manifest slot exactly once" % WORKER_FILE)
+    return template.replace(WORKER_MANIFEST_SLOT,
+                            json.dumps(manifest, sort_keys=True).encode("ascii"))
+
+
 def make_server(app, host, port):
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
     httpd.daemon_threads = True
     return httpd
+
+
+# --------------------------------------------------------------------------
+# --rebuild-csv, the nightly task, and its status file (task_status.py).
+# --------------------------------------------------------------------------
+REBUILD_TASK = "forms_csv_rebuild"
+
+
+def rebuild_summary(counts, moved, set_aside):
+    """One line for the status file: what the rebuild did to the files."""
+    edited = sum(1 for p in set_aside if ".edited-" in p)
+    renamed = len(set_aside) - edited + len(moved)
+    n = sum(counts.values())
+    parts = ["%d written" % counts.get("written", 0),
+             "%d unchanged" % counts.get("unchanged", 0),
+             "%d renamed aside (edited by hand)" % edited,
+             "%d locked or not written (written at the next change or rebuild)"
+             % counts.get("pending", 0)]
+    if counts.get("conflict"):
+        parts.append("%d in conflict with another subject's file" % counts["conflict"])
+    if renamed:
+        parts.append("%d moved into %s" % (renamed, csv_export.MOVED_DIR))
+    return "%d subject CSV file%s: %s" % (n, "" if n == 1 else "s", ", ".join(parts))
+
+
+def rebuild_csv(ap, args):
+    """Regenerate every subject's CSV as the PG* login. Returns (exit code,
+    summary): 0 when every file is written or up to date, 1 otherwise."""
+    if not args.csv_root or args.no_csv:
+        ap.error("--rebuild-csv needs --csv-root")
+    app = App(args.csv_root, args.public_origin, not args.insecure_cookie, args.idle_minutes,
+              args.max_hours, args.csv_time_zone)
+    os.makedirs(app.csv_root, exist_ok=True)
+    conn = app.service_conn()
+    if conn is None:
+        sys.stderr.write("forms server: cannot connect with the PG* login\n")
+        return 1, "cannot connect to the database with the PG* login; no file was written"
+    try:
+        counts, moved, set_aside = app.rebuild_all(conn)
+    finally:
+        conn.close()
+    print("rebuild-csv: %s" % ", ".join("%d %s" % (n, k) for k, n in sorted(counts.items()))
+          if counts else "rebuild-csv: no subject forms")
+    for m in moved:
+        print("  moved %s (no subject form owns it any more)" % m)
+    return (0 if set(counts) <= {"written", "unchanged"} else 1,
+            rebuild_summary(counts, moved, set_aside))
+
+
+def rebuild_main(ap, args):
+    """--rebuild-csv with its status file: written when it finishes, whatever
+    the outcome, an unexpected exception included (with the exit code this
+    then exits with). A status file that cannot be written is a warning on
+    stderr and changes no exit code."""
+    started = task_status.utc_now()
+    code, summary = 1, "stopped before it finished"
+    try:
+        code, summary = rebuild_csv(ap, args)
+    except SystemExit as exc:      # a usage error (ap.error has printed it), no psycopg
+        code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        if isinstance(exc.code, str):
+            sys.stderr.write(exc.code + "\n")
+            summary = "not run: %s" % exc.code
+        else:
+            summary = "not run: the command line was refused (exit %d)" % code
+    except KeyboardInterrupt:
+        code, summary = 130, "interrupted"
+    except Exception as exc:
+        traceback.print_exc()
+        code, summary = 1, "failed: %s: %s" % (exc.__class__.__name__, exc)
+    finally:
+        if args.status_dir:
+            task_status.write_status(args.status_dir, REBUILD_TASK, started,
+                                     task_status.utc_now(), code, summary,
+                                     args.status_stale_hours or task_status.DEFAULT_STALE_HOURS)
+    return code
+
+
+def _whole_hours(text):
+    try:
+        n = int(text)
+    except ValueError:
+        n = 0
+    if n <= 0 or str(n) != text.strip():
+        raise argparse.ArgumentTypeError("must be a whole number of hours, more than 0")
+    return n
 
 
 def main(argv=None):
@@ -1539,30 +1761,28 @@ def main(argv=None):
                     help="sign a browser out this long after sign-in (default 12)")
     ap.add_argument("--rebuild-csv", action="store_true",
                     help="regenerate every subject's CSV as the PG* login, then exit")
+    ap.add_argument("--status-dir",
+                    help="with --rebuild-csv: write the task's status file, "
+                         "forms_csv_rebuild.json, in this folder when it finishes "
+                         "(format caraslabdb-task-status/1)")
+    ap.add_argument("--status-stale-hours", type=_whole_hours,
+                    help="with --status-dir: the hours after which the status file says it is "
+                         "stale (whole number, default %d)" % task_status.DEFAULT_STALE_HOURS)
     args = ap.parse_args(argv)
 
     if args.db:
         os.environ["PGDATABASE"] = args.db
     os.environ.setdefault("PGDATABASE", "lab")
+    if args.rebuild_csv:
+        sys.exit(rebuild_main(ap, args))
+    if args.status_dir or args.status_stale_hours:
+        ap.error("--status-dir and --status-stale-hours go with --rebuild-csv")
     if not args.no_csv and not args.csv_root:
         ap.error("--csv-root is required (or --no-csv)")
     app = App(None if args.no_csv else args.csv_root, args.public_origin,
               not args.insecure_cookie, args.idle_minutes, args.max_hours, args.csv_time_zone)
     if app.csv_root:
         os.makedirs(app.csv_root, exist_ok=True)
-
-    if args.rebuild_csv:
-        if not app.csv_root:
-            ap.error("--rebuild-csv needs --csv-root")
-        conn = app.service_conn()
-        if conn is None:
-            sys.exit("forms server: cannot connect with the PG* login")
-        counts, moved = app.rebuild_all(conn)
-        print("rebuild-csv: %s" % ", ".join("%d %s" % (n, k) for k, n in sorted(counts.items()))
-              if counts else "rebuild-csv: no subject forms")
-        for m in moved:
-            print("  moved %s (no subject form owns it any more)" % m)
-        sys.exit(0 if set(counts) <= {"written", "unchanged"} else 1)
 
     httpd = make_server(app, args.host, args.port)
     threading.Thread(target=app.background, daemon=True).start()

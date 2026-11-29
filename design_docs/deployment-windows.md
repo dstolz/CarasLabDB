@@ -653,6 +653,17 @@ server listens on 127.0.0.1 anyway).
 - **Browsers keep unsent entries** (when the server cannot be reached) in the
   page's storage until they are sent. Ask IT not to clear site data for this
   address when the browser closes (§9).
+- **The page opens while the server is down** ([forms.md](forms.md) §7): the
+  browser keeps a copy of it through a service worker (`forms-sw.js`), which
+  browsers allow only over HTTPS (or on `localhost`), so through IIS as
+  above, never over plain `http://<server>`. It is served from the page's
+  folder (`/forms/forms-sw.js`) and needs nothing else of IIS: the same
+  rewrite rule carries it, and the browser fetches it with the member's own
+  Windows Authentication. While the server cannot be reached, a member can
+  make entries for as long as their sign-in had left when the server last
+  answered (`--idle-minutes`, `--max-hours`); raise `--idle-minutes` only if
+  that is too short, knowing that it is also how long an unattended
+  signed-in browser stays signed in.
 - **A CSV file open in Excel is locked** on Windows. The entry is still saved
   in the database; the server rewrites the file once it is closed (it tries
   every minute, as `lab_forms`). A file someone edited by hand is renamed
@@ -664,8 +675,17 @@ server listens on 127.0.0.1 anyway).
 
   ```powershell
   $env:PGUSER = "lab_forms"
-  python web\forms\server.py --csv-root \\nas\data\forms --csv-time-zone America/New_York --rebuild-csv
+  python web\forms\server.py --csv-root \\nas\data\forms --csv-time-zone America/New_York --rebuild-csv --status-dir C:\ProgramData\CarasLabDB\status
   ```
+
+  With `--status-dir` the rebuild leaves `forms_csv_rebuild.json` in that
+  folder when it finishes, whatever the outcome (format
+  `caraslabdb-task-status/1`: exit code, `ok`, a one-line summary, and
+  `stale_after_hours`, 26 by default, `--status-stale-hours` to change it),
+  for monitoring to alert on a failed or a missing run. The folder must
+  exist and the service account must be able to write in it; a file that
+  cannot be written is a warning in the log and does not change the exit
+  code.
 
 ---
 
@@ -689,7 +709,7 @@ redirected to one, and each exits non-zero on failure: have Task Scheduler
 | Integrity report | daily | `lab.fn_check_integrity()` (§4.3) |
 | NAS search | every 15 minutes, do not start a new instance | `tools\import_nas_files.py run` as `lab_scanner` (§4.4) |
 | NAS search check | daily | `tools\import_nas_files.py check` (§4.4) |
-| Forms CSV rebuild | daily 03:30 | `web\forms\server.py --rebuild-csv` as `lab_forms` (§3.6): picks up corrections and withdrawals of form entries made from MATLAB |
+| Forms CSV rebuild | daily 03:30 | `web\forms\server.py --rebuild-csv --status-dir C:\ProgramData\CarasLabDB\status` as `lab_forms` (§3.6): picks up corrections and withdrawals of form entries made from MATLAB, and leaves its status file |
 
 ### 4.1 Backups
 
@@ -1091,6 +1111,10 @@ text) FROM jdoe;`.
       login; an entry saved there appears in `lab.observation_active` with
       `recorded_login` = that login, and in the subject's CSV under the CSV
       root. `http://<server>:8779/` is not reachable from another machine.
+      With the "CarasLabDB forms" task stopped, the page still opens there
+      (its *Unsent* tab says the page is kept in the browser), an entry made
+      is kept, and it is sent once the task runs again and the member signs
+      in.
 - [ ] The backup task has produced a set in the backup directory and in the
       `--copy-to` directory, and the check task succeeds.
 - [ ] A restore drill (§5) ended with `restore_lab: OK`.
@@ -1157,9 +1181,12 @@ can be sure of it; where it says **confirm with IT**, the answer is yours.
 - **Certificates** for PostgreSQL TLS (§1.6) and for the dashboard's HTTPS
   binding (§3.4), for the server's DNS names, from the campus CA.
 - **Browser storage for the forms page.** The forms page (§3.6) keeps an
-  entry in the browser until the server confirms it. A browser policy that
-  clears site data when the browser closes would delete an entry not yet
-  sent; exempt the forms address from it. The page is served over HTTPS
+  entry in the browser until the server confirms it, and a copy of the page
+  and of what it read (a service worker's cache and IndexedDB) so that it
+  works while the server is down. A browser policy that clears site data
+  when the browser closes would delete an entry not yet sent, and the copy;
+  exempt the forms address from it, and do not block service workers for
+  it. The page is served over HTTPS
   with Windows Authentication, so the site should be in the browsers'
   intranet zone (or `AuthServerAllowlist`) for sign-on without a prompt.
   **Confirm with IT.**
