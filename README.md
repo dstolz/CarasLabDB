@@ -220,7 +220,8 @@ water; `@CarasLabDB/recordEvent`) can be recorded. Things a caller needs to know
   `labclient.Bundles.problems(b)` what cannot be recorded: no time it
   happened, a `Detail` field that is not a column of that type of event, an
   analysis `status` that is none of the three, a husbandry event with no
-  measure. Such a record is written all the same, in `held`, with the
+  measure, a dataset's `recording_start` that is not time text. Such a
+  record is written all the same, in `held`, with the
   sentences as its reason and the flag `Outbox.NotSendable`, and `[status,
   why] = Outbox.put(b)` returns them. Nothing a toolbox recorded is dropped,
   and what is wrong shows on the lamp at once instead of as a failed record
@@ -236,7 +237,10 @@ water; `@CarasLabDB/recordEvent`) can be recorded. Things a caller needs to know
   replaced, never the newer bytes.
 - **Files already in the database.** A record whose raw file is, by its
   SHA-256, a file of a recording or behavior event already there (from either
-  toolbox) is recorded as a copy of that event's file, not as a second event.
+  toolbox) is recorded as a copy of that event's file, not as a second event:
+  its other files become that event's too and its inputs that event's
+  inputs. It is held when that event was retracted (or corrected while its
+  files stayed with it), or is another subject's.
 
 **The interface has a version.** `labclient.Api.Version` is a whole number
 that goes up whenever something a toolbox can call, or the meaning of

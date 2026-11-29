@@ -696,7 +696,12 @@ Rules a change must keep:
   an atomic rename (`Outbox.take`/`claim`); a claim keeps a heartbeat
   (`Sync.beat` during long sends) and `recoverStale` gives back one whose
   MATLAB stopped; the old owner then neither finishes nor beats it
-  (`Outbox.owns`). Double sends are harmless by id + digest.
+  (`Outbox.owns`: a claim is owned only while its heartbeat file names it).
+  `recoverStale` ages a claim with no heartbeat from when it first saw it
+  (never by the bundle file's time, which a rename keeps), deletes a stale
+  heartbeat before it moves the bundle back (so a new owner's is never
+  deleted) and keeps the note's flags. Double sends are harmless by id +
+  digest.
 - **`Outbox.put`** returns `added|unchanged|replaced`; a record not sent yet
   (pending, held, failed) is replaced through a take (never half old, half
   new; hash jobs dropped), and `labclient:Outbox:Claimed|Sent|Discarded`
@@ -704,7 +709,9 @@ Rules a change must keep:
 - **A record the database would refuse is kept, held, never dropped and never
   thrown back.** `Bundles.problems(b)` is the one judgment (no time, a
   `Detail` field that is not a column of the event's type, a bad analysis
-  `status`, a husbandry event with no measure); `Outbox.put` writes such a
+  `status` -- any value given, a number too, as `CarasLabDB.recordEvent`
+  judges it -- a husbandry event with no measure, a dataset's
+  `recording_start` that is not time text); `Outbox.put` writes such a
   record in `held` with the sentences as the reason and the flag
   `Outbox.NotSendable`, and returns them as its second output. A toolbox's
   capture must not fail and its record must not be lost, so `Bundles.event`
@@ -730,11 +737,20 @@ Rules a change must keep:
   re-target it (rewrite `record.subject_id`, re-seal). Optional bundle members
   (`dataset.tool`, `record.subject_id`) are left out of the JSON while empty,
   so older records and the golden bundle `tests/matlab/testdata/
-  bundle_event_v1.json` stay byte-exact; `caraslabdb-bundle/1` stays.
+  bundle_event_v1.json` stay byte-exact; `caraslabdb-bundle/1` stays. A JSON
+  detail column (`Bundles.JsonDetail`: `parameters`, `environment`,
+  `hardware_config`) travels as `<name>_json` text, sent with
+  `CarasLabDB.jsonText`; one given as a value is encoded once, by
+  `Bundles.event` (a bundle is decoded and encoded again before it is sent).
 - **Copies.** A record whose raw file is byte for byte a file of a recording
   or behavior event already in the database (`Sync.copyOf`) is recorded as a
-  copy of that event, whichever toolbox sent it first; a record naming another
-  subject than that event's is held.
+  copy of that event, whichever toolbox sent it first: every output becomes a
+  file of that event and its inputs that event's (an edges record), nothing
+  dropped. It is held when that event is not in force (read with
+  `ActiveOnly=false`: retracted, or corrected while its files stayed with it;
+  a withdrawn event's files stay active rows), or when the subject the record
+  is about -- the one it names, or the one its dataset's session, session
+  file or folder name gives -- is not that event's.
 - **Replacement files**: `Bundles.files(EventId=E, Outputs=items)` with an
   item's `Replaces` registers new bytes at the same path of an event already
   sent and records the old file `replaced` (`Sync.sendFiles`). `Replaces` may
@@ -748,7 +764,11 @@ Rules a change must keep:
   nothing is recorded. `FakeBackend` keeps `occurred_at` and refuses what
   `fn_artifact_disposition_policy` refuses, so the tests hold the sender to
   the database's rules. An EVENT record's output is different:
-  `recordEvent`'s `replaces` must name the row present at the path.
+  `recordEvent`'s `replaces` must name the row present at the path. A files
+  record waits only while its event is not in the database: an event
+  corrected since gets the files as files of its version in force, a
+  retracted one holds the record. A send cut off half way is finished when it
+  is sent again (a copy registered before still records what it overwrote).
 - **Husbandry** events (`measure`, `weight_g`, `water_ml`, `health_status`)
   go through `Bundles.event`, `Sync`, both backends and `CarasLabDB.recordEvent`.
 - `SubjectCache` keeps `lab.subject_current` + the `baseline weight` subject
