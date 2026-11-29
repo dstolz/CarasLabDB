@@ -150,7 +150,8 @@ ORDER BY 1, 2;
 
 - **Reference/lookup tables:** `person`, `storage_root`, `species`, `probe`,
   `pipeline`, `event_type`, `artifact_role`, `acquisition_system`.
-- **Project tables:** `project`, `project_member`, `project_artifact`.
+- **Project tables:** `project`, `project_member`, `project_artifact`,
+  `project_badge`.
 - **Dimensions:** `subject`, `session`.
 - **The log:** the `event` base table plus the eight `*_event` detail tables
   (`birth_event` … `analysis_event`).
@@ -219,7 +220,7 @@ triggers cannot see). The validation and normalization triggers
 `trg_tag_namespace_guard`, `trg_tag_assignment_policy`,
 `trg_variable_normalize`, `trg_variable_guard`, `trg_variable_value_policy`,
 `trg_event_carry_variables`, `trg_artifact_carry_variables`,
-`trg_retraction_policy` and the six `trg_*_stamp_login` triggers (on `event`,
+`trg_retraction_policy`, `trg_project_badge` and the six `trg_*_stamp_login` triggers (on `event`,
 `artifact`, `artifact_verification`, `tag_assignment`, `retraction`,
 `variable_value`) are there too, as is one `trg_history_<table>` on each
 mutable table (`person`, `subject`, `session`, the project tables, the

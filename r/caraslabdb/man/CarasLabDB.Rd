@@ -55,7 +55,7 @@ CarasLabDB$new(user = NULL, password = NULL, host = NULL, port = NULL,
   \code{add_project_member}, \code{add_project_artifact}, \code{add_subject},
   \code{add_session}, \code{update_subject}, \code{update_session},
   \code{get_projects}, \code{get_project_members},
-  \code{get_project_artifacts}, \code{get_subjects},
+  \code{get_project_artifacts}, \code{get_project_badge}, \code{get_subjects},
   \code{get_subject_current}, \code{get_sessions}.}
 \item{Events}{\code{add_birth_event}, \code{add_surgery_event},
   \code{add_recording_event}, \code{add_behavior_event},

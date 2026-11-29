@@ -190,6 +190,27 @@ CREATE TABLE lab.project_artifact (
     )
 );
 
+-- Each project's badge: a small round picture (SVG text) that tells projects
+-- apart at a glance in lists, the dashboard and the GUI. The database draws
+-- it once, when the project is created (trg_project_badge), and stores it,
+-- so every client downloads the same picture and none draws its own.
+-- design_no (0-127) is the design: the background colour (design_no / 16),
+-- the shape ((design_no / 2) % 8) and whether it is filled or hollow
+-- (design_no % 2); lab.fn_project_badge_svg draws it. A new project takes a
+-- design no other project has while any is left, and the least-used one
+-- after that. The badge is not an identifier (the name is): two projects may
+-- share a design. Only the owner changes a badge, with
+-- lab.fn_assign_project_badge; the table is mutable and every change is in
+-- row_history. generator_version names the drawing rules svg was made with,
+-- so a later change to them leaves the badges already drawn as they are.
+CREATE TABLE lab.project_badge (
+    project_id        uuid PRIMARY KEY REFERENCES lab.project(project_id),
+    design_no         integer NOT NULL CHECK (design_no BETWEEN 0 AND 127),
+    generator_version integer NOT NULL CHECK (generator_version >= 1),
+    svg               text NOT NULL CHECK (svg LIKE '<svg %</svg>'),
+    assigned_at       timestamptz NOT NULL DEFAULT now()
+);
+
 -- ---------------------------------------------------------------------------
 -- Dimensions
 -- ---------------------------------------------------------------------------
@@ -3249,6 +3270,7 @@ BEGIN
         ('project',            '''project_id'''),
         ('project_member',     '''project_id'', ''person_id'''),
         ('project_artifact',   '''project_artifact_id'''),
+        ('project_badge',      '''project_id'''),
         ('subject',            '''subject_id'''),
         ('session',            '''session_id'''),
         ('tag_namespace',      '''namespace'''),
@@ -3334,6 +3356,145 @@ $$;
 -- Admin-only: this is the one function that can write to an append-only
 -- table, and it runs as its owner, so EXECUTE on it is never PUBLIC's.
 REVOKE ALL ON FUNCTION lab.fn_rename_subject(text, text) FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------
+-- Project badges
+-- ---------------------------------------------------------------------------
+-- The drawing rules, generator_version 1: the SVG text of badge design
+-- p_design_no (0-127) for the project p_project_id. A 64 x 64 circle with
+--   * the background in one of the eight Okabe-Ito colours, which stay
+--     distinct under the common colour-vision deficiencies (design_no / 16:
+--     black, orange, sky blue, bluish green, yellow, blue, vermillion,
+--     reddish purple);
+--   * a half ring on the rim in one of the seven other colours, turned by a
+--     multiple of 45 degrees, both from SHA-256 of the project id (so two
+--     projects that share a design still differ there, as a rule);
+--   * the shape ((design_no / 2) % 8: disc, triangle, square, diamond,
+--     hexagon, star, plus, half disc), filled or hollow (design_no % 2), in
+--     white on black and blue and in black on the others, whichever stands
+--     out more;
+--   * a grey outline, which keeps the circle visible on a light page and a
+--     dark one.
+-- Every coordinate is a constant or a whole number, so the text is the same
+-- on every server. The picture has no id, script, style or text: it is the
+-- same as a file, an <img> or markup put into a page.
+CREATE OR REPLACE FUNCTION lab.fn_project_badge_svg(p_project_id uuid, p_design_no integer)
+RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    palette constant text[] := ARRAY['#000000', '#E69F00', '#56B4E9', '#009E73',
+                                     '#F0E442', '#0072B2', '#D55E00', '#CC79A7'];
+    v_bg    integer;   -- index into palette
+    v_arc   integer;   -- index into palette
+    v_hash  bytea;
+    v_ink   text;
+    v_paint text;
+    v_shape text;
+BEGIN
+    IF p_design_no NOT BETWEEN 0 AND 127 THEN
+        RAISE EXCEPTION 'badge design % is not one of 0 to 127', p_design_no;
+    END IF;
+    v_bg := p_design_no / 16 + 1;
+    v_ink := CASE WHEN v_bg IN (1, 6) THEN '#FFFFFF' ELSE '#000000' END;
+    v_hash := sha256('caraslabdb-badge-arc:'::bytea || uuid_send(p_project_id));
+    -- The arc: the (byte 1 % 7)th of the seven colours other than the background.
+    v_arc := get_byte(v_hash, 1) % 7 + 1;
+    IF v_arc >= v_bg THEN
+        v_arc := v_arc + 1;
+    END IF;
+    v_paint := CASE WHEN p_design_no % 2 = 0 THEN ' fill="' || v_ink || '"'
+                    ELSE ' fill="none" stroke="' || v_ink
+                         || '" stroke-width="5" stroke-linejoin="round"' END;
+    v_shape := CASE (p_design_no / 2) % 8
+        WHEN 0 THEN '<circle cx="32" cy="32" r="16"'
+        WHEN 1 THEN '<polygon points="32,16 47.59,43 16.41,43"'
+        WHEN 2 THEN '<rect x="19" y="19" width="26" height="26"'
+        WHEN 3 THEN '<polygon points="32,13.5 50.5,32 32,50.5 13.5,32"'
+        WHEN 4 THEN '<polygon points="32,14 47.59,23 47.59,41 32,50 16.41,41 16.41,23"'
+        WHEN 5 THEN '<polygon points="32,15 36.7,27.03 49.59,27.78 39.61,35.97 42.87,48.47 '
+                    '32,41.5 21.13,48.47 24.39,35.97 14.41,27.78 27.3,27.03"'
+        WHEN 6 THEN '<polygon points="26.5,15 37.5,15 37.5,26.5 49,26.5 49,37.5 37.5,37.5 '
+                    '37.5,49 26.5,49 26.5,37.5 15,37.5 15,26.5 26.5,26.5"'
+        ELSE        '<path d="M14 24A18 18 0 0 0 50 24Z"'
+    END;
+    RETURN '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">'
+        || '<circle cx="32" cy="32" r="32" fill="' || palette[v_bg] || '"/>'
+        || '<path d="M0 32A32 32 0 0 1 64 32H59A27 27 0 0 0 5 32Z" fill="' || palette[v_arc]
+        || '" transform="rotate(' || (get_byte(v_hash, 0) % 8 * 45)::text || ' 32 32)"/>'
+        || v_shape || v_paint || '/>'
+        || '<circle cx="32" cy="32" r="31.5" fill="none" stroke="#808080"/>'
+        || '</svg>';
+END;
+$$;
+
+-- Gives the project p_project_id its badge, drawn by lab.fn_project_badge_svg:
+-- design p_design_no, or, when that is NULL, the design the fewest other
+-- projects have (one no other project has, while any of the 128 is left),
+-- leaving out the design it has now, so that asking again gives a new one.
+-- Ties go to the order of SHA-256 of the project id and the design, the same
+-- on every server. Returns the design.
+--
+-- trg_project_badge calls it for every new project, whoever creates it;
+-- after that only the owner may: EXECUTE is revoked from PUBLIC below, as a
+-- badge that changed under members' hands would stop being the one they
+-- recognise. SECURITY DEFINER, since lab_rw may not write lab.project_badge
+-- (grants.sql). One lock for all badges, so that two projects created at once
+-- do not take the same unused design: under READ COMMITTED each statement
+-- below sees what the other transaction committed before it released the
+-- lock. (In a REPEATABLE READ transaction that began before then, the count
+-- cannot see it, and the two may share a design, which is allowed.)
+CREATE OR REPLACE FUNCTION lab.fn_assign_project_badge(p_project_id uuid,
+                                                       p_design_no integer DEFAULT NULL)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_design integer := p_design_no;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM lab.project WHERE project_id = p_project_id) THEN
+        RAISE EXCEPTION 'project % does not exist', p_project_id;
+    END IF;
+    IF v_design NOT BETWEEN 0 AND 127 THEN
+        RAISE EXCEPTION 'badge design % is not one of 0 to 127', v_design;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('lab.project_badge', 0));
+    IF v_design IS NULL THEN
+        SELECT d INTO v_design
+        FROM generate_series(0, 127) AS d
+        WHERE d IS DISTINCT FROM (SELECT b.design_no FROM lab.project_badge b
+                                  WHERE b.project_id = p_project_id)
+        ORDER BY (SELECT count(*) FROM lab.project_badge b
+                  WHERE b.design_no = d AND b.project_id <> p_project_id),
+                 sha256('caraslabdb-badge:'::bytea || uuid_send(p_project_id) || int4send(d))
+        LIMIT 1;
+    END IF;
+    INSERT INTO lab.project_badge (project_id, design_no, generator_version, svg)
+    VALUES (p_project_id, v_design, 1, lab.fn_project_badge_svg(p_project_id, v_design))
+    ON CONFLICT (project_id) DO UPDATE
+        SET design_no = EXCLUDED.design_no, generator_version = EXCLUDED.generator_version,
+            svg = EXCLUDED.svg, assigned_at = EXCLUDED.assigned_at;
+    RETURN v_design;
+END;
+$$;
+REVOKE ALL ON FUNCTION lab.fn_assign_project_badge(uuid, integer) FROM PUBLIC;
+
+-- Runs as the owner (it calls lab.fn_assign_project_badge), so EXECUTE on it
+-- is revoked from PUBLIC too: PostgreSQL checks that privilege when a trigger
+-- is created, and without the revoke a member could attach this function to
+-- a table of their own and change any project's badge through it.
+CREATE OR REPLACE FUNCTION lab.fn_project_badge_on_insert() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF TG_TABLE_SCHEMA <> 'lab' OR TG_TABLE_NAME <> 'project' THEN
+        RAISE EXCEPTION 'lab.fn_project_badge_on_insert is the trigger of lab.project only';
+    END IF;
+    PERFORM lab.fn_assign_project_badge(NEW.project_id);
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION lab.fn_project_badge_on_insert() FROM PUBLIC;
+
+CREATE TRIGGER trg_project_badge AFTER INSERT ON lab.project
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_project_badge_on_insert();
 
 -- ---------------------------------------------------------------------------
 -- Views

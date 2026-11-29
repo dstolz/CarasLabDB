@@ -178,6 +178,26 @@ def test_projects(world):
         db.add_project_artifact(project_id=world.project, title="x", kind="url")
 
 
+def test_project_badge(world, tmp_path):
+    db = world.db
+    svg = db.get_project_badge(world.project)
+    assert svg == world.text("SELECT svg AS v FROM lab.project_badge WHERE project_id = %s",
+                             [world.project])
+    assert svg == world.text("SELECT lab.fn_project_badge_svg(project_id, design_no) AS v "
+                             "FROM lab.project_badge WHERE project_id = %s", [world.project])
+    assert svg.startswith("<svg ") and svg.endswith("</svg>")
+    path = tmp_path / "badge.svg"
+    path.write_bytes(b"an older file")
+    assert db.get_project_badge(world.project.upper(), file=path) == svg
+    assert path.read_bytes() == svg.encode("utf-8")
+    with raises("projectNotFound"):
+        db.get_project_badge(new_id())
+    with raises("invalidValue"):
+        db.get_project_badge("not a uuid")
+    with raises("invalidValue"):
+        db.get_project_badge(None)
+
+
 def test_subjects_and_sessions(world):
     db = world.db
     subject = db.get_subjects(subject_id=world.subject)[0]

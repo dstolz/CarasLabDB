@@ -19,9 +19,10 @@ The schema has ten layers:
 1. **Reference tables** — mostly-static vocabulary and registries (`person`,
    `probe`, `pipeline`, `storage_root`, `species`, and the categorical lookups
    `event_type` / `artifact_role` / `acquisition_system`).
-2. **Projects** — `project`, its membership (`project_member`) and its
-   attachments (`project_artifact`). Unlike everything below, these rows are
-   deliberately **mutable**: people join and leave, documents get revised.
+2. **Projects** — `project`, its membership (`project_member`), its
+   attachments (`project_artifact`) and its badge (`project_badge`). Unlike
+   everything below, these rows are deliberately **mutable**: people join and
+   leave, documents get revised.
 3. **Dimensions** — the durable identities the events hang off: `subject` (the
    animal) and `session` (a recording period, 1:1 with a NAS folder).
 4. **Events** — a base `event` table plus one typed detail table per event type
@@ -60,6 +61,7 @@ as entered in error (§4.3).
 erDiagram
     project      ||--o{ project_member   : has
     project      ||--o{ project_artifact : collects
+    project      ||--o| project_badge    : shown_by
     project      ||--o{ subject          : groups
     person       ||--o{ project_member   : joins
     person       ||--o{ event            : records
@@ -193,10 +195,38 @@ erDiagram
 | `project_member` | Many-to-many `project`↔`person`, with a `role` (`PI`, `lead`, `analyst`, …). |
 | `project_artifact` | Project-level attachments — NAS files *and* external references (Google Docs/Sheets, arbitrary URLs). Distinct from the provenance `artifact` table: these are reference material, not checksummed data files produced by an event. A `CHECK` enforces that `kind = 'file'` rows are located by (`storage_root_id`, `relative_path`) and every other kind by `uri`, never both. |
 
-These three tables are the schema's mutable layer. They are intentionally
+| `project_badge` | Each project's badge: a small round picture, stored as SVG text, that tells projects apart at a glance. The database draws it when the project is created (`trg_project_badge`), so every client downloads the same picture (`getProjectBadge` / `get_project_badge`) and none draws its own. Only the owner changes one (`lab.fn_assign_project_badge`). See below. |
+
+These four tables are the schema's mutable layer. They are intentionally
 **not** covered by the append-only triggers in §4: membership and documents are
 current-state facts, not a log of events. Every change to them is still
 recorded, with its previous value, in `row_history` (§3.6).
+
+**Badges.** A badge is one of 128 designs (`design_no`, 0–127), each a 64 × 64
+circle drawn by `lab.fn_project_badge_svg`:
+
+| Part | From | Values |
+|---|---|---|
+| Background colour | `design_no / 16` | the eight Okabe–Ito colours, which stay distinct under the common colour-vision deficiencies: black, orange, sky blue, bluish green, yellow, blue, vermillion, reddish purple |
+| Shape | `(design_no / 2) % 8` | disc, triangle, square, diamond, hexagon, star, plus, half disc; white on black and blue, black on the others |
+| Filled or hollow | `design_no % 2` | filled (even), hollow (odd) |
+| Half ring on the rim | SHA-256 of the project id | one of the seven other colours, turned by a multiple of 45° |
+
+A new project takes the design the fewest other projects have: one no other
+project has while any of the 128 is left, and after that the least-used one
+(ties broken by SHA-256 of the project id and the design, the same on every
+server). One advisory lock covers every assignment, so two projects created at
+once do not take the same unused design. Two projects may share a design (the
+half ring usually still differs), so a badge is never an identifier: the name
+is. `lab.fn_assign_project_badge(project_id)` gives a project another design,
+and `lab.fn_assign_project_badge(project_id, design_no)` the one named; EXECUTE
+on it is the owner's alone (`grants.sql`), and `lab_rw` may not write
+`project_badge`. `generator_version` names the drawing rules `svg` was made
+with. The rules of version 1 never change (`tests/schema_test.sql` holds a
+digest of them): a change is a new version, and the badges already drawn
+stay as they are. The picture has no id, script, style or text. A page shows
+it as an image (`<img src="data:image/svg+xml,…">`), never as markup inserted
+into the page.
 
 ### 3.3 Dimensions
 
