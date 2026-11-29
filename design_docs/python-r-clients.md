@@ -103,9 +103,12 @@ comments above each R method repeat the essentials.
 
 The rule is checked, not just promised: `python tests/check_clients.py`
 reads the three sources and fails when a public MATLAB method has no Python
-or R counterpart, or when the arguments of one differ. The few intended
-differences are listed in that script with their reasons, and in
-[§8](#8-what-differs-from-the-matlab-class) below.
+or R counterpart, or when the arguments of one, their defaults or the
+constructor's options differ. A method counts only where the client really
+has it: on the Python class `CarasLabDB` (its own or a base's in
+`client.py`), in an R file that `DESCRIPTION`'s `Collate` field loads. The
+few intended differences are listed in that script with their reasons, and
+in [§8](#8-what-differs-from-the-matlab-class) below.
 
 The static helpers of the MATLAB class are functions of the two packages:
 `normalize_tag`, `parse_tag`, `display_tag`, `normalize_variable_name`,
@@ -230,7 +233,8 @@ formats a value into SQL text, and the names that do go into the text
 - **Numbers keep their digits.** A float is sent as the shortest decimal
   that reads back as the same double, as the MATLAB class does: `71.9` is
   stored as `71.9`, not `71.900000000000006`, and a whole number as a whole
-  number (`72.0` as `72`). A Python `Decimal` is stored digit for digit
+  number of any size (`72.0` as `72`, `2.0**53` as `9007199254740992`, not
+  `9007199254740992.0`), in a column as inside a JSON value. A Python `Decimal` is stored digit for digit
   (`Decimal("71.900")` as `71.900`). NaN means "not given"; an infinite
   number is refused (`nonFiniteValue`). R decides which text reads back by
   exact decimal arithmetic, not with `as.numeric()`, which is not correctly
@@ -238,8 +242,9 @@ formats a value into SQL text, and the names that do go into the text
   is one) is written with all 17 digits, which is the same number.
 - **Times are instants.** They are sent with microseconds and their UTC
   offset. Python refuses a `datetime` without a time zone (`unzonedTime`)
-  rather than guessing one: use `datetime.now().astimezone()` or give a
-  `tzinfo`. (The MATLAB class reads an unzoned datetime as local time; an R
+  rather than guessing one, also inside a JSON value, and a numpy
+  `datetime64`, which names no zone: use `datetime.now().astimezone()` or
+  give a `tzinfo`. (The MATLAB class reads an unzoned datetime as local time; an R
   `POSIXct` is always an instant, and a `POSIXlt` is taken as the `POSIXct`
   it stands for.) Text is not accepted for a timestamp.
 - **A column named by the caller is held to its kind.** The overrides of a
@@ -260,7 +265,10 @@ formats a value into SQL text, and the names that do go into the text
   and `setNames(list(), character())` is `{}` there.
 - **Not given** means the column is left out of the INSERT, so the database
   default or NULL applies. To set a column to NULL in a correction, give
-  `None` / `NA` in the overrides; in an update use `clear=`.
+  `None` / `NA` in the overrides; in an update use `clear=`. An R
+  `TRUE` / `FALSE` argument given as `NULL` or `NA` takes its default
+  (`active_only = NA` reads the active views, `carry_inputs = NA` carries
+  the inputs), never `FALSE`.
 
 ## 7. Corrections, retraction, records that can be sent twice
 
@@ -334,8 +342,8 @@ class documents as a limit of its own guard.
 
 ## 9. Tests, and what has been checked
 
-- `python tests/check_clients.py` — the three clients have the same methods
-  and arguments (no database).
+- `python tests/check_clients.py` — the three clients have the same methods,
+  arguments, defaults and constructor options (no database).
 - `python/tests/` — pytest. `test_values.py` needs no database;
   `test_client.py` runs every method against a scratch database named by
   `CARASLABDB_TEST_DB` (with `schema.sql` and `grants.sql` applied, as a

@@ -22,7 +22,9 @@ web/live/
 2. `/api/data` runs `lab_data.sql` against the live `lab` schema. That query
    returns a **single JSON object** shaped exactly like the `window.LAB_DATA`
    contract the dashboard consumes (one array per table; each event carries its
-   class-table-inheritance row as a `detail` object; each artifact carries its
+   class-table-inheritance row as a `detail` object, every number in it as
+   the text PostgreSQL stores and every jsonb column as its JSON text; each
+   artifact carries its
    latest `verification`; the tag vocabulary comes as `tagNamespaces` and
    `tags`, and the whole append-only tag log as `tagAssignments`, each row
    naming its entity by `entity_kind` + `entity_id`; the user-defined
@@ -56,16 +58,44 @@ MCP server and here:
   the latest check of the *file*, so a corrected artifact row keeps its file's
   state instead of reading "unverified".
 - **Lineage** follows corrections like `lab.fn_artifact_lineage` does by
-  default: every row listed is a current version, to the same depth cap of 64,
-  and the dialog says so when the cap cut it short.
+  default: every row listed is a current version (the end of its correction
+  chain, retracted or not), to the same depth cap of 64, and the dialog says
+  so when the cap cut it short.
 - **Storage totals** count each file (storage root, path, checksum) once, also
-  with superseded rows shown.
+  with superseded rows shown. What is *on the NAS* (the Artifacts figure on
+  the Overview, the storage-by-role chart) counts only the present files, as
+  `lab.artifact_present` does: a file recorded as replaced, moved or deleted
+  is left out, and a moved file is counted once, at its new path. The
+  Integrity tiles count the present rows by their file's latest check, and a
+  tile lists exactly those rows (it resets the filters and picks *Present on
+  the NAS*, a choice of the Artifacts tab).
+- **Detail rows** keep their text: `lab_data.sql` sends every number of an
+  event's detail row as the text the column holds (`weight_g` 70.10 is
+  `"70.10"`) and every jsonb column (`hardware_config`, `parameters`,
+  `environment`) as its JSON text, never as a JSON number, which the browser
+  would read as a double (70.1, and a long decimal cut short). The page
+  shows and exports that text; a sample rate in kHz is the same digits with
+  the decimal point moved, never a division; numbers are read from the text
+  only to draw and sort.
+- **Age** is the number of calendar days from the date of birth to the
+  viewer's own date at the time of the data.
+- **% of baseline** (the weight table and the subject page) is computed as
+  the forms page does it (`design_docs/forms.md` §2.3): exactly, on the
+  decimal text, only in g (a baseline without units is taken as g and the
+  page says so), and with as many decimals as it takes never to show a
+  value on the other side of 80% or 85% from the exact one.
+- The **Variables** dialog's range is the lowest and highest value as
+  stored, by exact decimal comparison, and its mean is exact (as in the
+  plot below), with its n.
 - The **From/To** filter dates a file by the event that produced it, so an
   event and its files are always in or out together.
 - **Retraction**: an event or artifact in `lab.retraction` is not active, as
   in `lab.event_active` / `lab.artifact_active`: hidden under *Active only*,
   marked *retracted* with its reason otherwise, and left out of every active
-  count, total, latest weight and lineage step.
+  count, total and latest weight. Lineage goes through it, as
+  `lab.fn_artifact_lineage` does: a retracted row that is the current
+  version of its chain is listed, marked *retracted*, and the walk goes on
+  past it.
 - **Variables**: the current value of a variable on an entity is the latest
   row of the value log for that entity and variable by `value_id`, kept if it
   is a `set` — `lab.variable_current`. Each value travels as the text the
@@ -119,14 +149,16 @@ MCP server and here:
   with a CSV download. Tables get a *Variables* column for the kinds that
   have any, and the project export (CSV / Excel / PDF) has a *Variables*
   sheet with the current values on the project and everything in it.
-- **Integrity** on the overview: active files by their file's latest check
-  (ok / mismatch / missing / never verified; a tile lists them), then every
+- **Integrity** on the overview: present files by their file's latest check
+  (ok / mismatch / missing / never verified; a tile lists exactly the rows
+  it counts), then every
   check `lab.fn_check_integrity()` reported, errors first, with its count and
   up to 20 examples (ids link to their records).
 - **Weight plot** in the subject dialog: weights from the subject's active
   husbandry events over time; a current `baseline weight` variable (in g;
-  never converted from kg) is drawn as a reference line and each weight is also given as a
-  percent of it. Without Chart.js the same data is a table.
+  never converted from kg; without units taken as g) is drawn as a reference
+  line and each weight is also given as a percent of it, exactly (see *%
+  of baseline* above). Without Chart.js the same data is a table.
 - **Deep links**: the address bar always holds the tab, the filters, the
   current tab's search and the open record, e.g.
   `#tab=events&subject=G-0421&active=0&open=event:<uuid>`, or a page with its

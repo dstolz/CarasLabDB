@@ -91,16 +91,19 @@ CarasLabDB$set("public", "unset_variable", function(kind, entity_id, name, note 
 # variable, label, value (the value as text, exact digits), value_num,
 # value_text, units, value_type, note, set_at, set_by, set_login.
 # history = TRUE reads the lab.variable_value log: every 'set' and 'unset'
-# ever written for the row, oldest first.
+# ever written for the row, oldest first, with columns value_id, variable,
+# op, value (the value as text, exact digits; NA for an 'unset'), value_num,
+# value_text, note, set_at, set_by, set_login.
 CarasLabDB$set("public", "get_variables", function(kind, entity_id, history = FALSE) {
   pk <- ENTITY_PK[[check_kind(kind)]]
   where <- paste0(" WHERE x.entity_kind = $1 AND x.", pk, " = $2")
   params <- list(kind, required(as_text(entity_id, "entity_id"), "entity_id"))
   if (isTRUE(history)) {
     return(private$fetch(paste0(
-      "SELECT x.value_id, x.variable, x.op, x.value_num, x.value_text, x.note, x.set_at, ",
-      "x.set_by, x.set_login FROM ", private$t("variable_value"), " x", where,
-      " ORDER BY x.value_id"), params))
+      "SELECT x.value_id, x.variable, x.op, ",
+      "coalesce(x.value_text, x.value_num::text) AS value, x.value_num, x.value_text, ",
+      "x.note, x.set_at, x.set_by, x.set_login FROM ", private$t("variable_value"), " x",
+      where, " ORDER BY x.value_id"), params))
   }
   private$fetch(paste0(
     "SELECT x.variable, x.label, x.value, x.value_num, x.value_text, x.units, x.value_type, ",
@@ -210,11 +213,12 @@ CarasLabDB$set("public", "update_variable_definition", function(name, label = NU
 # already retired changes nothing.
 CarasLabDB$set("public", "retire_variable", function(name, retired = TRUE) {
   name <- normalize_variable_name(scalar(name, "name"))
+  retired <- flag_or(retired, "retired", TRUE)
   found <- private$fetch(paste0("SELECT (retired_at IS NOT NULL) AS is_retired FROM ",
                                 private$t("variable"), " WHERE name = $1"), list(name))
   if (!nrow(found)) caras_stop("variableNotFound", "No variable named ", name, ".")
-  if (isTRUE(found$is_retired[1]) == isTRUE(retired)) return(invisible(NULL))
-  private$update("variable", list(retired_at = if (isTRUE(retired)) Sys.time() else NULL),
+  if (isTRUE(found$is_retired[1]) == retired) return(invisible(NULL))
+  private$update("variable", list(retired_at = if (retired) Sys.time() else NULL),
                  "name", name)
   invisible(NULL)
 })

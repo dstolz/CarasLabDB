@@ -700,7 +700,7 @@ try{
       </div>
       <div class="card">
         <h3>Storage by artifact role</h3>
-        <div class="card-sub">Registered bytes on the NAS, each file counted once</div>
+        <div class="card-sub">Bytes of the files present on the NAS (not replaced, moved or deleted), each counted once</div>
         <div class="chart-wrap"><canvas id="chart-storage"></canvas></div>
       </div>
     </div>
@@ -784,6 +784,11 @@ try{
           <option value="missing">Missing</option>
           <option value="mismatch">Mismatch</option>
           <option value="unverified">Never verified</option>
+        </select>
+        <select id="artifacts-file" title="What became of each row’s file (lab.artifact_disposition)">
+          <option value="all">Any file state</option>
+          <option value="present">Present on the NAS</option>
+          <option value="gone">Replaced, moved or deleted</option>
         </select>
         <input type="search" id="artifacts-search" placeholder="Search path, format, checksum…">
       </div>
@@ -955,6 +960,8 @@ window.__initDashboard = function(){
     }
     const d=fileDisposition.get(fileKey(a)); return d && d.disposition!=='restored' ? d : null; };
   const isArtifactPresent = a => isArtifactActive(a) && !dispositionOf(a);
+  // the latest check of a row's file, as the Integrity tiles count it
+  const verifStatus = a => { const st=(a.verification||{}).status; return st==='ok'||st==='mismatch'||st==='missing' ? st : 'unverified'; };
   const filePill = a => { const d=dispositionOf(a);
     return d ? `<span class="pill warning" title="${esc(d.note||'')}">${esc(d.disposition)}</span>` : `<span class="pill ok">present</span>`; };
 
@@ -1163,6 +1170,16 @@ window.__initDashboard = function(){
     return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
   }
   const fmtDate = iso => iso ? localDay(iso) : '—';
+  // Age in days: the calendar days from the date of birth (a bare date) to
+  // the viewer's own date at NOW (the data's "as of"), the way a person
+  // counts them. Never elapsed time from the date read as UTC midnight,
+  // which is a day too many for part of every day west of Greenwich.
+  const dayNumber = (y,m,d) => { const t=new Date(0); t.setUTCFullYear(y,m-1,d); return Math.round(t.getTime()/86400000); };
+  function ageDays(s){
+    const m=/^(\d{4,})-(\d{2})-(\d{2})$/.exec((s&&s.date_of_birth)||''); if(!m) return null;
+    const now=new Date(NOW);
+    return dayNumber(now.getFullYear(), now.getMonth()+1, now.getDate()) - dayNumber(+m[1], +m[2], +m[3]);
+  }
   function fmtDateTime(iso){
     if(!iso) return '—';
     if(isDateOnly(iso)) return iso;
@@ -1229,7 +1246,8 @@ window.__initDashboard = function(){
     });
     return h+`</tbody></table>`;
   }
-  function fmtDur(s){ if(s==null) return '—'; const h=Math.floor(s/3600), m=Math.round((s%3600)/60); return h?`${h}h ${m}m`:`${m}m`; }
+  // s: seconds, a number or a detail row's text (duration_s)
+  function fmtDur(s){ if(s==null||s==='') return '—'; s=Number(s); if(!Number.isFinite(s)) return '—'; const h=Math.floor(s/3600), m=Math.round((s%3600)/60); return h?`${h}h ${m}m`:`${m}m`; }
   // session.started_at/ended_at are both nullable, and fmtDur only guards null —
   // an open session would otherwise render "NaNm". Return null for "unknown".
   function sessionDur(s){
@@ -1277,14 +1295,18 @@ window.__initDashboard = function(){
     return (fl?fl+' ':'')+`<span class="link" data-open-artifact="${esc(a.artifact_id)}">open</span>`;
   }
 
+  // A detail row's numbers arrive as the text the database stores (see
+  // lab_data.sql) and are shown as that text; a sample rate in kHz is the
+  // same text with its decimal point moved (rateText), never a division.
+  const rateText = hz => { const k=decShift(hz,3); return k!=null ? k+' kHz' : String(hz)+' Hz'; };
   function eventSummary(e){
     const d=e.detail||{};
     switch(e.event_type){
-      case 'birth': return `Litter ${esc(d.litter_id||'—')}${d.birth_weight_g?`, ${esc(d.birth_weight_g)} g`:''}`;
+      case 'birth': return `Litter ${esc(d.litter_id||'—')}${d.birth_weight_g!=null?`, ${esc(d.birth_weight_g)} g`:''}`;
       case 'surgery': return `${esc(d.procedure||'Surgery')} · ${esc(d.target_region||'')} ${d.hemisphere?'('+esc(d.hemisphere)+')':''}`;
-      case 'recording': return `${esc((d.modality||'ephys'))} · ${esc(d.n_channels||'?')} ch @ ${d.sample_rate_hz? esc(d.sample_rate_hz/1000)+' kHz':'?'} · ${fmtDur(d.duration_s)}`;
+      case 'recording': return `${esc((d.modality||'ephys'))} · ${esc(d.n_channels||'?')} ch @ ${d.sample_rate_hz!=null? esc(rateText(d.sample_rate_hz)):'?'} · ${fmtDur(d.duration_s)}`;
       case 'behavior': return `${esc(d.task||'')} · ${esc(d.stage||'')} · ${esc(d.trials_completed||0)} trials${d.performance!=null?` · perf ${esc(d.performance)}`:''}`;
-      case 'husbandry': return d.measure==='weight' ? `Weight ${esc(d.weight_g)} g` : `${esc(d.measure)}${d.water_ml?` · ${esc(d.water_ml)} mL`:''}`;
+      case 'husbandry': return d.measure==='weight' ? `Weight ${esc(d.weight_g)} g` : `${esc(d.measure)}${d.water_ml!=null?` · ${esc(d.water_ml)} mL`:''}`;
       case 'endpoint': return `${esc(d.method||'')}${d.perfusion_fixative?` · ${esc(d.perfusion_fixative)}`:''}`;
       case 'histology': return `${esc(d.technique||'')} · ${esc(d.stain||'')} · ${esc(d.target_region||'')}`;
       case 'analysis': return `${esc(d.pipeline_name||'pipeline')} · <span class="pill ${cssTok(d.status)}">${esc(d.status||'—')}</span>`;
@@ -1392,9 +1414,11 @@ window.__initDashboard = function(){
     const sess = filteredSessions();
     const arts = filteredArtifacts();
     const recs = evs.filter(e=>e.event_type==='recording');
-    const recHours = recs.reduce((a,e)=> a + ((e.detail&&e.detail.duration_s)||0)/3600, 0);
+    const recHours = recs.reduce((a,e)=> a + (Number(e.detail&&e.detail.duration_s)||0)/3600, 0);
     const activeSubs = subs.filter(s=>!subjectCurrent.get(s.subject_id).is_endpointed).length;
-    const bytes = totalBytes(arts);   // each file once, even with superseded rows listed
+    // on the NAS: the files of these rows that are present (lab.artifact_present:
+    // not replaced, moved or deleted since), each file once
+    const bytes = totalBytes(arts.filter(isArtifactPresent));
     const analyses = evs.filter(e=>e.event_type==='analysis').length;
     const cards = [
       {c:'c6', label:'Subjects',   value:subs.length,               sub:`${activeSubs} active · ${subs.length-activeSubs} endpointed`},
@@ -1509,11 +1533,11 @@ window.__initDashboard = function(){
     charts.events.data.datasets[0].backgroundColor = idx.map(i=>etColor(ETYPES[i]));
     charts.events.update('none');
 
-    // storage by role
+    // storage by role: the bytes on the NAS, i.e. of the present files, each once
     const roleBytes={};
     // artifact.role is nullable in the schema — bucket those under a readable
     // label rather than letting the bar be titled "null".
-    distinctFiles(arts).forEach(a=>{ const r=a.role||'(unspecified)'; roleBytes[r]=(roleBytes[r]||0)+(a.size_bytes||0); });
+    distinctFiles(arts.filter(isArtifactPresent)).forEach(a=>{ const r=a.role||'(unspecified)'; roleBytes[r]=(roleBytes[r]||0)+(a.size_bytes||0); });
     const rolePairs = Object.entries(roleBytes).sort((a,b)=>b[1]-a[1]);
     // one unit for the whole axis, taken from the largest bar
     let ui=0; for(let m=rolePairs.length?rolePairs[0][1]:0; m>=1024 && ui<BYTE_UNITS.length-1; m/=1024) ui++;
@@ -2159,10 +2183,9 @@ window.__initDashboard = function(){
       {key:'sex',label:'Sex',render:s=>`<span class="pill">${esc(s.sex)}</span>`},
       {key:'strain',label:'Strain / genotype',render:s=>esc([s.strain,s.genotype].filter(Boolean).join(' · ')||'—')},
       {key:'source',label:'Source',render:s=>esc(s.source||'—')},
-      {key:'_age',label:'Age (d)',cls:'num',sortVal:s=>s.date_of_birth?Math.round((NOW-Date.parse(s.date_of_birth))/86400000):null,
-        render:s=>s.date_of_birth?Math.round((NOW-Date.parse(s.date_of_birth))/86400000):'—'},
-      {key:'_weight',label:'Latest wt (g)',cls:'num',sortVal:s=>subjectCurrent.get(s.subject_id).latest_weight_g,
-        render:s=>{const w=subjectCurrent.get(s.subject_id).latest_weight_g;return w!=null?w:'—';}},
+      {key:'_age',label:'Age (d)',cls:'num',sortVal:s=>ageDays(s),render:s=>ageDays(s)==null?'—':ageDays(s)},
+      {key:'_weight',label:'Latest wt (g)',cls:'num',sortVal:s=>{const w=subjectCurrent.get(s.subject_id).latest_weight_g;return w==null?null:Number(w);},
+        render:s=>{const w=subjectCurrent.get(s.subject_id).latest_weight_g;return w!=null?esc(w):'—';}},
       {key:'_sessions',label:'Sessions',cls:'num',sortVal:s=>sessionCountBySubject.get(s.subject_id)||0,render:s=>sessionCountBySubject.get(s.subject_id)||0},
       {key:'_events',label:'Events',cls:'num',sortVal:s=>eventCountBySubject.get(s.subject_id)||0,render:s=>eventCountBySubject.get(s.subject_id)||0},
       {key:'_status',label:'Status',sortVal:s=>subjectCurrent.get(s.subject_id).is_endpointed?1:0,
@@ -2225,9 +2248,12 @@ window.__initDashboard = function(){
     const q=(document.getElementById('artifacts-search').value||'').toLowerCase();
     const roleF=document.getElementById('artifacts-role').value;
     const vF=document.getElementById('artifacts-verif').value;
+    const fileF=document.getElementById('artifacts-file').value;
     let rows=filteredArtifacts();
     if(roleF!=='all') rows=rows.filter(a=>a.role===roleF);
-    if(vF!=='all') rows=rows.filter(a=>a.verification.status===vF);
+    if(vF!=='all') rows=rows.filter(a=>verifStatus(a)===vF);
+    if(fileF==='present') rows=rows.filter(isArtifactPresent);
+    else if(fileF==='gone') rows=rows.filter(a=>dispositionOf(a));
     if(q) rows=rows.filter(a=>(a.relative_path+' '+(a.format||'')+' '+a.checksum+' '+(a.role||'')).toLowerCase().includes(q));
     const bytes=totalBytes(rows);   // each file once, even with superseded rows listed
     document.getElementById('artifacts-meta').textContent = `${rows.length} artifact${rows.length!==1?'s':''} · ${fmtBytes(bytes)}`;
@@ -2303,7 +2329,8 @@ window.__initDashboard = function(){
   function openVariable(name){
     const v=varByName.get(name)||{name, label:name, value_type:'?'};
     const rows=variableHolderRows(name);
-    const nums=rows.map(r=>r.num).filter(Number.isFinite);
+    // the current values that are plain decimals, exactly (decParse), for the range and mean
+    const decs=[]; rows.forEach(r=>{ const d=decParse(String(r.row.value)); if(d) decs.push({d, text:String(r.row.value)}); });
     const unsetNow=[...varHistory.values()].filter(m=>m.has(name)&&m.get(name)[0].op==='unset').length;
     const pairs=[
       ['Name',`<span class="mono">${esc(v.name)}</span>`,true], ['Label',v.label||v.name],
@@ -2314,7 +2341,16 @@ window.__initDashboard = function(){
       ['Created',v.created_at?`${esc(fmtDateTime(v.created_at))}${v.created_by?' · '+esc(personName(v.created_by)):''}`:null,true],
       ['Retired',v.retired_at?fmtDateTime(v.retired_at):null]
     ];
-    if(v.value_type==='number' && nums.length) pairs.push(['Range',`${Math.min(...nums)} – ${Math.max(...nums)}${v.units?' '+v.units:''} (mean ${(nums.reduce((a,b)=>a+b,0)/nums.length).toPrecision(4)})`]);
+    // The lowest and highest value as stored, by exact decimal comparison, and
+    // the mean in exact decimal arithmetic (decMean: rounded half away from
+    // zero to MEAN_EXTRA_PLACES more decimals than the values), with its n.
+    if(v.value_type==='number' && decs.length){
+      let lo=decs[0], hi=decs[0], places=0;
+      decs.forEach(x=>{ if(decCmp(x.d,lo.d)<0) lo=x; if(decCmp(x.d,hi.d)>0) hi=x; places=Math.max(places,x.d.scale); });
+      const u=v.units?' '+v.units:'', left=rows.length-decs.length;
+      pairs.push(['Range',`${lo.text} – ${hi.text}${u}`]);
+      pairs.push(['Mean',`${decMean(decs.map(x=>x.d), places+MEAN_EXTRA_PLACES)}${u} (n = ${fmtNum(decs.length)}${left?`; ${fmtNum(left)} value${left!==1?'s are':' is'} not a plain decimal and left out`:''})`]);
+    }
     const icon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>';
     let body=`<div class="export-bar"><span class="export-label">Export values</span><button class="btn-export" data-export-variable="csv" title="Download every current value of this variable as CSV">${icon}CSV</button></div>`;
     body+=kv(pairs);
@@ -2349,26 +2385,54 @@ window.__initDashboard = function(){
         && e.detail && e.detail.weight_g!=null && Number.isFinite(Number(e.detail.weight_g)))
       .sort((a,b)=> laterEvent(a,b)?1:laterEvent(b,a)?-1:0);
   }
+  // The subject's current baseline weight. It is compared only in g: one in
+  // other units is said, never converted, and one without units is taken as
+  // g, as web/forms and the MATLAB husbandry grid take it (and it is said).
   function subjectBaseline(sid){
     const v=currentVariables('subject',sid).find(x=>/^baseline[ _-]?weight$/.test(x.name));
     if(!v) return null;
-    const u=varUnits(v.name)||'g', n=Number(v.current.value);
-    const g = u==='g' ? n : NaN;
-    return {name:v.name, row:v.current, grams:Number.isFinite(g)&&g>0?g:null, units:u};
+    const units=varUnits(v.name), unitless=!units, text=String(v.current.value==null?'':v.current.value);
+    const dec=(unitless || units==='g') ? decParse(text) : null, ok=!!dec && dec.v>0n;
+    return {name:v.name, row:v.current, text, unitless, units:unitless?'g':units,
+            dec:ok?dec:null, grams:ok?Number(text):null,
+            why:ok?null:(unitless || units==='g') ? `is ${text}, not a number more than 0` : `is in ${units}, not in g`};
   }
-  const pctOf = (w,b) => b ? (w/b*100).toFixed(1)+'%' : '—';
+  // A weight in g against the baseline, exactly as web/forms/forms.js does it
+  // (weightAgainst / percentText): 100 * w / b on the decimal texts as whole
+  // numbers (BigInt), never a JavaScript float, rounded half away from zero
+  // to one decimal, or to as many more as it takes to be on the same side of
+  // 80 and 85 as the exact value: 67.99 g of 80 g is 84.99%, never 85.0%.
+  const WEIGHT_LOW=85n, WEIGHT_CRITICAL=80n;
+  const pow10 = k => 10n**BigInt(k);
+  const cmpPercent = (w,b,pct) => { const l=100n*w.v*pow10(b.scale), r=pct*b.v*pow10(w.scale); return l<r?-1:l>r?1:0; };
+  const bandOf = (below80, below85) => below80 ? 'critical' : below85 ? 'low' : 'ok';
+  function percentText(w, b){
+    const band=bandOf(cmpPercent(w,b,WEIGHT_CRITICAL)<=0, cmpPercent(w,b,WEIGHT_LOW)<0);
+    const den=b.v*pow10(w.scale);
+    for(let k=1; ; k++){
+      const num=100n*w.v*pow10(b.scale)*pow10(k);
+      const mag=((num<0n?-num:num)*2n+den)/(2n*den);
+      const q=num<0n?-mag:mag, unit=pow10(k);
+      if(bandOf(q<=WEIGHT_CRITICAL*unit, q<WEIGHT_LOW*unit)===band || k>=30){
+        const digits=mag.toString().padStart(k+1,'0');
+        return (q<0n?'-':'')+digits.slice(0,-k)+'.'+digits.slice(-k);
+      }
+    }
+  }
+  // a weight's text against a subjectBaseline(): '84.99%', or '—'
+  const pctOf = (wText, base) => { const w=decParse(String(wText==null?'':wText)); return w && base && base.dec ? percentText(w,base.dec)+'%' : '—'; };
   function weightSection(sid, pfx){
     pfx=pfx||'weight';
     const ws=subjectWeights(sid), base=subjectBaseline(sid);
     let h=`<h4>Weight (${ws.length} measurement${ws.length!==1?'s':''})</h4>`;
-    if(base) h+= base.grams!=null
-      ? `<div class="muted" style="font-size:12.5px;margin:-4px 0 6px">Baseline ${varValue(base.name,base.row)} (variable <span class="link" data-open-variable="${esc(base.name)}">${esc(varLabel(base.name))}</span>, set ${esc(fmtDate(base.row.set_at))})${ws.length?` · latest ${esc(ws[ws.length-1].detail.weight_g)} g = <b>${pctOf(Number(ws[ws.length-1].detail.weight_g),base.grams)}</b> of baseline`:''}</div>`
-      : `<div class="cap-note">The baseline weight variable is in ${esc(base.units)}, not in g; it is not drawn.</div>`;
+    if(base) h+= base.dec
+      ? `<div class="muted" style="font-size:12.5px;margin:-4px 0 6px">Baseline ${varValue(base.name,base.row)}${base.unitless?' (no units: taken as g)':''} (variable <span class="link" data-open-variable="${esc(base.name)}">${esc(varLabel(base.name))}</span>, set ${esc(fmtDate(base.row.set_at))})${ws.length?` · latest ${esc(ws[ws.length-1].detail.weight_g)} g = <b>${esc(pctOf(ws[ws.length-1].detail.weight_g,base))}</b> of baseline`:''}</div>`
+      : `<div class="cap-note">The baseline weight variable ${esc(base.why)}; it is not drawn.</div>`;
     if(!ws.length) return h+`<div class="lineage-empty">No active weight measurements.</div>`;
-    const b=base&&base.grams;
+    const b=base&&base.dec;
     h+=`<div class="weight-wrap" id="${pfx}-wrap"><canvas id="${pfx}-chart" aria-label="Weight over time"></canvas></div>`;
     h+=`<details class="var-hist" id="${pfx}-details"><summary>Weights as a table</summary><div class="weight-table"><table class="data"><thead><tr><th>Occurred</th><th class="num">Weight (g)</th>${b?'<th class="num">% of baseline</th>':''}<th></th></tr></thead><tbody>`+
-      ws.slice().reverse().map(e=>`<tr><td>${fmtDateTime(e.occurred_at)}</td><td class="num">${esc(e.detail.weight_g)}</td>${b?`<td class="num">${pctOf(Number(e.detail.weight_g),b)}</td>`:''}<td><span class="link" data-open-event="${esc(e.event_id)}">details</span></td></tr>`).join('')+
+      ws.slice().reverse().map(e=>`<tr><td>${fmtDateTime(e.occurred_at)}</td><td class="num">${esc(e.detail.weight_g)}</td>${b?`<td class="num">${esc(pctOf(e.detail.weight_g,base))}</td>`:''}<td><span class="link" data-open-event="${esc(e.event_id)}">details</span></td></tr>`).join('')+
       `</tbody></table></div></details>`;
     return h;
   }
@@ -2378,10 +2442,11 @@ window.__initDashboard = function(){
     const showTable=msg=>{ wrap.outerHTML=`<div class="muted" style="font-size:12.5px;margin-bottom:4px">${msg}</div>`; const d=document.getElementById(pfx+'-details'); if(d) d.open=true; };
     if(typeof Chart==='undefined'){ showTable('Chart unavailable (Chart.js did not load); the weights are listed below.'); return; }
     const ws=subjectWeights(sid), base=subjectBaseline(sid), b=base&&base.grams;
-    const pts=ws.map(e=>({x:parseTs(e.occurred_at).getTime(), y:Number(e.detail.weight_g), id:e.event_id}));
-    const xs=pts.map(p=>p.x);
+    // placed as numbers; the tooltip reads the stored text (raw.text)
+    const pts=ws.map(e=>({x:parseTs(e.occurred_at).getTime(), y:Number(e.detail.weight_g), id:e.event_id, text:String(e.detail.weight_g)}));
+    let x0=Infinity, x1=-Infinity; pts.forEach(p=>{ if(p.x<x0) x0=p.x; if(p.x>x1) x1=p.x; });
     const sets=[{label:'Weight (g)',data:pts,borderColor:'#8172B3',backgroundColor:'#8172B3',pointRadius:3,borderWidth:2,tension:0}];
-    if(b) sets.push({label:`Baseline ${b} g`,data:[{x:Math.min(...xs),y:b},{x:Math.max(...xs),y:b}],borderColor:'#C44E52',borderDash:[6,4],pointRadius:0,borderWidth:1.5,fill:false});
+    if(b) sets.push({label:`Baseline ${base.text} g`,data:[{x:x0,y:b},{x:x1,y:b}],borderColor:'#C44E52',borderDash:[6,4],pointRadius:0,borderWidth:1.5,fill:false});
     const dayOf = v => localDay(new Date(v).toISOString());
     try{
       list.push(new Chart(document.getElementById(pfx+'-chart'),{
@@ -2390,7 +2455,7 @@ window.__initDashboard = function(){
           interaction:{mode:'nearest',intersect:false},
           plugins:{legend:{position:'top',labels:{usePointStyle:true,boxWidth:8}},
             tooltip:{callbacks:{title:items=>items.length?dayOf(items[0].parsed.x):'',
-              label:c=>c.datasetIndex===0?` ${c.parsed.y} g${b?' · '+pctOf(c.parsed.y,b)+' of baseline':''}`:` baseline ${b} g`}}},
+              label:c=>c.datasetIndex===0?` ${c.raw.text} g${b?' · '+pctOf(c.raw.text,base)+' of baseline':''}`:` baseline ${base.text} g`}}},
           scales:{x:{type:'linear',ticks:{maxTicksLimit:6,callback:v=>dayOf(v)},grid:{display:false}},
                   y:{title:{display:true,text:'g'},grid:{color:CSSVAR.getPropertyValue('--chart-grid').trim()}}}}
       }));
@@ -2430,11 +2495,11 @@ window.__initDashboard = function(){
     const body=document.getElementById('integrity-body'), sub=document.getElementById('integrity-sub');
     const act=D.artifacts.filter(isArtifactPresent);
     const vc={ok:0,mismatch:0,missing:0,unverified:0};
-    act.forEach(a=>{ const st=(a.verification||{}).status||'unverified'; vc[st in vc?st:'unverified']++; });
+    act.forEach(a=>{ vc[verifStatus(a)]++; });
     let h=`<div class="integ-tiles">`+
       [['ok','Verified ok','ok'],['mismatch','Checksum mismatch','bad'],['missing','Missing','bad'],['unverified','Never verified','warn']]
-        .map(([k,l,c])=>`<div class="integ-tile ${vc[k]?c:''}" data-verif="${k}" title="Show these artifacts" style="cursor:pointer"><div class="n">${fmtNum(vc[k])}</div><div class="l">${l}</div></div>`).join('')+
-      `</div><div class="muted" style="font-size:12px;margin:-8px 0 12px">${fmtNum(act.length)} present artifacts, by the latest check of each one’s file; click a tile to list them.</div>`;
+        .map(([k,l,c])=>`<div class="integ-tile ${vc[k]?c:''}" data-verif="${k}" title="List these artifacts (the filters are reset)" style="cursor:pointer"><div class="n">${fmtNum(vc[k])}</div><div class="l">${l}</div></div>`).join('')+
+      `</div><div class="muted" style="font-size:12px;margin:-8px 0 12px">${fmtNum(act.length)} present artifacts, by the latest check of each one’s file; click a tile to list them (lab-wide: the filters are reset).</div>`;
     const I=D.integrity;
     if(!I || typeof I!=='object'){
       h+=`<div class="lineage-empty">The integrity report is not part of this data. The live server adds it (web/live/lab_integrity.sql); <code>lab_data.sql</code> run on its own does not.</div>`;
@@ -2455,9 +2520,14 @@ window.__initDashboard = function(){
       });
     }
     body.innerHTML=h;
+    // A tile lists the rows it counts: every present artifact with that
+    // check, whatever the filters, so they are reset first.
     body.querySelectorAll('[data-verif]').forEach(t=>t.onclick=()=>{
-      F.activeOnly=true; document.getElementById('f-active').checked=true;
+      resetFilters();
+      document.getElementById('artifacts-search').value='';
+      document.getElementById('artifacts-role').value='all';
       document.getElementById('artifacts-verif').value=t.dataset.verif;
+      document.getElementById('artifacts-file').value='present';
       renderAll(); showView('artifacts');
     });
   }
@@ -2656,7 +2726,9 @@ window.__initDashboard = function(){
     body+=listCapped(subSessions.slice().sort((a,b)=>String(a.started_at||'')<String(b.started_at||'')?1:-1), 200,
       x=>`<div class="lineage-node"><span class="link mono" data-open-session="${esc(x.session_id)}">${esc(x.label)}</span><span class="muted" style="flex:1">${fmtDateTime(x.started_at)}</span><span class="pill">${esc(x.rig||'—')}</span>${varChips('session',x.session_id)}</div>`);
 
-    body+=`<h4>Event timeline (${activeEvs.length} active${evs.length!==activeEvs.length?`, ${evs.length-activeEvs.length} superseded`:''})</h4>`;
+    // the rows that are not active, by state: 'retracted' wins, as in statePill
+    const nSup=evs.filter(e=>eventState(e)==='superseded').length, nRet=evs.filter(e=>eventState(e)==='retracted').length;
+    body+=`<h4>Event timeline (${activeEvs.length} active${nSup?`, ${nSup} superseded`:''}${nRet?`, ${nRet} retracted`:''})</h4>`;
     body+=`<div class="timeline">`;
     evs.forEach(e=>{
       const sup=!isEventActive(e);
@@ -2692,22 +2764,25 @@ window.__initDashboard = function(){
     ];
     if(e.supersedes){ const p=eventById.get(e.supersedes); base.push(['Supersedes', p?`<span class="link" data-open-event="${esc(e.supersedes)}">${fmtDate(p.occurred_at)} ${esc(etName(p.event_type))}</span>`:'(prior row)',true]); }
     if(eventSuccessor.has(eid)){ const n=eventById.get(eventSuccessor.get(eid)); if(n) base.push(['Superseded by', `<span class="link" data-open-event="${esc(n.event_id)}">${fmtDate(n.occurred_at)} ${esc(etName(n.event_type))}</span>`,true]); }
-    // detail rows per type
+    // detail rows per type; every value as the text the database stores
+    // (lab_data.sql sends numbers and jsonb columns as text)
+    const jsonText = v => typeof v==='string' ? v : JSON.stringify(v);
     const detailMap={
       birth:[['Litter',d.litter_id],['Birth weight',d.birth_weight_g!=null?d.birth_weight_g+' g':null],['Dam',d.dam_subject_id],['Sire',d.sire_subject_id]],
       surgery:[['Procedure',d.procedure],['Surgeon',personName(d.surgeon_id)],['Anesthesia',d.anesthesia],['Target',d.target_region],['Hemisphere',d.hemisphere],
         ['Stereotax AP/ML/DV',(d.stereotax_ap_mm!=null)?`${d.stereotax_ap_mm} / ${d.stereotax_ml_mm} / ${d.stereotax_dv_mm} mm`:null],
         ['Probe',(probeById.get(d.probe_id)||{}).manufacturer?`${probeById.get(d.probe_id).manufacturer} ${probeById.get(d.probe_id).model}`:null],['Outcome',d.outcome]],
-      recording:[['Acquisition',d.acquisition_system_code],['Modality',d.modality],['Sample rate',d.sample_rate_hz?d.sample_rate_hz/1000+' kHz':null],
-        ['Channels',d.n_channels],['Duration',fmtDur(d.duration_s)],['Probe',(probeById.get(d.probe_id)||{}).model||null],['Stimulus',d.stimulus_protocol]],
+      recording:[['Acquisition',d.acquisition_system_code],['Modality',d.modality],['Sample rate',d.sample_rate_hz!=null?rateText(d.sample_rate_hz):null],
+        ['Channels',d.n_channels],['Duration',d.duration_s!=null?`${fmtDur(d.duration_s)} (${d.duration_s} s)`:null],['Probe',(probeById.get(d.probe_id)||{}).model||null],['Stimulus',d.stimulus_protocol],
+        ['Hardware config',d.hardware_config!=null?`<span class="mono" style="font-size:12px">${esc(jsonText(d.hardware_config))}</span>`:null,true]],
       behavior:[['Task',d.task],['Paradigm',d.paradigm],['Stage',d.stage],['Trials',d.trials_completed],['Performance',d.performance],['Reward',d.reward]],
       husbandry:[['Measure',d.measure],['Weight',d.weight_g!=null?d.weight_g+' g':null],['Water',d.water_ml!=null?d.water_ml+' mL':null],['Health',d.health_status]],
       endpoint:[['Method',d.method],['Fixative',d.perfusion_fixative],['Tissue collected',d.tissue_collected==null?null:(d.tissue_collected?'yes':'no')],['Disposition',d.disposition]],
       histology:[['Technique',d.technique],['Target',d.target_region],['Stain',d.stain],['Microscope',d.microscope]],
       analysis:[['Pipeline',d.pipeline_name],['Code version',d.code_version?`<span class="mono">${esc(d.code_version)}</span>`:null,true],['Status',d.status?`<span class="pill ${cssTok(d.status)}">${esc(d.status)}</span>`:null,true],
         ['Started',fmtDateTime(d.started_at)],['Finished',fmtDateTime(d.finished_at)],
-        ['Parameters',d.parameters?`<span class="mono" style="font-size:12px">${esc(JSON.stringify(d.parameters))}</span>`:null,true],
-        ['Environment',d.environment?`<span class="mono" style="font-size:12px">${esc(JSON.stringify(d.environment))}</span>`:null,true]],
+        ['Parameters',d.parameters!=null?`<span class="mono" style="font-size:12px">${esc(jsonText(d.parameters))}</span>`:null,true],
+        ['Environment',d.environment!=null?`<span class="mono" style="font-size:12px">${esc(jsonText(d.environment))}</span>`:null,true]],
       observation:[['Form',d.form_name],['Form version',d.form_version],['Session label',d.session_label],
         ['Subject form',d.subject_form_id?`<span class="mono">${esc(d.subject_form_id)}</span>`:null,true]]
     };
@@ -2732,12 +2807,14 @@ window.__initDashboard = function(){
   // Lineage, as lab.fn_artifact_lineage(id, direction) returns it by default,
   // i.e. following corrections. Provenance edges are immutable, so after a
   // correction they still name the superseded rows; each node therefore
-  // stands for its whole chain and every row listed is a current one:
+  // stands for its whole chain and every row listed is a current one (the
+  // end of its correction chain), a retracted one included -- the walk goes
+  // through a retraction, which is marked, and never stops at it:
   //   * an artifact is produced by the current version of its producing event;
   //   * an event's inputs are those its current version declares, each
   //     resolved to its current artifact;
   //   * an artifact's consumers are the current events with an edge to any of
-  //     its versions, and their outputs the active artifacts produced by any
+  //     its versions, and their outputs the current artifacts produced by any
   //     version of the event.
   // Both walks stop at the function's depth cap and report that they did.
   const LINEAGE_MAX_DEPTH = 64;
@@ -2767,10 +2844,10 @@ window.__initDashboard = function(){
         out.push({depth,artifact:a});
         const consumers=new Set();
         chainRows(artifactById,artifactSuccessor,id).forEach(v=> (consumersByArtifact.get(v.artifact_id)||[]).forEach(evId=>{
-          const ev=eventById.get(evId); if(ev && isEventActive(ev)) consumers.add(evId); }));
+          if(eventById.has(evId) && !eventSuccessor.has(evId)) consumers.add(evId); }));
         const outputs=[];
         consumers.forEach(evId=> chainRows(eventById,eventSuccessor,evId).forEach(v=>
-          (artifactsByEvent.get(v.event_id)||[]).forEach(prod=>{ if(isArtifactActive(prod)) outputs.push(prod.artifact_id); })));
+          (artifactsByEvent.get(v.event_id)||[]).forEach(prod=>{ if(!artifactSuccessor.has(prod.artifact_id)) outputs.push(prod.artifact_id); })));
         if(depth>=LINEAGE_MAX_DEPTH){ if(outputs.some(o=>!seen.has(o))) truncated=true; return; }
         outputs.forEach(o=> next.push({id:o,depth:depth+1}));
       });
@@ -2786,7 +2863,7 @@ window.__initDashboard = function(){
       const a=n.artifact, ev=eventById.get(eventCurrent(a.produced_by_event_id));
       return `<div class="lineage-node"><span class="depth">d${n.depth}</span><span class="pill">${esc(a.role||'')}</span>
         <span class="mono truncate" style="flex:1" title="${esc(a.relative_path)}">${esc(a.relative_path)}</span>
-        ${ev?typeBadge(ev.event_type):''}${statePill('artifact',a,{quiet:true})}${artifactOpenLinks(a)}</div>`;
+        ${ev?typeBadge(ev.event_type)+(retractedEvents.has(ev.event_id)?' '+statePill('event',ev):''):''}${statePill('artifact',a,{quiet:true})}${artifactOpenLinks(a)}</div>`;
     }).join('') + (lin.truncated ? `<div class="empty cap-note lineage-truncated" style="padding:10px">Stopped at depth ${LINEAGE_MAX_DEPTH}, the cap of lab.fn_artifact_lineage — the lineage continues beyond the rows shown.</div>` : '');
   }
 
@@ -2823,7 +2900,7 @@ window.__initDashboard = function(){
     ];
     let body=kv(base);
     body+=variablesSection('artifact',aid);
-    body+=`<div class="muted" style="font-size:12px;margin:2px 0 -4px">Lineage follows corrections: every row listed is a current version${isArtifactActive(a)?'':', and it is the lineage of this row’s current version'}.</div>`;
+    body+=`<div class="muted" style="font-size:12px;margin:2px 0 -4px">Lineage follows corrections: every row listed is a current version, retracted ones included and marked${isArtifactActive(a)?'':'; it is the lineage of this row’s current version'}.</div>`;
     body+=`<div class="lineage-col">
       <div><h4>Upstream (inputs)</h4>${lineageList(lineageUp(aid),aid)}</div>
       <div><h4>Downstream (derived)</h4>${lineageList(lineageDown(aid),aid)}</div>
@@ -3007,6 +3084,24 @@ window.__initDashboard = function(){
     let s=q.toString();
     if(places>0){ s=s.padStart(places+1,'0'); s=s.slice(0,s.length-places)+'.'+s.slice(s.length-places); }
     return (neg && q!==0n ? '-' : '')+s;
+  }
+  // the order of two decParse values, exactly
+  function decCmp(a, b){
+    const s=Math.max(a.scale,b.scale), x=a.v*10n**BigInt(s-a.scale), y=b.v*10n**BigInt(s-b.scale);
+    return x<y?-1:x>y?1:0;
+  }
+  // A number's text divided by 10^PLACES, exactly: its digits with the
+  // decimal point moved PLACES to the left (24414.0625 -> 24.4140625).
+  // Every digit stored after the point stays; zeros the move brings over
+  // from a whole number are not written (30000 -> 30, 30500 -> 30.5).
+  // Null for text that is not a plain decimal.
+  function decShift(text, places){
+    const d=decParse(String(text==null?'':text)); if(!d) return null;
+    const neg=d.v<0n, scale=d.scale+places;
+    const s=(neg?-d.v:d.v).toString().padStart(scale+1,'0');
+    let frac=s.slice(s.length-scale);
+    if(d.scale===0) frac=frac.replace(/0+$/,'');
+    return (neg?'-':'')+s.slice(0,s.length-scale)+(frac?'.'+frac:'');
   }
 
   // The variables a page can plot: [{key, group, variable, sfId?, label}]
@@ -3488,7 +3583,6 @@ window.__initDashboard = function(){
     return `<select class="pg-type" data-type-for="${esc(name)}"><option value="all">All event types</option>${types.map(t=>`<option value="${esc(t)}"${t===cur?' selected':''}>${esc(etName(t))}</option>`).join('')}</select>`;
   };
   const kpis = cards => `<div class="kpi-row pg-kpis">`+cards.map(c=>`<div class="kpi-card ${c.c}"><div class="kpi-label">${esc(c.label)}</div><div class="kpi-value">${c.value}</div><div class="kpi-sub">${c.sub||''}</div></div>`).join('')+`</div>`;
-  const ageDays = s => s.date_of_birth ? Math.round((NOW-Date.parse(s.date_of_birth))/86400000) : null;
   const lastEventAt = sid => { const es=(eventsBySubject.get(sid)||[]).filter(isEventActive); let best=null; es.forEach(e=>{ if(!best || laterEvent(e,best)) best=e; }); return best?best.occurred_at:null; };
   const subjStatus = sid => (subjectCurrent.get(sid)||{}).is_endpointed ? `<span class="pill superseded">endpointed</span>` : `<span class="pill active">active</span>`;
   const varText = (kind,id) => currentVariables(kind,id).map(v=>varLabel(v.name)+' '+v.current.value).join(' ');
@@ -3592,7 +3686,7 @@ window.__initDashboard = function(){
       {key:'_sex',label:'Sex',sortVal:m=>m.s.sex,render:m=>`<span class="pill">${esc(m.s.sex)}</span>`},
       {key:'_strain',label:'Strain / genotype',sortVal:m=>[m.s.strain,m.s.genotype].filter(Boolean).join(' '),render:m=>esc([m.s.strain,m.s.genotype].filter(Boolean).join(' · ')||'—')},
       {key:'_age',label:'Age (d)',cls:'num',sortVal:m=>ageDays(m.s),render:m=>ageDays(m.s)==null?'—':ageDays(m.s)},
-      {key:'_wt',label:'Latest wt (g)',cls:'num',sortVal:m=>(subjectCurrent.get(m.s.subject_id)||{}).latest_weight_g,render:m=>{ const w=(subjectCurrent.get(m.s.subject_id)||{}).latest_weight_g; return w!=null?esc(w):'—'; }},
+      {key:'_wt',label:'Latest wt (g)',cls:'num',sortVal:m=>{ const w=(subjectCurrent.get(m.s.subject_id)||{}).latest_weight_g; return w==null?null:Number(w); },render:m=>{ const w=(subjectCurrent.get(m.s.subject_id)||{}).latest_weight_g; return w!=null?esc(w):'—'; }},
       {key:'_sess',label:'Sessions',cls:'num',sortVal:m=>sessionCountBySubject.get(m.s.subject_id)||0,render:m=>sessionCountBySubject.get(m.s.subject_id)||0},
       {key:'_ev',label:'Events',cls:'num',sortVal:m=>eventCountBySubject.get(m.s.subject_id)||0,render:m=>eventCountBySubject.get(m.s.subject_id)||0},
       {key:'_last',label:'Last event',sortVal:m=>tsKey(lastEventAt(m.s.subject_id)),render:m=>fmtDate(lastEventAt(m.s.subject_id))},
@@ -3684,7 +3778,7 @@ window.__initDashboard = function(){
     const w=sc.latest_weight_g;
     h+=kpis([
       {c:'c6',label:'Age',value:age==null?'—':`${fmtNum(age)} d`,sub:s.date_of_birth?`born ${esc(s.date_of_birth)}`:'acquired (no date of birth)'},
-      {c:'c5',label:'Latest weight',value:w!=null?`${esc(w)} g`:'—',sub:w!=null?`${esc(fmtDate(sc.latest_weight_at))}${base&&base.grams?` · ${pctOf(Number(w),base.grams)} of baseline`:''}`:'no active weight'},
+      {c:'c5',label:'Latest weight',value:w!=null?`${esc(w)} g`:'—',sub:w!=null?`${esc(fmtDate(sc.latest_weight_at))}${base&&base.dec?` · ${esc(pctOf(w,base))} of baseline`:''}`:'no active weight'},
       {c:'c1',label:'Sessions',value:fmtNum(sess.length),sub:`${fmtNum(activeEvs.filter(e=>e.event_type==='recording').length)} recording events`},
       {c:'c2',label:'Events',value:fmtNum(activeEvs.length),sub:'active'},
       {c:'c3',label:'Form entries',value:fmtNum(entries.length),sub:plural((subjectFormsBySubject.get(sid)||[]).length,'subject form','subject forms')},
@@ -3918,15 +4012,17 @@ window.__initDashboard = function(){
   document.getElementById('f-to').onchange=e=>{ F.to=e.target.value; renderAll(); };
   document.getElementById('f-active').onchange=e=>{ F.activeOnly=e.target.checked; renderAll(); };
   document.getElementById('f-tags').oninput=e=>{ setTagFilter(e.target.value); renderAll(); };
-  document.getElementById('f-clear').onclick=()=>{
+  function resetFilters(){
     F.species='all';F.subject='';F.event='all';F.from='';F.to='';F.activeOnly=true;setTagFilter('');
     document.getElementById('f-tags').value='';
     document.getElementById('f-species').value='all';
+    document.getElementById('f-subject').value='';
     document.getElementById('f-event').value='all';
     document.getElementById('f-from').value='';document.getElementById('f-to').value='';
     document.getElementById('f-active').checked=true;
-    refreshSubjectOptions(); renderAll();
-  };
+    refreshSubjectOptions();
+  }
+  document.getElementById('f-clear').onclick=()=>{ resetFilters(); renderAll(); };
 
   // A tag chip anywhere (tables, Tags panel, dialogs) appends its tag to the
   // tag filter. Caught in the capture phase so the click does not also open
@@ -3986,9 +4082,10 @@ window.__initDashboard = function(){
   document.getElementById('artifacts-search').oninput=renderArtifacts;
   document.getElementById('artifacts-role').onchange=renderArtifacts;
   document.getElementById('artifacts-verif').onchange=renderArtifacts;
+  document.getElementById('artifacts-file').onchange=renderArtifacts;
   document.getElementById('variables-search').oninput=renderVariables;
   // the search boxes and selects are part of the URL hash (see syncHash)
-  Object.values(SEARCH_BY_VIEW).concat(['artifacts-role','artifacts-verif']).forEach(id=>
+  Object.values(SEARCH_BY_VIEW).concat(['artifacts-role','artifacts-verif','artifacts-file']).forEach(id=>
     document.getElementById(id).addEventListener(id.endsWith('search')?'input':'change', ()=>syncHash()));
 
   // tabs
@@ -4006,7 +4103,7 @@ window.__initDashboard = function(){
 
   /* ------------------------------------------------------------- deep links
      The active tab, the filters, the current tab's search box (and the
-     artifact role / verification selects, the projects table/tree mode) and
+     artifact role / verification / file selects, the projects table/tree mode) and
      the open record live in the URL hash, e.g.
        #tab=events&subject=GERB041&from=2026-01-01&active=0&open=event:<uuid>
      so a record or a view can be linked from a notebook. Only values that
@@ -4026,9 +4123,11 @@ window.__initDashboard = function(){
     const sid=SEARCH_BY_VIEW[currentView], q=sid?document.getElementById(sid).value:'';
     if(q) p.set('q',q);
     if(currentView==='artifacts'){
-      const r=document.getElementById('artifacts-role').value, v=document.getElementById('artifacts-verif').value;
+      const r=document.getElementById('artifacts-role').value, v=document.getElementById('artifacts-verif').value,
+            fs=document.getElementById('artifacts-file').value;
       if(r!=='all') p.set('role',r);
       if(v!=='all') p.set('verif',v);
+      if(fs!=='all') p.set('file',fs);
     }
     if(currentView==='projects' && treeMode==='tree') p.set('mode','tree');
     if(currentPage){
@@ -4073,6 +4172,7 @@ window.__initDashboard = function(){
       Object.entries(SEARCH_BY_VIEW).forEach(([v,id])=>{ document.getElementById(id).value = v===view ? (p.get('q')||'') : ''; });
       optVal('artifacts-role',view==='artifacts'?p.get('role'):null,'all');
       optVal('artifacts-verif',view==='artifacts'?p.get('verif'):null,'all');
+      optVal('artifacts-file',view==='artifacts'?p.get('file'):null,'all');
       if((view==='projects' && p.get('mode')==='tree') !== (treeMode==='tree')) setProjectsMode(view==='projects' && p.get('mode')==='tree'?'tree':'table');
       // the page, if the link names one, and its plot
       const pg=p.get('page')||'', j=pg.indexOf(':'), pk=pg.slice(0,j);

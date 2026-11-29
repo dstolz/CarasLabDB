@@ -314,6 +314,15 @@ def test_values_are_stored_exactly_as_given(world):
     name = unique("whole ")
     db.set_variable("session", world.session, name, 1200.0)
     assert db.get_variable_values(name)[0]["value"] == "1200"
+    # At any size: 2**53 and above as well, where repr writes "...992.0".
+    for number, stored in ((2.0**53, "9007199254740992"), (9.5e15, "9500000000000000"),
+                           (1e22, "10000000000000000000000")):
+        name = unique("large ")
+        db.set_variable("session", world.session, name, number)
+        assert db.get_variable_values(name)[0]["value"] == stored
+    large = world.recording(sample_rate_hz=2.0**53)
+    assert world.text("SELECT sample_rate_hz::text AS v FROM lab.recording_event "
+                      "WHERE event_id = %s", [large]) == "9007199254740992"
 
 
 def test_a_time_without_a_zone_writes_nothing(world):
@@ -340,6 +349,11 @@ def test_a_time_without_a_zone_writes_nothing(world):
                        relative_path=f"{world.subject}/s9", started_at="2026-07-02 10:00")
     with raises("unzonedTime"):
         db.update_session(world.session, ended_at=datetime.datetime(2026, 7, 2, 11))
+    # Nor in a JSON document, where it would be stored as zone-less text.
+    with raises("unzonedTime"):
+        db.add_husbandry_event(subject_id=world.subject, measure="weight", weight_g=70,
+                               occurred_at=when(),
+                               attributes={"weighed": datetime.datetime(2026, 7, 2, 10, 0)})
     assert len(db.get_events(subject_id=world.subject)) == before
     assert db.get_sessions(subject_id=world.subject).column("label") == ["s1"]
 
@@ -910,6 +924,9 @@ def test_variables(world):
     history = db.get_variables("session", world.session, history=True)
     assert [r["value_num"] for r in history if r["variable"] == name] == [1200, 1350.25]
     assert history[0]["note"] == "first pass" and history[0]["op"] == "set"
+    # The log's values as the text stored, as the current values have them.
+    assert [r["value"] for r in history if r["variable"] == name] == ["1200", "1350.25"]
+    assert [r["value"] for r in history if r["variable"] == exact] == ["0.3000"]
 
     values = db.get_variable_values(name.upper())
     assert values.column("entity_id") == [world.session] and values[0]["units"] == "um"
@@ -918,7 +935,8 @@ def test_variables(world):
     unset = db.unset_variable("session", world.session, name, note="wrong probe")
     assert unset > second
     assert name not in db.get_variables("session", world.session).column("variable")
-    assert db.get_variables("session", world.session, history=True).column("op")[-1] == "unset"
+    last = db.get_variables("session", world.session, history=True)[-1]
+    assert (last["op"], last["value"]) == ("unset", None)
     with pytest.raises(psycopg.Error):              # nothing to unset
         db.unset_variable("session", world.session, name)
     with pytest.raises(psycopg.Error):              # other units
@@ -1387,6 +1405,58 @@ def test_read_only_query(world):
     with db.connection.transaction():
         with raises("transactionInProgress"):
             db.run_read_only_query("SELECT 1 AS n")
+
+
+def test_a_write_inside_the_owners_transaction_is_refused(world):
+    conninfo = world.db.connection.info.dsn + " password=" + (
+        world.db.connection.info.password or "")
+    with psycopg.connect(conninfo, autocommit=True) as shared:
+        client = CarasLabDB(connection=shared, person_id=world.person)
+
+        def weigh(grams):
+            return client.add_husbandry_event(subject_id=world.subject, occurred_at=when(),
+                                              measure="weight", weight_g=grams)
+
+        def weights():
+            return world.db.run_query(
+                "SELECT h.weight_g::text AS v FROM lab.husbandry_event h JOIN lab.event e "
+                "USING (event_id) WHERE e.subject_id = %s ORDER BY h.weight_g",
+                [world.subject]).column("v")
+
+        # A write of several statements is a transaction of the client's own ...
+        first = weigh(70.5)
+        assert weights() == ["70.5"]
+        # ... and inside the owner's it is refused, rather than made a savepoint
+        # of it: committed with the owner's work, or rolled back with it.
+        with shared.transaction(force_rollback=True):
+            for write in (lambda: weigh(71),
+                          lambda: client.supersede_event(first, detail_overrides={"weight_g": 72}),
+                          lambda: client.add_tag("event", first, ["qc:pass", "pilot"]),
+                          lambda: client.run_read_only_query("SELECT 1 AS n")):
+                with raises("transactionInProgress"):
+                    write()
+            assert shared.info.transaction_status == psycopg.pq.TransactionStatus.INTRANS
+        assert weights() == ["70.5"]
+        # The same when the transaction was opened with a statement.
+        client.run_command("BEGIN")
+        with raises("transactionInProgress"):
+            weigh(71)
+        client.run_command("ROLLBACK")
+        weigh(71.5)
+        assert weights() == ["70.5", "71.5"]
+        # Inside a transaction of its own the client nests: one commit, or none.
+        with client._transaction():
+            client.add_tag("event", first, ["qc:pass", "pilot"])
+            weigh(72.5)
+        assert weights() == ["70.5", "71.5", "72.5"]
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with client._transaction():
+                weigh(73.5)
+                weigh(-1)
+        assert weights() == ["70.5", "71.5", "72.5"]
+        assert shared.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        assert sorted(client.get_entity_tags("event", first).column("tag")) == [
+            "qc:pass", "tag:pilot"]
 
 
 def test_integrity_report_and_frames(world):

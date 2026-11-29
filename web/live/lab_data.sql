@@ -23,7 +23,13 @@
 --     exactly like the lab.event_active / lab.artifact_active views.
 --   * Each event carries a `detail` object = its class-table-inheritance
 --     row (birth_event, surgery_event, ...) minus the event_id/event_type
---     bookkeeping columns.
+--     bookkeeping columns. Every number in it is TEXT, exactly as PostgreSQL
+--     prints the column (weight_g 70.10 is "70.10", n_channels 64 is "64"),
+--     and every jsonb column (hardware_config, parameters, environment) is
+--     its JSON text as stored ("{\"gain\": 1.50}"), never a JSON number or
+--     object: the browser reads a JSON number as a double, which turns 70.10
+--     into 70.1 and drops the digits of a long decimal. The dashboard shows
+--     and exports that text, and reads a number from it only to draw or sort.
 --   * Each artifact carries a `verification` object = the latest check of
 --     the FILE it describes, from lab.artifact_verification_latest (a
 --     corrected artifact row keeps its file's verification state), or
@@ -164,21 +170,31 @@ events AS (
         'recorded_at', to_char(e.recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
         'recorded_by', e.recorded_by, 'recorded_login', e.recorded_login,
         'supersedes', e.supersedes, 'notes', e.notes,
+        -- Every number of the detail row (numeric and integer columns) as
+        -- the text PostgreSQL prints for it, and every jsonb column as its
+        -- JSON text: a JSON number would reach the browser as a double, so
+        -- 70.10 would read 70.1 and a 20-digit number lose its last digits.
         -- coalesce: a partially-written event (base row inserted, detail row
         -- not) would otherwise yield JSON null and make the dashboard's
         -- ev.detail.<field> lookups throw.
-        'detail', coalesce(CASE e.event_type
-            WHEN 'birth'     THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.birth_event     x WHERE x.event_id = e.event_id)
-            WHEN 'surgery'   THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.surgery_event   x WHERE x.event_id = e.event_id)
-            WHEN 'recording' THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.recording_event x WHERE x.event_id = e.event_id)
-            WHEN 'behavior'  THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.behavior_event  x WHERE x.event_id = e.event_id)
-            WHEN 'husbandry' THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.husbandry_event x WHERE x.event_id = e.event_id)
-            WHEN 'endpoint'  THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.endpoint_event  x WHERE x.event_id = e.event_id)
-            WHEN 'histology' THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.histology_event x WHERE x.event_id = e.event_id)
-            WHEN 'analysis'  THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.analysis_event  x WHERE x.event_id = e.event_id)
-            WHEN 'observation' THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.observation_event x WHERE x.event_id = e.event_id)
-            ELSE '{}'::jsonb
-        END, '{}'::jsonb)
+        'detail', coalesce((
+            SELECT jsonb_object_agg(d.k, CASE jsonb_typeof(d.v)
+                       WHEN 'number' THEN to_jsonb(d.v #>> '{}')
+                       WHEN 'object' THEN to_jsonb(d.v::text)
+                       WHEN 'array'  THEN to_jsonb(d.v::text)
+                       ELSE d.v END)
+            FROM jsonb_each(CASE e.event_type
+                WHEN 'birth'     THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.birth_event     x WHERE x.event_id = e.event_id)
+                WHEN 'surgery'   THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.surgery_event   x WHERE x.event_id = e.event_id)
+                WHEN 'recording' THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.recording_event x WHERE x.event_id = e.event_id)
+                WHEN 'behavior'  THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.behavior_event  x WHERE x.event_id = e.event_id)
+                WHEN 'husbandry' THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.husbandry_event x WHERE x.event_id = e.event_id)
+                WHEN 'endpoint'  THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.endpoint_event  x WHERE x.event_id = e.event_id)
+                WHEN 'histology' THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.histology_event x WHERE x.event_id = e.event_id)
+                WHEN 'analysis'  THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.analysis_event  x WHERE x.event_id = e.event_id)
+                WHEN 'observation' THEN (SELECT to_jsonb(x) - 'event_id' - 'event_type' FROM lab.observation_event x WHERE x.event_id = e.event_id)
+            END) AS d(k, v)
+        ), '{}'::jsonb)
     ) ORDER BY e.occurred_at, e.event_id), '[]'::json) AS j
     FROM lab.event e
 ),

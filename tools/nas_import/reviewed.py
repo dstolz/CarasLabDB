@@ -32,7 +32,8 @@ JSON lines (UTF-8, ``\\n``, each line canonical JSON: sorted keys, no floats):
     ``add_files``     new files on the group's event, which is there;
     ``attach_copy``   the group's files are another client's event's: they
                       are added to that event (``event.id``); no event or
-                      session is made;
+                      session is made (for a paired ePsych session, only an
+                      event in its recording's session);
     ``correct``       the event is there with another digest: a new event
                       supersedes it (``event.supersedes`` -> ``event.id``,
                       ``changes`` lists old and new values), each active
@@ -447,20 +448,23 @@ def scan_group(db: Database, s, g: Group, by_key: dict, conflicts: set, planned:
         live = [r for r in rows if r.live]
         same = [r for r in live if (r.checksum_algo, r.checksum) in
                 (("sha256", c), ("md5", md5s[f.path]))]
+        # Bytes registered at this path before (also a file put back after it was recorded
+        # as replaced): neither a new artifact nor a replacement can register them again.
+        withdrawn = [r for r in rows if not r.live and (r.checksum_algo, r.checksum) in
+                     (("sha256", c), ("md5", md5s[f.path]))]
         if same:
             known[f.path] = same[0]
             files.append(_entry(f, "known", sha256=c, artifact_id=same[0].current_id,
                                 observed=md5s[f.path] if same[0].checksum_algo == "md5"
                                 else None))
+        elif withdrawn:
+            file_holds[f.path] = ("registered_but_withdrawn",
+                                  engine.withdrawn_bytes_sentence(withdrawn[0], rows))
         elif len(live) == 1:
             new.append((f, "replace", live[0].current_id))
         elif len(live) > 1:
             file_holds[f.path] = ("content_changed", "several registered files at this path "
                                   "hold other bytes: %s" % ", ".join(r.artifact_id for r in live))
-        elif any(r.checksum == c for r in rows):
-            file_holds[f.path] = ("registered_but_withdrawn", "these bytes were registered at "
-                                  "this path and then retracted or recorded as moved, replaced "
-                                  "or deleted")
         else:
             new.append((f, "new", None))
     held = held_files()
@@ -572,7 +576,7 @@ def scan_group(db: Database, s, g: Group, by_key: dict, conflicts: set, planned:
         elif len(common) == 1:
             host = db.event_facts(common)[common[0]]
     if host is not None and hold is None:
-        hold = engine.host_hold(g, host)
+        hold = engine.host_hold(g, host, paired, session_id)
     if hold is not None:
         return _held_record(s, g, files + held + written(), hold[0], hold[1]), read_us
     if host is not None:
@@ -732,10 +736,41 @@ def check_files(root_path: str, rec: dict) -> None:
                   "gone" if seen is None else "%d bytes, mtime_ns %d" % seen))
 
 
-def check_database(db: Database, d: Directory, rec: dict, dry_sessions=frozenset()) -> None:
+def recording_of_copy(plan: PlanFile, s, now: dict, g: Group, rec: dict, dry_run: bool
+                      ) -> str | None:
+    """The event of the recording a paired ePsych session's copy goes with, else None.
+
+    ``attach_copy`` of an ePsych session paired with a recording adds its files
+    to an event in the recording's session (``scan`` holds the group
+    ``copy_session_mismatch`` otherwise). The recording must still be
+    registered, as the listing made again (S, NOW) finds it: :class:`Refused`
+    when it is not, except in a dry run in which this plan registers it in
+    that session. :func:`check_database` then compares its session inside the
+    group's transaction. None when there is nothing to compare.
+    """
+    if rec["action"] != "attach_copy" or not (
+            g.kind == "behavior" and g.pairing is not None and g.pairing.status == "paired"):
+        return None
+    partner = now.get(g.pairing.partner_key)
+    found = engine.registered_event(partner, s) if partner is not None else None
+    if found is not None:
+        return found.asked_id
+    planned = [x for x in plan.groups if x["key"] == g.pairing.partner_key
+               and x["action"] in ACTIONS]
+    _check(dry_run and bool(planned)
+           and planned[0]["event"]["session_id"] == rec["event"]["session_id"],
+           "the recording it pairs with, %s, is not registered: its files are not added to "
+           "event %s apart from it" % (g.pairing.partner_key, rec["event"]["id"]))
+    return None
+
+
+def check_database(db: Database, d: Directory, rec: dict, dry_sessions=frozenset(),
+                   recording: str | None = None) -> None:
     """The database is as the scan found it for this group, else :class:`Refused`.
 
-    DRY_SESSIONS: the sessions a dry run would have made by now.
+    DRY_SESSIONS: the sessions a dry run would have made by now. RECORDING: the
+    event of the recording a paired session's copy goes with
+    (:func:`recording_of_copy`), which must be in the copy's event's session.
     """
     expect = rec["expect"]
     want = expect["event"]
@@ -752,6 +787,15 @@ def check_database(db: Database, d: Directory, rec: dict, dry_sessions=frozenset
         _check(fact is not None and fact.event_id == host["id"] and not fact.retracted
                and (fact.subject_id, fact.session_id) == (host["subject_id"], host["session_id"]),
                "event %s is not as the scan found it" % host["id"])
+    if recording is not None:
+        fact = db.event_facts([recording]).get(recording)
+        where = ("not in the database" if fact is None else "retracted" if fact.retracted
+                 else "in session %s" % fact.session_id)
+        _check(fact is not None and not fact.retracted
+               and fact.session_id == rec["event"]["session_id"],
+               "the recording it pairs with (event %s) is %s, not in session %s of event %s: "
+               "its files are not added there apart from it"
+               % (recording, where, rec["event"]["session_id"], rec["event"]["id"]))
     at = db.artifacts_at(d.root_id, list(expect["paths"]))
     for path, want_rows in expect["paths"].items():
         _check(_fingerprint(at.get(path, [])) == want_rows,
@@ -798,19 +842,20 @@ def check_database(db: Database, d: Directory, rec: dict, dry_sessions=frozenset
 
 def apply_group(db: Database, run_id: int | None, d: Directory, rec: dict, read_us: int | None,
                 dry_run: bool = False, dry_sessions: set | None = None,
-                counted: dict | None = None) -> list[str]:
+                counted: dict | None = None, recording: str | None = None) -> list[str]:
     """Carry out one planned group in ONE transaction; returns notes for the report.
 
     COUNTED, when given, gets ``files_registered`` / ``files_known`` (the rows
     ``engine.write_group`` wrote) and ``files_repointed`` (memory rows that
-    follow a superseded artifact to its successor) added.
+    follow a superseded artifact to its successor) added. RECORDING: see
+    :func:`check_database`.
 
     Raises :class:`Refused` (nothing written) when the database is not as the
     scan found it. With DRY_RUN the checks are made and nothing is written.
     """
     notes: list[str] = []
     with db.transaction():
-        check_database(db, d, rec, dry_sessions or frozenset())
+        check_database(db, d, rec, dry_sessions or frozenset(), recording)
         if dry_run:
             if dry_sessions is not None and (rec.get("session") or {}).get("create"):
                 dry_sessions.add(rec["session"]["id"])
@@ -971,9 +1016,10 @@ def apply_directory(db: Database, plan: PlanFile, record: dict, root_path: str, 
                 if reread:
                     reread_files(root_path, record, rec)
                     read_us = db.now_us()
+                recording = recording_of_copy(plan, s, now, g, rec, dry_run)
                 one: dict = {}
                 notes = apply_group(db, out["run_id"], d, rec, read_us, dry_run, dry_sessions,
-                                    one)
+                                    one, recording)
             except Refused as exc:
                 out["refused"].append((rec["key"], str(exc)))
                 continue

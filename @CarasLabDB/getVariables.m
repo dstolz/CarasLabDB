@@ -20,7 +20,9 @@ function T = getVariables(obj, kind, entityId, opts)
 %
 %   History=true reads the lab.variable_value log: every 'set' and 'unset'
 %   ever written for the row, oldest first, with columns value_id, variable,
-%   op, value_num, value_text, note, set_at, set_by, set_login.
+%   op, value (the value as text, whichever kind it is, exact digits: 1.50
+%   stays 1.50; missing for an 'unset'), value_num, value_text, note,
+%   set_at, set_by, set_login.
 %
 %   An event or artifact that corrects another starts with its predecessor's
 %   current variables (copied by the database, noted "carried forward from
@@ -47,7 +49,9 @@ function T = getVariables(obj, kind, entityId, opts)
         " AND x." + pk + " = " + obj.sqlLiteral(entityId);
 
     if opts.History
-        sql = "SELECT x.value_id, x.variable, x.op, x.value_num, x.value_text, " + ...
+        % value as lab.variable_current has it: the stored text, never a double.
+        sql = "SELECT x.value_id, x.variable, x.op, " + ...
+            "coalesce(x.value_text, x.value_num::text) AS value, x.value_num, x.value_text, " + ...
             "x.note, x.set_at, x.set_by, x.set_login FROM " + obj.pT("variable_value") + ...
             " x" + where + " ORDER BY x.value_id;";
     else

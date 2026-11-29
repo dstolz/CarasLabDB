@@ -60,8 +60,12 @@ $$;
 -- rt_reader   the dashboard / MCP login: inherits lab_ro.
 -- rt_legacy   a member whose grants predate pre-launch schema version 4:
 --             table-level UPDATE on lab.subject, key column included.
--- rt_renamer  a delegated administrator: may run lab.fn_rename_subject, but
---             is neither the owner nor a superuser.
+-- rt_renamer  a delegated administrator: granted EXECUTE on
+--             lab.fn_rename_subject and nothing else, neither the owner nor a
+--             superuser.
+-- rt_keyholder an administrator with wider grants: table-level UPDATE on
+--             lab.subject as well as that EXECUTE, so it can start the
+--             rename cascade with a plain UPDATE under its own search path.
 -- rt_scanner  the login the scheduled search for new files runs as: a member
 --             that may also append to the scan logs.
 -- rt_lister   a member the owner lets manage the list of directories to
@@ -70,13 +74,13 @@ CREATE ROLE rt_member  LOGIN IN ROLE lab_rw;
 CREATE ROLE rt_reader  LOGIN IN ROLE lab_ro;
 CREATE ROLE rt_legacy  LOGIN IN ROLE lab_rw;
 CREATE ROLE rt_renamer LOGIN IN ROLE lab_rw;
+CREATE ROLE rt_keyholder LOGIN IN ROLE lab_rw;
 CREATE ROLE rt_scanner LOGIN IN ROLE lab_rw;
 CREATE ROLE rt_lister  LOGIN IN ROLE lab_rw;
 GRANT INSERT ON lab.scan_run, lab.scan_run_result, lab.scan_file TO rt_scanner;
 GRANT INSERT, UPDATE ON lab.scan_directory TO rt_lister;
-GRANT UPDATE ON lab.subject TO rt_legacy, rt_renamer;
-GRANT EXECUTE ON FUNCTION lab.fn_rename_subject(text, text) TO rt_renamer;
-GRANT INSERT ON lab.maintenance_log TO rt_renamer;
+GRANT UPDATE ON lab.subject TO rt_legacy, rt_keyholder;
+GRANT EXECUTE ON FUNCTION lab.fn_rename_subject(text, text) TO rt_renamer, rt_keyholder;
 
 INSERT INTO lab.person (person_id, full_name, email) VALUES
     ('00000000-0000-0000-0000-0000000000a1', 'Member One', 'one@example.edu'),
@@ -252,13 +256,13 @@ SELECT pg_temp.assert(
 -- cascade -- and the triggers it fires -- as the owner of those tables. A
 -- trigger function that resolved names with the caller's search path would
 -- pick up the caller's temporary type named jsonb, whose CHECK calls the
--- caller's function: code chosen by rt_renamer, run as the owner. The pinned
--- search_path on every trigger function is what stops it; the probe records
--- whether it ran. The cascade is started with a plain UPDATE under hand-set
--- flags, not through lab.fn_rename_subject, so that the only search_path in
--- force is the caller's own (the function pins its own, which the triggers
--- it fires would inherit).
-SET SESSION AUTHORIZATION rt_renamer;
+-- caller's function: code chosen by rt_keyholder, run as the owner. The
+-- pinned search_path on every trigger function is what stops it; the probe
+-- records whether it ran. The cascade is started with a plain UPDATE under
+-- hand-set flags, not through lab.fn_rename_subject, so that the only
+-- search_path in force is the caller's own (the function pins its own, which
+-- the triggers it fires would inherit).
+SET SESSION AUTHORIZATION rt_keyholder;
 CREATE TEMP TABLE probe_log (ran_as text);
 GRANT ALL ON probe_log TO PUBLIC;
 CREATE FUNCTION pg_temp.probe() RETURNS boolean LANGUAGE plpgsql AS $$
@@ -283,15 +287,41 @@ SELECT pg_temp.assert(
     AND (SELECT subject_id FROM lab.subject_form WHERE subject_form_id = :'rt_fixture_sf')
         = 'R2-renamed',
     'the cascade itself ran, into the subject forms too');
--- The supported route, for a role that holds EXECUTE on the function.
+RESET SESSION AUTHORIZATION;
+
+-- The supported route. EXECUTE on lab.fn_rename_subject is the whole
+-- permission: the function runs as its owner, so rt_renamer needs no UPDATE
+-- on the key and no INSERT on maintenance_log -- and, holding neither, cannot
+-- rename with a plain UPDATE, which would leave no maintenance_log row, or
+-- forge an entry. The temporary jsonb type above is still in place (one
+-- session, one pg_temp), and the function pins its own search_path, so it is
+-- not picked up with the owner's privileges either.
+SET SESSION AUTHORIZATION rt_renamer;
+SELECT pg_temp.expect_error(
+    $q$SELECT set_config('lab.maintenance', 'subject_rename', true),
+              set_config('lab.rename_from', 'R3', true),
+              set_config('lab.rename_to', 'R3x', true);
+       UPDATE lab.subject SET subject_id = 'R3x' WHERE subject_id = 'R3'$q$,
+    'permission denied');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.maintenance_log (operation) VALUES ('forged')$q$, 'permission denied');
 SELECT lab.fn_rename_subject('R3', 'R3-renamed');
 RESET SESSION AUTHORIZATION;
 SELECT pg_temp.assert(
     (SELECT subject_id FROM lab.event WHERE event_id = '00000000-0000-0000-0000-0000000000e3')
         = 'R3-renamed'
     AND (SELECT details ->> 'to' || '|' || performed_by FROM lab.maintenance_log
-          WHERE operation = 'subject_rename') = 'R3-renamed|rt_renamer',
-    'a delegated lab.fn_rename_subject works and is in maintenance_log');
+          WHERE operation = 'subject_rename') = 'R3-renamed|rt_renamer'
+    AND (SELECT count(*) FROM probe_log) = 0,
+    'EXECUTE alone lets a delegate rename, logged under the delegate''s login, '
+    'and the function ran none of the caller''s code');
+SELECT pg_temp.assert(
+    NOT has_table_privilege('rt_renamer', 'lab.maintenance_log', 'INSERT')
+    AND NOT has_column_privilege('rt_renamer', 'lab.subject', 'subject_id', 'UPDATE')
+    AND (SELECT prosecdef FROM pg_proc
+          WHERE oid = 'lab.fn_rename_subject(text, text)'::regprocedure),
+    'the function is SECURITY DEFINER, and the delegate holds neither UPDATE on the key '
+    'nor INSERT on maintenance_log');
 SELECT pg_temp.assert(
     NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                 WHERE n.nspname = 'lab' AND p.prorettype = 'pg_catalog.trigger'::regtype

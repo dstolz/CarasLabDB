@@ -343,10 +343,13 @@ artifact that should never have been written, with a reason; nothing
 replaces it. The `*_active` views leave retracted rows out, so every default
 read does too (`get_events`, `get_artifacts`, `find_by_tags`, the
 across-entity reads of `get_variables` / `find_by_variable`, `get_counts`).
-`get_retractions` lists the retractions themselves. A "down" lineage walk
-that follows corrections skips retracted consumers and products; an "up" walk
-still returns a retracted ancestor (it is what the file was made from), and
-`get_integrity_report` flags it as `input_retracted`.
+`get_retractions` lists the retractions themselves. A lineage walk goes
+through a retracted event or artifact in both directions and returns it like
+any other node (it is still what the file was made from, or made from the
+file), so nothing beyond it is hidden; the rows do not mark it, so check
+`is_retracted` with `get_artifacts(active_only=False)` or
+`get_events(active_only=False)`, and `get_integrity_report` flags the active
+rows that rest on one (`input_retracted`, `artifact_producer_retracted`).
 
 `get_artifact_lineage` follows corrections by default
 (`follow_corrections=True`, passed to `lab.fn_artifact_lineage`): the walk is

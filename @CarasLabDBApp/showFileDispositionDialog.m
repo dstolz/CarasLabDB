@@ -66,6 +66,7 @@ function saved = showFileDispositionDialog(obj, artifactId)
     end
 
     saved = false;
+    savedKind = "";     % what was recorded: the window is gone when it is reported
     busy = false;
 
     % ---- window ---------------------------------------------------------
@@ -126,7 +127,7 @@ function saved = showFileDispositionDialog(obj, artifactId)
     if isvalid(f), delete(f); end
     if saved
         obj.pStatus("Recorded the file of artifact " + artifactId + " as " + ...
-            string(kindDd.Value) + " (its row stays active)");
+            savedKind + " (its row stays active)");
         obj.refreshActiveTab();
     end
     return
@@ -174,8 +175,7 @@ function saved = showFileDispositionDialog(obj, artifactId)
             uialert(f, "Pick the day it happened.", "File disposition");
             return
         end
-        day.TimeZone = "local";
-        at = dateshift(day, "start", "day") + hours(str2double(hm{1})) + minutes(str2double(hm{2}));
+        at = CarasLabDBApp.wallClockTime(day, str2double(hm{1}), str2double(hm{2}));
         note = strtrim(strjoin(reshape(string(noteTa.Value), 1, []), newline));
         if strlength(note) == 0
             note = string(missing);
@@ -194,6 +194,7 @@ function saved = showFileDispositionDialog(obj, artifactId)
         end
         busy = false;
         saved = true;
+        savedKind = kind;
         uiresume(f);
     end
 end

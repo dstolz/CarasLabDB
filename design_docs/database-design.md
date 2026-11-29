@@ -286,9 +286,16 @@ event cannot consume an artifact that already derives from that event (found
 by walking `fn_artifact_lineage(…, 'up')`, to the same depth cap of 64). The
 walk is made twice, over the rows as recorded and with every node resolved to
 its current version (§5), because a correction can close a loop in the second
-graph that the recorded rows do not contain. Edge inserts are serialised by a
-transaction-level advisory lock, so two concurrent transactions cannot each
-add one half of a loop.
+graph that the recorded rows do not contain. The same trigger function, as
+`trg_artifact_acyclic`, checks every artifact correction: the new row is its
+chain's current version, so it makes the chain a file of the current version
+of *its* `produced_by_event_id`, and re-pointing a file at an event that
+consumes it, or consumes a file derived from it, would close a loop with no
+`event_input` row at all. Such a correction is refused when that event
+consumes any version of the file or of anything below it (walked with
+`fn_artifact_lineage(…, 'down')`). Edge inserts and artifact corrections are
+serialised by one transaction-level advisory lock, so two concurrent
+transactions cannot each add one half of a loop.
 
 **An artifact is filed with the event that produced it.**
 `trg_artifact_matches_event` rejects an artifact whose `subject_id` or
@@ -315,6 +322,17 @@ the latest check of its *file* across all rows that describe it
 the checksum describes a different file and correctly starts unverified.
 [`tools/verify_artifacts.py`](../tools/verify_artifacts.py) is the scheduled
 job that reads the files on the NAS and writes this log.
+
+**The latest check is the one made last.** The view orders by `verified_at`,
+the time the check was made, then by `verification_id` — not by insertion
+alone, because a check is sometimes recorded after one made since (a
+client's outbox sent the next day, a reviewed NAS plan applied later, a move
+found on a workstation). `verified_at` is the client's to give, so
+`trg_verification_not_future` refuses one more than five minutes ahead of the
+database's clock (`clock_timestamp()`; five minutes is the clock skew
+Kerberos allows a domain-joined Windows workstation). Without it, one check
+dated next month would stay the latest until then, and the verifier's
+`mismatch` rows in the meantime would change nothing.
 
 **Checksums are format-checked.** `checksum` must be hex of exactly the width
 the declared `checksum_algo` produces (`md5` = 32, `sha256`/`blake3` = 64), and
@@ -781,11 +799,21 @@ change to *what happened*, which is why it is the only exception. It is also
 why `tag_assignment` has no derived `entity_id` column (§3.7). The function
 is `REVOKE`d from `PUBLIC`; grant it only to an admin role.
 
+The function is `SECURITY DEFINER` (its `search_path` pinned like every
+trigger function's), so `EXECUTE` on it is the whole permission: it changes
+the key and writes `maintenance_log` with its owner's privileges, and a
+delegate needs neither `UPDATE` on `subject.subject_id` (with which they
+could rename by a plain `UPDATE` under hand-set settings, leaving no
+`maintenance_log` row) nor `INSERT` on `maintenance_log` (with which they
+could forge entries). `maintenance_log.performed_by` is `session_user`, the
+login that asked, since inside the function `current_user` is the owner.
+
 Two things keep the rename behind that function. `grants.sql` gives `lab_rw`
 `UPDATE` on the descriptive columns of `subject` only, not on `subject_id`;
 and `trg_subject_id_guard` refuses a change of `subject_id` by any role that
 may not execute `fn_rename_subject`, so the `EXECUTE` grant is the whole
-permission even where the table grants are wider. Without them a member could
+permission even where the table grants are wider (the function's own
+`UPDATE` runs as its owner, who may). Without them a member could
 set the three settings by hand and rename an animal with a plain `UPDATE`,
 leaving no `maintenance_log` row. Under the flag a `NULL` subject id is never
 filled in: only a change from `rename_from` to `rename_to` passes.
@@ -969,18 +997,33 @@ consumed raw file `a1` keeps its edge to `a1` when `a1` is corrected to `a2`.
 Walked as recorded, nothing is derived from `a2`, and the ancestry of the
 analysis output ends at a row `artifact_active` hides. With
 `follow_corrections` (the default) each node therefore stands for its whole
-correction chain and every id returned is a current one:
+correction chain and every id returned is the end of its chain
+(`fn_event_current` / `fn_artifact_current`):
 
 - an artifact is produced by the *current version* of its producing event;
 - an event's inputs are those its current version declares (a correction
   re-declares them, so it is authoritative), each resolved to its current
   artifact;
 - an artifact's consumers are the current events with an edge to *any* of its
-  versions, and their outputs the active artifacts produced by any version of
+  versions, and their outputs the current artifacts produced by any version of
   the event.
 
-Pass `false` to walk the rows exactly as recorded, superseded ones included —
-the audit view of what was written. Ancestors, as recorded:
+`'up'` and `'down'` walk this one graph, so (to the depth cap) `b` is among
+the ancestors of `a` exactly when `a` is among the descendants of `b`.
+
+**A retracted row is walked through, in both directions.** A retraction
+withdraws a row from the `*_active` views; it does not change what a file was
+made from or what was made from it. So a retracted event or artifact stays in
+the graph and is returned like any other node, and the files beyond it are
+reached: the files derived from a raw file still include those made through
+an analysis that was retracted, and their ancestry still reaches the raw
+file. The rows returned do not say which nodes are retracted;
+`event_version` / `artifact_version` (`is_retracted`) do, and
+`fn_check_integrity()` reports the active rows that rest on one
+(`artifact_producer_retracted`, `input_retracted`, §4.2).
+
+Pass `false` to walk the rows exactly as recorded, superseded and retracted
+ones included — the audit view of what was written. Ancestors, as recorded:
 
 ```sql
 WITH RECURSIVE lin AS (

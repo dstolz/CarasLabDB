@@ -1113,8 +1113,7 @@ function at = local_when_from(day, hhmm)
     if isempty(hm) || str2double(hm{1}) > 23 || str2double(hm{2}) > 59 || isnat(day)
         return
     end
-    day.TimeZone = "local";
-    at = dateshift(day, "start", "day") + hours(str2double(hm{1})) + minutes(str2double(hm{2}));
+    at = CarasLabDBApp.wallClockTime(day, str2double(hm{1}), str2double(hm{2}));
 end
 
 function s = local_when(t)

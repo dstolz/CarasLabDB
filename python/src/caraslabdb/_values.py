@@ -98,7 +98,20 @@ def plain(value: Any) -> Any:
         return value
     item = getattr(value, "item", None)          # numpy scalars
     if callable(item) and getattr(value, "shape", None) == ():
-        return item()
+        held = item()
+        if getattr(getattr(value, "dtype", None), "kind", "") in ("M", "m") \
+                and isinstance(held, int):
+            # numpy gives a datetime64 / timedelta64 finer than microseconds
+            # (pandas' datetime64[ns]) as a bare count of its units, which
+            # would be written as a number. A datetime64 names no zone either.
+            if value.dtype.kind == "M":
+                raise CarasLabDBError(
+                    "unzonedTime",
+                    f"A numpy {value.dtype} has no time zone. Give a datetime with its "
+                    "zone, e.g. pandas.Timestamp(value).tz_localize('America/New_York') "
+                    "for a time read in that zone.")
+            raise invalid(f"A numpy {value.dtype} cannot be written to the database.")
+        return held
     return value
 
 
@@ -118,9 +131,13 @@ def json_encode(value: Any) -> str:
     """JSON text of a Python value, with every number's digits kept.
 
     A float is written as the shortest decimal that reads back as the same
-    double, a decimal.Decimal with the digits it has, a datetime or date as
+    double, and a whole one as that whole number (72.0 as 72, as
+    exact_number sends it to a column and as the MATLAB class and the R
+    client write it), a decimal.Decimal with the digits it has, a datetime or date as
     ISO 8601 text and a uuid as its text. NaN and infinities are refused:
-    they are not JSON, and jsonb would reject them.
+    they are not JSON, and jsonb would reject them. A datetime must name its
+    zone and is written with its offset; one without is refused
+    ("unzonedTime"), as everywhere else in this client.
     """
     value = plain(value)
     if value is None:
@@ -143,9 +160,9 @@ def json_encode(value: Any) -> str:
         if not math.isfinite(number):
             raise CarasLabDBError(
                 "invalidJson", "NaN and infinite numbers cannot be written as JSON.")
-        return repr(number)
+        return str(exact_number(number))
     if isinstance(value, datetime.datetime):
-        return json.dumps(value.isoformat())
+        return json.dumps(zoned(value, "A date-time in a JSON value").isoformat())
     if isinstance(value, datetime.date):
         return json.dumps(value.isoformat())
     if isinstance(value, uuid.UUID):
@@ -162,6 +179,10 @@ def json_encode(value: Any) -> str:
         return "[" + ", ".join(json_encode(v) for v in value) + "]"
     tolist = getattr(value, "tolist", None)      # numpy arrays
     if callable(tolist):
+        if getattr(getattr(value, "dtype", None), "kind", "") in ("M", "m"):
+            # tolist() gives datetime64[ns] as bare numbers; each element
+            # goes through plain(), which refuses what has no zone.
+            return "[" + ", ".join(json_encode(v) for v in value) + "]"
         return json_encode(tolist())
     raise CarasLabDBError(
         "invalidJson", f"A {type(value).__name__} cannot be written as JSON.")
@@ -309,12 +330,17 @@ def exact_number(number: float) -> int | decimal.Decimal:
     float that is a whole number is sent as that whole number (72.0 as 72,
     as the MATLAB class and the R client send it): a float has no trailing
     zeros to keep, and a column read from a spreadsheet is float as soon as
-    one cell is empty. A decimal.Decimal is never passed through here; it
+    one cell is empty. That holds at any size: 2.0**53 is 9007199254740992,
+    never 9007199254740992.0, and 1e22 the whole number its shortest
+    decimal 1e+22 names. A decimal.Decimal is never passed through here; it
     keeps the digits it has.
     """
-    if number == math.floor(number) and abs(number) < 2**53:
-        return int(number)
-    return decimal.Decimal(repr(number))
+    shortest = decimal.Decimal(repr(number))
+    if number == math.floor(number):
+        # repr writes a whole float below 1e16 with ".0", which a numeric
+        # would keep as a decimal place; the value is the same.
+        return int(shortest)
+    return shortest
 
 
 # Columns that hold an instant, by the schema's naming rule: every column

@@ -19,6 +19,12 @@ from ._rows import Rows
 
 _SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 
+# A connection between statements in a transaction (or a failed one), or
+# with a statement still running. (UNKNOWN is a broken connection, which
+# psycopg reports itself.)
+_NOT_IDLE = (psycopg.pq.TransactionStatus.INTRANS, psycopg.pq.TransactionStatus.INERROR,
+             psycopg.pq.TransactionStatus.ACTIVE)
+
 
 class _JsonLoader(psycopg.adapt.Loader):
     """A json / jsonb value with its numbers' digits: a fraction is a Decimal."""
@@ -34,6 +40,9 @@ class Base:
 
     #: The lab.schema_version this client is written for.
     SCHEMA_VERSION_EXPECTED = 1
+
+    # Whether this object has a transaction of its own open (_transaction).
+    _in_transaction = False
 
     def __init__(self, *, user: str | None = None, password: str | None = None,
                  host: str | None = None, port: int | None = None,
@@ -230,11 +239,28 @@ class Base:
         """Everything inside is one transaction: committed on success, rolled back on error.
 
         Every write of more than one statement goes through here, so none of
-        them can commit half its rows. Nested use is a savepoint of the
-        outer transaction.
+        them can commit half its rows. Nested use is a savepoint of this
+        object's outer transaction. A transaction this object did not open
+        (the owner of a connection handed over has one open) is refused:
+        psycopg would make this a savepoint of it, and the rows this client
+        reports written would then be committed with the owner's work, or
+        rolled back with it, at the owner's word.
         """
-        with self.connection.transaction():
-            yield
+        if self._in_transaction:
+            with self.connection.transaction():
+                yield
+            return
+        if self.connection.info.transaction_status in _NOT_IDLE:
+            raise CarasLabDBError(
+                "transactionInProgress",
+                "Another transaction is in progress on this connection. "
+                "Commit or roll it back first.")
+        self._in_transaction = True
+        try:
+            with self.connection.transaction():
+                yield
+        finally:
+            self._in_transaction = False
 
     @staticmethod
     def _columns(values: Mapping[str, Any]) -> tuple[list[str], list[str], list]:

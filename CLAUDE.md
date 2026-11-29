@@ -60,13 +60,28 @@ data. It has nine parts:
   exact (`decMean`, BigInt, half away from zero, `MEAN_EXTRA_PLACES` more
   decimals, the same result as the forms server's `mean_text`) with its n;
   more than `PLOT_LIMIT` rows is refused, never cut short; text variables
-  are not compared across subjects.
+  are not compared across subjects. **Numbers** -- rules a change must
+  keep: an event's `detail` numbers (and its jsonb columns) are the text
+  the database stores, in the live payload and in the synthetic data alike
+  (`numText`), shown and exported as that text; a number is read from the
+  text only to draw or sort; kHz is the text with its point moved
+  (`decShift`), the variable dialog's range is by exact comparison
+  (`decCmp`) and its mean `decMean` with n; *% of baseline* is the forms
+  page's exact rule (`percentText`: BigInt, g or no units only, never on the
+  other side of 80 or 85). "On NAS", the storage chart and the Integrity
+  tiles count present files (`isArtifactPresent`, each file once) and a
+  tile lists exactly the rows it counts; Age is calendar days to the
+  viewer's date at `NOW` (`ageDays`). Lineage follows
+  `fn_artifact_lineage`: every node the end of its correction chain,
+  retracted ones included and marked.
 - **`web/live/`** — a *live* variant of that dashboard. It reuses the exact
   markup and render logic from the offline demo, but a loader fetches
   `/api/data` (served by `web/live/server.py`, which runs `web/live/lab_data.sql`
   against the `lab` schema) and assigns the result to `window.LAB_DATA` instead
   of generating it. The SQL emits the whole `LAB_DATA` shape as one JSON object
-  — one array per table, each event with its detail row as `detail`, each
+  — one array per table, each event with its detail row as `detail` (every
+  number in it as the text PostgreSQL prints, every jsonb column as its
+  JSON text: never a JSON number, which the browser reads as a double), each
   artifact with its file's latest `verification`, the tag vocabulary as
   `tagNamespaces`/`tags` and the whole tag log as `tagAssignments`, the
   variable definitions as `variables` and the whole value log as
@@ -293,11 +308,18 @@ records:
   follow_corrections := true)` therefore resolves every node to its current
   version by default (`fn_event_current` / `fn_artifact_current`,
   `fn_event_versions` / `fn_artifact_versions`); pass `false` for the rows as
-  recorded. `event_version` / `artifact_version` are the full-history views
+  recorded. `'up'` and `'down'` walk one graph: a retracted row is walked
+  through and returned in both directions (never pruned, so nothing beyond
+  it is hidden), and the result does not mark it. The graph stays acyclic:
+  `trg_event_input_acyclic` checks each edge, `trg_artifact_acyclic` each
+  artifact correction (which may re-point a file at another event), under one
+  advisory lock. `event_version` / `artifact_version` are the full-history views
   with `superseded_by`, `is_current` and `is_retracted`. Verification belongs to the *file*:
   `artifact_verification_latest` gives each artifact row the latest check of
   its (root, path, checksum) across every row describing it, so a correction
-  does not lose a failed check. `trg_artifact_matches_event` requires an
+  does not lose a failed check; "latest" is `verified_at` (when the check was
+  made), and `trg_verification_not_future` refuses a `verified_at` more than
+  five minutes ahead of the database's clock. `trg_artifact_matches_event` requires an
   artifact's subject/session to agree with its producing event's.
 - **Trigger functions pin `search_path`** (`SET search_path = pg_catalog,
   pg_temp`) and refer to `lab` objects by qualified name. This is a security
@@ -310,7 +332,10 @@ records:
 - **Renaming a subject** is `lab.fn_rename_subject` only. `grants.sql` gives
   `lab_rw` column-level `UPDATE` on `lab.subject` without `subject_id`, and
   `trg_subject_id_guard` refuses the change for any role that may not execute
-  that function.
+  that function. The function is `SECURITY DEFINER` (pinned `search_path`),
+  so `EXECUTE` on it is the whole permission to rename: a delegate is granted
+  that alone, never `UPDATE` on `subject_id` or `INSERT` on
+  `maintenance_log`, whose `performed_by` is `session_user`.
 - **Tags** (`namespace:value`, e.g. `stage:raw`; a colon-less *bare* tag is
   stored as `tag:<x>` in the reserved `tag` namespace) follow the same pattern:
   `tag_assignment` is an append-only log of `add`/`remove` rows, and current
@@ -439,8 +464,12 @@ records:
   - **The copy rule.** A group with no event of its own is added to the one
     active event of another client that holds every one of its raw files (by
     SHA-256); a clash with a session of another client does not hold it
-    before the files are read. Some but not all of its data files in other
-    events is `copy_partial` (in an event this tool wrote: `duplicate_content`):
+    before the files are read. An ePsych session paired with a recording is
+    added only to an event in the recording's session (else
+    `copy_session_mismatch`, by `run` and `scan`; `apply` checks the
+    recording again), never apart from it. Some but not all of its data
+    files in other events is `copy_partial` (in an event this tool wrote:
+    `duplicate_content`):
     `run` never adds part of a recording to another event, and `scan` plans
     `attach_copy` with the rest only when every matching file is in one event
     of the same type and subject. A file another client registered with md5 is
@@ -643,7 +672,8 @@ Key behaviors baked into the class:
   `CarasLabDBApp.weightBand`), a NAS-directory dialog (Ctrl+Shift+D,
   toolbar "Scan directories…", `showScanDirectoriesDialog`: the list with its
   schedule, a form for `addScanDirectory` / `updateScanDirectory` (an existing
-  directory's update sends only what changed) -- interval and minimum age as
+  directory's update sends only the fields edited since the form was loaded,
+  never a stored value the form shows trimmed) -- interval and minimum age as
   number and unit, hours `HH:mm`, root / path / layout / time zone disabled
   once the directory has runs -- and tabs of its runs and held files; Ctrl+S,
   Ctrl+N, Ctrl+R, Esc; read-only unless `canEditScanDirectories`) and an
@@ -790,8 +820,12 @@ must keep:
   both clients under its name in `snake_case` with its arguments in
   `snake_case`, the positional ones first and in the MATLAB order.
   `tests/check_clients.py` reads the three sources as text and fails
-  otherwise; an intended difference is listed there with its reason
-  (`ONLY_MATLAB`, `RENAMED`, `EXTRA`), never left to drift. A method added
+  otherwise, also when an argument's default or a constructor option
+  differs; it counts a Python method only on the class `CarasLabDB` (its
+  bases in `client.py`) and an R one only in a `Collate` file (a helper
+  also exported in `NAMESPACE`). An intended difference is listed there with
+  its reason (`ONLY_MATLAB`, `RENAMED`, `EXTRA`, `DEFAULTS_DIFFER`), never
+  left to drift. A method added
   to the MATLAB class is added to both clients in the same change, and the
   reverse. Where MATLAB returns several outputs or a struct, both clients
   return one dict / named list with the same keys in `snake_case`.
@@ -813,12 +847,14 @@ must keep:
   `as_stored`) passes as it is.
 - **Nothing loses digits on the way in.** A float is sent as the shortest
   decimal that reads back as the same double (`Decimal(repr(x))`;
-  `number_text`), a whole one as a whole number (`exact_number`; `72`, not
-  `72.0`), a timestamp with microseconds and its offset (`time_text`
+  `number_text`), a whole one as a whole number at any size (`exact_number`;
+  `72`, not `72.0`; `2.0**53` not `...992.0`), a timestamp with microseconds
+  and its offset (`time_text`
   in R). R's `number_text` decides "reads back" by exact decimal arithmetic
   (`reads_back`), never with `as.numeric()`, which is not correctly rounded
   and accepts texts PostgreSQL reads as the neighbouring double; a tie is
-  written with 17 digits. A Python `datetime` without a zone is refused (`unzonedTime`), text
+  written with 17 digits. A Python `datetime` without a zone is refused (`unzonedTime`), also
+  in a JSON value, as is a numpy `datetime64`; text
   is not a timestamp argument. JSON is encoded by the clients' own encoders
   (`json_encode`), which keep every digit; `JsonText` / `json_text` send
   text as written. A correction carries columns as the text PostgreSQL
@@ -837,7 +873,10 @@ must keep:
   `private$transact()` (R, `BEGIN` / `COMMIT`, rollback on any exit). A
   connection handed to the client must be in autocommit mode (Python) or
   outside a transaction (R); the client refuses otherwise rather than commit
-  somebody else's work. R finds out with a setting made local to the
+  somebody else's work, and while the owner has a transaction open a write
+  of several statements is refused (`transactionInProgress`), never made a
+  savepoint of it (Python: the connection is not idle and the client is not
+  inside its own `_transaction`). R finds out with a setting made local to the
   transaction (`foreign_transaction`): `transaction_timestamp() <>
   statement_timestamp()` is true for every prepared statement and must not
   come back.
@@ -845,7 +884,10 @@ must keep:
   the same text without a name: compare text with `same_text`, and let the
   typed-argument helpers (`as_text`, `check_uuid`) drop names. An empty
   `list()` given for a JSON column is `{}`, not "not given" (`is_provided`,
-  `bind_value`), as an empty dict is in Python.
+  `bind_value`), as an empty dict is in Python. A `TRUE` / `FALSE` argument
+  given as `NULL` or `NA` takes its default (`flag_or`): `isTRUE(x)` makes
+  `NA` FALSE, which is the default only where the default is `FALSE` (it
+  would make `active_only = NA` read the full history).
 - **R evaluates arguments lazily.** `private$send` forces the SQL text before
   it looks at the parameters, because a caller may build the text while
   binding them; keep that, and prefer building the text into a variable

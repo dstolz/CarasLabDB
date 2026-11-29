@@ -459,6 +459,9 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
             tc.verifyEqual(double(H.value_id)', [id1, id2, id3]);
             tc.verifyEqual(double(H.value_num(1:2))', [1200, 71.9]);
             tc.verifyTrue(isnan(double(H.value_num(3))));
+            tc.verifyEqual(string(H.value(1:2))', ["1200", "71.9"], "the log's values as stored text");
+            tc.verifyTrue(ismissing(string(H.value(3))) || string(H.value(3)) == "", ...
+                "an 'unset' has no value");
             err = tc.errorOf(@() db.unsetVariable("session", sid, name));
             tc.verifySubstring(string(err.message), "nothing to unset");
 
@@ -473,6 +476,33 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
             tc.verifySubstring(string(err.message), "holds text");
             err = tc.errorOf(@() db.setVariable("session", sid, name, "deep"));
             tc.verifySubstring(string(err.message), "holds a number");
+        end
+
+        function historyGivesEachValueAsStored(tc)
+            % History=true has the value column of the current values: each
+            % logged value as the text stored. 1.50 (as a form entry stores
+            % it) stays 1.50, and a number with more digits than a double
+            % holds keeps them all; value_num, a double here, has neither.
+            db = tc.requireDb();
+            w = tc.Fx.makeWorld("varlog", 0);
+            name = "mt exact " + tc.Fx.next();
+            sid = w.SessionId;
+            db.setVariable("session", sid, name, 2, Units="g");
+            for typed = ["1.50", "12345678901234567890.125"]
+                % Through the write path, with the number as written: a
+                % MATLAB double could carry neither.
+                db.runCommand("DO $d$ BEGIN PERFORM lab.fn_set_variable('session', " + ...
+                    LabScratchDb.quote(sid) + ", " + LabScratchDb.quote(name) + ...
+                    ", p_number => " + typed + "); END $d$");
+            end
+            H = db.getVariables("session", sid, History=true);
+            tc.verifyEqual(string(H.value)', ["2", "1.50", "12345678901234567890.125"]);
+            tc.verifyEqual(string(tc.Fx.scalar("SELECT string_agg(value_num::text, ' ' ORDER BY value_id) " + ...
+                "FROM lab.variable_value WHERE session_id = " + LabScratchDb.quote(sid) + ...
+                " AND variable = " + LabScratchDb.quote(name))), "2 1.50 12345678901234567890.125", ...
+                "what the database holds");
+            T = db.getVariables("session", sid);
+            tc.verifyEqual(string(T.value), "12345678901234567890.125", "the same text as the current value");
         end
 
         function unitsMismatchAndDefinitions(tc)

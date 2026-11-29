@@ -566,15 +566,10 @@ function [T, names] = local_historyTable(H, pick, people)
         return
     end
     names = local_text(H.variable);
-    num = local_num(H.value_num);
-    txt = local_text(H.value_text);
-    val = strings(numel(names), 1);
+    % The value as stored (getVariables' value column, text), never read
+    % through a double: 1.50 is listed 1.50, as in the current values.
+    val = local_blank(local_text(H.value));
     for i = 1:numel(names)
-        if ~ismissing(txt(i))
-            val(i) = txt(i);
-        elseif ~isnan(num(i))
-            val(i) = local_numText(num(i));
-        end
         j = find(pick.Name == names(i), 1);
         if strlength(val(i)) > 0 && ~isempty(j) && strlength(pick.Units(j)) > 0
             val(i) = val(i) + " " + pick.Units(j);
@@ -589,15 +584,6 @@ function T = local_emptyTable(cols)
     T = table('Size', [0 numel(cols)], ...
         'VariableTypes', repmat({'string'}, 1, numel(cols)), ...
         'VariableNames', cellstr(cols));
-end
-
-function s = local_numText(x)
-    %LOCAL_NUMTEXT A number as the shortest text that reads back the same.
-    try
-        s = string(CarasLabDB.sqlLiteral(double(x)));
-    catch
-        s = string(x);
-    end
 end
 
 function s = local_text(col)

@@ -89,6 +89,7 @@ classdef CarasLabDBApp < handle
         [action, v] = fieldChange(f, raw, isEdit, opts)
         [v, err] = parseNumber(txt)
         [band, pctText] = weightBand(weightText, baselineText)
+        t = wallClockTime(day, hh, mm, opts)
         s = formatValue(v)
         tf = confirmChanges(fig, what, changes, note)
         s = describeRow(db, kind, entityId)
