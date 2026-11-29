@@ -253,6 +253,7 @@ classdef FakeBackend < labclient.Backend
             if ~any(obj.Roots.root_id == a.StorageRootId)
                 error("labclient:Refused", "storage root %d does not exist (fake foreign key)", a.StorageRootId);
             end
+            labclient.FakeBackend.refusePath(a.RelativePath, "session_path_ck");
             t = NaT("TimeZone", "UTC");
             if isfield(a, "StartedAt") && ~isnat(a.StartedAt); t = a.StartedAt; t.TimeZone = "UTC"; end
             obj.Sessions = [obj.Sessions; table(string(a.SessionId), string(a.SubjectId), string(a.Label), ...
@@ -375,6 +376,7 @@ classdef FakeBackend < labclient.Backend
                 if ~any(obj.Roots.root_id == o.storage_root_id)
                     error("labclient:Refused", "storage root %d does not exist (fake foreign key)", o.storage_root_id);
                 end
+                labclient.FakeBackend.refusePath(o.relative_path, "artifact_path_ck");
                 ids(j) = string(o.artifact_id);
                 if ids(j) == ""; ids(j) = labclient.Bundles.newId(); end
                 jsondecode(char(o.attributes_json));
@@ -532,6 +534,7 @@ classdef FakeBackend < labclient.Backend
             if strlength(a.Checksum) ~= 64
                 error("labclient:Refused", "checksum must be 64 hexadecimal digits (fake)");
             end
+            labclient.FakeBackend.refusePath(a.RelativePath, "artifact_path_ck");
             jsondecode(char(a.AttributesJson));
             obj.Artifacts = [obj.Artifacts; table(string(a.ArtifactId), string(a.ProducedByEventId), ...
                 double(a.StorageRootId), labclient.FakeBackend.normalizedPath(a.RelativePath), lower(string(a.Checksum)), double(a.SizeBytes), ...
@@ -664,6 +667,14 @@ classdef FakeBackend < labclient.Backend
     end
 
     methods (Static, Access = private)
+        function refusePath(p, constraint)
+            %refusePath  Refuse P as lab's path CHECKs refuse a name outside printable ASCII or with < > : " | ? *.
+            if labclient.Roots.pathProblem(string(p)) ~= ""
+                error("labclient:Refused", "new row violates check constraint %s: %s (fake)", ...
+                    constraint, string(p));
+            end
+        end
+
         function p = normalizedPath(p)
             %normalizedPath  P spelled as lab.fn_normalized_path spells a path, step for step.
             %   Backslashes to '/', the white space at either end trimmed, runs of

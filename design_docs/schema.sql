@@ -184,7 +184,9 @@ CREATE TABLE lab.project_artifact (
             AND relative_path !~ '(^|/)\.\.(/|$)'
             AND relative_path !~ '(^|/)\.(/|$)'
             AND relative_path !~ '//'
-            AND relative_path !~ '/$')
+            AND relative_path !~ '/$'
+            AND relative_path !~ '[^\x20-\x7e]'
+            AND relative_path !~ '[<>:"|?*]')
     )
 );
 
@@ -223,7 +225,14 @@ CREATE TABLE lab.subject (
 --   * no empty segment ('//'), no '.' segment and no trailing '/', for the
 --     same reason: 'C1/sess01', 'C1//sess01', 'C1/./sess01' and 'C1/sess01/'
 --     are one folder;
---   * no '..' segments, which would let a stored path escape its storage root.
+--   * no '..' segments, which would let a stored path escape its storage root;
+--   * printable ASCII only (space to '~'), and none of the characters Windows
+--     forbids in a name (< > : " | ? *). Outside ASCII one name has several
+--     spellings: 'é' is one code point or two (macOS writes the second form,
+--     Windows the first), and case folding differs between platforms and
+--     between PostgreSQL's collations, so one file could be two paths. A
+--     reserved character makes a path no Windows workstation can open. Such
+--     a path is refused, never rewritten: the file is renamed on the NAS.
 -- trg_*_normalize_path rewrites a path on the way in with
 -- lab.fn_normalized_path (backslashes to '/', the white space at either end,
 -- runs of '/', '.' segments and a trailing '/' removed), so most of these
@@ -261,7 +270,9 @@ CREATE TABLE lab.session (
         AND relative_path !~ '(^|/)\.\.(/|$)'
         AND relative_path !~ '(^|/)\.(/|$)'
         AND relative_path !~ '//'
-        AND relative_path !~ '/$')
+        AND relative_path !~ '/$'
+        AND relative_path !~ '[^\x20-\x7e]'
+        AND relative_path !~ '[<>:"|?*]')
 );
 
 -- ---------------------------------------------------------------------------
@@ -511,7 +522,9 @@ CREATE TABLE lab.artifact (
         AND relative_path !~ '(^|/)\.\.(/|$)'
         AND relative_path !~ '(^|/)\.(/|$)'
         AND relative_path !~ '//'
-        AND relative_path !~ '/$')
+        AND relative_path !~ '/$'
+        AND relative_path !~ '[^\x20-\x7e]'
+        AND relative_path !~ '[<>:"|?*]')
 );
 CREATE UNIQUE INDEX uq_artifact_supersedes
     ON lab.artifact (supersedes) WHERE supersedes IS NOT NULL;
@@ -757,9 +770,10 @@ CREATE TABLE lab.tag_assignment (
 -- Clients write through lab.fn_set_variable.
 
 -- One row per variable. `name` is the key people query by ('probe depth'):
--- lower case, words of letters, digits, '_' or '-' separated by single
--- spaces. lab.fn_canonical_variable folds case and whitespace on the way in;
--- anything else malformed is rejected by the CHECK, never rewritten. `label`
+-- lower case, words of the ASCII letters a-z, digits, '_' or '-' separated by
+-- single spaces. lab.fn_canonical_variable folds the case of A-Z and ASCII
+-- white space on the way in; anything else, every character outside ASCII
+-- among it, is rejected by the CHECK, never rewritten. `label`
 -- is the common name shown to people ('Probe Depth').
 --
 -- value_type and units are part of what every stored value means, so
@@ -1059,7 +1073,9 @@ CREATE TABLE lab.scan_directory (
         AND relative_path !~ '(^|/)\.\.(/|$)'
         AND relative_path !~ '(^|/)\.(/|$)'
         AND relative_path !~ '//'
-        AND relative_path !~ '/$')
+        AND relative_path !~ '/$'
+        AND relative_path !~ '[^\x20-\x7e]'
+        AND relative_path !~ '[<>:"|?*]')
 );
 -- One directory, one row, among those that are searched. lower(): an SMB
 -- share does not distinguish 'Data' from 'data', and neither may the list.
@@ -1205,7 +1221,9 @@ CREATE TABLE lab.scan_file (
         AND relative_path !~ '(^|/)\.\.(/|$)'
         AND relative_path !~ '(^|/)\.(/|$)'
         AND relative_path !~ '//'
-        AND relative_path !~ '/$')
+        AND relative_path !~ '/$'
+        AND relative_path !~ '[^\x20-\x7e]'
+        AND relative_path !~ '[<>:"|?*]')
 );
 
 -- ---------------------------------------------------------------------------
@@ -2178,13 +2196,21 @@ CREATE TRIGGER trg_subject_id_guard
     BEFORE UPDATE ON lab.subject
     FOR EACH ROW EXECUTE FUNCTION lab.fn_subject_id_guard();
 
--- The one canonical spelling of a variable name: lower case, with every run
--- of whitespace (leading, trailing, internal) reduced to nothing or to one
--- space. 'Probe  Depth ' and 'probe depth' are one variable everywhere.
--- Nothing else is rewritten; variable_name_ck rejects the rest.
+-- The one canonical spelling of a variable name: the ASCII letters A-Z in
+-- lower case, with every run of ASCII white space (space, tab, LF, CR, FF,
+-- VT; leading, trailing, internal) reduced to nothing or to one space.
+-- 'Probe  Depth ' and 'probe depth' are one variable everywhere. Nothing
+-- else is rewritten, and nothing outside ASCII is folded: lower() and \s
+-- follow the database's collation (lower('İ') is 'i' under one and two
+-- characters under another; \s takes a no-break space), so a name typed
+-- with such a character would become an ASCII name on one server and not on
+-- another. variable_name_ck and form_name_ck reject the rest, which holds
+-- every name to ASCII.
 CREATE OR REPLACE FUNCTION lab.fn_canonical_variable(p_name text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT btrim(regexp_replace(lower(p_name), '\s+', ' ', 'g'));
+    SELECT btrim(regexp_replace(
+               translate(p_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'),
+               '[ \t\n\r\f\v]+', ' ', 'g'));
 $$;
 
 -- Canonicalise a variable definition on the way in: the name, a label that
@@ -3778,8 +3804,8 @@ BEGIN
     IF v_name !~ '^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$' OR length(v_name) > 63 THEN
         RAISE EXCEPTION USING
             MESSAGE = format('"%s" is not a valid variable name', v_name),
-            HINT    = 'Use words of letters, digits, _ or -, separated by single spaces and '
-                      'starting with a letter, at most 63 characters: probe depth';
+            HINT    = 'Use words of the ASCII letters a-z, digits, _ or -, separated by single '
+                      'spaces and starting with a letter, at most 63 characters: probe depth';
     END IF;
     SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = v_name;
     IF FOUND THEN
@@ -4309,15 +4335,18 @@ BEGIN
                 problem := 'needs a variable, the name its values are stored under'; RETURN NEXT;
             ELSE
                 v_p := format('section %s field %s (%s)', v_si, v_fi, v_var);
-                IF v_var <> lab.fn_canonical_variable(v_var) THEN
+                -- Validity first, so that a spelling is suggested only when it is one.
+                IF lab.fn_canonical_variable(v_var) !~ '^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$'
+                        OR length(lab.fn_canonical_variable(v_var)) > 63 THEN
+                    v_n := v_n + 1; ord := v_n; path := v_p;
+                    problem := 'a variable name is words of the ASCII letters a-z, digits, _ or -, '
+                               'separated by single spaces and starting with a letter, at most 63 '
+                               'characters';
+                    RETURN NEXT;
+                ELSIF v_var <> lab.fn_canonical_variable(v_var) THEN
                     v_n := v_n + 1; ord := v_n; path := v_p;
                     problem := format('write the variable name as "%s"',
                                       lab.fn_canonical_variable(v_var));
-                    RETURN NEXT;
-                ELSIF v_var !~ '^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$' OR length(v_var) > 63 THEN
-                    v_n := v_n + 1; ord := v_n; path := v_p;
-                    problem := 'a variable name is words of letters, digits, _ or -, separated '
-                               'by single spaces and starting with a letter, at most 63 characters';
                     RETURN NEXT;
                 ELSIF v_var = 'entry note' THEN
                     v_n := v_n + 1; ord := v_n; path := v_p;
@@ -4734,8 +4763,8 @@ BEGIN
     IF v_name IS NULL OR v_name !~ '^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$' OR length(v_name) > 63 THEN
         RAISE EXCEPTION USING
             MESSAGE = format('"%s" is not a valid form name', coalesce(v_name, '')),
-            HINT    = 'Use words of letters, digits, _ or -, separated by single spaces and '
-                      'starting with a letter, at most 63 characters: daily check';
+            HINT    = 'Use words of the ASCII letters a-z, digits, _ or -, separated by single '
+                      'spaces and starting with a letter, at most 63 characters: daily check';
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.form_version', v_name), 0));

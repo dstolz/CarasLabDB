@@ -156,6 +156,37 @@ SELECT pg_temp.expect_error(format($q$
     VALUES ('G1', 'unrepairable', (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), %L)$q$,
     v.path), 'session_path_ck')
 FROM (VALUES (''), (E' \t'), ('./'), ('/'), ('.'), ('a /'), ('/abs/x'), ('C:\x'), ('a/../b')) AS v(path);
+-- Printable ASCII only, none of < > : " | ? *: refused, never rewritten, in
+-- every table that stores a path. 'é' is tried as one code point and as 'e'
+-- with a combining accent (the two spellings that make one name two paths).
+SELECT pg_temp.expect_error(format($q$
+    INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path)
+    VALUES ('G1', 'charset', (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), %L)$q$,
+    v.path), 'session_path_ck')
+FROM (VALUES (E'G1/caf\u00e9'), (E'G1/cafe\u0301'), (E'G1/\u0130d'), (E'G1/a\u00a0b'), (E'G1/a\tb'),
+             (E'G1/a\x7fb'), (E'G1/\U0001F42D'), ('G1/a<b'), ('G1/a>b'), ('G1/a:b'), ('G1/a"b'),
+             ('G1/a|b'), ('G1/a?b'), ('G1/a*b')) AS v(path);
+SELECT pg_temp.expect_error(format($q$
+    INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path, checksum)
+    VALUES ('00000000-0000-0000-0000-0000000000e1',
+            (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), %L, repeat('c', 64))$q$,
+    v.path), 'artifact_path_ck')
+FROM (VALUES (E'G1/s1/r\u00e9.dat'), ('G1/s1/r?.dat'), ('G1/s1/a:b.dat')) AS v(path);
+SELECT pg_temp.expect_error(format($q$
+    INSERT INTO lab.project_artifact (project_id, title, storage_root_id, relative_path)
+    VALUES ('00000000-0000-0000-0000-0000000000b1', 'charset',
+            (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), %L)$q$,
+    v.path), 'project_artifact_path_ck')
+FROM (VALUES (E'docs/\u00fcber.pdf'), ('docs/a|b.pdf')) AS v(path);
+-- Every other printable ASCII character is a name's, stored as given.
+INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path)
+VALUES ('G1', 'ascii punctuation', (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'),
+        $p$G1/ !#$%&'()+,-.;=@[]^_`{}~ Az09$p$);
+SELECT pg_temp.assert(
+    (SELECT relative_path FROM lab.session WHERE label = 'ascii punctuation')
+    = $p$G1/ !#$%&'()+,-.;=@[]^_`{}~ Az09$p$,
+    'a path of every other printable ASCII character is accepted as given');
+DELETE FROM lab.session WHERE label = 'ascii punctuation';
 SELECT pg_temp.expect_error(
     $q$INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path, checksum)
        VALUES ('00000000-0000-0000-0000-0000000000e1',
@@ -937,6 +968,27 @@ SELECT pg_temp.assert(
 -- ---------------------------------------------------------------------------
 SELECT pg_temp.assert(lab.fn_canonical_variable(E' Probe \t Depth\n') = 'probe depth',
                       'fn_canonical_variable folds case and whitespace');
+-- Only A-Z and ASCII white space are folded: what lower() and \s would do to
+-- other characters depends on the collation, so it is not done, and the
+-- CHECK refuses every name outside ASCII.
+SELECT pg_temp.assert(
+    lab.fn_canonical_variable(v.given) = v.canonical,
+    format('fn_canonical_variable(%L) = %L, not %L', v.given, v.canonical,
+           lab.fn_canonical_variable(v.given)))
+FROM (VALUES (E'\u0130D', E'\u0130d'), (E'\u212Aelvin', E'\u212Aelvin'), (E'\u00c9tat', E'\u00c9tat'),
+             (E'a\u00a0b', E'a\u00a0b'), (E'a\u3000b', E'a\u3000b'),
+             (E' A\x0b\fB\r ', 'a b')) AS v(given, canonical);
+SELECT pg_temp.expect_error(format(
+    $q$SELECT lab.fn_set_variable('session', '00000000-0000-0000-0000-0000000000c1', %L, 1)$q$, v.name),
+    'is not a valid variable name')
+FROM (VALUES (E'\u0130d'), (E'\u212Aelvin'), (E'\u00e9tat'), (E'probe\u00a0depth'),
+             (E'probe\u2003depth')) AS v(name);
+SELECT pg_temp.expect_error(format(
+    $q$INSERT INTO lab.variable (name, value_type) VALUES (%L, 'number')$q$, v.name), 'variable_name_ck')
+FROM (VALUES (E'\u0130d'), (E'probe\u00a0depth')) AS v(name);
+SELECT pg_temp.expect_error(format(
+    $q$INSERT INTO lab.form (name, label) VALUES (%L, 'x')$q$, v.name), 'form_name_ck')
+FROM (VALUES (E'w\u00e9ight'), (E'\u0130d form')) AS v(name);
 SELECT lab.fn_set_variable('session', '00000000-0000-0000-0000-0000000000c1', ' Probe  Depth ', 1200,
                            p_units => 'um', p_label => 'Probe Depth',
                            p_description => 'Depth of the probe tip below the pia',
@@ -1456,6 +1508,8 @@ INSERT INTO form_bad VALUES
     ('{"format": 1, "sections": [{"fields": [{"widget": "slider", "variable": "a"}]}]}', 'widget must be one of'),
     ('{"format": 1, "sections": [{"fields": [{"widget": "text"}]}]}', 'needs a variable'),
     ('{"format": 1, "sections": [{"fields": [{"widget": "text", "variable": "Probe Depth"}]}]}', 'write the variable name as "probe depth"'),
+    ('{"format": 1, "sections": [{"fields": [{"widget": "text", "variable": "W\u00e9ight"}]}]}', 'words of the ASCII letters a-z'),
+    ('{"format": 1, "sections": [{"fields": [{"widget": "text", "variable": "\u0130D"}]}]}', 'words of the ASCII letters a-z'),
     ('{"format": 1, "sections": [{"fields": [{"widget": "text", "variable": "entry note"}]}]}', 'reserved'),
     ('{"format": 1, "sections": [{"fields": [{"widget": "text", "variable": "a"}, {"widget": "longtext", "variable": "a"}]}]}', 'already a field'),
     ('{"format": 1, "sections": [{"fields": [{"widget": "text", "variable": "a", "units": "g"}]}]}', 'takes no units'),
@@ -2435,7 +2489,8 @@ SELECT pg_temp.expect_error(format($q$
     INSERT INTO lab.scan_directory (storage_root_id, relative_path, layout, time_zone, scan_interval_min)
     VALUES (pg_temp.scan_root(), %L, 'epsych', 'UTC', 60)$q$, v.path), 'scan_directory_path_ck')
 FROM (VALUES (''), ('   '), (E'\t\r\n'), ('/abs/Data'), ('\\nas\share'), ('C:/Data'), ('c:\Data'),
-             ('a/../b'), ('../a'), ('a/..'), ('.'), ('./'), ('a /')) AS v(path);
+             ('a/../b'), ('../a'), ('a/..'), ('.'), ('./'), ('a /'),
+             (E'Data/r\u00e9c'), ('Data/a*'), ('Data/a"b')) AS v(path);
 -- What normalizing repairs is written as the one spelling ('a/./b', 'a//b',
 -- 'a/b/', './a/b', 'a\b\' and 'a/b<TAB>' are 'a/b'), so the nesting rule
 -- compares directories, not spellings.
@@ -3191,7 +3246,8 @@ FROM (VALUES
 SELECT pg_temp.expect_error(format($q$
     INSERT INTO lab.scan_file (scan_run_id, storage_root_id, relative_path, size_bytes, mtime_ns, status)
     VALUES (%s, pg_temp.scan_root(), %L, 1, 1, 'pending')$q$, :mem_run1, v.path), 'scan_file_path_ck')
-FROM (VALUES (''), ('/abs/a.rhd'), ('S:/Data/a.rhd'), ('a/../b.rhd')) AS v(path);
+FROM (VALUES (''), ('/abs/a.rhd'), ('S:/Data/a.rhd'), ('a/../b.rhd'), (E'a/caf\u00e9.rhd'),
+             ('a/b?.rhd'), ('a/b<1>.rhd')) AS v(path);
 SELECT pg_temp.expect_error($q$
     INSERT INTO lab.scan_file (scan_run_id, storage_root_id, relative_path, size_bytes, mtime_ns, status)
     VALUES (-1, pg_temp.scan_root(), 'a.rhd', 1, 1, 'pending')$q$, 'scan_file_scan_run_id_fkey');

@@ -1217,6 +1217,21 @@ def check_minor():
     from nas_import.layouts import _common
     check(_common.file_format("a/b/name.") is None and _common.file_format("a/x.TAR.GZ") == "gz"
           and _common.file_format("a/.hidden") is None, "M11 file_format")
+    # What lab's path CHECKs take: printable ASCII without < > : " | ? *, every component.
+    ok = "Data/SUBJ-ID-1255/x !#$%&'()+,-.;=@[]^_`{}~ Az09.mat"
+    check(_common.unstorable_reason(ok) is None, "M13 every other printable ASCII character")
+    for bad, said in (("Data/caf\u00e9/x.mat", "U+00E9"), ("Data/cafe\u0301.mat", "U+0301"),
+                      ("Data/a\u00a0b.mat", "U+00A0"), ("D\u0130/x.mat", "U+0130"),
+                      ("Data/a\U0001F42D.mat", "U+1F42D"), ("Data/a<b>.mat", "< >"),
+                      ("Data/a:b.mat", ":"), ('Data/a"b.mat', '"'), ("Data/a|b.mat", "|"),
+                      ("Data/a?.mat", "?"), ("Data/*.mat", "*"), ("Data/a\x7fb.mat", "control"),
+                      ("Data/a\tb.mat", "control"), ("Data/x.mat ", "white space"),
+                      ("Data/a\\b.mat", "backslash"),
+                      ("Data/caf\udce9.mat", "'caf\\xe9.mat' is not valid UTF-8")):
+        why = _common.unstorable_reason(bad)
+        check(why is not None and said in why, "M13 %r: %s" % (bad, why))
+    check(ids.shown("caf\udce9") == "caf\\xe9" and ids.shown("caf\u00e9") == "caf\u00e9",
+          "M13 shown")
     for name in (".ds_store", "THUMBS.DB", "desktop.ini", "Desktop.INI", "@EADIR", "~$x.docx"):
         check(walk.is_ignored_name(name), "M12 %s ignored" % name)
     check(not walk.is_ignored_name("data.mat"), "M12 ordinary name")

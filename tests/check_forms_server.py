@@ -626,11 +626,16 @@ check(not call("GET", "/api/session", client=opener2)[1].get("signed_in"),
 for raw, want in [("ok name", "ok name"), ("G-0421", "G-0421")]:
     check(csv_export.sanitize_component(raw) == want, "sanitize %r" % raw)
 for raw, prefix in [("CON", "_CON~"), ("nul.txt", "_nul.txt~"), ("a/b", "a_b~"), ("end. ", "end~"),
-                    ("x" * 100, "x" * 80 + "~")]:
+                    ("x" * 100, "x" * 80 + "~"), ("G\u00e9rard", "G_rard~"), ("a\u00a0b", "a_b~"),
+                    ("e\u0301", "e_~"), ("a\x7fb", "a_b~")]:
     got = csv_export.sanitize_component(raw)
     check(got.startswith(prefix) and len(got) == len(prefix) + 8, "sanitize %r gave %r" % (raw, got))
 check(csv_export.sanitize_component("a/b") != csv_export.sanitize_component("a\\b"),
       "two names sanitise to one")
+check(csv_export.sanitize_component("\u00e9") != csv_export.sanitize_component("e\u0301"),
+      "the two spellings of one accented name sanitise to one")
+check(all(" " <= c <= "~" for c in csv_export.relative_path("Proj\u00e9t", "G\u00fcnter")),
+      "a CSV path outside printable ASCII")
 
 # --------------------------------------------------------------------------
 # The plot: one field over the sessions of a subject, the other subjects on

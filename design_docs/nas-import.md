@@ -507,7 +507,7 @@ well: a plan never acts on it.
 | **Any layout** | | |
 | `symbolic_link` | A symbolic link, junction or reparse point. Never followed. | Replace it by the real file or folder on the NAS. |
 | `not_a_regular_file` | Neither a regular file nor a folder (device, FIFO, socket). | Remove it on the NAS. |
-| `path_not_storable` | The path is not UTF-8, holds a backslash or a control character, or has white space at the end of a name. | Rename it on the NAS. |
+| `path_not_storable` | The path is not UTF-8, holds a backslash or a control character, has white space at the end of a name, or holds a character outside printable ASCII (`é`, a no-break space) or one of `< > : " \| ? *`. No memory row can name it, so none is written: the file is told in the report (action `not_storable`) and in the run's `details.not_storable`, and its group is held. | Rename it on the NAS. |
 | `unreadable_file` | The file could not be opened or read. Not kept in the header cache: tried again at every run. | Fix the permission or the lock; nothing else is needed. |
 | `changed_during_scan` | Its size or modification time changed between the listing and reading its start, or (as a `pending` row, not a hold) between the listing and reading it to its end (§6.2). | Wait; it is looked at again at the next run, and the wait starts again (§6.3). |
 | `zero_byte` | The file holds zero bytes. Held alone; the rest of its group is registered. | The file is written; it is then added to its event. |
@@ -649,7 +649,7 @@ the listing). The CSV has one row per line of that, with these columns:
 | Column | Meaning |
 |---|---|
 | `what` | `file`, `group` or `directory` |
-| `action` | For a file: the row written (`pending`, `held`, `cleared`, `registered`, `known`) or `missing`. For a group: `registered`, `would_register` (stable; `report` mode or `--dry-run`), `waiting`, `held`, `would_correct`, `changed` (a file changed while it was read) or `error`. For a directory: `failed` or `unreachable`. |
+| `action` | For a file: the row written (`pending`, `held`, `cleared`, `registered`, `known`), `missing`, or `not_storable` (a path the database cannot store: nothing is recorded, its group is held). For a group: `registered`, `would_register` (stable; `report` mode or `--dry-run`), `waiting`, `held`, `would_correct`, `changed` (a file changed while it was read) or `error`. For a directory: `failed` or `unreachable`. |
 | `root`, `path` | The storage root's name and the path under it (a group's folder or base path). |
 | `group_key` | The group the file belongs to. |
 | `reason_code`, `detail` | Why it is held, and the sentence for people. |
@@ -667,10 +667,13 @@ the files were read again (§10.3). A report that cannot be written does not
 undo anything: what was applied stands, and `apply` exits 1.
 
 The result row of every run (`lab.scan_run_result`) holds the counts as
-columns and the rest in `details`: `totals` (the files now, by state),
+columns and the rest in `details`: `totals` (the files now, by state, and
+`not_storable`: listed files whose path no row can name),
 `files_opened` and `files_read` (files opened for their start, files read to
 their end), `files_repointed`, and lists with `count`, `digest` and the first
-50 entries (`missing`, `would_correct`, `would_register`, `held_groups`).
+50 entries (`missing`, `not_storable` (paths as told: bytes of a name that
+is not UTF-8 as `\xNN`), `would_correct`, `would_register`, `held_groups`);
+a report is also written when one of these lists changes.
 The counts are those of `database.RESULT_COUNTERS`, which says what each one
 counts: `files_registered` is files newly registered (one artifact row and one
 `ok` verification each), `files_known` files read and found registered

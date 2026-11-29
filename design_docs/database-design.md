@@ -370,6 +370,18 @@ three clients' `recordEvent`, `recordArtifactMove`, and `RelativePath=` of
 `getArtifacts` / `getSessions`; a `PathPrefix=` is a prefix, matched as
 given).
 
+**Names are printable ASCII, and Windows can open them.** Every path CHECK
+(`session`, `artifact`, `project_artifact`, `scan_directory`, `scan_file`)
+refuses a character outside printable ASCII (space to `~`) and the characters
+Windows does not allow in a name (`< > : " | ? *`). Outside ASCII one name has
+several spellings: `é` is one code point or `e` followed by a combining accent
+(macOS writes the second, Windows the first), and case folding differs between
+platforms and between PostgreSQL's collations, so one file could be two rows.
+Such a path is refused, never rewritten: the file is renamed on the NAS. The
+clients hold a record that names one (`labclient.Roots.pathProblem`), and the
+NAS importer holds the group and reports the file without a memory row
+(`path_not_storable`; no row can name it).
+
 ### 3.6 Audit and versioning
 
 **`row_history`** — the previous and new value of every `UPDATE`, and the
@@ -531,7 +543,11 @@ rejects a value for an undefined variable, for a kind outside `applies_to`,
 of the wrong type, or an `unset` with nothing to unset; it serialises
 writers per (entity, variable) with a transaction-level advisory lock.
 `trg_variable_normalize` canonicalises a new definition (name, a label
-defaulting to the name, blank units as NULL). `trg_variable_guard` forbids
+defaulting to the name, blank units as NULL). A name is ASCII:
+`lab.fn_canonical_variable` folds only `A`-`Z` and ASCII white space, since
+`lower()` and `\s` follow the collation (`lower('İ')` is `i` under one and
+two characters under another), and `variable_name_ck` refuses every other
+character. `trg_variable_guard` forbids
 renaming a variable and, once it has any value or a form version binds a
 field to it (§3.9), freezes `value_type` and `units` and lets `applies_to`
 only grow: the units are part of what every stored value means, and a

@@ -65,6 +65,12 @@ classdef Api
     %        FakeBackend: RetractedArtifacts, SupersededArtifacts,
     %        artifacts(ActiveOnly=false) as lab.artifact_version, and every
     %        disposition read by file, as the database reads it.
+    %     7  A file or folder name is held to the database's rule: printable
+    %        ASCII only, none of < > : " | ? * (labclient.Roots.pathProblem).
+    %        An output whose path below its root breaks it holds its record:
+    %        Bundles.problems says so when the record is made (Outbox.put
+    %        keeps it held, NotSendable), the sender when it places an
+    %        output under a root (Sync). FakeBackend refuses such a path.
     %
     %   The version is about what toolboxes call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -73,7 +79,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 6   % see the list above when this changes, and add to it
+        Version = 7   % see the list above when this changes, and add to it
     end
 
     methods (Static)

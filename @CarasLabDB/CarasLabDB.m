@@ -3286,21 +3286,20 @@ classdef CarasLabDB < handle
             %   n = CarasLabDB.normalizeVariableName(" Probe   Depth ")   % -> "probe depth"
             %   n = CarasLabDB.normalizeVariableName(["Housing", "ISI_ms"])
             %
-            %   Mirrors lab.fn_canonical_variable: lower case, every run of
-            %   whitespace reduced to one space, and the spaces at either
+            %   Mirrors lab.fn_canonical_variable: the ASCII letters A-Z in
+            %   lower case, every run of ASCII white space (space, tab, LF,
+            %   CR, FF, VT) reduced to one space, and the spaces at either
             %   end removed, so "Probe  Depth " and "probe depth" are one
-            %   variable everywhere. White space is every character of the
-            %   Unicode White_Space property (a no-break space pasted from a
-            %   spreadsheet too): the database's \s folds those of them its
-            %   locale counts as space (under glibc's C.UTF-8 all but U+0085,
-            %   U+00A0, U+2007 and U+202F; under C the ASCII ones only), so a
-            %   name the database accepts is never refused here, and the name
-            %   sent is already the canonical one. Nothing else is rewritten:
-            %   a name that then is not words of a-z, 0-9, _ and - separated by single
-            %   spaces and starting with a letter
-            %   (^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$), or is longer than 63
-            %   characters, raises CarasLabDB:invalidVariableName here,
-            %   before the database would reject it.
+            %   variable everywhere, and the name sent is already the
+            %   canonical one. Nothing outside ASCII is folded, as the
+            %   database folds nothing outside it (lower() and \s would
+            %   follow its collation), and nothing else is rewritten: a
+            %   name that then is not words of the ASCII letters a-z, 0-9,
+            %   _ and - separated by single spaces and starting with a
+            %   letter (^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$), or is longer
+            %   than 63 characters, raises CarasLabDB:invalidVariableName
+            %   here, before the database would reject it. A no-break
+            %   space or an accented letter is refused, never replaced.
             arguments
                 names string
             end
@@ -3310,16 +3309,16 @@ classdef CarasLabDB < handle
                     error("CarasLabDB:invalidVariableName", ...
                         "A variable name is required (got <missing>).");
                 end
-                % \s is [ \f\n\r\t\v]; then U+0085, U+00A0, U+1680,
-                % U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000.
-                space = ['[\s' char([133 160 5760 8192:8202 8232 8233 8239 8287 12288]) ']+'];
-                n = strip(regexprep(lower(raw), space, ' '), "both", " ");
-                if strlength(n) > 63 || ...
+                c = char(raw);
+                isUpper = c >= 'A' & c <= 'Z';
+                c(isUpper) = char(c(isUpper) + 32);
+                n = strip(string(regexprep(c, '[ \f\n\r\t\v]+', ' ')), "both", " ");
+                if strlength(n) > 63 || any(char(n) > 126) || ...
                         isempty(regexp(char(n), '^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$', 'once'))
                     error("CarasLabDB:invalidVariableName", ...
-                        "Invalid variable name '%s': use words of a-z, 0-9, _ and -, " + ...
-                        "separated by single spaces and starting with a letter, at most " + ...
-                        "63 characters (for example 'probe depth').", raw);
+                        "Invalid variable name '%s': use words of the ASCII letters a-z, " + ...
+                        "0-9, _ and -, separated by single spaces and starting with a " + ...
+                        "letter, at most 63 characters (for example 'probe depth').", raw);
                 end
                 names(i) = n;
             end

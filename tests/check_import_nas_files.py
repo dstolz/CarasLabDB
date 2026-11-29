@@ -23,6 +23,7 @@ injected by starting the tool through a wrapper that replaces one function.
 Every directory the check lists is turned off when it ends. Exits non-zero
 with a message on the first failure; prints ``check_import_nas_files: OK``.
 """
+import csv
 import hashlib
 import io
 import json
@@ -1565,7 +1566,8 @@ def every_file_on_disk_is_accounted_for():
         on_disk = sum(len(files) for _top, _dirs, files in os.walk(w.abs(rel)))
         last = w.last(d)
         t = last["details"]["totals"]
-        total = sum(t[k] for k in ("registered", "known", "pending", "held", "ignored", "reported"))
+        total = sum(t[k] for k in ("registered", "known", "pending", "held", "ignored", "reported",
+                                   "not_storable"))
         check(last["outcome"] == "ok" and total == on_disk,
               "%s: %s adds up to %d, %d files on disk" % (rel, t, total, on_disk))
         # The same from the scan memory itself.
@@ -2127,6 +2129,63 @@ def a_session_another_session_stands_in_the_way_of_is_held():
           "sessions in the way: %s %s %s" % (codes(w, label), codes(w, path), codes(w, case)))
     check(q1("SELECT count(*) FROM lab.session") == sessions
           and w.last(d)["details"]["files_read"] == 0, "a session was written or a file read")
+    w.off()
+
+
+@named
+def a_name_the_database_cannot_store_holds_its_group_and_is_reported_not_remembered():
+    """Outside printable ASCII, one of < > : " | ? *, or not UTF-8: no memory row can name it."""
+    w = World("unstorable")
+    d = w.directory(I, "intan")
+    s = w.subject()
+    rec = recording(w, s, "260308_101800", blocks=SHORT)
+    folder = next(iter(rec)).rsplit("/", 1)[0]
+    odd = [w.write(folder + "/caf\u00e9.txt", b"nfc"),          # one code point
+           w.write(folder + "/cafe\u0301 2.txt", b"nfd"),        # e and a combining accent
+           w.write(folder + "/what?.txt", b"reserved"),
+           w.write(I + "/r\u00e9sum\u00e9.txt", b"loose")]
+    shown = set(odd)
+    try:
+        with open(os.fsencode(w.abs(folder)) + b"/latin\xe91.txt", "wb") as fh:
+            fh.write(b"not utf-8")
+        shown.add(folder + "/latin\\xe91.txt")
+    except (OSError, UnicodeError):
+        pass
+    w.ok(d, times=3)
+    reports = len(os.listdir(w.reports))
+    w.ok(d)
+    check(len(os.listdir(w.reports)) == reports, "a run that found the same names again wrote "
+          "a report")
+    mem = w.memory()
+    check(not any(p in mem for p in odd), "a memory row names an unstorable path")
+    check(statuses(w, rec) == ["held"] and codes(w, rec) == ["path_not_storable"],
+          "the recording beside unstorable names: %s %s" % (statuses(w, rec), codes(w, rec)))
+    check(not set(rec) & set(w.artifacts()), "a file of the held recording was registered")
+    last = w.last(d)
+    check(last["outcome"] == "ok" and last["details"]["not_storable"]["count"] == len(shown)
+          and last["details"]["totals"]["not_storable"] == len(shown)
+          and set(last["details"]["not_storable"]["first"]) == shown,
+          "the result does not tell the unstorable names: %s" % last["details"])
+    first = sorted(n for n in os.listdir(w.reports) if n.endswith(".csv"))[0]
+    with open(os.path.join(w.reports, first), encoding="utf-8", newline="") as fh:
+        told = {r["path"]: r for r in csv.DictReader(fh) if r["action"] == "not_storable"}
+    check(set(told) == shown and {r["reason_code"] for r in told.values()} == {"path_not_storable"},
+          "the first report tells %s, not %s" % (sorted(told), sorted(shown)))
+    # The reviewed path plans nothing for it and writes nothing.
+    rows = q1("SELECT max(scan_file_id) FROM lab.scan_file")
+    code, out, plan = scan(w, d)
+    check(code == 0 and actions_of(plan) == [("held", folder.rsplit("/", 1)[1])],
+          "scan beside unstorable names: %d %s %s" % (code, out, plan and actions_of(plan)))
+    check(q1("SELECT max(scan_file_id) FROM lab.scan_file") == rows, "scan wrote memory rows")
+    # Renamed on the NAS: the recording waits again and is registered.
+    for name in os.listdir(os.fsencode(w.abs(folder))):
+        if name.endswith(b".txt"):
+            os.unlink(os.path.join(os.fsencode(w.abs(folder)), name))
+    os.unlink(w.abs(odd[-1]))
+    w.ok(d, times=3)
+    check(set(rec) <= set(w.artifacts()),
+          "the renamed recording was not registered: %s" % sorted(w.artifacts()))
+    check(w.last(d)["details"]["not_storable"]["count"] == 0, "names still told after the rename")
     w.off()
 
 

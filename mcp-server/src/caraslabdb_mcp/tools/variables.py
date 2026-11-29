@@ -9,7 +9,8 @@ entity's current values are lab.variable_current, the latest row per
 (entity, variable) when it is a 'set'.
 
 Variable names are compared in their canonical spelling, which the database
-defines (lab.fn_canonical_variable: lower case, whitespace runs collapsed),
+defines (lab.fn_canonical_variable: A-Z in lower case, runs of ASCII white space
+collapsed; nothing outside ASCII is folded),
 so 'Probe  Depth' and 'probe depth' are one variable. A name that is not
 defined is an error listing the defined ones -- never an empty result that
 looks like "no values".

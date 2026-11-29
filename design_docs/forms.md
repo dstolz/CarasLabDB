@@ -446,8 +446,10 @@ same folder and then moved into place, so a reader never sees half a file.
   is written. Copy a file before editing it.
 - **Project renamed?** The old file moves to `_moved/<UTC time>/`.
 - **Names that are not valid file names** are made valid: characters Windows
-  forbids become `_`, reserved names such as `CON` get a leading `_`, and
-  long names are cut. A name that had to change gets `~` and 8 hex digits of
+  forbids, control characters and every character outside printable ASCII
+  (`é`, a no-break space) become `_`, reserved names such as `CON` get a
+  leading `_`, and long names are cut. The file names stay in the lab's set
+  of name characters; the subject id inside the file is as stored. A name that had to change gets `~` and 8 hex digits of
   its hash added, so two names never share a file.
 - **Rebuild everything** (for example after corrections made from MATLAB):
   `python web/forms/server.py --csv-root <root> --rebuild-csv` regenerates

@@ -2,28 +2,43 @@
 
 from __future__ import annotations
 
-from ..ids import mtime_text
+from ..ids import mtime_text, shown
 from ..model import GroupFile, HeldItem, ListedFile, Listing, ReportedItem
+
+# The characters Windows does not allow in a name; lab's path CHECKs refuse them,
+# and every character outside printable ASCII (space to '~').
+WINDOWS_RESERVED = '<>:"|?*'
 
 
 def unstorable_reason(path: str) -> str | None:
     """Why PATH cannot be stored as a relative_path, checking EVERY component; or None.
 
     A component that is not UTF-8 text, holds a backslash or a control
-    character, or has white space at either end (``SUBJ-ID-1255 ``) makes the
-    whole path unstorable.
+    character, has white space at either end (``SUBJ-ID-1255 ``), holds a
+    character outside printable ASCII (``café``) or one Windows does not
+    allow in a name (``< > : " | ? *``) makes the whole path unstorable: the
+    database would refuse it or store another spelling. Nothing is rewritten;
+    the file is renamed on the NAS.
     """
     for part in path.split("/"):
         try:
             part.encode("utf-8")
         except UnicodeEncodeError:
-            return "%r is not valid UTF-8 text" % part
+            return "'%s' is not valid UTF-8 text" % shown(part)
         if "\\" in part:
             return "%r holds a backslash" % part
         if part != part.strip():
             return "%r has white space at an end" % part
         if any(ord(c) < 32 or ord(c) == 127 for c in part):
             return "%r holds a control character" % part
+        outside = sorted({c for c in part if ord(c) > 126})
+        if outside:
+            return "%r holds %s, outside printable ASCII" % (
+                part, ", ".join("U+%04X" % ord(c) for c in outside))
+        reserved = [c for c in WINDOWS_RESERVED if c in part]
+        if reserved:
+            return "%r holds %s, which Windows does not allow in a name" % (
+                part, " ".join(reserved))
     return None
 
 
@@ -53,7 +68,7 @@ def split_listing(listing: Listing) -> tuple[list[ListedFile], list[HeldItem]]:
 
 
 def odd_hold_sentence(h: HeldItem) -> str:
-    return "%s: %s" % (h.path.rsplit("/", 1)[-1], h.sentence)
+    return "%s: %s" % (shown(h.path.rsplit("/", 1)[-1]), h.sentence)
 
 
 def parts_under(listing: Listing, path: str) -> list[str]:

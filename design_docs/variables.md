@@ -44,18 +44,20 @@ is shown to people.
 
 | Part | Rule |
 |---|---|
-| name | `^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$`, at most 63 characters: words of lower-case letters, digits, `_` or `-`, separated by single spaces, starting with a letter |
+| name | `^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$`, at most 63 characters: words of the lower-case ASCII letters a-z, digits, `_` or `-`, separated by single spaces, starting with a letter |
 | label | any non-blank text; defaults to the name |
 
-**Only case and whitespace are normalised** (`lab.fn_canonical_variable`):
-`'Probe  Depth '` and `'probe depth'` are one variable everywhere. Anything
-else malformed is rejected, never repaired:
+**Only the case of A-Z and ASCII white space are normalised**
+(`lab.fn_canonical_variable`): `'Probe  Depth '` and `'probe depth'` are one
+variable everywhere. Nothing outside ASCII is folded -- a no-break space pasted
+from a spreadsheet, an accented letter, `İ` -- so such a name is refused, as is
+anything else malformed, never repaired:
 
 ```sql
 SELECT lab.fn_set_variable('session', 'cccccccc-0000-0000-0000-000000000001', 'probe.depth', 1);
 -- ERROR:  "probe.depth" is not a valid variable name
--- HINT:  Use words of letters, digits, _ or -, separated by single spaces and
---        starting with a letter, at most 63 characters: probe depth
+-- HINT:  Use words of the ASCII letters a-z, digits, _ or -, separated by single
+--        spaces and starting with a letter, at most 63 characters: probe depth
 ```
 
 A name never changes (the value log refers to it); to rename, retire the old

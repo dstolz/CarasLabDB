@@ -121,7 +121,9 @@ data. It has nine parts:
   signs a member out; a timeout or deadlock is a retryable 503. JSON bodies
   refuse fractional numbers, since every
   value travels as the text typed. After each change `csv_export.py`
-  regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`)
+  regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`,
+  each name made printable ASCII without what Windows forbids by
+  `sanitize_component`, `~` and a hash added when it had to change)
   from the database: atomic replace, `_manifest.json` of the hashes it wrote,
   hand-edited files renamed aside, locked files retried every minute as the
   `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all;
@@ -345,6 +347,20 @@ records:
   made), and `trg_verification_not_future` refuses a `verified_at` more than
   five minutes ahead of the database's clock. `trg_artifact_matches_event` requires an
   artifact's subject/session to agree with its producing event's.
+- **File and folder names are printable ASCII.** The five path CHECKs
+  (`session`, `artifact`, `project_artifact`, `scan_directory`,
+  `scan_file`) refuse a character outside space..`~` and the characters
+  Windows does not allow in a name (`< > : " | ? *`), never rewriting it:
+  outside ASCII one name has several spellings (NFC / NFD, case folding by
+  collation), so one file could be two rows. Variable and form names are
+  ASCII too: `lab.fn_canonical_variable` folds only `A`-`Z` and ASCII white
+  space (never `lower()` or `\s`, which follow the collation:
+  `lower('İ')` is `i` under one, two characters under another) and the
+  name CHECKs refuse the rest; the three clients' `normalizeVariableName` /
+  `normalize_variable_name` and the forms page's `canonicalName` fold
+  exactly that and refuse a no-break space or an accented letter. The
+  clients' judgment of a path is `labclient.Roots.pathProblem`; the NAS
+  importer's `layouts._common.unstorable_reason` (`path_not_storable`).
 - **Every function pins `search_path`** (`SET search_path = pg_catalog,
   pg_temp`), trigger or not, and refers to `lab` objects by qualified name.
   This is a security boundary: a subject rename cascades into the
@@ -482,6 +498,12 @@ records:
     `path_case_conflict`, `registered_but_withdrawn`, `copy_partial`, ...) and
     left to `scan` / `apply` (which resolve only some of them and hold the
     rest as well). Anything uncertain is held and reported, never guessed.
+    A listed path the database cannot store (`unstorable_reason`: outside
+    printable ASCII, `< > : " | ? *`, not UTF-8, ...) gets **no memory row**,
+    since none could name it: its group is held `path_not_storable`, and the
+    file is told in the report (`not_storable`) and in the run's
+    `details.not_storable`, by `ids.shown` (bytes that are not UTF-8 as
+    `\xNN`), never stored under another spelling.
   - **The stability rule** (`engine.stability`). A group is registered by a
     run only when every file listed in it has a latest memory row written by
     an earlier run that equals what this run would write (so this run appends
@@ -655,9 +677,9 @@ Key behaviors baked into the class:
   Kind=)`, `getVariableDefinitions`, `updateVariableDefinition`,
   `retireVariable` (inline). Writes go through `lab.fn_set_variable` /
   `fn_unset_variable` / `fn_define_variable`; static `normalizeVariableName`
-  mirrors `fn_canonical_variable` (white space is the Unicode White_Space
-  set in all three clients: the database's `\s` follows its locale, so the
-  clients fold every character it may fold and send the canonical name).
+  mirrors `fn_canonical_variable` (in all three clients: `A`-`Z` to lower
+  case and ASCII white space folded, nothing outside ASCII, which is
+  refused; the name sent is the canonical one).
 - Retraction and housekeeping: `retractEvent(id, reason)` /
   `retractArtifact(id, reason)` (through `lab.fn_retract`), `checkIntegrity()`
   (`lab.fn_check_integrity()`), `addHusbandryBatch(T, OccurredAt=)` (one
@@ -802,9 +824,14 @@ Rules a change must keep:
   `Detail` field that is not a column of the event's type, a bad analysis
   `status` -- any value given, a number too, as `CarasLabDB.recordEvent`
   judges it -- a husbandry event with no measure, a dataset's
-  `recording_start` that is not time text); `Outbox.put` writes such a
+  `recording_start` that is not time text, an output placed under a root
+  whose path breaks `Roots.pathProblem`); `Outbox.put` writes such a
   record in `held` with the sentences as the reason and the flag
-  `Outbox.NotSendable`, and returns them as its second output. A toolbox's
+  `Outbox.NotSendable`, and returns them as its second output. A path the
+  record cannot be judged on when it is made (an output not placed under a
+  root yet, a files record's outputs, a dataset's folder) is judged by the
+  sender with the same `Roots.pathProblem` and the record held, before
+  anything of it is sent. A toolbox's
   capture must not fail and its record must not be lost, so `Bundles.event`
   stays permissive and `problems` never throws. Two rules: `problems` judges
   exactly what the send path judges (a husbandry field that

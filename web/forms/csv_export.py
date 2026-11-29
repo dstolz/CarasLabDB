@@ -78,7 +78,9 @@ def display_tag(tag):
 
 
 _WINDOWS_RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re.IGNORECASE)
-_BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# What Windows forbids in a name, control characters, and every character outside printable
+# ASCII: the lab's rule for file and folder names (lab's path CHECKs).
+_BAD_CHARS = re.compile('[<>:"/\\\\|?*\x00-\x1f\x7f-\U0010ffff]')
 MAX_COMPONENT = 80
 
 _process_lock = threading.Lock()
@@ -125,9 +127,10 @@ def root_lock(root):
 
 
 def sanitize_component(name):
-    """A file or folder name for NAME that is legal on Windows and Linux.
+    """A file or folder name for NAME in the lab's set: printable ASCII, legal on Windows.
 
-    Characters Windows forbids become '_', trailing dots and spaces go, a
+    Characters Windows forbids, control characters and every character
+    outside printable ASCII become '_', trailing dots and spaces go, a
     reserved device name (CON, NUL, COM1, ...) gets a leading '_', and the
     result is at most MAX_COMPONENT characters. When anything had to change,
     '~' and the first 8 hex digits of NAME's SHA-256 are appended, so two

@@ -430,7 +430,14 @@ classdef Bundles
             %       and NaN are not given) that is none of Statuses, a
             %       husbandry event with no measure;
             %     - a dataset's recording_start that is not time text (the
-            %       sender reads it when the record makes its session).
+            %       sender reads it when the record makes its session);
+            %     - an output whose path below its storage root holds a
+            %       character the database does not take in a name
+            %       (labclient.Roots.pathProblem: outside printable ASCII,
+            %       or one of < > : " | ? *). An output not placed under a
+            %       root yet is judged when it is sent (labclient.Sync), as
+            %       are the outputs of a "files" record and a dataset's
+            %       folder.
             %   It judges what the sender judges and no more: a husbandry
             %   field that was not measured is not sent, so its name is not
             %   looked at (notMeasured). It never says a record is wrong
@@ -500,6 +507,17 @@ classdef Bundles
                             || labclient.Bundles.isTimeText(string(rs))))
                         p(end + 1) = "its dataset's recording_start is not a time written as " + ...
                             "labclient.Bundles.timeText writes one (it is the start of the session the record makes)";
+                    end
+                end
+            catch
+            end
+            try
+                o = b.record.outputs;
+                for k = 1:numel(o)
+                    if string(o(k).root) == ""; continue; end   % placed under a root when it is sent
+                    bad = labclient.Roots.pathProblem(string(o(k).rel));
+                    if bad ~= ""
+                        p(end + 1) = "output " + string(o(k).path) + ": " + bad; %#ok<AGROW>
                     end
                 end
             catch

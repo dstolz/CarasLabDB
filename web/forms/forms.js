@@ -2084,12 +2084,18 @@
     const pub = document.getElementById("btn-publish");
     if (pub) pub.disabled = problems.length > 0;
   }
-  function canonicalName(s) { return (s || "").toLowerCase().replace(/\s+/g, " ").trim(); }
+  // lab.fn_canonical_variable's spelling: A-Z to lower case, runs of ASCII white space to one
+  // space, ends trimmed. Nothing outside ASCII is folded (toLowerCase and \s would turn a
+  // pasted no-break space or U+0130 into ASCII): the database refuses such a name.
+  function canonicalName(s) {
+    return (s || "").replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(/[ \t\n\r\f\v]+/g, " ")
+      .replace(/^ | $/g, "");
+  }
   function localBuilderProblems(b) {
     const out = [];
     if (b.isNew) {
       const n = canonicalName(b.name);
-      if (!/^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$/.test(n) || n.length > 63) out.push("Name: words of letters, digits, _ or -, separated by single spaces, starting with a letter (e.g. daily check)");
+      if (!/^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$/.test(n) || n.length > 63) out.push("Name: words of the ASCII letters a-z, digits, _ or -, separated by single spaces, starting with a letter (e.g. daily check)");
       if (S.templates.some((t) => t.name === n)) out.push(`Name: a template named "${n}" already exists; edit it instead`);
     }
     return out;
