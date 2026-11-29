@@ -219,9 +219,11 @@ At small sizes (about 24 px) the background and the motif are what tell
 badges apart: 32 combinations, each in four colourings.
 
 A new project takes the design the fewest other projects have: one no other
-project has while any of the 128 is left, and after that the least-used one
-(ties broken by SHA-256 of the project id and the design, the same on every
-server). One advisory lock covers every assignment, so two projects created at
+project has while any of the 128 is left, and after that the least-used one.
+Among those it takes one whose background and motif (`design_no / 4`) the
+fewest other projects have, since at a small size that pair is what tells two
+badges apart: the first 32 projects have 32 different pairs. Remaining ties are
+broken by SHA-256 of the project id and the design, the same on every server. One advisory lock covers every assignment, so two projects created at
 once do not take the same unused design. Two projects may share a design (the
 turn usually still differs where the motif has one), so a badge is never an
 identifier: the name is. `lab.fn_assign_project_badge(project_id)` gives a project another design,

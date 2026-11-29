@@ -198,7 +198,8 @@ CREATE TABLE lab.project_artifact (
 -- the motif ((design_no / 4) % 8) and the colours of its parts
 -- (design_no % 4); lab.fn_project_badge_svg draws it. A new project takes a
 -- design no other project has while any is left, and the least-used one
--- after that. The badge is not an identifier (the name is): two projects may
+-- after that, of the background and motif fewest projects have
+-- (lab.fn_assign_project_badge). The badge is not an identifier (the name is): two projects may
 -- share a design. Only the owner changes a badge, with
 -- lab.fn_assign_project_badge; the table is mutable and every change is in
 -- row_history. generator_version names the drawing rules svg was made with,
@@ -3472,8 +3473,12 @@ $$;
 -- design p_design_no, or, when that is NULL, the design the fewest other
 -- projects have (one no other project has, while any of the 128 is left),
 -- leaving out the design it has now, so that asking again gives a new one.
--- Ties go to the order of SHA-256 of the project id and the design, the same
--- on every server. Returns the design.
+-- Among those, the one whose background and motif (design_no / 4: 32 pairs,
+-- each in four colourings) the fewest other projects have, since at a small
+-- size the pair is what tells two badges apart and the colouring hardly
+-- does: the first 32 projects have 32 different pairs. Remaining ties go to
+-- the order of SHA-256 of the project id and the design, the same on every
+-- server. Returns the design.
 --
 -- trg_project_badge calls it for every new project, whoever creates it;
 -- after that only the owner may: EXECUTE is revoked from PUBLIC below, as a
@@ -3505,6 +3510,8 @@ BEGIN
                                   WHERE b.project_id = p_project_id)
         ORDER BY (SELECT count(*) FROM lab.project_badge b
                   WHERE b.design_no = d AND b.project_id <> p_project_id),
+                 (SELECT count(*) FROM lab.project_badge b
+                  WHERE b.design_no / 4 = d / 4 AND b.project_id <> p_project_id),
                  sha256('caraslabdb-badge:'::bytea || uuid_send(p_project_id) || int4send(d))
         LIMIT 1;
     END IF;

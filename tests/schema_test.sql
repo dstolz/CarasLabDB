@@ -3837,7 +3837,23 @@ SELECT pg_temp.expect_error(
     'badge design 128 is not one of 0 to 127');
 
 -- While any of the 128 designs is unused, a new project takes one no other
--- project has; after that, the least-used one.
+-- project has; after that, the least-used one. Among those, the background
+-- and motif (design_no / 4) fewest projects have: 32 projects have 32
+-- different pairs, 64 have every pair twice.
+INSERT INTO lab.project (name)
+SELECT 'badge pair test ' || n FROM generate_series(1, 32 - (SELECT count(*) FROM lab.project)) AS n;
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.project_badge) = 32
+    AND (SELECT count(DISTINCT design_no / 4) FROM lab.project_badge) = 32,
+    '32 projects have 32 different backgrounds and motifs');
+INSERT INTO lab.project (name)
+SELECT 'badge pair test more ' || n FROM generate_series(1, 32) AS n;
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.project_badge) = 64
+    AND (SELECT count(DISTINCT design_no) FROM lab.project_badge) = 64
+    AND (SELECT bool_and(n = 2) AND count(*) = 32
+           FROM (SELECT count(*) AS n FROM lab.project_badge GROUP BY design_no / 4) AS s),
+    '64 projects have 64 different designs, every background and motif twice');
 INSERT INTO lab.project (name)
 SELECT 'badge test ' || n FROM generate_series(1, 128 - (SELECT count(*) FROM lab.project)) AS n;
 SELECT pg_temp.assert(
