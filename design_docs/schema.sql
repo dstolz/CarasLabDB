@@ -3235,13 +3235,22 @@ CREATE TRIGGER trg_protocol_assignment_withdrawal_policy
 -- Edit history for the mutable tables (see lab.row_history). SECURITY DEFINER
 -- so that clients need no INSERT privilege on row_history and cannot write
 -- forged history rows; the trigger arguments name the table's primary-key
--- columns.
+-- columns. PostgreSQL checks EXECUTE on a trigger function only when a
+-- trigger is created, never when it fires, so the function is also revoked
+-- from PUBLIC (below) and refuses a table outside schema lab, where no member
+-- may create one. Without that, a member could attach it to a table of their
+-- own (a temporary table named subject, say) and append rows to row_history
+-- describing changes that never happened.
 CREATE OR REPLACE FUNCTION lab.fn_log_row_change() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_key jsonb := '{}'::jsonb;
     i     integer;
 BEGIN
+    IF TG_TABLE_SCHEMA <> 'lab' THEN
+        RAISE EXCEPTION 'lab.fn_log_row_change records changes to tables of schema lab only, not %.%',
+            TG_TABLE_SCHEMA, TG_TABLE_NAME;
+    END IF;
     IF TG_OP = 'UPDATE' AND to_jsonb(OLD) = to_jsonb(NEW) THEN
         RETURN NULL;    -- nothing changed, nothing to record
     END IF;
@@ -3254,6 +3263,7 @@ BEGIN
     RETURN NULL;        -- AFTER trigger: the return value is ignored
 END;
 $$;
+REVOKE ALL ON FUNCTION lab.fn_log_row_change() FROM PUBLIC;
 
 DO $$
 DECLARE r record;

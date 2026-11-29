@@ -446,7 +446,12 @@ tables are edited in place
 by design; this table is what keeps such an edit from erasing the old value
 and who changed it. It is written by the `SECURITY DEFINER` trigger function
 `fn_log_row_change`, so clients need no privilege on it and cannot write it
-directly. `changed_by` is `session_user`, the login that connected, which
+directly. Nor can they write it through that function: PostgreSQL checks
+EXECUTE on a trigger function only when a trigger is created, so EXECUTE on
+it is revoked from PUBLIC (only the owner, who creates the triggers, holds
+it), and it refuses a table outside schema `lab`. Otherwise a member could
+attach it to a table of their own and append history of changes that never
+happened. `changed_by` is `session_user`, the login that connected, which
 `SET ROLE` cannot change. Updates that change nothing are not recorded.
 
 **`maintenance_log`** — one row per identity-maintenance operation (§4.1).

@@ -192,14 +192,16 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT SELECT ON TABLES TO lab_rw, lab_ro;
 ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT INSERT ON TABLES TO lab_rw;
 ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT USAGE, SELECT ON SEQUENCES TO lab_rw;
 
--- Every function except lab.fn_rename_subject, lab.fn_assign_project_badge
--- and lab.fn_project_badge_on_insert keeps PostgreSQL's default EXECUTE for
--- PUBLIC. None is SECURITY DEFINER but the row_history trigger and those
--- three, so lab.fn_tag, lab.fn_register_tag,
--- lab.fn_set_variable, lab.fn_unset_variable, lab.fn_retract,
--- lab.fn_assign_protocol and lab.fn_withdraw_protocol_assignment write with
--- the caller's privileges: lab_rw can use them, and lab_ro calling them is
--- refused at the INSERT.
+-- Every function keeps PostgreSQL's default EXECUTE for PUBLIC except the
+-- four that are SECURITY DEFINER: lab.fn_log_row_change (the row_history
+-- trigger), lab.fn_rename_subject, lab.fn_assign_project_badge and
+-- lab.fn_project_badge_on_insert, which schema.sql REVOKEs from PUBLIC
+-- (tests/roles_test.sql holds every SECURITY DEFINER function in schema lab
+-- to that). The rest, lab.fn_tag, lab.fn_register_tag, lab.fn_set_variable,
+-- lab.fn_unset_variable, lab.fn_retract, lab.fn_assign_protocol and
+-- lab.fn_withdraw_protocol_assignment among them, write with the caller's
+-- privileges: lab_rw can use them, and lab_ro calling them is refused at the
+-- INSERT.
 --
 -- lab.fn_rename_subject is REVOKEd from PUBLIC in schema.sql. Grant EXECUTE
 -- on it only to the administrator who performs identity maintenance; it is
@@ -214,6 +216,16 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT USAGE, SELECT ON SEQUENCES TO lab_r
 -- only a role holding that EXECUTE change a subject id.
 --
 -- lab.fn_assign_project_badge (a new badge for a project, or the design
--- named) is the owner's alone and is granted to no one. Its trigger function,
--- lab.fn_project_badge_on_insert, is REVOKEd as well, so that no member can
--- attach it to a table of their own and reach the badges through it.
+-- named) is the owner's alone and is granted to no one.
+--
+-- The two SECURITY DEFINER trigger functions, lab.fn_log_row_change and
+-- lab.fn_project_badge_on_insert, are granted to no one either. PostgreSQL
+-- checks EXECUTE on a trigger function only when a trigger is created, and
+-- the owner creates every trigger, so the revoke stops nothing that should
+-- run: members' edits of the mutable tables are still recorded. What it stops
+-- is a member attaching one to a table of their own and writing, with the
+-- owner's privileges, rows of row_history about changes that never happened,
+-- or another project's badge. Each also refuses to run on a table it was not
+-- written for: lab.fn_log_row_change on any table outside schema lab, where
+-- members may create none, lab.fn_project_badge_on_insert on any table but
+-- lab.project. Grant EXECUTE on neither.

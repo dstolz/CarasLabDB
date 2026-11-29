@@ -3890,6 +3890,23 @@ SELECT pg_temp.expect_error(
     'is the trigger of lab.project only');
 DROP TABLE badge_probe;
 
+-- The row_history trigger function records changes to tables of schema lab
+-- only: on any other table it refuses, even for the owner, who may attach it
+-- (roles_test.sql: a member may not).
+CREATE TEMP TABLE history_probe (subject_id text PRIMARY KEY, notes text);
+INSERT INTO history_probe VALUES ('FORGED', 'a');
+CREATE TRIGGER trg_history_probe AFTER UPDATE OR DELETE ON history_probe
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_log_row_change('subject_id');
+SELECT pg_temp.expect_error(
+    $q$UPDATE history_probe SET notes = 'b'$q$,
+    'records changes to tables of schema lab only, not pg_temp_[0-9]+\.history_probe');
+SELECT pg_temp.expect_error(
+    $q$DELETE FROM history_probe$q$, 'records changes to tables of schema lab only');
+DROP TABLE history_probe;
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.row_history WHERE row_key ->> 'subject_id' = 'FORGED'),
+    'no row_history row was written for a table outside schema lab');
+
 -- ---------------------------------------------------------------------------
 -- Client metadata probes
 -- ---------------------------------------------------------------------------
