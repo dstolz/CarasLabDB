@@ -540,6 +540,8 @@ def test_provenance_and_lineage(world):
     as_recorded = db.artifact_lineage(spikes, follow_corrections=False)
     assert recording in as_recorded.column("event_id") and raw in as_recorded.column(
         "artifact_id")
+    # None is "not given": the default (follow), never the rows as recorded
+    assert db.artifact_lineage(spikes, follow_corrections=None) == followed
 
 
 def test_verifications(world):
@@ -668,6 +670,10 @@ def test_a_correction_takes_over_the_events_provenance(world):
     again = db.supersede_event(corrected, carry_inputs=False)
     assert db.get_event_inputs(event_id=again) == []
     db.add_event_input(event_id=again, artifact_id=video)
+    # carry_inputs=None is "not given": the inputs are carried, as by default
+    kept = db.supersede_event(again, carry_inputs=None)
+    assert db.get_event_inputs(event_id=kept).column("artifact_id") == [video]
+    again = kept
 
     # A correction that moves the event to another session moves its files.
     other = db.add_session(subject_id=world.subject, label="s2", storage_root_id=world.root,

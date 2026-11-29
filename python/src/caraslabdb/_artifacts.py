@@ -258,7 +258,7 @@ class Artifacts:
         return self._fetch(
             f"SELECT depth, event_id, artifact_id FROM {self._t('fn_artifact_lineage')}"
             "(%s::uuid, %s, %s) ORDER BY depth, artifact_id, event_id",
-            [artifact_id, direction, bool(follow_corrections)])
+            [artifact_id, direction, V.flag_or(follow_corrections, True)])
 
     def get_provenance_edges(self, *, from_id: str | None = None, to_id: str | None = None,
                              edge_type: str | None = None) -> Rows:

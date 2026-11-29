@@ -88,7 +88,7 @@ class Events:
             artifacts: list[dict] = []
             old = base.get("supersedes")
             if V.is_provided(old):
-                if carry_inputs:
+                if V.flag_or(carry_inputs, True):
                     inputs = self._rows_as_text("event_input", "r.event_id = %s::uuid", [old],
                                                 "artifact_id")
                     for edge in inputs:
