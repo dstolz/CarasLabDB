@@ -805,8 +805,12 @@ must keep:
   both clients under its name in `snake_case` with its arguments in
   `snake_case`, the positional ones first and in the MATLAB order.
   `tests/check_clients.py` reads the three sources as text and fails
-  otherwise; an intended difference is listed there with its reason
-  (`ONLY_MATLAB`, `RENAMED`, `EXTRA`), never left to drift. A method added
+  otherwise, also when an argument's default or a constructor option
+  differs; it counts a Python method only on the class `CarasLabDB` (its
+  bases in `client.py`) and an R one only in a `Collate` file (a helper
+  also exported in `NAMESPACE`). An intended difference is listed there with
+  its reason (`ONLY_MATLAB`, `RENAMED`, `EXTRA`, `DEFAULTS_DIFFER`), never
+  left to drift. A method added
   to the MATLAB class is added to both clients in the same change, and the
   reverse. Where MATLAB returns several outputs or a struct, both clients
   return one dict / named list with the same keys in `snake_case`.
@@ -828,12 +832,14 @@ must keep:
   `as_stored`) passes as it is.
 - **Nothing loses digits on the way in.** A float is sent as the shortest
   decimal that reads back as the same double (`Decimal(repr(x))`;
-  `number_text`), a whole one as a whole number (`exact_number`; `72`, not
-  `72.0`), a timestamp with microseconds and its offset (`time_text`
+  `number_text`), a whole one as a whole number at any size (`exact_number`;
+  `72`, not `72.0`; `2.0**53` not `...992.0`), a timestamp with microseconds
+  and its offset (`time_text`
   in R). R's `number_text` decides "reads back" by exact decimal arithmetic
   (`reads_back`), never with `as.numeric()`, which is not correctly rounded
   and accepts texts PostgreSQL reads as the neighbouring double; a tie is
-  written with 17 digits. A Python `datetime` without a zone is refused (`unzonedTime`), text
+  written with 17 digits. A Python `datetime` without a zone is refused (`unzonedTime`), also
+  in a JSON value, as is a numpy `datetime64`; text
   is not a timestamp argument. JSON is encoded by the clients' own encoders
   (`json_encode`), which keep every digit; `JsonText` / `json_text` send
   text as written. A correction carries columns as the text PostgreSQL
@@ -852,7 +858,10 @@ must keep:
   `private$transact()` (R, `BEGIN` / `COMMIT`, rollback on any exit). A
   connection handed to the client must be in autocommit mode (Python) or
   outside a transaction (R); the client refuses otherwise rather than commit
-  somebody else's work. R finds out with a setting made local to the
+  somebody else's work, and while the owner has a transaction open a write
+  of several statements is refused (`transactionInProgress`), never made a
+  savepoint of it (Python: the connection is not idle and the client is not
+  inside its own `_transaction`). R finds out with a setting made local to the
   transaction (`foreign_transaction`): `transaction_timestamp() <>
   statement_timestamp()` is true for every prepared statement and must not
   come back.
@@ -860,7 +869,10 @@ must keep:
   the same text without a name: compare text with `same_text`, and let the
   typed-argument helpers (`as_text`, `check_uuid`) drop names. An empty
   `list()` given for a JSON column is `{}`, not "not given" (`is_provided`,
-  `bind_value`), as an empty dict is in Python.
+  `bind_value`), as an empty dict is in Python. A `TRUE` / `FALSE` argument
+  given as `NULL` or `NA` takes its default (`flag_or`): `isTRUE(x)` makes
+  `NA` FALSE, which is the default only where the default is `FALSE` (it
+  would make `active_only = NA` read the full history).
 - **R evaluates arguments lazily.** `private$send` forces the SQL text before
   it looks at the parameters, because a caller may build the text while
   binding them; keep that, and prefer building the text into a variable

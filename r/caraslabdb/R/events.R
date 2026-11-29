@@ -83,7 +83,7 @@ CarasLabDB$set("private", "insert_event", function(base, table, detail, carry_in
     artifacts <- list()
     old <- stored_text(base$supersedes)
     if (is_provided(old)) {
-      if (isTRUE(carry_inputs)) {
+      if (flag_or(carry_inputs, "carry_inputs", TRUE)) {
         inputs <- private$rows_as_text("event_input", "r.event_id = $1::uuid", old,
                                        "artifact_id")
         inputs <- lapply(inputs, function(edge) edge[names(edge) != "event_id"])

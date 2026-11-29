@@ -148,6 +148,18 @@ def test_json_encode_keeps_digits():
             V.json_encode(bad)
 
 
+def test_a_json_date_time_names_its_zone():
+    zone = zoneinfo.ZoneInfo("America/New_York")
+    t = datetime.datetime(2026, 7, 2, 10, 0, 0, 123456, tzinfo=zone)
+    assert V.json_encode({"t": t}) == '{"t": "2026-07-02T10:00:00.123456-04:00"}'
+    # Without a zone it is refused, as every other time is: written as it is,
+    # the text would name no instant.
+    with raises("unzonedTime"):
+        V.json_encode({"t": datetime.datetime(2026, 7, 2, 10, 0)})
+    with raises("unzonedTime"):
+        V.bind({"times": [t, datetime.datetime(2026, 7, 2, 10, 0)]})
+
+
 # --- binding ----------------------------------------------------------------
 
 def test_bind_leaves_out_what_is_not_given():
@@ -163,11 +175,16 @@ def test_bind_numbers_keep_their_digits():
     assert V.bind(64) == ("%s", [64])
     # A float that is a whole number is that whole number: 72.0 is stored as
     # 72, as the MATLAB class and the R client store it, not as 72.0.
+    # At any size: from 2**53 to 1e16 repr writes "9007199254740992.0", which
+    # a numeric would keep with a decimal place; beyond, the whole number the
+    # shortest decimal names (2**70 prints as 1.1805916207174113e+21).
     for whole, expected in ((72.0, 72), (1.2e10, 12000000000), (-3.0, -3), (0.0, 0),
-                            (2.0**52, 2**52)):
+                            (2.0**52, 2**52), (2.0**53, 2**53), (9.5e15, 9500000000000000),
+                            (-2.0**53, -2**53), (1e16, 10**16), (1e22, 10**22),
+                            (2.0**70, 1180591620717411300000)):
         placeholder, (bound,) = V.bind(whole)
-        assert type(bound) is int and bound == expected
-    assert V.bind(1e22) == ("%s", [decimal.Decimal("1e+22")])        # beyond 2**53: as printed
+        assert type(bound) is int and bound == expected, whole
+        assert float(bound) == whole                                # the same double
     assert V.bind(decimal.Decimal("72.0")) == ("%s", [decimal.Decimal("72.0")])
     assert str(V.bind(decimal.Decimal("72.0"))[1][0]) == "72.0"       # a Decimal keeps its digits
     assert V.bind(True) == ("%s", [True])
@@ -202,6 +219,20 @@ def test_numpy_and_pandas_scalars_are_taken_as_python_values():
     with raises("unzonedTime"):
         V.bind(pd.Timestamp("2026-07-02T10:00:00"))
     assert V.json_encode({"a": np.array([1, 2]), "b": np.float64(0.5)}) == '{"a": [1, 2], "b": 0.5}'
+    # A datetime64 names no zone. One finer than microseconds (pandas' unit)
+    # is a bare count of nanoseconds to numpy, never to be written as a number.
+    for unit in ("us", "ns"):
+        moment = np.datetime64("2026-07-02T10:00:00", unit)
+        with raises("unzonedTime"):
+            V.bind(moment)
+        with raises("unzonedTime"):
+            V.json_encode({"t": moment})
+        with raises("unzonedTime"):
+            V.json_encode({"t": np.array([moment])})
+    with raises("invalidValue"):
+        V.bind(np.timedelta64(5, "ns"))
+    assert V.bind(np.datetime64("NaT", "ns")) == ("NULL", [])
+    assert V.bind(np.datetime64("2026-07-02")) == ("%s", [datetime.date(2026, 7, 2)])
 
 
 def test_a_trailing_newline_does_not_pass_validation():
