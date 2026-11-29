@@ -437,7 +437,15 @@ records:
   a member could have planted a better-matching overload of a built-in.
   `grants.sql` also takes CREATE on schema `public` from PUBLIC (granted by
   PostgreSQL 14). Any new function must pin it (`tests/roles_test.sql`
-  asserts both). Checks that are triggers rather than
+  asserts both). **A `SECURITY DEFINER` function is REVOKEd from PUBLIC**
+  in `schema.sql` (`roles_test.sql` asserts it for every one in schema
+  `lab`), a trigger function too: PostgreSQL checks EXECUTE on a trigger
+  function only when a trigger is created, so a member could otherwise
+  attach it to a table of their own and run it with the owner's privileges
+  (`fn_log_row_change` would append forged `row_history`). Such a trigger
+  function also refuses a table it was not written for (`fn_log_row_change`:
+  outside schema `lab`; `fn_project_badge_on_insert`: other than
+  `lab.project`). Checks that are triggers rather than
   constraints (tag policy, one active row per file, acyclic provenance) take
   a transaction-level advisory lock so they hold under concurrent writers.
 - **Renaming a subject** is `lab.fn_rename_subject` only. `grants.sql` gives

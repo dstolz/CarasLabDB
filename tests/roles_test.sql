@@ -253,6 +253,23 @@ SELECT pg_temp.expect_error(
     'permission denied');
 DROP TABLE pg_temp.project;
 
+-- May not write row_history through its trigger function either: a table of
+-- the member's own, named like a lab table, cannot take the function, so no
+-- history of changes that never happened can be appended.
+CREATE TEMP TABLE row_history_before AS SELECT count(*) AS n FROM lab.row_history;
+CREATE TEMP TABLE subject (subject_id text PRIMARY KEY, notes text);
+INSERT INTO pg_temp.subject VALUES ('FORGED', 'a');
+SELECT pg_temp.expect_error(
+    $q$CREATE TRIGGER t AFTER UPDATE ON pg_temp.subject
+       FOR EACH ROW EXECUTE FUNCTION lab.fn_log_row_change('subject_id')$q$,
+    'permission denied');
+UPDATE pg_temp.subject SET notes = 'b';
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.row_history) = (SELECT n FROM row_history_before)
+    AND NOT EXISTS (SELECT 1 FROM lab.row_history WHERE row_key ->> 'subject_id' = 'FORGED'),
+    'a member cannot append rows to row_history through a table of their own');
+DROP TABLE pg_temp.subject, row_history_before;
+
 -- May not rename a subject: not through the function, not with a plain
 -- UPDATE, and not by setting the maintenance flags by hand.
 SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('R1', 'R1x')$q$, 'permission denied');
@@ -385,6 +402,24 @@ SELECT pg_temp.assert(
                   AND a.privilege_type = 'CREATE')
     AND NOT has_schema_privilege('rt_member', 'public', 'CREATE'),
     'PUBLIC (and so a lab member) may not create objects in schema public');
+-- A SECURITY DEFINER function runs with its owner's privileges, so EXECUTE on
+-- it is a grant of those privileges: none in schema lab keeps PostgreSQL's
+-- default EXECUTE for PUBLIC. For a trigger function this is what stops a
+-- member attaching it to a table of their own (EXECUTE is checked only when a
+-- trigger is created).
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'lab' AND p.prosecdef
+                  AND EXISTS (SELECT 1
+                              FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                              WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE')),
+    'no SECURITY DEFINER function in schema lab may be executed by PUBLIC: ' ||
+    coalesce((SELECT string_agg(p.oid::regprocedure::text, ', ')
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'lab' AND p.prosecdef
+                AND EXISTS (SELECT 1
+                            FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                            WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE')), ''));
 
 -- ---------------------------------------------------------------------------
 -- The read-only login (lab_ro)
