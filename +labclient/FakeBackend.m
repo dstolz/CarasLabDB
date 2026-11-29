@@ -10,8 +10,10 @@ classdef FakeBackend < labclient.Backend
     %   "existing" (nothing written), the same id with another digest is
     %   CarasLabDB:idConflict, a session or subject that is not there is
     %   refused (the foreign keys), a file already registered with the same
-    %   bytes at the same path is reused (Unchanged), an input or a
-    %   "replaces" row that is not there is skipped. Dispositions keeps
+    %   bytes at the same path is reused (Unchanged; restored when it was
+    %   recorded as gone), an output's "replaces" row is recorded replaced
+    %   by it (a reused file's too), an input or a "replaces" row that is
+    %   not there is skipped. Dispositions keeps
     %   when each happened (occurred_at, as the database does), and
     %   addDisposition refuses what the database's policy refuses: a file
     %   already gone, a "replaced" file whose successor is not other bytes
@@ -19,7 +21,15 @@ classdef FakeBackend < labclient.Backend
     %   bytes at another place, a "deleted" or "restored" one with a
     %   successor, no time. recordEvent refuses a Detail field that is not
     %   a column of the event's type (labclient.Bundles.detailColumns), an
-    %   analysis status that is none of the three, and no time. Fail makes the next
+    %   analysis status given that is none of the three (a number too, as
+    %   CarasLabDB does; [] and NaN are not given), and no time.
+    %
+    %   What became of an event since it was written: Retracted lists the
+    %   events retracted (lab.retraction), Superseded the ones corrected
+    %   (event_id, and superseded_by, an event of Events). eventRows answers
+    %   as lab.event_active, or with ActiveOnly=false as lab.event_version
+    %   (superseded_by, is_current, is_retracted); a withdrawn event's files
+    %   stay in Artifacts, as lab.artifact_active keeps them. Fail makes the next
     %   call of a method fail: struct("Method", "recordEvent", "Identifier",
     %   "CarasLabDB:transactionInterrupted", "Message", "...", "AfterWrite",
     %   false); AfterWrite true writes first and then fails, as a commit
@@ -70,6 +80,9 @@ classdef FakeBackend < labclient.Backend
         DispositionTimes (1,1) logical = true   % false: dispositions come back with no occurred_at, as a backend that gives none
         Verifications table = table(strings(0, 1), strings(0, 1), NaT(0, 1, "TimeZone", "UTC"), ...
             'VariableNames', {'artifact_id', 'status', 'verified_at'})
+        Retracted (:,1) string = strings(0, 1)   % ids of the events retracted since they were written
+        Superseded table = table(strings(0, 1), strings(0, 1), ...
+            'VariableNames', {'event_id', 'superseded_by'})   % the events corrected, and the event that corrected each
     end
 
     properties (SetAccess = private)
@@ -248,8 +261,8 @@ classdef FakeBackend < labclient.Backend
                     strjoin(bad, ", "), strjoin(allowed, ", "));
             end
             if string(req.EventType) == "analysis" && isfield(req.Detail, "status") ...
-                    && (ischar(req.Detail.status) || isstring(req.Detail.status)) ...
-                    && ~any(string(req.Detail.status) == labclient.Bundles.Statuses)
+                    && labclient.FakeBackend.isGiven(req.Detail.status) ...
+                    && ~all(ismember(string(req.Detail.status), labclient.Bundles.Statuses))
                 error("CarasLabDB:invalidValue", "Detail.status must be one of %s (fake).", ...
                     strjoin(labclient.Bundles.Statuses, ", "));
             end
@@ -333,9 +346,17 @@ classdef FakeBackend < labclient.Backend
                 doneAt = req.Detail.finished_at;
             end
             doneAt.TimeZone = "UTC";
+            for j = reshape(find(unchanged), 1, [])
+                % the same bytes written again: a file recorded as gone is back (restored)
+                D = obj.Dispositions(obj.Dispositions.artifact_id == ids(j), :);
+                if height(D) > 0 && D.disposition(end) ~= "restored"
+                    dsp = [dsp; table(ids(j), "restored", "", doneAt, 'VariableNames', ...
+                        obj.Dispositions.Properties.VariableNames)]; %#ok<AGROW>
+                end
+            end
             for j = 1:n
                 r = string(req.Outputs(j).replaces);
-                if r == "" || unchanged(j); continue; end
+                if r == "" || r == ids(j); continue; end   % a reused file replaces what it names too
                 if ~any(obj.Artifacts.artifact_id == r); skippedRep(end + 1, 1) = r; continue; end %#ok<AGROW>
                 dsp = [dsp; table(r, "replaced", ids(j), doneAt, 'VariableNames', ...
                     obj.Dispositions.Properties.VariableNames)]; %#ok<AGROW>
@@ -357,11 +378,26 @@ classdef FakeBackend < labclient.Backend
         end
 
         function T = eventRows(obj, filters)
+            %eventRows  The events as lab.event_active has them; with ActiveOnly=false every version, as lab.event_version.
             obj.requireOpen("eventRows");
             E = obj.Events;
             T = table(string({E.event_id}).', string({E.event_type}).', string({E.session_id}).', ...
                 string({E.subject_id}).', string({E.digest}).', ...
                 'VariableNames', {'event_id', 'event_type', 'session_id', 'subject_id', 'client_digest'});
+            sup = strings(height(T), 1);
+            for k = 1:height(T)
+                j = find(obj.Superseded.event_id == T.event_id(k), 1);
+                if ~isempty(j); sup(k) = obj.Superseded.superseded_by(j); end
+            end
+            ret = reshape(ismember(T.event_id, obj.Retracted), [], 1);
+            cur = sup == "" & ~ret;
+            if ~isfield(filters, "ActiveOnly") || isequal(filters.ActiveOnly, true)
+                T = T(cur, :);   % neither superseded nor retracted
+            else
+                T.superseded_by = sup;
+                T.is_current = cur;
+                T.is_retracted = ret;
+            end
             T = labclient.FakeBackend.filterRows(T, filters);
         end
 
@@ -552,6 +588,21 @@ classdef FakeBackend < labclient.Backend
     end
 
     methods (Static, Access = private)
+        function tf = isGiven(v)
+            %isGiven  True for a value CarasLabDB.recordEvent writes (its pIsProvided): not [], NaN, NaT or a missing string.
+            if isstring(v)
+                tf = isscalar(v) && ~ismissing(v);
+            elseif isdatetime(v)
+                tf = ~isempty(v) && ~all(isnat(v(:)));
+            elseif isnumeric(v)
+                tf = ~isempty(v) && ~all(isnan(v(:)));
+            elseif isa(v, "missing")
+                tf = false;
+            else
+                tf = ~isempty(v);
+            end
+        end
+
         function T = filterRows(T, filters)
             %filterRows  The rows of T whose columns equal each filter (snake_case of the field).
             if isempty(T) || width(T) == 0
