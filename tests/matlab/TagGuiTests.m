@@ -1644,6 +1644,12 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             end
             stop(t);
             obs("__ran") = true;
+            % Waiting (uiwait) is not the same as drawn: a gesture sent while
+            % the window's view is still being made ready waits on it from
+            % inside its own dispatch and does not complete (seen on the
+            % latest release: GestureNotCompleted on the first choose). Let
+            % the window settle first.
+            TagGuiTests.quiet(f(1));
             try
                 steps(TagGuiTests.editorParts(f(1)), obs);
             catch ME
@@ -1661,6 +1667,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             end
             stop(t);
             obs("__ran") = true;
+            TagGuiTests.quiet(f(1));     % let the view be ready before the first gesture (see DRIVE)
             try
                 steps(f(1), obs);
             catch ME
