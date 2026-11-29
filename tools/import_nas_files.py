@@ -162,7 +162,11 @@ def parse_roots(pairs):
     names = sorted(real)
     for i, a in enumerate(names):
         for b in names[i + 1:]:
-            if os.path.commonpath([real[a], real[b]]) in (real[a], real[b]):
+            try:
+                common = os.path.commonpath([real[a], real[b]])
+            except ValueError:       # two drives or UNC shares (Windows): not nested
+                continue
+            if common in (real[a], real[b]):
                 raise Usage("storage roots %r (%s) and %r (%s) contain each other"
                             % (a, roots[a], b, roots[b]))
     for name, path in roots.items():

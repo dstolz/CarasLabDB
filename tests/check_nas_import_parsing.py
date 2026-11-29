@@ -1531,6 +1531,38 @@ def check_n4_unresolved_pools(tmp):
           "N4 a recording under an unknown folder blocks the subject in its name")
 
 
+def check_roots_on_two_windows_drives(tmp):
+    """--root: roots on two Windows drives or UNC shares are not nested; one in another is.
+
+    On Windows, ``os.path.commonpath`` raises ValueError for paths on two
+    drives or shares. ``import_nas_files.parse_roots`` is called here with
+    ``ntpath``'s ``commonpath`` and ``normcase``, and a ``realpath`` that gives
+    the Windows path each (real, non-empty) folder stands for.
+    """
+    import ntpath
+    import import_nas_files as tool
+    windows = {"c": "C:\\Lab\\NAS", "d": "D:\\Lab", "unc": "\\\\nas1\\data",
+               "unc2": "\\\\nas2\\data", "inner": "c:\\LAB\\nas\\Rig3"}
+    folder = {k: os.path.join(tmp, "windows_root_" + k) for k in windows}
+    for path in folder.values():
+        write(os.path.join(path, "x.txt"), b"x")            # a root is refused when empty
+    real = {folder[k]: v for k, v in windows.items()}
+    saved = os.path.realpath, os.path.normcase, os.path.commonpath
+    os.path.realpath, os.path.normcase, os.path.commonpath = (
+        real.__getitem__, ntpath.normcase, ntpath.commonpath)
+    try:
+        got = tool.parse_roots(["%s=%s" % (k, folder[k]) for k in ("c", "d", "unc", "unc2")])
+        check(sorted(got) == ["c", "d", "unc", "unc2"], "roots on two drives: %s" % got)
+        try:
+            tool.parse_roots(["c=" + folder["c"], "inner=" + folder["inner"]])
+        except tool.Usage as exc:
+            check("contain each other" in str(exc), "nested roots on one drive: %s" % exc)
+        else:
+            fail("a root inside another on one drive (other letter case) was accepted")
+    finally:
+        os.path.realpath, os.path.normcase, os.path.commonpath = saved
+
+
 def check_g_group_amp_count():
     """G: a v3 group's amplifier-count field must equal its type-0 records."""
     h = rhd_header(n_amp=4, n_adc=1)
@@ -1601,7 +1633,8 @@ def check_e_hooks(tmp):
     for code in ("would_correct", "content_changed", "late_recording", "path_case_conflict",
                  "registered_but_withdrawn", "copy_ambiguous", "copy_event_mismatch",
                  "duplicate_content", "session_conflict", "local_time_nonexistent",
-                 "local_time_ambiguous", "unknown_subject", "name_case_conflict"):
+                 "local_time_ambiguous", "unknown_subject", "name_case_conflict",
+                 "copy_session_mismatch"):
         check(code in REASON_CODES, "E3 %s" % code)
 
 
@@ -1636,6 +1669,7 @@ def main():
         check_n2_nested_damage()
         check_n3_verify_cost(tmp)
         check_n4_unresolved_pools(tmp)
+        check_roots_on_two_windows_drives(tmp)
         check_g_group_amp_count()
         check_e_hooks(tmp)
     finally:
