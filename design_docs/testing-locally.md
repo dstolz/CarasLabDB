@@ -393,9 +393,10 @@ whose row counts match the manifest. Add `--pg-bin "C:\Program
 Files\PostgreSQL\16\bin"` if the programs are not on the PATH.
 
 `tests/check_backup_restore.py` does the same end to end, and also checks
-that `--check` fails on a dump cut short and that rows written during a
+that `--check` fails on a dump cut short, that rows written during a
 backup (just before and just after `pg_dump`) leave the restore matching
-its manifest. It commits those rows (two `lab.project` rows named
+its manifest, and the status files `--status-dir` writes (also for a failed
+run, a usage error and an unexpected exception). It commits those rows (two `lab.project` rows named
 `backup-check-*-<random>`), so run it on a scratch database with the grants,
 as a superuser; it needs `pip install "psycopg[binary]"` and the PostgreSQL
 programs on the PATH (or `--pg-exec CMD`, passed to both tools):
@@ -405,6 +406,29 @@ $env:PGUSER = "postgres"; $env:PGDATABASE = "lab_test"; python tests\check_backu
 ```
 
 **Pass:** `check_backup_restore: OK`.
+
+`tests/check_pitr.py` is the point-in-time recovery drill (`tools/pitr_lab.py`,
+[deployment-windows.md](deployment-windows.md) §4.5 and §5.1). It needs the
+PostgreSQL **server** programs (`initdb`, `pg_ctl`, `postgres`, and `psql`,
+`pg_basebackup`, `pg_verifybackup`, `pg_waldump` of the same version) and an
+account PostgreSQL accepts, not root. It initialises its own clusters in a
+temporary folder on free ports of 127.0.0.1, and touches no other server and
+no `PG*` variable:
+
+```bash
+python3 tests/check_pitr.py --pg-bin /usr/lib/postgresql/16/bin   # as root: sudo -u postgres ...
+```
+
+**Pass:** `check_pitr: OK (...)`. It archives through the helper (the same
+bytes again is success; other bytes, the header of another segment or of
+another server are refused and nothing is replaced), takes a base backup,
+restores to a recorded time (paused there with exactly the rows committed up
+to it), takes the database out of that cluster with `backup_lab.py` and
+`restore_lab.py`, restores to the end of the archive, prunes with a second
+base backup, and checks that `check` fails on broken archiving, a damaged and
+an old base backup, and that a base backup prunes nothing while archiving
+fails. It is written to run on Windows as well (`--pg-bin "C:\Program
+Files\PostgreSQL\16\bin"`), but has been run on Linux only.
 
 The file verifier and the live dashboard's export have end-to-end checks.
 `tests/check_verify_artifacts.py` writes rows, so give it its own database;
@@ -418,7 +442,9 @@ $env:PGDATABASE = "lab_test"; python tests\check_lab_data.py
 dropdb -U postgres lab_verify
 ```
 
-**Pass:** `check_verify_artifacts: OK` and `check_lab_data: OK (...)`.
+**Pass:** `check_verify_artifacts: OK` and `check_lab_data: OK (...)`. The
+verifier's check also reads the status file each run writes with
+`--status-dir`.
 `check_lab_data.py` rolls its fixture back, so `lab_test` is left as it was.
 
 The forms server ([forms.md](forms.md)) has its own end-to-end check. It

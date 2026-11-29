@@ -495,6 +495,70 @@ DATABASE lab_restored RENAME TO lab;`), then re-run `grants.sql`; the full
 runbook is [deployment-windows.md](deployment-windows.md) §5. Test a restore
 after setup and periodically.
 
+**Point-in-time recovery** (continuous WAL archiving and weekly base backups,
+`tools/pitr_lab.py`; why, and what each step checks, is in
+[deployment-windows.md](deployment-windows.md) §4.5 and §5.1). The tool and
+the drill were run on Linux with PostgreSQL 16 (`tests/check_pitr.py`, on a
+cluster whose configuration files are in its data directory); cron, mounts
+and a Debian cluster with its configuration in `/etc` were not. The archive
+folder and the base-backup folder belong on another disk or a mount of
+another machine, owned by `postgres`, mode `700`: they hold a complete copy
+of the database. The server runs `archive_command` as `postgres`, and the
+helper adds each file with a hard link (so that it never replaces one): the
+folder's file system must allow hard links (local file systems and NFS do;
+check an SMB mount with the drill). On Debian/Ubuntu `pg_verifybackup` and
+`pg_ctl` are not on the `PATH`, hence `--pg-bin`. Once:
+
+```bash
+sudo -u postgres python3 /srv/CarasLabDB/tools/pitr_lab.py init-archive /mnt/offsite/caraslabdb-wal
+```
+
+It prints the lines for `postgresql.conf` (Debian/Ubuntu:
+`/etc/postgresql/16/main/postgresql.conf`), here:
+
+```
+archive_mode = on
+archive_timeout = 300
+archive_command = '/usr/bin/python3 /srv/CarasLabDB/tools/pitr_lab.py archive-wal /mnt/offsite/caraslabdb-wal "%p" "%f"'
+```
+
+then `sudo systemctl restart postgresql`. Base backups weekly and the check
+daily, from the `postgres` crontab:
+
+```cron
+15 4 * * 0 python3 /srv/CarasLabDB/tools/pitr_lab.py base-backup --pg-bin /usr/lib/postgresql/16/bin --archive-dir /mnt/offsite/caraslabdb-wal --log-file /var/backups/caraslabdb/base-backup.log /mnt/offsite/caraslabdb-base
+5  8 * * * python3 /srv/CarasLabDB/tools/pitr_lab.py check --pg-bin /usr/lib/postgresql/16/bin --archive-dir /mnt/offsite/caraslabdb-wal /mnt/offsite/caraslabdb-base || echo "CarasLabDB WAL archive needs attention" | mail -s "CarasLabDB WAL archive" admin@example.edu
+```
+
+To recover to a moment, build a new data directory and start it on another
+port (it pauses at the target; `SELECT pg_wal_replay_resume();` opens it),
+then take the database out with `backup_lab.py --port 5433` and
+`restore_lab.py` as in [deployment-windows.md](deployment-windows.md) §5.1:
+
+```bash
+sudo -u postgres python3 /srv/CarasLabDB/tools/pitr_lab.py prepare-restore \
+    --pg-bin /usr/lib/postgresql/16/bin --archive-dir /mnt/offsite/caraslabdb-wal \
+    --target-time 2026-11-29T14:05:00-05:00 --new-port 5433 \
+    /mnt/offsite/caraslabdb-base /var/lib/postgresql/pitr_1405
+sudo -u postgres /usr/lib/postgresql/16/bin/pg_ctl -D /var/lib/postgresql/pitr_1405 \
+    -l /var/lib/postgresql/pitr_1405/restore.log start
+```
+
+A base backup of a Debian cluster has no `postgresql.conf` or `pg_hba.conf`
+(they are in `/etc`); `prepare-restore` then writes ones that accept local
+connections only (peer over the socket, passwords over 127.0.0.1), and every
+other setting is PostgreSQL's default. A setting raised in `/etc`
+(`max_connections`, say) must be repeated in the new folder's
+`postgresql.conf` before it starts, or replay may stop with "insufficient
+parameter settings".
+
+**Status files for the dashboard.** Give the backup, backup check, verifier,
+base-backup and WAL check jobs `--status-dir /var/lib/caraslabdb/status` (a
+folder that exists, writable by the accounts that run them and readable by
+the dashboard's); each writes `<task>.json` there when it ends, whatever the
+outcome ([deployment-windows.md](deployment-windows.md) §4.6). The folder
+holds no secrets.
+
 **File verification and integrity report.** On a machine that mounts the NAS,
 as `lab_verifier` (it needs `pip install "psycopg[binary]"`):
 

@@ -1,6 +1,6 @@
 # Schema, privilege, live-dashboard, verifier, backup and restore, MCP server
 # and Python client checks against every supported PostgreSQL major version
-# (job `tests`); the
+# (job `tests`, which also runs the point-in-time recovery drill once); the
 # R client with RPostgres (`r-client`); the MATLAB files parsed with Octave
 # (`matlab-syntax`); the toolboxes' calls into +labclient (`consumers`); and
 # the MATLAB tests of tests/matlab/ in MATLAB, against a PostgreSQL service
@@ -170,6 +170,21 @@ jobs:
           else
             echo "The runner's pg_dump is version $client: checked through the container only."
           fi
+
+      # Point-in-time recovery (tools/pitr_lab.py): a cluster of its own,
+      # archiving through the helper, a base backup, a restore to a moment and
+      # to the end of the archive, and the check failing on broken archiving.
+      # It needs the server's own files, so it uses the runner's PostgreSQL
+      # programs (tests/check_pitr.py takes the newest complete
+      # /usr/lib/postgresql/<v>/bin), not the service: one version whatever
+      # the matrix says, so it runs in the first entry only.
+      - name: Point-in-time recovery drill
+        if: strategy.job-index == 0
+        run: |
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get install -y -q postgresql
+          fi
+          python tests/check_pitr.py
 
       - name: Live dashboard page is up to date with its generator
         run: |
