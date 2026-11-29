@@ -109,14 +109,27 @@ data. It has nine parts:
   It **writes, as each member's own
   login**: the page's sign-in opens a psycopg connection with the member's
   login and password, kept in memory per browser session (HttpOnly,
-  SameSite=Strict cookie; the password is dropped after connecting). Never
+  SameSite=Strict cookie; the server keeps no copy of the password, but
+  libpq keeps it inside the open connection, `conn.info.password`, until the
+  session ends). Never
   replace that with a shared login. POSTs need `X-CarasLab-Forms: 1` and a
-  same-origin `Origin`; JSON bodies refuse fractional numbers, since every
+  same-origin `Origin`, and those with a session `X-CarasLab-Login`, the
+  login the page shows (an outbox item: its author's): one naming another
+  login than the cookie's session (a sign-in in another tab) is 401
+  `signed_out` with nothing done, so nothing is recorded under a login the
+  page does not show. Only a lost connection (closed, or SQLSTATE class 08)
+  signs a member out; a timeout or deadlock is a retryable 503. JSON bodies
+  refuse fractional numbers, since every
   value travels as the text typed. After each change `csv_export.py`
   regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`)
   from the database: atomic replace, `_manifest.json` of the hashes it wrote,
   hand-edited files renamed aside, locked files retried every minute as the
-  `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all. The page uses
+  `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all;
+  `csv_export.root_lock` (a thread lock and a file lock on
+  `_manifest.lock`, shared with `--rebuild-csv`) is held from reading a
+  subject's entries to writing its file. Times are in `--csv-time-zone`, else
+  the login's own default zone (the session's reset value: connections set
+  UTC with `SET`, never with a startup option). The page uses
   no external resources and no inline script (strict CSP), puts all
   user-typed text in with `textContent`, uses relative URLs (it is served
   under `/forms/` by the proxy), and keeps every entry in an IndexedDB outbox
@@ -197,11 +210,22 @@ data. It has nine parts:
   `design_docs/mcp-server.md`.
 - **`tools/`** — Python scripts, cross-platform, standard library only except
   that the verifier and the NAS importer need psycopg: `backup_lab.py` (database + roles +
-  manifest, verified, prunes only after success, `--check HOURS` for
-  monitoring, `--copy-to` for an off-machine copy), `restore_lab.py` (roles +
+  manifest; a psql session that reads no table exports a snapshot and holds
+  it open while `pg_dump --snapshot` dumps it and the manifest is counted in
+  it, so both have the same rows; the dump is verified by reading it to its
+  end, never `pg_restore --list` alone;
+  prunes only after success, `--check HOURS` for monitoring, which reads
+  the newest dump to its end too, `--copy-to` for an off-machine copy;
+  `--pg-exec` keeps working: every program goes through the prefix),
+  `restore_lab.py` (roles +
   database into a NEW database, checked against the manifest),
   `verify_artifacts.py` (hashes the files under mounted storage roots and
-  appends `artifact_verification` rows; needs a login inheriting `lab_rw`),
+  appends `artifact_verification` rows; needs a login inheriting `lab_rw`;
+  `missing` only for a path not found while its root still looks mounted --
+  same device, not empty, looked at again before each `missing` -- any other
+  error skips the file, a root that drops skips its remaining files; exit 0
+  / 1 missing or mismatch / 3 a file not checked / 2 usage, connection or a
+  database error),
   `import_nas_files.py` with its package `tools/nas_import/` (searches the
   directories listed in `lab.scan_directory` for files not yet registered and
   registers a session, an event and `artifact` rows with `ok` verifications:
@@ -321,12 +345,16 @@ records:
   made), and `trg_verification_not_future` refuses a `verified_at` more than
   five minutes ahead of the database's clock. `trg_artifact_matches_event` requires an
   artifact's subject/session to agree with its producing event's.
-- **Trigger functions pin `search_path`** (`SET search_path = pg_catalog,
-  pg_temp`) and refer to `lab` objects by qualified name. This is a security
-  boundary: a subject rename cascades into the append-only tables as their
-  owner, and an unpinned trigger function would resolve names with the
-  caller's search path. Any new trigger function must do the same
-  (`tests/roles_test.sql` asserts it). Checks that are triggers rather than
+- **Every function pins `search_path`** (`SET search_path = pg_catalog,
+  pg_temp`), trigger or not, and refers to `lab` objects by qualified name.
+  This is a security boundary: a subject rename cascades into the
+  append-only tables as their owner, and a privileged role (a restore's
+  superuser, the owner) calls `fn_check_integrity` and the others; an
+  unpinned function would resolve names with the caller's search path, where
+  a member could have planted a better-matching overload of a built-in.
+  `grants.sql` also takes CREATE on schema `public` from PUBLIC (granted by
+  PostgreSQL 14). Any new function must pin it (`tests/roles_test.sql`
+  asserts both). Checks that are triggers rather than
   constraints (tag policy, one active row per file, acyclic provenance) take
   a transaction-level advisory lock so they hold under concurrent writers.
 - **Renaming a subject** is `lab.fn_rename_subject` only. `grants.sql` gives
@@ -349,7 +377,9 @@ records:
   semantics, and `fn_tag_filter_problems` the check every client runs first
   so a mistyped token is an error rather than a silently wrong result.
   "Latest" in `tag_current` is insertion order (`assignment_id`), never
-  `applied_at`. **No derived `entity_id` column on `tag_assignment`:** the
+  `applied_at`; the policy trigger draws the id after it holds its lock,
+  never the client's (also in `variable_value`, `artifact_disposition`,
+  `scan_run`, `scan_file`: every log read "latest by id"). **No derived `entity_id` column on `tag_assignment`:** the
   subject-rename hatch in `fn_forbid_mutation` passes only if every column
   except `subject_id` is unchanged under the cascade, so a stored copy of the
   id would make `fn_rename_subject` fail for tagged subjects — `entity_id` is
@@ -359,7 +389,8 @@ records:
 - **Variables** (user-defined named values, e.g. `probe depth` = 1200 um on
   a session) use the same pattern as tags: mutable definitions (`variable`,
   in `row_history`; name never changes, `value_type` and `units` frozen once
-  it has a value) and an append-only value log (`variable_value`, `set` /
+  it has a value or a form version binds a field to it, under a lock per
+  variable the value writers share) and an append-only value log (`variable_value`, `set` /
   `unset` rows); `variable_current` is the latest value per entity and
   variable, `entity_variables` all of an entity's values as one jsonb object.
   **`lab.fn_set_variable` is the write path** (defines on first use; setting
@@ -387,7 +418,13 @@ records:
   values, unsets cleared ones and carries tags. Values are the text typed: a
   JSON number is refused, and a number only in the form `numeric::text` gives
   back (`fn_form_number_ok`; `1.50` stays `1.50`, `1e3` is refused, never
-  rewritten). `observation_active` and `fn_subject_project_columns` are the
+  rewritten). Text a spreadsheet would run as a formula is refused in a
+  value, an option, the note and the session label: `lab.fn_formula_problem`
+  is the one rule (a start of `=`, `@`, tab, CR, or `+`/`-` not followed to
+  the end by a plain number by `fn_form_number_ok`), never a rewrite. A
+  correction locks the entry it corrects, the lock `fn_set_entry_note` /
+  `fn_set_entry_tags` take before deciding the entry is current.
+  `observation_active` and `fn_subject_project_columns` are the
   reads (never `entity_variables`, which turns numbers into JSON numbers).
   **Tags of an entry** are ordinary tags on its event, written through
   `lab.fn_tag`, never a column: a template version's `definition.tags`
@@ -409,7 +446,10 @@ records:
   `scan_directory` is the administrator's list of NAS directories to search
   (mutable, in `row_history`, as is `scan_layout`); `scan_run`,
   `scan_run_result` and `scan_file` are append-only logs, never a mutable
-  "status" column. `scan_file` is the scan memory: a row is appended only
+  "status" column; their ids and a run's `started_at` / `finished_at` are
+  the database's (`trg_scan_run_policy`, `trg_scan_run_result_policy`,
+  `trg_scan_file_policy`; only a role with the owner's privileges keeps the
+  times it gives). `scan_file` is the scan memory: a row is appended only
   when what is seen of a file differs from its latest row for that path
   (`status` `pending` / `registered` / `known` / `held` / `cleared`; a
   `pending` row also carries a `reason`: the pairing state of an ePsych
@@ -466,10 +506,9 @@ records:
     SHA-256); a clash with a session of another client does not hold it
     before the files are read. An ePsych session paired with a recording is
     added only to an event in the recording's session (else
-    `copy_session_mismatch`, by `run` and `scan`; `apply` checks the
-    recording again), never apart from it. Some but not all of its data
-    files in other events is `copy_partial` (in an event this tool wrote:
-    `duplicate_content`):
+    `copy_session_mismatch`, by `run` and `scan`), never apart from it.
+    Some but not all of its data files in other events is `copy_partial` (in
+    an event this tool wrote: `duplicate_content`):
     `run` never adds part of a recording to another event, and `scan` plans
     `attach_copy` with the rest only when every matching file is in one event
     of the same type and subject. A file another client registered with md5 is
@@ -484,11 +523,14 @@ records:
     unless its `reviewed.group_basis` equals the plan's (files with sizes and
     mtimes, subject, session, time, detail, pairing), the plan's listing is at
     least the directory's current `min_age_min` old, and the database is as
-    the scan found it (`expect`). It reads files to their end again only
-    with `--reread`; otherwise every SHA-256 comes from the plan. The plan's
-    digest line is a plain SHA-256 (accident, not tampering), its database
-    identity cannot tell a physical clone, and `reviewed.FORMAT` changes with
-    the plan's shape.
+    the scan found it (`expect`); a paired ePsych session (`register`,
+    `attach_copy`, `correct`, `move_session`) also needs its recording's
+    event still active and in the session the plan names, checked inside the
+    group's transaction (`reviewed.paired_recording`). It reads files to their
+    end again only with `--reread`; otherwise every SHA-256 comes from the
+    plan. The plan's digest line is a plain SHA-256 (accident, not
+    tampering), its database identity cannot tell a physical clone, and
+    `reviewed.FORMAT` changes with the plan's shape.
   - **One transaction per group** (session, event, artifacts, `ok`
     verifications, memory rows). Ids are `uuid5` of fixed text under a
     namespace that never changes, the event keeps its digest in
@@ -613,7 +655,9 @@ Key behaviors baked into the class:
   Kind=)`, `getVariableDefinitions`, `updateVariableDefinition`,
   `retireVariable` (inline). Writes go through `lab.fn_set_variable` /
   `fn_unset_variable` / `fn_define_variable`; static `normalizeVariableName`
-  mirrors `fn_canonical_variable`.
+  mirrors `fn_canonical_variable` (white space is the Unicode White_Space
+  set in all three clients: the database's `\s` follows its locale, so the
+  clients fold every character it may fold and send the canonical name).
 - Retraction and housekeeping: `retractEvent(id, reason)` /
   `retractArtifact(id, reason)` (through `lab.fn_retract`), `checkIntegrity()`
   (`lab.fn_check_integrity()`), `addHusbandryBatch(T, OccurredAt=)` (one
@@ -628,12 +672,29 @@ Key behaviors baked into the class:
   safe to send again: the digest is stored in `event.attributes.client_digest`;
   the same id and digest is "existing", another digest
   `CarasLabDB:idConflict`; a file already registered with the same bytes at
-  the same path is reused and listed in `attributes.unchanged_outputs`;
-  `MissingInputs="skip"` leaves out inputs not yet in the database
-  (`addEventInput(..., IfExists="skip")` adds them later). Its Detail and
+  the same path is reused (its *active* row, in `artifact_active`) and listed
+  in `attributes.unchanged_outputs`, and a file whose rows are all withdrawn
+  (retracted, or corrected to another file) is refused
+  (`CarasLabDB:fileWithdrawn`), never reused; `MissingInputs="skip"` leaves
+  out inputs not yet in the database (`addEventInput(..., IfExists="skip")`
+  adds them later), and an "existing" answer reports again the inputs that
+  still have no edge and the `replaces` rows not recorded (`SkippedInputs`,
+  `SkippedReplaces`), so a sender whose first answer was lost still queues
+  them (`FakeBackend` does the same). Its Detail and
   Outputs field names are checked against fixed column lists (the Detail
-  columns are `CarasLabDB.recordEventColumns(type)`, static, the one list). Every datetime
-  it is given must be zoned (`CarasLabDB:unzonedTime`).
+  columns are `CarasLabDB.recordEventColumns(type)`, static, the one list),
+  and their values, like a correction's overrides (`pMergeOverrides`), are
+  held to the column's kind by `pColumnValue` (the clients' `column_value`
+  rule: `_at` a zoned datetime, never text; the whole-number columns a whole
+  number). Every datetime it is given must be zoned (`CarasLabDB:unzonedTime`);
+  a NaN or Inf in a struct sent to jsonb is `CarasLabDB:invalidJson`, never
+  null. **A path is looked up as the database writes it**:
+  `lab.fn_normalized_path` (backslashes to `/`, white space at the ends, `//`,
+  `.` segments and a trailing `/` removed) is the one definition, applied by
+  the `trg_*_normalize_path` triggers; every client lookup by a given path
+  (`recordEvent` outputs, `recordArtifactMove`, `RelativePath=` of
+  `getArtifacts` / `getSessions`, in all three clients) compares with
+  `lab.fn_normalized_path(<given>)` in SQL, never with the text as given.
   `CarasLabDB.jsonText(text)` (a `CarasLabDBJson` value, at the repository
   root) sends JSON text to a jsonb column as written, never through
   `jsonencode`. The constructor takes `ConnectTimeout=` (sets
@@ -726,7 +787,12 @@ Rules a change must keep:
   an atomic rename (`Outbox.take`/`claim`); a claim keeps a heartbeat
   (`Sync.beat` during long sends) and `recoverStale` gives back one whose
   MATLAB stopped; the old owner then neither finishes nor beats it
-  (`Outbox.owns`). Double sends are harmless by id + digest.
+  (`Outbox.owns`: a claim is owned only while its heartbeat file names it).
+  `recoverStale` ages a claim with no heartbeat from when it first saw it
+  (never by the bundle file's time, which a rename keeps), deletes a stale
+  heartbeat before it moves the bundle back (so a new owner's is never
+  deleted) and keeps the note's flags. Double sends are harmless by id +
+  digest.
 - **`Outbox.put`** returns `added|unchanged|replaced`; a record not sent yet
   (pending, held, failed) is replaced through a take (never half old, half
   new; hash jobs dropped), and `labclient:Outbox:Claimed|Sent|Discarded`
@@ -734,7 +800,9 @@ Rules a change must keep:
 - **A record the database would refuse is kept, held, never dropped and never
   thrown back.** `Bundles.problems(b)` is the one judgment (no time, a
   `Detail` field that is not a column of the event's type, a bad analysis
-  `status`, a husbandry event with no measure); `Outbox.put` writes such a
+  `status` -- any value given, a number too, as `CarasLabDB.recordEvent`
+  judges it -- a husbandry event with no measure, a dataset's
+  `recording_start` that is not time text); `Outbox.put` writes such a
   record in `held` with the sentences as the reason and the flag
   `Outbox.NotSendable`, and returns them as its second output. A toolbox's
   capture must not fail and its record must not be lost, so `Bundles.event`
@@ -760,11 +828,20 @@ Rules a change must keep:
   re-target it (rewrite `record.subject_id`, re-seal). Optional bundle members
   (`dataset.tool`, `record.subject_id`) are left out of the JSON while empty,
   so older records and the golden bundle `tests/matlab/testdata/
-  bundle_event_v1.json` stay byte-exact; `caraslabdb-bundle/1` stays.
+  bundle_event_v1.json` stay byte-exact; `caraslabdb-bundle/1` stays. A JSON
+  detail column (`Bundles.JsonDetail`: `parameters`, `environment`,
+  `hardware_config`) travels as `<name>_json` text, sent with
+  `CarasLabDB.jsonText`; one given as a value is encoded once, by
+  `Bundles.event` (a bundle is decoded and encoded again before it is sent).
 - **Copies.** A record whose raw file is byte for byte a file of a recording
   or behavior event already in the database (`Sync.copyOf`) is recorded as a
-  copy of that event, whichever toolbox sent it first; a record naming another
-  subject than that event's is held.
+  copy of that event, whichever toolbox sent it first: every output becomes a
+  file of that event and its inputs that event's (an edges record), nothing
+  dropped. It is held when that event is not in force (read with
+  `ActiveOnly=false`: retracted, or corrected while its files stayed with it;
+  a withdrawn event's files stay active rows), or when the subject the record
+  is about -- the one it names, or the one its dataset's session, session
+  file or folder name gives -- is not that event's.
 - **Replacement files**: `Bundles.files(EventId=E, Outputs=items)` with an
   item's `Replaces` registers new bytes at the same path of an event already
   sent and records the old file `replaced` (`Sync.sendFiles`). `Replaces` may
@@ -778,7 +855,11 @@ Rules a change must keep:
   nothing is recorded. `FakeBackend` keeps `occurred_at` and refuses what
   `fn_artifact_disposition_policy` refuses, so the tests hold the sender to
   the database's rules. An EVENT record's output is different:
-  `recordEvent`'s `replaces` must name the row present at the path.
+  `recordEvent`'s `replaces` must name the row present at the path. A files
+  record waits only while its event is not in the database: an event
+  corrected since gets the files as files of its version in force, a
+  retracted one holds the record. A send cut off half way is finished when it
+  is sent again (a copy registered before still records what it overwrote).
 - **Husbandry** events (`measure`, `weight_g`, `water_ml`, `health_status`)
   go through `Bundles.event`, `Sync`, both backends and `CarasLabDB.recordEvent`.
 - `SubjectCache` keeps `lab.subject_current` + the `baseline weight` subject
@@ -941,10 +1022,16 @@ are the walkthroughs, and each suite runs its own.
 ## Running things
 
 CI (`.github/workflows/tests.yml`) runs on PostgreSQL 14, 15, 16 and 17. It
-applies the schema, runs `tests/schema_test.sql`, applies `grants.sql` twice
+applies the schema, runs `tests/schema_test.sql` and, on a database of its
+own, `tests/check_schema_concurrency.py` (two writers at once: the policy
+triggers' locks), applies `grants.sql` twice
 and runs `tests/roles_test.sql` (as members of `lab_rw` / `lab_ro`), runs the
 artifact verifier end to end
-(`tests/check_verify_artifacts.py`), runs the NAS importer's parsing check
+(`tests/check_verify_artifacts.py`), backs up `lab_test`, checks the set,
+checks that a dump cut short fails `--check` and restores it with
+`--no-roles` (`tests/check_backup_restore.py`, through the service
+container's own programs with `--pg-exec`, and with the runner's where they
+are the server's version), runs the NAS importer's parsing check
 (`tests/check_nas_import_parsing.py`, no database) and its `run`, `check`,
 `scan` and `apply` end to end against its own database
 (`tests/check_import_nas_files.py`, as the superuser: it creates throw-away
@@ -952,7 +1039,8 @@ roles and backdates its own run rows), runs `lab_data.sql` and checks the JSON
 shape, checks that the live dashboard page is up to date with its generator,
 runs the forms server end to end against its own database
 (`tests/check_forms_server.py`, as the superuser: it creates throw-away
-logins), runs the MCP server's pytest suite, checks that the three clients
+logins), runs the MCP server's pytest suite (a skipped test fails the
+step), checks that the three clients
 have the same methods (`tests/check_clients.py`, text only) and runs the
 Python client's tests against its own database (`python/tests`; a skipped
 test fails the step). The `r-client` job installs `r/caraslabdb` with
@@ -985,12 +1073,17 @@ to exercise the code:
   back throw-away logins).
 - **Artifact verifier**: `python tools/verify_artifacts.py --root
   <storage_root name>=<mount path>` (connection from the `PG*` environment;
-  needs psycopg). It only reads files and appends verification rows.
+  needs psycopg). It only reads files and appends verification rows. Exit
+  0 all ok; 1 a file missing or mismatched; 3 none, but a file could not be
+  checked; 2 usage, connection or a database error during the run.
 - **Backup / restore**: as a PostgreSQL superuser, `python
   tools/backup_lab.py -d lab <dir>` (`--check 26` to test freshness,
   `--copy-to <dir>` for a second copy), then `python tools/restore_lab.py
   <dir>/lab_<stamp>.dump lab_restored` (never overwrites; exit 0 when the row
-  counts match the manifest).
+  counts match the manifest). End to end: `PGDATABASE=<scratch db with
+  schema.sql and grants.sql> python tests/check_backup_restore.py
+  [--pg-exec CMD]` as a superuser (needs psycopg; commits two `lab.project`
+  rows; prints `check_backup_restore: OK`).
 - **NAS importer**: `python tests/check_nas_import_parsing.py` (standard
   library only; prints `check_nas_import_parsing: OK`). End to end:
   `createdb lab_nas && psql -X -q -v ON_ERROR_STOP=1 -d lab_nas -f

@@ -11,9 +11,12 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
     %     - records sent with labclient.Sync, as a toolbox's records are: an
     %       event of no dataset written once; a weighing; a file saved again
     %       and again naming its first version, in order and out of order; a
-    %       copy of a file already there; a record held for a subject the
-    %       database does not have; a dataset's recording, which makes its
-    %       session;
+    %       copy of a file already there, and not of a retracted event's; a
+    %       files record of an event corrected (its version in force) or
+    %       retracted (held) since; a file written again with earlier bytes
+    %       (restored, and what it took the place of replaced); a record
+    %       held for a subject the database does not have; a dataset's
+    %       recording, which makes its session;
     %     - what a backend refuses: a Detail field that is not a column, an
     %       id sent again with another digest, a disposition the policy does
     %       not allow;
@@ -160,6 +163,39 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             fb.captured_at = labclient.Bundles.timeText(at);   % the order of the captures is the test's to set (not in the digest)
         end
 
+        function [b, id] = analysis(tc, name, k, replaces)
+            %analysis  A sealed analysis record of no subject whose one output is NAME (bytes K), in place of REPLACES ("" none).
+            f = tc.file(name, k);
+            id = labclient.Bundles.newId();
+            it = labclient.Bundles.item(f, Role="derived", Kind="result", ArtifactId=id, ...
+                Sha256=labclient.fileSha256(f), Root=tc.Root, Rel=tc.rel(name), Replaces=replaces);
+            b = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), EventType="analysis", ...
+                OccurredAt=labclient.Bundles.now(), Detail=struct("pipeline_name", "contract", "status", "succeeded"), ...
+                Outputs=it));
+        end
+
+        function retract(tc, eventId)
+            %retract  Retract event EVENTID, as a person does (lab.fn_retract): its files stay active rows.
+            if isa(tc.Be, "labclient.FakeBackend")
+                tc.Be.Retracted(end + 1, 1) = string(eventId);
+            else
+                tc.Fx.Db.retractEvent(eventId, "BackendContractTests: entered in error");
+            end
+        end
+
+        function id = supersede(tc, eventId)
+            %supersede  Correct event EVENTID (a new version that supersedes it); the new version's id.
+            if isa(tc.Be, "labclient.FakeBackend")
+                req = tc.request("behavior", struct("task", "detect", "trials_completed", 12));
+                tc.Be.recordEvent(req);
+                id = string(req.EventId);
+                tc.Be.Superseded = [tc.Be.Superseded; table(string(eventId), id, ...
+                    'VariableNames', {'event_id', 'superseded_by'})];
+            else
+                id = string(tc.Fx.Db.supersedeEvent(eventId));
+            end
+        end
+
         function send(tc, b) %#ok<INUSL>
             %send  Put record B in the outbox and send what waits.
             labclient.Outbox.put(b);
@@ -233,6 +269,54 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifySubstring(labclient.Outbox.note(b.bundle_id, "done").reason, "already in the database");
             tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", b.bundle_id))), 1, "written once");
             tc.verifyEqual(height(tc.Be.artifacts(struct("StorageRootId", tc.RootId, "RelativePath", tc.rel("s1.mat")))), 1);
+        end
+
+        function anInputLeftOutIsAddedAlsoWhenTheFirstAnswerWasLost(tc, Kind)
+            % A record whose input file is not in the database yet: the first send commits
+            % and leaves the input out, but what was to follow it (the record of the edge to
+            % add later) is lost -- here the test discards it. Sent again, the record is
+            % "existing", and the backend says again that the input was left out: the edge's
+            % record is made, and the edge added once the input's file is registered.
+            tc.start(Kind);
+            src = tc.file("lost-input.mat", 2);
+            inId = labclient.Bundles.newId();
+            in = labclient.Bundles.item(src, Role="raw", Kind="session", ArtifactId=inId, ...
+                Sha256=labclient.fileSha256(src), Root=tc.Root, Rel=tc.rel("lost-input.mat"));
+            f = tc.file("lost.mat", 1);
+            a = labclient.Bundles.newId();
+            out = labclient.Bundles.item(f, Role="raw", Kind="session", ArtifactId=a, ...
+                Sha256=labclient.fileSha256(f), Root=tc.Root, Rel=tc.rel("lost.mat"));
+            b = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 12), Inputs=in, Outputs=out, ...
+                SubjectId=tc.Subject));
+            tc.send(b);
+            tc.assertEqual(labclient.Outbox.stateOf(b.bundle_id), "done", tc.said(b.bundle_id));
+            E = labclient.Outbox.list();
+            edges = E.id(E.type == "edges" & E.state == "pending");
+            tc.assertNumElements(edges, 1, "the input's edge waits for its file");
+            labclient.Outbox.move(edges(1), "discarded", Reason="lost, as if MATLAB stopped after the commit");
+
+            labclient.Outbox.move(b.bundle_id, "pending", Reason="sent again by the test");
+            labclient.Sync.flush(Budget=30);
+            tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done", tc.said(b.bundle_id));
+            reason = labclient.Outbox.note(b.bundle_id, "done").reason;
+            tc.verifySubstring(reason, "already in the database");
+            tc.verifySubstring(reason, "1 input(s) sent later", "the backend says the input is still left out");
+            E = labclient.Outbox.list();
+            tc.verifyNumElements(E.id(E.type == "edges" & E.state == "pending"), 1, "the edge's record is made again");
+
+            % The input's file comes in, with a record of its own: the edge is added.
+            it = labclient.Bundles.item(src, Role="raw", Kind="session", ArtifactId=inId, ...
+                Sha256=labclient.fileSha256(src), Root=tc.Root, Rel=tc.rel("lost-input.mat"));
+            tc.send(labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 3), Outputs=it, SubjectId=tc.Subject)));
+            tc.assertEqual(height(tc.Be.artifacts(struct("ArtifactId", inId))), 1, "the input's file is registered");
+            L = tc.Be.lineage(a, "up");
+            tc.verifyTrue(any(string(L.artifact_id) == inId), "the edge the lost answer would have queued");
+            E = labclient.Outbox.list();
+            tc.verifyEmpty(E.id(E.type == "edges" & E.state == "pending"), "nothing waits");
         end
 
         function aWeighingIsTheSubjectsLatestWeight(tc, Kind)
@@ -328,6 +412,74 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifyEqual(height(A), 1, "its file is registered");
             tc.verifyEqual(string(A.produced_by_event_id(1)), string(ev.bundle_id), "as a file of the first event");
             tc.verifyEqual(tc.presentAt("rig/s.mat"), a0);
+        end
+
+        function aCopyOfTheFilesOfARetractedEventIsHeld(tc, Kind)
+            % a retracted event's files stay active rows: a record of the same bytes is not filed under it
+            tc.start(Kind);
+            [ev, a0] = tc.behavior("wrong/s.mat", 1);
+            tc.send(ev);
+            tc.assertEqual(labclient.Outbox.stateOf(ev.bundle_id), "done", tc.said(ev.bundle_id));
+            tc.retract(ev.bundle_id);
+            tc.verifyEqual(height(tc.Be.artifacts(struct("ArtifactId", a0))), 1, "its file is still an active row");
+            [again, a1] = tc.behavior("right/s.mat", 1);   % the same bytes, recorded again
+            tc.send(again);
+            tc.verifyEqual(labclient.Outbox.stateOf(again.bundle_id), "held", tc.said(again.bundle_id));
+            tc.verifySubstring(labclient.Outbox.note(again.bundle_id, "held").reason, "which was retracted");
+            tc.verifyEqual(height(tc.Be.artifacts(struct("ArtifactId", a1))), 0, "nothing filed under the withdrawn event");
+            tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", again.bundle_id, "ActiveOnly", false))), 0);
+        end
+
+        function aFilesRecordOfACorrectedEventGoesToItsVersionInForce(tc, Kind)
+            % a files record does not wait for an event that was corrected, or retracted, since it was sent
+            tc.start(Kind);
+            [ev, a0, f0] = tc.behavior("corr/s.mat", 1);
+            tc.send(ev);
+            tc.assertEqual(labclient.Outbox.stateOf(ev.bundle_id), "done", tc.said(ev.bundle_id));
+            cur = tc.supersede(ev.bundle_id);
+            copyRecord = @(name, id) labclient.Bundles.files(EventId=ev.bundle_id, Outputs=labclient.Bundles.item( ...
+                tc.file(name, 1), Role="raw", Kind="session", ArtifactId=id, Root=tc.Root, Rel=tc.rel(name), ...
+                Sha256=labclient.fileSha256(f0), ...
+                Attributes=struct("copied_from", a0, "copied_from_sha256", labclient.fileSha256(f0))));
+            id = labclient.Bundles.newId();
+            fb = copyRecord("corr/copy1/s.mat", id);   % a copy of its file, recorded after the correction
+            tc.send(fb);
+            tc.verifyEqual(labclient.Outbox.stateOf(fb.bundle_id), "done", tc.said(fb.bundle_id));
+            A = tc.Be.artifacts(struct("ArtifactId", id));
+            tc.assertEqual(height(A), 1, "registered, not waiting for an event that is there");
+            tc.verifyEqual(string(A.produced_by_event_id(1)), cur, "as a file of the event's version in force");
+            tc.verifySubstring(labclient.Outbox.note(fb.bundle_id, "done").reason, cur);
+
+            tc.retract(cur);
+            id2 = labclient.Bundles.newId();
+            fb2 = copyRecord("corr/copy2/s.mat", id2);
+            tc.send(fb2);
+            tc.verifyEqual(labclient.Outbox.stateOf(fb2.bundle_id), "held", tc.said(fb2.bundle_id));
+            tc.verifySubstring(labclient.Outbox.note(fb2.bundle_id, "held").reason, "which was retracted");
+            tc.verifyEqual(height(tc.Be.artifacts(struct("ArtifactId", id2))), 0);
+        end
+
+        function aFileWrittenAgainWithEarlierBytesIsRestored(tc, Kind)
+            % CarasLabDB.recordEvent's last step: an output records the file it took the place of as replaced,
+            % also when its bytes are a file registered already, which is then restored
+            tc.start(Kind);
+            name = "redo/out.mat";
+            [r1, a1] = tc.analysis(name, 1, "");
+            tc.send(r1);
+            tc.assertEqual(labclient.Outbox.stateOf(r1.bundle_id), "done", tc.said(r1.bundle_id));
+            [r2, a2] = tc.analysis(name, 2, a1);
+            tc.send(r2);
+            tc.assertEqual(labclient.Outbox.stateOf(r2.bundle_id), "done", tc.said(r2.bundle_id));
+            tc.verifyEqual(tc.presentAt(name), a2);
+            r3 = tc.analysis(name, 1, a2);   % v1's bytes again, in place of v2
+            tc.send(r3);
+            tc.verifyEqual(labclient.Outbox.stateOf(r3.bundle_id), "done", tc.said(r3.bundle_id));
+            tc.verifySubstring(labclient.Outbox.note(r3.bundle_id, "done").reason, "already registered with the same bytes");
+            tc.verifyEqual(tc.presentAt(name), a1, "v1 restored, v2 replaced");
+            D1 = tc.Be.dispositions(a1);
+            tc.verifyEqual(reshape(string(D1.disposition), 1, []), ["restored", "replaced"], "newest first");
+            D2 = tc.Be.dispositions(a2);
+            tc.verifyEqual([string(D2.disposition(1)), string(D2.successor_artifact_id(1))], ["replaced", a1]);
         end
 
         function aRecordOfASubjectTheDatabaseDoesNotHaveIsHeld(tc, Kind)

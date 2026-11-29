@@ -49,6 +49,13 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
             % anything else malformed is refused, never rewritten.
             tc.verifyEqual(CarasLabDB.normalizeVariableName(" Probe   Depth "), "probe depth");
             tc.verifyEqual(CarasLabDB.normalizeVariableName(sprintf("Probe\tDepth\n")), "probe depth");
+            % Unicode white space (a no-break space pasted from a spreadsheet)
+            % is white space, as the database's \s may take it.
+            tc.verifyEqual(CarasLabDB.normalizeVariableName("Probe" + char(160) + "Depth"), "probe depth");
+            tc.verifyEqual(CarasLabDB.normalizeVariableName(char(12288) + "probe" + char([8195 32 8232]) + ...
+                "depth" + char(133)), "probe depth");
+            tc.verifyError(@() CarasLabDB.normalizeVariableName("probe" + char(8203) + "depth"), ...
+                "CarasLabDB:invalidVariableName", "a zero-width space is not white space");
             tc.verifyEqual(CarasLabDB.normalizeVariableName(["Housing", "ISI_ms", "probe-depth 2"]), ...
                 ["housing", "isi_ms", "probe-depth 2"]);
             longest = string(repmat('a', 1, 63));

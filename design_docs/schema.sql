@@ -178,10 +178,13 @@ CREATE TABLE lab.project_artifact (
     CONSTRAINT project_artifact_path_ck CHECK (
         relative_path IS NULL OR (
                 relative_path <> ''
-            AND relative_path = btrim(relative_path)
+            AND relative_path = btrim(relative_path, E' \t\n\r\f\x0B')
             AND relative_path !~ '^([/\\]|[A-Za-z]:)'
             AND relative_path !~ '\\'
-            AND relative_path !~ '(^|/)\.\.(/|$)')
+            AND relative_path !~ '(^|/)\.\.(/|$)'
+            AND relative_path !~ '(^|/)\.(/|$)'
+            AND relative_path !~ '//'
+            AND relative_path !~ '/$')
     )
 );
 
@@ -209,18 +212,26 @@ CREATE TABLE lab.subject (
 -- lab.project_artifact, lab.scan_directory and lab.scan_file). Paths are
 -- stored *relative* to a storage root so they resolve on every machine that
 -- mounts the NAS, which only works if the stored text is genuinely relative
--- and canonical:
---   * non-empty and not whitespace-padded;
+-- and canonical -- one folder or file, one spelling:
+--   * non-empty and not padded with white space (space, tab, CR, LF, FF, VT);
 --   * no leading '/' or '\' and no 'C:' drive letter — an absolute path baked
 --     in from one workstation resolves nowhere else;
 --   * forward slashes only — a Windows client writing 'GERB042\sess01' and a
 --     Linux client writing 'GERB042/sess01' are the same folder, but the
 --     UNIQUE constraints below would see two different rows, which defeats
---     both the session-to-folder mapping and artifact de-duplication.
---     Backslashes are rewritten to '/' on insert by trg_*_normalize_path, so
---     the CHECK's backslash clause is a post-normalization invariant rather
---     than something a caller normally trips over;
+--     both the session-to-folder mapping and artifact de-duplication;
+--   * no empty segment ('//'), no '.' segment and no trailing '/', for the
+--     same reason: 'C1/sess01', 'C1//sess01', 'C1/./sess01' and 'C1/sess01/'
+--     are one folder;
 --   * no '..' segments, which would let a stored path escape its storage root.
+-- trg_*_normalize_path rewrites a path on the way in with
+-- lab.fn_normalized_path (backslashes to '/', the white space at either end,
+-- runs of '/', '.' segments and a trailing '/' removed), so most of these
+-- clauses are post-normalization invariants rather than something a caller
+-- normally trips over; what normalizing cannot repair (an absolute path, a
+-- drive letter, a '..' segment, nothing left) is refused. A client that looks
+-- a row up by a path it was given compares with lab.fn_normalized_path(<given>),
+-- the one definition, never with the text as given.
 -- The predicate is inlined rather than factored into a helper function so that
 -- the constraints carry no dependency on restore order in a pg_dump/pg_restore.
 CREATE TABLE lab.session (
@@ -244,10 +255,13 @@ CREATE TABLE lab.session (
                                           OR ended_at >= started_at),
     CONSTRAINT session_path_ck CHECK (
             relative_path <> ''
-        AND relative_path = btrim(relative_path)
+        AND relative_path = btrim(relative_path, E' \t\n\r\f\x0B')
         AND relative_path !~ '^([/\\]|[A-Za-z]:)'
         AND relative_path !~ '\\'
-        AND relative_path !~ '(^|/)\.\.(/|$)')
+        AND relative_path !~ '(^|/)\.\.(/|$)'
+        AND relative_path !~ '(^|/)\.(/|$)'
+        AND relative_path !~ '//'
+        AND relative_path !~ '/$')
 );
 
 -- ---------------------------------------------------------------------------
@@ -491,10 +505,13 @@ CREATE TABLE lab.artifact (
     -- See "Relative-path rules" above CREATE TABLE lab.session.
     CONSTRAINT artifact_path_ck CHECK (
             relative_path <> ''
-        AND relative_path = btrim(relative_path)
+        AND relative_path = btrim(relative_path, E' \t\n\r\f\x0B')
         AND relative_path !~ '^([/\\]|[A-Za-z]:)'
         AND relative_path !~ '\\'
-        AND relative_path !~ '(^|/)\.\.(/|$)')
+        AND relative_path !~ '(^|/)\.\.(/|$)'
+        AND relative_path !~ '(^|/)\.(/|$)'
+        AND relative_path !~ '//'
+        AND relative_path !~ '/$')
 );
 CREATE UNIQUE INDEX uq_artifact_supersedes
     ON lab.artifact (supersedes) WHERE supersedes IS NOT NULL;
@@ -688,6 +705,8 @@ CREATE TABLE lab.tag (
 -- an entity. Exactly the id column matching entity_kind is set. The current
 -- state is the latest row per (entity, tag) -- see lab.tag_current -- and
 -- trg_tag_assignment_policy rejects a row the namespace's policy forbids.
+-- "Latest" is assignment_id, so the policy trigger draws it from the
+-- sequence once it holds its lock, whatever the client sent.
 --
 -- Deliberately no stored or generated entity_id column: renaming a subject
 -- cascades into subject_id here, and fn_forbid_mutation admits that cascade
@@ -744,9 +763,10 @@ CREATE TABLE lab.tag_assignment (
 -- is the common name shown to people ('Probe Depth').
 --
 -- value_type and units are part of what every stored value means, so
--- trg_variable_guard freezes them once the variable has a value: 1200
--- recorded as micrometres must not become 1200 millimetres because someone
--- edited the definition. For different units, define another variable.
+-- trg_variable_guard freezes them once the variable has a value, or once a
+-- form version binds a field to it: 1200 recorded as micrometres must not
+-- become 1200 millimetres because someone edited the definition. For
+-- different units, define another variable.
 CREATE TABLE lab.variable (
     name        text PRIMARY KEY,
     label       text NOT NULL,
@@ -945,10 +965,10 @@ CREATE TABLE lab.observation_event (
 
 -- One directory to search, under a registered storage root.
 --   relative_path      the directory, by the relative-path rules above
---                      lab.session and three more that make one directory one
---                      spelling: no '.' segment, no empty segment ('//') and
---                      no trailing '/'. The storage root itself cannot be
---                      listed (the path is not empty): list its folders.
+--                      lab.session, which make one directory one spelling
+--                      (no '.' segment, no empty segment ('//'), no trailing
+--                      '/'). The storage root itself cannot be listed (the
+--                      path is not empty): list its folders.
 --   layout             the module of the tool that reads it.
 --   rig                recorded on the sessions registered from it.
 --   pair_with          another directory on the same storage root whose
@@ -1027,12 +1047,13 @@ CREATE TABLE lab.scan_directory (
             AND window_start < time '24:00' AND window_end < time '24:00'
             AND extract(second FROM window_start) = 0
             AND extract(second FROM window_end) = 0)),
-    -- The session / artifact rule, then the three clauses that leave one
+    -- The session / artifact rule, whose last three clauses leave one
     -- spelling per directory. Without them 'a/./b', 'a//b' and 'a/b/' would
-    -- be three more rows for 'a/b' that the nesting rule cannot recognise.
+    -- be three more rows for 'a/b' that the nesting rule cannot recognise
+    -- (trg_scan_directory_normalize_path writes them as 'a/b').
     CONSTRAINT scan_directory_path_ck CHECK (
             relative_path <> ''
-        AND relative_path = btrim(relative_path)
+        AND relative_path = btrim(relative_path, E' \t\n\r\f\x0B')
         AND relative_path !~ '^([/\\]|[A-Za-z]:)'
         AND relative_path !~ '\\'
         AND relative_path !~ '(^|/)\.\.(/|$)'
@@ -1061,6 +1082,9 @@ CREATE UNIQUE INDEX uq_scan_directory_path
 --               a due time in the future.
 --   started_at  the database's clock, not the client's: the waiting time of
 --               lab.scan_directory.min_age_min is measured between runs.
+--               trg_scan_run_policy sets it whatever the client sends; only
+--               the schema owner (loading the rows of an earlier day, as a
+--               test does) gives one of its own.
 --   run_login   stamped by trg_scan_run_stamp_login, whatever the client
 --               sends.
 CREATE TABLE lab.scan_run (
@@ -1088,6 +1112,8 @@ CREATE TABLE lab.scan_run (
 --                           off: nothing was concluded from what is absent;
 --            'unreachable'  the directory was missing or empty.
 -- The counts are of files and of groups (one session's files) in this run.
+-- finished_at is the database's clock, set by trg_scan_run_result_policy as
+-- started_at is by trg_scan_run_policy (the schema owner excepted).
 CREATE TABLE lab.scan_run_result (
     scan_run_id       bigint PRIMARY KEY REFERENCES lab.scan_run(scan_run_id),
     finished_at       timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -1121,7 +1147,8 @@ CREATE TABLE lab.scan_run_result (
 -- differs from the latest row for its path, so a file that does not change
 -- has one row however often its directory is searched; the latest row per
 -- (storage root, path), in insertion order, is the file's state
--- (lab.scan_file_latest).
+-- (lab.scan_file_latest). trg_scan_file_policy draws scan_file_id from the
+-- sequence, whatever the client sent.
 --   relative_path  spelled as on disk, under the artifact path rules and
 --                  normalised the same way, so that it compares equal to
 --                  lab.artifact.relative_path.
@@ -1172,10 +1199,13 @@ CREATE TABLE lab.scan_file (
     -- See "Relative-path rules" above CREATE TABLE lab.session.
     CONSTRAINT scan_file_path_ck CHECK (
             relative_path <> ''
-        AND relative_path = btrim(relative_path)
+        AND relative_path = btrim(relative_path, E' \t\n\r\f\x0B')
         AND relative_path !~ '^([/\\]|[A-Za-z]:)'
         AND relative_path !~ '\\'
-        AND relative_path !~ '(^|/)\.\.(/|$)')
+        AND relative_path !~ '(^|/)\.\.(/|$)'
+        AND relative_path !~ '(^|/)\.(/|$)'
+        AND relative_path !~ '//'
+        AND relative_path !~ '/$')
 );
 
 -- ---------------------------------------------------------------------------
@@ -1538,13 +1568,37 @@ CREATE TRIGGER trg_verification_normalize
 -- folder that already has one. Normalizing means one folder is one row no
 -- matter which OS registered it. The path CHECKs still reject the things that
 -- cannot be repaired by rewriting -- absolute paths, drive letters, and '..'
--- escapes -- and their backslash clause remains as a post-normalization
--- invariant.
+-- escapes -- and their other clauses remain as post-normalization
+-- invariants.
+--
+-- lab.fn_normalized_path is the one definition of the spelling, used by the
+-- trigger and by every client that looks a row up by a path it was given
+-- (WHERE relative_path = lab.fn_normalized_path(<given>)). In order:
+-- backslashes become '/'; the white space at either end (space, tab, CR, LF,
+-- FF, VT) is removed; a run of '/' becomes one; '.' segments are removed;
+-- a trailing '/' is removed. Nothing else is rewritten: a leading '/', a
+-- drive letter and '..' are kept, for the CHECKs to refuse (removing them
+-- would turn an absolute path, or one that leaves its root, into another
+-- relative path), and so is anything odd inside a name. On a path the
+-- CHECKs accept it changes nothing.
+CREATE OR REPLACE FUNCTION lab.fn_normalized_path(p_path text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT regexp_replace(                                  -- a trailing '/'
+             regexp_replace(                                -- inner and last '.' segments
+               regexp_replace(                              -- leading './' segments
+                 regexp_replace(                            -- runs of '/'
+                   btrim(replace(p_path, '\', '/'), E' \t\n\r\f\x0B'),
+                   '/{2,}', '/', 'g'),
+                 '^(\./)+', ''),
+               '/\.(?=/|$)', '', 'g'),
+             '/$', '');
+$$;
+
 CREATE OR REPLACE FUNCTION lab.fn_normalize_path() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF NEW.relative_path IS NOT NULL THEN
-        NEW.relative_path := btrim(replace(NEW.relative_path, '\', '/'));
+        NEW.relative_path := lab.fn_normalized_path(NEW.relative_path);
     END IF;
     RETURN NEW;
 END;
@@ -1720,7 +1774,7 @@ CREATE TRIGGER trg_artifact_acyclic
 -- takes a tag from a caller goes through this, so 'Auditory_Cortex',
 -- 'auditory_cortex' and 'tag:auditory_cortex' are one tag everywhere.
 CREATE OR REPLACE FUNCTION lab.fn_canonical_tag(p_tag text) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT CASE WHEN position(':' IN t) > 0 THEN t ELSE 'tag:' || t END
     FROM (SELECT lower(btrim(p_tag)) AS t) s;
 $$;
@@ -1786,6 +1840,12 @@ CREATE TRIGGER trg_tag_guard
 -- lands, is frozen from the start, open_vocabulary included. A namespace is
 -- never renamed; description and (outside 'tag') open_vocabulary stay
 -- editable.
+--
+-- The freeze must hold against a first assignment made while the policy is
+-- being edited, so a change of policy takes, exclusively, a lock per
+-- namespace that trg_tag_assignment_policy takes shared: the edit and the
+-- first assignment happen one after the other, and the one that comes second
+-- sees what the first committed.
 CREATE OR REPLACE FUNCTION lab.fn_tag_namespace_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -1804,17 +1864,20 @@ BEGIN
                       '(mutability, cardinality, open_vocabulary, applies_to) cannot change',
             HINT    = 'Only its description may be edited.';
     END IF;
-    IF (NEW.mutability IS DISTINCT FROM OLD.mutability
-        OR NEW.cardinality IS DISTINCT FROM OLD.cardinality
-        OR NOT (NEW.applies_to @> OLD.applies_to))
-       AND EXISTS (SELECT 1 FROM lab.tag_assignment ta
+    IF NEW.mutability IS DISTINCT FROM OLD.mutability
+       OR NEW.cardinality IS DISTINCT FROM OLD.cardinality
+       OR NOT (NEW.applies_to @> OLD.applies_to) THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.tag_namespace', OLD.namespace), 0));
+        IF EXISTS (SELECT 1 FROM lab.tag_assignment ta
                    JOIN lab.tag t ON t.tag = ta.tag
                    WHERE t.namespace = OLD.namespace) THEN
-        RAISE EXCEPTION USING
-            MESSAGE = format('tag namespace %s is in use, so its policy is frozen: '
-                             'mutability and cardinality cannot change and applies_to '
-                             'may only grow', OLD.namespace),
-            HINT    = 'Create a new namespace for a different policy.';
+            RAISE EXCEPTION USING
+                MESSAGE = format('tag namespace %s is in use, so its policy is frozen: '
+                                 'mutability and cardinality cannot change and applies_to '
+                                 'may only grow', OLD.namespace),
+                HINT    = 'Create a new namespace for a different policy.';
+        END IF;
     END IF;
     RETURN NEW;
 END;
@@ -1842,6 +1905,15 @@ CREATE TRIGGER trg_tag_namespace_guard
 -- pass the single-valued check and both commit, which in an immutable
 -- namespace (two cohorts on one animal) can never be repaired.
 -- lab.fn_check_integrity reports any such state as tag_cardinality_violation.
+-- It also takes, shared, the namespace's lock (trg_tag_namespace_guard), so
+-- the policy it reads cannot change before it commits.
+--
+-- lab.tag_current takes the latest row by assignment_id, so the id is drawn
+-- here, once the lock is held, and never taken from the client: an identity
+-- value drawn before the lock (the column default) could be smaller than the
+-- rows a writer holding the lock appends meanwhile, and the row the policy
+-- accepted last would not be the latest; one sent with OVERRIDING SYSTEM
+-- VALUE could stay the latest for ever.
 CREATE OR REPLACE FUNCTION lab.fn_tag_assignment_policy() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -1859,6 +1931,7 @@ BEGIN
                  WHEN 'project'  THEN NEW.project_id::text
              END;
     IF v_eid IS NULL OR NEW.op IS NULL OR NEW.op NOT IN ('add', 'remove') THEN
+        NEW.assignment_id := nextval(pg_get_serial_sequence('lab.tag_assignment', 'assignment_id'));
         RETURN NEW;
     END IF;
 
@@ -1866,6 +1939,9 @@ BEGIN
     -- runs on a snapshot that includes what the previous writer committed.
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.tag', NEW.entity_kind, v_eid, split_part(NEW.tag, ':', 1)), 0));
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+        concat_ws(':', 'lab.tag_namespace', split_part(NEW.tag, ':', 1)), 0));
+    NEW.assignment_id := nextval(pg_get_serial_sequence('lab.tag_assignment', 'assignment_id'));
 
     SELECT t.retired_at INTO v_retired FROM lab.tag t WHERE t.tag = NEW.tag;
     IF NOT FOUND THEN
@@ -2107,7 +2183,7 @@ CREATE TRIGGER trg_subject_id_guard
 -- space. 'Probe  Depth ' and 'probe depth' are one variable everywhere.
 -- Nothing else is rewritten; variable_name_ck rejects the rest.
 CREATE OR REPLACE FUNCTION lab.fn_canonical_variable(p_name text) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT btrim(regexp_replace(lower(p_name), '\s+', ' ', 'g'));
 $$;
 
@@ -2131,8 +2207,23 @@ CREATE TRIGGER trg_variable_normalize
 -- units are what every stored value means: the name never changes, and once
 -- the variable has a value its type and units are frozen and applies_to may
 -- only grow. Label, description and retired_at stay editable.
+--
+-- A published form version binds them too: its field says "number, in g",
+-- the page shows that, and every entry made on it is stored under the
+-- variable. So the same freeze holds once any form version has a field bound
+-- to the variable, values or not; versions are never removed, so it holds
+-- for good.
+--
+-- The freeze must hold against a first value, or a version, written while
+-- the definition is being edited, so such an edit takes, exclusively, a lock
+-- per variable that trg_variable_value_policy, lab.fn_set_variable and
+-- trg_form_version_policy take shared: one happens after the other, and the
+-- one that comes second sees what the first committed.
 CREATE OR REPLACE FUNCTION lab.fn_variable_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_form    text;
+    v_version integer;
 BEGIN
     IF NEW.name IS DISTINCT FROM OLD.name THEN
         RAISE EXCEPTION USING
@@ -2140,14 +2231,31 @@ BEGIN
             HINT    = 'Retire it (set retired_at) and define the new variable instead.';
     END IF;
     NEW.units := nullif(btrim(NEW.units), '');
-    IF (NEW.value_type IS DISTINCT FROM OLD.value_type
-        OR NEW.units IS DISTINCT FROM OLD.units
-        OR NOT (NEW.applies_to @> OLD.applies_to))
-       AND EXISTS (SELECT 1 FROM lab.variable_value v WHERE v.variable = OLD.name) THEN
-        RAISE EXCEPTION USING
-            MESSAGE = format('variable %s has values, so its value type and units are frozen '
-                             'and applies_to may only grow', OLD.name),
-            HINT    = 'Define a new variable for different units and set the converted values.';
+    IF NEW.value_type IS DISTINCT FROM OLD.value_type
+       OR NEW.units IS DISTINCT FROM OLD.units
+       OR NOT (NEW.applies_to @> OLD.applies_to) THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.variable_definition', OLD.name), 0));
+        IF EXISTS (SELECT 1 FROM lab.variable_value v WHERE v.variable = OLD.name) THEN
+            RAISE EXCEPTION USING
+                MESSAGE = format('variable %s has values, so its value type and units are frozen '
+                                 'and applies_to may only grow', OLD.name),
+                HINT    = 'Define a new variable for different units and set the converted values.';
+        END IF;
+        SELECT fv.form_name, fv.version INTO v_form, v_version
+        FROM lab.form_version fv
+        WHERE jsonb_path_exists(fv.definition, '$.sections[*].fields[*] ? (@.variable == $v)',
+                                jsonb_build_object('v', OLD.name))
+        ORDER BY fv.form_name, fv.version
+        LIMIT 1;
+        IF FOUND THEN
+            RAISE EXCEPTION USING
+                MESSAGE = format('variable %s is bound to a field of form %s version %s, so its '
+                                 'value type and units are frozen and applies_to may only grow',
+                                 OLD.name, v_form, v_version),
+                HINT    = 'Define a new variable for different units and publish a version of '
+                          'the form that uses it.';
+        END IF;
     END IF;
     RETURN NEW;
 END;
@@ -2166,7 +2274,11 @@ CREATE TRIGGER trg_variable_guard
 -- to reject. Whether a retired variable takes new values is decided by
 -- lab.fn_set_variable, not here, so that a correction can still carry a
 -- retired variable's value forward. Writers are serialised per (entity,
--- variable) by an advisory lock held to the end of the transaction.
+-- variable) by an advisory lock held to the end of the transaction, and the
+-- definition is read under the variable's lock, shared (see
+-- trg_variable_guard). lab.variable_current takes the latest row by value_id,
+-- so the id is drawn here, once the lock is held, and never taken from the
+-- client (see trg_tag_assignment_policy).
 CREATE OR REPLACE FUNCTION lab.fn_variable_value_policy() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -2182,9 +2294,12 @@ BEGIN
                  WHEN 'project'  THEN NEW.project_id::text
              END;
     IF v_eid IS NULL OR NEW.op IS NULL OR NEW.op NOT IN ('set', 'unset') THEN
+        NEW.value_id := nextval(pg_get_serial_sequence('lab.variable_value', 'value_id'));
         RETURN NEW;
     END IF;
 
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+        concat_ws(':', 'lab.variable_definition', NEW.variable), 0));
     SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = NEW.variable;
     IF NOT FOUND THEN
         RAISE EXCEPTION USING
@@ -2199,6 +2314,7 @@ BEGIN
 
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.variable', NEW.entity_kind, v_eid, NEW.variable), 0));
+    NEW.value_id := nextval(pg_get_serial_sequence('lab.variable_value', 'value_id'));
 
     IF NEW.op = 'unset' THEN
         IF NOT EXISTS (SELECT 1 FROM lab.variable_current c
@@ -2292,7 +2408,9 @@ CREATE TRIGGER trg_form_guard
 -- publishers cannot both take the same number; refused for a retired
 -- template; and refused when lab.fn_form_definition_problems reports
 -- anything about the definition, with every bound variable already defined
--- for events (lab.fn_publish_form defines them first).
+-- for events (lab.fn_publish_form defines them first). The variables are
+-- read under their locks, shared (see trg_variable_guard), so that a change
+-- of their units or type cannot slip in between this check and the commit.
 CREATE OR REPLACE FUNCTION lab.fn_form_version_policy() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -2303,6 +2421,10 @@ BEGIN
     NEW.form_name := lab.fn_canonical_variable(NEW.form_name);
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.form_version', NEW.form_name), 0));
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+                concat_ws(':', 'lab.variable_definition', x.value #>> '{}'), 0))
+    FROM jsonb_path_query(NEW.definition, '$.sections[*].fields[*].variable') x(value)
+    WHERE jsonb_typeof(x.value) = 'string';
     IF EXISTS (SELECT 1 FROM lab.form f
                WHERE f.name = NEW.form_name AND f.retired_at IS NOT NULL) THEN
         RAISE EXCEPTION USING
@@ -2473,6 +2595,9 @@ CREATE TRIGGER trg_retraction_policy
 -- is not. A move names the row for the same bytes at another path; a
 -- replacement, when it names one, the row for other bytes at the same path.
 -- One writer at a time per file, so two clients cannot both dispose of it.
+-- A file's state is its latest row by disposition_id, so the id is drawn
+-- here, once the lock is held, and never taken from the client (see
+-- trg_tag_assignment_policy).
 CREATE OR REPLACE FUNCTION lab.fn_artifact_disposition_policy() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -2482,11 +2607,15 @@ DECLARE
 BEGIN
     SELECT * INTO v_file FROM lab.artifact a WHERE a.artifact_id = NEW.artifact_id;
     IF NOT FOUND THEN
+        NEW.disposition_id := nextval(pg_get_serial_sequence('lab.artifact_disposition',
+                                                             'disposition_id'));
         RETURN NEW;     -- the foreign key reports it
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.artifact_disposition', v_file.storage_root_id,
                   v_file.relative_path, v_file.checksum), 0));
+    NEW.disposition_id := nextval(pg_get_serial_sequence('lab.artifact_disposition',
+                                                         'disposition_id'));
 
     SELECT d.disposition INTO v_latest
     FROM lab.artifact f
@@ -2666,11 +2795,27 @@ CREATE TRIGGER trg_scan_directory_policy
 -- shared, the lock an edit of the directory's frozen columns takes
 -- exclusively. Shared, so two runs of one directory (a scheduled one and one
 -- made by hand) do not wait for each other.
+--
+-- The schedule (lab.fn_scan_status) reads a directory's latest run by
+-- scan_run_id and counts from its started_at, so neither is the client's:
+-- the id is drawn here from the sequence whatever was sent (OVERRIDING
+-- SYSTEM VALUE could make a run the latest for ever), and started_at is the
+-- database's clock. A run whose started_at the client chose could put a
+-- directory's next search off by as long as it liked, and silence its
+-- overdue alarm; and min_age_min is measured between started_at of runs.
+-- The one exception is a role with the privileges of the tables' owner
+-- (the schema owner, a superuser), which could drop this trigger anyway:
+-- it may load runs of an earlier day.
 CREATE OR REPLACE FUNCTION lab.fn_scan_run_policy() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     PERFORM pg_advisory_xact_lock_shared(hashtextextended(
         concat_ws(':', 'lab.scan_run', NEW.scan_directory_id), 0));
+    NEW.scan_run_id := nextval(pg_get_serial_sequence('lab.scan_run', 'scan_run_id'));
+    IF NOT pg_has_role(current_user,
+                       (SELECT c.relowner FROM pg_class c WHERE c.oid = TG_RELID), 'USAGE') THEN
+        NEW.started_at := clock_timestamp();
+    END IF;
     RETURN NEW;
 END;
 $$;
@@ -2678,6 +2823,50 @@ $$;
 CREATE TRIGGER trg_scan_run_policy
     BEFORE INSERT ON lab.scan_run
     FOR EACH ROW EXECUTE FUNCTION lab.fn_scan_run_policy();
+
+-- A run's end is the database's clock too, by the rule of
+-- lab.fn_scan_run_policy: after 'failed' the next search is counted from
+-- finished_at.
+CREATE OR REPLACE FUNCTION lab.fn_scan_run_result_policy() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF NOT pg_has_role(current_user,
+                       (SELECT c.relowner FROM pg_class c WHERE c.oid = TG_RELID), 'USAGE') THEN
+        NEW.finished_at := clock_timestamp();
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_scan_run_result_policy
+    BEFORE INSERT ON lab.scan_run_result
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_scan_run_result_policy();
+
+-- The scan memory's state is each path's latest row by scan_file_id
+-- (lab.scan_file_latest, lab.scan_held), so the id is drawn here from the
+-- sequence, whatever the client sent, once the writer holds a lock per
+-- directory of the row's run: the memory rows of one directory are written
+-- by one transaction at a time, in the order the transactions take it.
+-- (The tool searches a directory from one process at a time, under a lock
+-- of its own; this one makes the order the database's.)
+CREATE OR REPLACE FUNCTION lab.fn_scan_file_policy() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_directory integer;
+BEGIN
+    SELECT r.scan_directory_id INTO v_directory
+    FROM lab.scan_run r WHERE r.scan_run_id = NEW.scan_run_id;
+    IF FOUND THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.scan_file', v_directory), 0));
+    END IF;
+    NEW.scan_file_id := nextval(pg_get_serial_sequence('lab.scan_file', 'scan_file_id'));
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_scan_file_policy
+    BEFORE INSERT ON lab.scan_file
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_scan_file_policy();
 
 -- Edit history for the mutable tables (see lab.row_history). SECURITY DEFINER
 -- so that clients need no INSERT privilege on row_history and cannot write
@@ -3062,7 +3251,7 @@ CREATE VIEW lab.scan_held AS
 -- every row has exactly one current version: the end of its chain. These
 -- return it (the id itself when the row has not been corrected) ...
 CREATE OR REPLACE FUNCTION lab.fn_event_current(p_event_id uuid) RETURNS uuid
-LANGUAGE plpgsql STABLE PARALLEL SAFE AS $$
+LANGUAGE plpgsql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_id   uuid := p_event_id;
     v_next uuid;
@@ -3077,7 +3266,7 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION lab.fn_artifact_current(p_artifact_id uuid) RETURNS uuid
-LANGUAGE plpgsql STABLE PARALLEL SAFE AS $$
+LANGUAGE plpgsql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_id   uuid := p_artifact_id;
     v_next uuid;
@@ -3094,7 +3283,7 @@ $$;
 -- ... and these return every version in the chain an id belongs to, the
 -- current one first.
 CREATE OR REPLACE FUNCTION lab.fn_event_versions(p_event_id uuid) RETURNS SETOF uuid
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     WITH RECURSIVE v AS (
         SELECT e.event_id, e.supersedes FROM lab.event e
         WHERE e.event_id = lab.fn_event_current(p_event_id)
@@ -3105,7 +3294,7 @@ LANGUAGE sql STABLE PARALLEL SAFE AS $$
 $$;
 
 CREATE OR REPLACE FUNCTION lab.fn_artifact_versions(p_artifact_id uuid) RETURNS SETOF uuid
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     WITH RECURSIVE v AS (
         SELECT a.artifact_id, a.supersedes FROM lab.artifact a
         WHERE a.artifact_id = lab.fn_artifact_current(p_artifact_id)
@@ -3156,7 +3345,7 @@ CREATE OR REPLACE FUNCTION lab.fn_artifact_lineage(
 -- STABLE PARALLEL SAFE: read-only, so the planner may cache and parallelize it.
 -- Without this it is treated as VOLATILE (the default) and re-executed per row
 -- whenever it appears in a join.
-LANGUAGE plpgsql STABLE PARALLEL SAFE AS $$
+LANGUAGE plpgsql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF p_direction NOT IN ('up','down') THEN
         RAISE EXCEPTION 'direction must be ''up'' or ''down'', got %', p_direction;
@@ -3242,7 +3431,7 @@ CREATE OR REPLACE FUNCTION lab.fn_register_tag(
     p_description text DEFAULT NULL,
     p_by          uuid DEFAULT NULL
 ) RETURNS text
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_tag  text := lab.fn_canonical_tag(p_tag);
     v_ns   text;
@@ -3301,7 +3490,7 @@ CREATE OR REPLACE FUNCTION lab.fn_tag(
     p_note text DEFAULT NULL,
     p_by   uuid DEFAULT NULL
 ) RETURNS bigint
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_tag  text := lab.fn_canonical_tag(p_tag);
     v_uuid uuid;
@@ -3439,7 +3628,7 @@ CREATE OR REPLACE FUNCTION lab.fn_tag_match(
     p_any  text[] DEFAULT NULL,
     p_none text[] DEFAULT NULL
 ) RETURNS boolean
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     WITH cur AS (
         SELECT c.tag, c.namespace
         FROM lab.tag_current c
@@ -3474,7 +3663,7 @@ CREATE OR REPLACE FUNCTION lab.fn_find_by_tags(
     p_none        text[] DEFAULT NULL,
     p_active_only boolean DEFAULT true
 ) RETURNS TABLE (entity_id text)
-LANGUAGE plpgsql STABLE AS $$
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF p_kind = 'event' THEN
         RETURN QUERY
@@ -3520,7 +3709,7 @@ $$;
 -- use it to resolve "current person" without asking, and trg_*_stamp_login
 -- uses it to attribute a row whose client named no person.
 CREATE OR REPLACE FUNCTION lab.fn_current_person() RETURNS uuid
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT p.person_id FROM lab.person p WHERE p.db_login = session_user::text;
 $$;
 
@@ -3542,7 +3731,7 @@ CREATE OR REPLACE FUNCTION lab.fn_retract(
     p_reason text,
     p_by     uuid DEFAULT NULL
 ) RETURNS bigint
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_out bigint;
 BEGIN
     IF p_kind IS NULL OR p_kind NOT IN ('event', 'artifact') THEN
@@ -3577,7 +3766,7 @@ CREATE OR REPLACE FUNCTION lab.fn_define_variable(
     p_applies_to  text[] DEFAULT NULL,
     p_by          uuid DEFAULT NULL
 ) RETURNS text
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_name  text := lab.fn_canonical_variable(p_name);
     v_units text := nullif(btrim(p_units), '');
@@ -3644,7 +3833,7 @@ CREATE OR REPLACE FUNCTION lab.fn_set_variable(
     p_note        text DEFAULT NULL,
     p_by          uuid DEFAULT NULL
 ) RETURNS bigint
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_name  text := lab.fn_canonical_variable(p_name);
     v_units text := nullif(btrim(p_units), '');
@@ -3671,6 +3860,11 @@ BEGIN
         v_uuid := p_id::uuid;
     END IF;
 
+    -- The units are compared under the lock trg_variable_value_policy takes
+    -- (shared, per variable), so that an edit of the definition cannot come
+    -- between the comparison and the value.
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+        concat_ws(':', 'lab.variable_definition', v_name), 0));
     SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = v_name;
     IF NOT FOUND THEN
         PERFORM lab.fn_define_variable(
@@ -3719,7 +3913,7 @@ CREATE OR REPLACE FUNCTION lab.fn_unset_variable(
     p_note text DEFAULT NULL,
     p_by   uuid DEFAULT NULL
 ) RETURNS bigint
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_uuid uuid;
     v_out  bigint;
@@ -3759,7 +3953,7 @@ $$;
 -- fn_variable_text is the value as text, whichever kind it is.
 CREATE OR REPLACE FUNCTION lab.fn_variable_number(p_kind text, p_id text, p_name text)
 RETURNS numeric
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT c.value_num FROM lab.variable_current c
     WHERE c.entity_kind = p_kind
       AND c.entity_id = CASE WHEN p_kind IN ('event', 'artifact', 'session', 'project')
@@ -3769,7 +3963,7 @@ $$;
 
 CREATE OR REPLACE FUNCTION lab.fn_variable_text(p_kind text, p_id text, p_name text)
 RETURNS text
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT c.value FROM lab.variable_current c
     WHERE c.entity_kind = p_kind
       AND c.entity_id = CASE WHEN p_kind IN ('event', 'artifact', 'session', 'project')
@@ -3783,7 +3977,7 @@ $$;
 -- trg_*_carry_variables; returns the number of values copied.
 CREATE OR REPLACE FUNCTION lab.fn_carry_variables(p_kind text, p_old_id uuid, p_new_id uuid)
 RETURNS integer
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_n integer;
 BEGIN
     IF p_kind IS NULL OR p_kind NOT IN ('event', 'artifact') THEN
@@ -3813,18 +4007,45 @@ $$;
 -- 1.50, and '1e3', '.5', '+1', '007' or '1,5' are refused with the reason
 -- rather than rewritten into something the user did not type.
 
--- A plain decimal number, written the way numeric::text writes it.
+-- A plain decimal number, written the way numeric::text writes it, with no
+-- more digits than numeric holds (131072 before the point, 16383 after):
+-- a longer one is not a number that can be stored, so it is false here
+-- rather than an error.
 CREATE OR REPLACE FUNCTION lab.fn_form_number_ok(p_value text) RETURNS boolean
 LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT CASE WHEN p_value ~ '^-?(0|[1-9][0-9]*)(\.[0-9]+)?$'
+                     AND length(split_part(ltrim(p_value, '-'), '.', 1)) <= 131072
+                     AND length(split_part(p_value, '.', 2)) <= 16383
                 THEN p_value::numeric::text = p_value
                 ELSE false END;
 $$;
 
--- A whole number, written the same way.
+-- A whole number, written the same way: a plain number with no point.
 CREATE OR REPLACE FUNCTION lab.fn_form_integer_ok(p_value text) RETURNS boolean
 LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT p_value ~ '^-?(0|[1-9][0-9]*)$' AND p_value <> '-0';
+    SELECT p_value ~ '^-?(0|[1-9][0-9]*)$' AND lab.fn_form_number_ok(p_value);
+$$;
+
+-- The spreadsheet-formula rule, its one definition: what is wrong with a
+-- text that a spreadsheet opening the CSV would run as a formula, or NULL
+-- when nothing is. Such a text starts with "=", "@", a tab or a carriage
+-- return, or with "+" or "-" and is not a plain number
+-- (lab.fn_form_number_ok: -3 and -0.25 are fine). It is refused, never
+-- rewritten. Applied to text values, choice options, the note and the
+-- session label of an entry.
+CREATE OR REPLACE FUNCTION lab.fn_formula_problem(p_text text) RETURNS text
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT CASE
+        WHEN left(p_text, 1) IN ('=', '@', chr(9), chr(13))
+             OR (left(p_text, 1) IN ('+', '-') AND NOT lab.fn_form_number_ok(p_text))
+        THEN format('starts with %s%s, which a spreadsheet opening the CSV would run as a '
+                    'formula: start it with another character',
+                    CASE left(p_text, 1) WHEN chr(9) THEN 'a tab'
+                                         WHEN chr(13) THEN 'a carriage return'
+                                         ELSE '"' || left(p_text, 1) || '"' END,
+                    CASE WHEN left(p_text, 1) IN ('+', '-') THEN ' and is not a plain number'
+                         ELSE '' END)
+    END;
 $$;
 
 -- What is wrong with one non-blank value of one form field, or NULL when it
@@ -3856,11 +4077,7 @@ BEGIN
         IF v_widget = 'text' AND p_value ~ '[\r\n]' THEN
             RETURN 'must be a single line';
         END IF;
-        IF p_value ~ '^[=@]' THEN
-            RETURN 'starts with "=" or "@", which a spreadsheet opening the CSV would run '
-                   'as a formula: start it with another character';
-        END IF;
-        RETURN NULL;
+        RETURN lab.fn_formula_problem(p_value);
     ELSIF v_widget = 'choice' THEN
         IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p_field->'options') o
                        WHERE o.value->>'value' = p_value) THEN
@@ -4193,10 +4410,10 @@ BEGIN
                             problem := format('option "%s" must be one line, not blank and without '
                                               'surrounding spaces', v_opt->>'value');
                             RETURN NEXT;
-                        ELSIF v_opt->>'value' ~ '^[=@]' THEN
+                        ELSIF lab.fn_formula_problem(v_opt->>'value') IS NOT NULL THEN
                             v_n := v_n + 1; ord := v_n; path := v_p;
-                            problem := format('option "%s" starts with "=" or "@", which a '
-                                              'spreadsheet would run as a formula', v_opt->>'value');
+                            problem := format('option "%s" %s', v_opt->>'value',
+                                              lab.fn_formula_problem(v_opt->>'value'));
                             RETURN NEXT;
                         ELSIF v_opt->>'value' = ANY (v_vals) THEN
                             v_n := v_n + 1; ord := v_n; path := v_p;
@@ -4383,15 +4600,21 @@ $$;
 -- form p_form_name, one row per problem; no rows means they can be stored.
 -- p_values is {variable: value}, each value the text as typed (a JSON
 -- string); a blank or missing value is no value. Every key must be a field
--- of that version. With p_stored the values are ones already in the
--- database (lab.fn_check_integrity): keys that are not fields, which another
--- client may have set on the event, are ignored, and so is a variable
--- retired since.
+-- of that version, and a field's variable must still hold what the field
+-- says (numbers or text, and the field's units when it states them), which
+-- trg_variable_guard keeps so. With p_stored the values are ones already in
+-- the database (lab.fn_check_integrity): keys that are not fields, which
+-- another client may have set on the event, are ignored, and so is a
+-- variable retired since. p_carried is, for a correction, the values the
+-- entry it corrects holds ({variable: text}): a value equal to its carried
+-- one is not a new value, so a variable retired since does not refuse it
+-- (trg_event_carry_variables carries it, and nothing is written for it).
 CREATE OR REPLACE FUNCTION lab.fn_observation_problems(
     p_form_name    text,
     p_form_version integer,
     p_values       jsonb,
-    p_stored       boolean DEFAULT false
+    p_stored       boolean DEFAULT false,
+    p_carried      jsonb DEFAULT NULL
 ) RETURNS TABLE (field text, problem text)
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -4402,6 +4625,8 @@ DECLARE
     v_val    jsonb;
     v_txt    text;
     v_msg    text;
+    v_var    lab.variable%ROWTYPE;
+    v_type   text;
 BEGIN
     SELECT fv.definition INTO v_def FROM lab.form_version fv
     WHERE fv.form_name = p_form_name AND fv.version = p_form_version;
@@ -4450,13 +4675,25 @@ BEGIN
             CONTINUE;
         END IF;
         v_msg := lab.fn_form_value_problem(v_fld, v_txt);
+        IF v_msg IS NULL THEN
+            SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = v_key;
+            v_type := CASE WHEN v_fld->>'widget' IN ('number', 'integer') THEN 'number'
+                           ELSE 'text' END;
+            IF v_var.name IS NOT NULL AND v_var.value_type <> v_type THEN
+                v_msg := format('variable %s holds %s, so it cannot be a %s field', v_key,
+                                CASE v_var.value_type WHEN 'number' THEN 'numbers' ELSE 'text' END,
+                                v_fld->>'widget');
+            ELSIF v_var.name IS NOT NULL AND v_fld ? 'units'
+                  AND (v_fld->>'units') IS DISTINCT FROM v_var.units THEN
+                v_msg := format('variable %s is recorded in %s, not in %s', v_key,
+                                coalesce(v_var.units, 'no units'), v_fld->>'units');
+            ELSIF NOT p_stored AND v_var.retired_at IS NOT NULL
+                  AND (p_carried->>v_key) IS DISTINCT FROM v_txt THEN
+                v_msg := 'its variable has been retired and takes no new values';
+            END IF;
+        END IF;
         IF v_msg IS NOT NULL THEN
             field := v_key; problem := v_msg; RETURN NEXT;
-        ELSIF NOT p_stored
-              AND EXISTS (SELECT 1 FROM lab.variable v
-                          WHERE v.name = v_key AND v.retired_at IS NOT NULL) THEN
-            field := v_key; problem := 'its variable has been retired and takes no new values';
-            RETURN NEXT;
         END IF;
     END LOOP;
 END;
@@ -4750,8 +4987,9 @@ $$;
 --     checked, so an entry already stored is never refused on replay.
 --   * An event p_event_id that is anything else raises SQLSTATE CLB01.
 --   * Values that break the rules of the form version (lab.fn_observation_problems),
---     or a blank session label, raise SQLSTATE CLB02 with the problems as a
---     JSON list [{field, problem}] in DETAIL.
+--     a blank session label, or a note or session label a spreadsheet would
+--     run as a formula (lab.fn_formula_problem), raise SQLSTATE CLB02 with the
+--     problems as a JSON list [{field, problem}] in DETAIL.
 --   * Otherwise the event, its detail row and its values are written and the
 --     result is 'inserted'.
 -- p_values is {variable: text as typed}; p_note is the entry's note, stored
@@ -4768,7 +5006,10 @@ $$;
 -- A correction (p_supersedes) stays on the same subject form and keeps the
 -- form version of the entry it corrects. trg_event_carry_variables copies the
 -- predecessor's values onto it; then values that changed are set, values
--- that were cleared are unset, and unchanged values keep their history. The
+-- that were cleared are unset, and unchanged values keep their history (so
+-- an unchanged value of a variable retired since is kept, not refused). The
+-- correction holds the lock on the entry it corrects that lab.fn_set_entry_note
+-- and lab.fn_set_entry_tags take, from before it reads what it carries. The
 -- predecessor's current tags are carried forward (retired tags are not: a
 -- retired tag cannot be assigned, and lab.fn_check_integrity reports it).
 -- With p_tags the correction's tags are then set to the form's and those
@@ -4806,6 +5047,7 @@ DECLARE
     v_new      text;
     v_cur      text;
     v_carried  text[];
+    v_carried_values jsonb;
     v_tag      text;
     v_of_form  boolean;
 BEGIN
@@ -4864,6 +5106,11 @@ BEGIN
     IF p_supersedes IS NULL THEN
         v_version := v_sf.form_version;
     ELSE
+        -- One change of an entry at a time: the lock lab.fn_set_entry_note and
+        -- lab.fn_set_entry_tags take on the entry they change. Whether it has
+        -- been corrected, and what the correction carries, is read after it.
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.observation', p_supersedes), 0));
         SELECT o.subject_form_id, o.form_version INTO v_old_sf, v_version
         FROM lab.observation_event o WHERE o.event_id = p_supersedes;
         IF NOT FOUND THEN
@@ -4889,21 +5136,28 @@ BEGIN
         JOIN lab.tag t ON t.tag = c.tag
         WHERE c.entity_kind = 'event' AND c.entity_id = p_supersedes::text
           AND t.retired_at IS NULL;
+        -- and the values it will have carried
+        SELECT coalesce(jsonb_object_agg(c.variable, c.value), '{}') INTO v_carried_values
+        FROM lab.variable_current c
+        WHERE c.entity_kind = 'event' AND c.entity_id = p_supersedes::text;
     END IF;
 
     SELECT string_agg(x.field || ': ' || x.problem, '; '),
            jsonb_agg(jsonb_build_object('field', x.field, 'problem', x.problem))::text
       INTO v_problems, v_detail
     FROM (SELECT p.field, p.problem
-          FROM lab.fn_observation_problems(v_sf.form_name, v_version, v_values) p
+          FROM lab.fn_observation_problems(v_sf.form_name, v_version, v_values,
+                                           p_carried => v_carried_values) p
           UNION ALL
           SELECT 'session label', 'must not be blank or have surrounding spaces'
           WHERE p_session_label IS NULL OR p_session_label = ''
              OR p_session_label <> btrim(p_session_label)
           UNION ALL
-          SELECT 'entry note', 'starts with "=" or "@", which a spreadsheet opening the CSV '
-                               'would run as a formula: start it with another character'
-          WHERE v_note ~ '^[=@]'
+          SELECT 'session label', lab.fn_formula_problem(p_session_label)
+          WHERE lab.fn_formula_problem(p_session_label) IS NOT NULL
+          UNION ALL
+          SELECT 'entry note', lab.fn_formula_problem(v_note)
+          WHERE lab.fn_formula_problem(v_note) IS NOT NULL
           UNION ALL
           SELECT t.field, t.problem
           FROM lab.fn_entry_tag_problems(v_sf.form_name, v_version, p_tags, v_carried) t
@@ -5006,8 +5260,11 @@ $$;
 -- 'entry note' variable, so this appends a value row (the earlier text stays
 -- in the log with who wrote it). A blank note clears it. Text equal to the
 -- current note writes nothing, so sending the same change twice is harmless.
--- Only the current version of an entry takes a new note. Returns 'set',
--- 'unset' or 'unchanged'.
+-- Only the current version of an entry takes a new note: that is decided
+-- under the entry's lock, which a correction of it holds too
+-- (lab.fn_record_observation), so a note is never set on an entry whose
+-- correction has already carried the old one. Returns 'set', 'unset' or
+-- 'unchanged'.
 CREATE OR REPLACE FUNCTION lab.fn_set_entry_note(
     p_event_id uuid,
     p_note     text,
@@ -5017,10 +5274,13 @@ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_new text := CASE WHEN btrim(coalesce(p_note, '')) = '' THEN NULL ELSE p_note END;
     v_cur text;
+    v_msg text;
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM lab.observation_event o WHERE o.event_id = p_event_id) THEN
         RAISE EXCEPTION 'event % is not an entry on a form', coalesce(p_event_id::text, 'NULL');
     END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(
+        concat_ws(':', 'lab.observation', p_event_id), 0));
     IF EXISTS (SELECT 1 FROM lab.event e WHERE e.supersedes = p_event_id) THEN
         RAISE EXCEPTION USING
             MESSAGE = format('entry %s has been corrected; its current version is %s',
@@ -5030,14 +5290,14 @@ BEGIN
     IF EXISTS (SELECT 1 FROM lab.retraction r WHERE r.event_id = p_event_id) THEN
         RAISE EXCEPTION 'entry % has been withdrawn', p_event_id;
     END IF;
-    IF v_new ~ '^[=@]' THEN
+    v_msg := lab.fn_formula_problem(v_new);
+    IF v_msg IS NOT NULL THEN
         RAISE EXCEPTION USING
             ERRCODE = 'CLB02',
-            MESSAGE = 'the note starts with "=" or "@", which a spreadsheet opening the CSV '
-                      'would run as a formula: start it with another character',
+            MESSAGE = 'the note ' || v_msg,
             DETAIL  = jsonb_build_array(jsonb_build_object(
                           'field', 'entry note',
-                          'problem', 'starts with "=" or "@"'))::text;
+                          'problem', v_msg))::text;
     END IF;
     -- The same lock trg_variable_value_policy takes, so that the comparison
     -- and the write are one step.
@@ -5094,6 +5354,13 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'event % is not an entry on a form', coalesce(p_event_id::text, 'NULL');
     END IF;
+    -- One change of an entry at a time: whether it has been corrected (a
+    -- correction holds this lock too, lab.fn_record_observation) and what it
+    -- has are read after the lock, so two changes sent together are applied
+    -- one after the other, and none lands on an entry a correction has
+    -- already carried.
+    PERFORM pg_advisory_xact_lock(hashtextextended(
+        concat_ws(':', 'lab.observation', p_event_id), 0));
     IF EXISTS (SELECT 1 FROM lab.event e WHERE e.supersedes = p_event_id) THEN
         RAISE EXCEPTION USING
             MESSAGE = format('entry %s has been corrected; its current version is %s',
@@ -5103,10 +5370,6 @@ BEGIN
     IF EXISTS (SELECT 1 FROM lab.retraction r WHERE r.event_id = p_event_id) THEN
         RAISE EXCEPTION 'entry % has been withdrawn', p_event_id;
     END IF;
-    -- One change of an entry's tags at a time: what it has is read after the
-    -- lock, so two changes sent together are applied one after the other.
-    PERFORM pg_advisory_xact_lock(hashtextextended(
-        concat_ws(':', 'lab.observation', p_event_id), 0));
     v_form := lab.fn_form_tags(v_entry.form_name, v_entry.form_version);
     SELECT coalesce(array_agg(c.tag), '{}') INTO v_have
     FROM lab.tag_current c
@@ -5252,7 +5515,7 @@ CREATE OR REPLACE FUNCTION lab.fn_tag_filter_problems(
     p_kind   text,
     p_tokens text[]
 ) RETURNS TABLE (token text, problem text)
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT k.raw,
            CASE
                WHEN n.namespace IS NULL THEN
@@ -5312,7 +5575,7 @@ CREATE OR REPLACE FUNCTION lab.fn_scan_window_open(
     p_scan_directory_id integer,
     p_now               timestamptz DEFAULT now()
 ) RETURNS boolean
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT CASE
                WHEN d.window_start IS NULL THEN true
                WHEN d.window_start < d.window_end THEN
@@ -5416,7 +5679,7 @@ RETURNS TABLE (
     n_pending            integer,
     n_held               integer
 )
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     WITH b AS (
         SELECT d.*, sr.name AS root_name, c.t,
                make_interval(mins => d.scan_interval_min) AS every,
@@ -5508,7 +5771,7 @@ CREATE VIEW lab.scan_directory_status AS
 -- scheduled run of the tool reads.
 CREATE OR REPLACE FUNCTION lab.fn_scan_due(p_now timestamptz DEFAULT now())
 RETURNS SETOF lab.scan_directory_status
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT * FROM lab.fn_scan_status(p_now) s
     WHERE s.is_due
     ORDER BY s.due_at, s.scan_directory_id;
@@ -5531,7 +5794,7 @@ $$;
 --     SELECT * FROM lab.fn_check_integrity();
 CREATE OR REPLACE FUNCTION lab.fn_check_integrity()
 RETURNS TABLE (severity text, check_name text, subject text, detail text)
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     -- Typed events whose detail row was never written.
     SELECT 'error', 'event_missing_detail', e.event_id::text,
            format('%s event has no row in lab.%s_event', e.event_type, e.event_type)
@@ -5710,8 +5973,9 @@ LANGUAGE sql STABLE AS $$
     UNION ALL
     -- Active form entries whose current values break the rules of the form
     -- version they were made on: a required value unset, a number outside its
-    -- range, a choice that is not an option. lab.fn_record_observation refuses
-    -- such entries; this catches values changed afterwards by another client
+    -- range, a choice that is not an option, a variable whose units are no
+    -- longer the field's. lab.fn_record_observation refuses such entries; this
+    -- catches values changed afterwards by another client
     -- (lab.fn_set_variable / fn_unset_variable on the event). Variables on the
     -- event that are not fields of its form are not judged.
     SELECT 'warning', 'observation_invalid', oa.event_id::text,

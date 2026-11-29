@@ -14,14 +14,17 @@ classdef LabClientTests < matlab.unittest.TestCase
 %   golden bundle testdata/bundle_event_v1.json, optional members left out
 %   while empty); labclient.Outbox (put and its replacement of a record not
 %   sent yet, claims only one process can win, a claim taken back and the old
-%   owner left without a claim, stale claims); labclient.Hasher; sending
+%   owner left without a claim, stale claims, with or without a heartbeat,
+%   given back with their flags); labclient.Hasher; sending
 %   (labclient.Sync): an event of no dataset naming its subject, held for a
 %   subject the database does not have and re-targeted to another, husbandry
-%   events, a replacement file registered beside the one it replaces (also
+%   events, JSON detail and unresolved inputs sent as captured, a time left
+%   empty, a replacement file registered beside the one it replaces (also
 %   when it names a version replaced before, and when a later save was sent
-%   first), a record
+%   first), a copy that overwrote a file finished when sent again, a record
 %   recorded as a copy of a file already in the database whichever of two
-%   toolboxes sent it first, a record whose tool is not running here never
+%   toolboxes sent it first (all its files and inputs kept; held when that
+%   event is withdrawn or another subject's), a record whose tool is not running here never
 %   claimed, a dataset record that names no tool sent only through the tool
 %   registered to take such records; a record the database would refuse
 %   (labclient.Bundles.problems) kept held with its reason, and the fake
@@ -96,6 +99,16 @@ classdef LabClientTests < matlab.unittest.TestCase
                 "copyOfSession", @(folder, nm, sid, kind, ev) LabClientTests.copyFake(S, C, folder, nm, sid, kind, ev), ...
                 "assignSubject", @(folder, nm, subj) LabClientTests.assignFake(S, C, folder, nm, subj)), ...
                 TakesUntagged=opts.TakesUntagged);
+        end
+
+        function ids = edgesRecords(tc, state) %#ok<INUSL>
+            %edgesRecords  The ids of the edges records in the outbox, in STATE ("" for every state).
+            arguments
+                tc
+                state (1,1) string = ""
+            end
+            T = labclient.Outbox.list(State=state);
+            ids = T.id(T.type == "edges");
         end
 
         function n = called(tc, hook)
@@ -534,6 +547,40 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(labclient.Outbox.stateOf(id), "done");
         end
 
+        function aClaimWithNoHeartbeatIsNobodysAndGoesBackWithItsFlags(tc)
+            % a MATLAB that stopped between the rename and its heartbeat; what a person decided stays
+            b = tc.record(tc.file("c3.mat", 1:9), Subject="SUBJ-1");
+            labclient.Outbox.put(b);
+            id = b.bundle_id;
+            labclient.Outbox.move(id, "pending", Reason="released", Flags=labclient.Sync.OnBehalf);
+            pause(1.2);   % the bundle file is older than MaxAge before it is claimed (a rename keeps its time)
+            c = labclient.Outbox.claim(id);
+            hbFile = fullfile(labclient.Outbox.root(), "claimed", id + ".claim.json");
+            tc.assertTrue(labclient.Outbox.owns(c));
+            delete(hbFile);
+            tc.verifyFalse(labclient.Outbox.owns(c), "a claim with no heartbeat is nobody's");
+            tc.verifyEqual(labclient.Outbox.recoverStale(MaxAge=1), 0, ...
+                "aged from when it was first seen with no heartbeat, not by the bundle file's time");
+            pause(1.2);
+            tc.verifyEqual(labclient.Outbox.recoverStale(MaxAge=1), 1);
+            tc.verifyEqual(labclient.Outbox.stateOf(id), "pending");
+            tc.verifyTrue(any(labclient.Outbox.note(id, "pending").flags == labclient.Sync.OnBehalf), ...
+                "the flags a person set go back with it");
+            tc.verifyFalse(labclient.Outbox.finish(c, "done"), "its old owner ends nothing");
+            tc.verifyEqual(labclient.Outbox.stateOf(id), "pending");
+
+            % with a heartbeat that went stale: given back with its flags, the heartbeat with it
+            c2 = labclient.Outbox.claim(id);
+            pause(1.2);
+            tc.verifyEqual(labclient.Outbox.recoverStale(MaxAge=1), 1);
+            tc.verifyFalse(isfile(hbFile));
+            tc.verifyTrue(any(labclient.Outbox.note(id, "pending").flags == labclient.Sync.OnBehalf));
+            c3 = labclient.Outbox.claim(id);
+            tc.verifyFalse(labclient.Outbox.owns(c2));
+            tc.verifyTrue(labclient.Outbox.owns(c3), "the new owner's heartbeat is its own");
+            tc.verifyTrue(labclient.Outbox.finish(c3, "done"));
+        end
+
         function putReplacesARecordThatWasNotSentYet(tc)
             f = tc.file("p.mat", 1:9);
             b1 = tc.record(f, Subject="SUBJ-1", Notes="version 1");
@@ -668,14 +715,35 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifySubstring(p, "Detail field trials ");
             tc.verifySubstring(p, "trials_completed", "it names the columns there are");
             tc.verifySubstring(said("recording", struct("task", "t"), at), "Detail field task", "a behavior column on a recording");
-            % a JSON column goes under <name>_json: parameters and environment, and no other
+            % a JSON column goes under <name>_json: parameters, environment and hardware_config, and no other
             tc.verifyEmpty(labclient.Bundles.problems(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
                 EventType="analysis", OccurredAt=at, Detail=struct("pipeline_name", "p", "parameters_json", "{}", ...
                 "environment_json", "{}", "started_at", "", "finished_at", at, "status", "succeeded"))));
-            tc.verifySubstring(said("recording", struct("hardware_config_json", "{}"), at), "hardware_config_json");
-            % an analysis event's times and status
+            tc.verifyEmpty(labclient.Bundles.problems(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="recording", OccurredAt=at, SubjectId="SUBJ-1", ...
+                Detail=struct("acquisition_system_code", "intan_rhx", "hardware_config_json", "{}"))));
+            tc.verifySubstring(said("recording", struct("probe_id_json", "{}"), at), "probe_id_json");
+            tc.verifySubstring(said("analysis", struct("hardware_config_json", "{}"), at), ...
+                "hardware_config_json", "a recording's column on an analysis");
+            % an analysis event's times and status; a time or a status left empty is not given
             tc.verifySubstring(said("analysis", struct("finished_at", "yesterday"), at), "finished_at");
             tc.verifySubstring(said("analysis", struct("status", "done"), at), "status");
+            tc.verifySubstring(said("analysis", struct("status", 3), at), "status", "a number is refused as CarasLabDB refuses it");
+            tc.verifySubstring(said("analysis", struct("status", true), at), "status");
+            tc.verifySubstring(said("analysis", struct("status", ""), at), "status", "text left empty is sent, and refused");
+            tc.verifyEmpty(labclient.Bundles.problems(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="analysis", OccurredAt=at, Detail=struct("started_at", [], "finished_at", [], "status", NaN))));
+            tc.verifyEmpty(labclient.Bundles.problems(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="analysis", OccurredAt=at, Detail=struct("status", []))));
+            % a dataset's recording_start, the start of the session the record makes
+            dsAt = @(start) struct("name", "s1", "folder", fullfile(tc.Top, "SUBJ-1", "s1"), "session_id", "", ...
+                "subject_folder_id", "SUBJ-1", "recording_start", start, "tool", "tool-x");
+            onDataset = @(start) labclient.Bundles.problems(labclient.Bundles.event( ...
+                EventId=labclient.Bundles.newId(), EventType="recording", OccurredAt=at, Dataset=dsAt(start)));
+            tc.verifySubstring(strjoin(onDataset("yesterday"), "; "), "recording_start");
+            tc.verifySubstring(strjoin(onDataset("2026-07-02 14:12"), "; "), "recording_start");
+            tc.verifyEmpty(onDataset(""), "none given: the session has no start");
+            tc.verifyEmpty(onDataset(at));
             % husbandry: what was not measured is not sent, so its name is not judged; the measure is needed
             tc.verifyEmpty(labclient.Bundles.problems(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
                 EventType="husbandry", OccurredAt=at, SubjectId="SUBJ-1", Detail=struct("measure", "weight", ...
@@ -695,7 +763,8 @@ classdef LabClientTests < matlab.unittest.TestCase
             for type = ["analysis" "recording" "behavior" "husbandry"]
                 tc.verifyEqual(sort(labclient.Bundles.detailColumns(type)), sort(CarasLabDB.recordEventColumns(type)), type);
             end
-            tc.verifyTrue(all(ismember(labclient.Bundles.JsonDetail, CarasLabDB.recordEventColumns("analysis"))));
+            tc.verifyTrue(all(ismember(labclient.Bundles.JsonDetail, [CarasLabDB.recordEventColumns("analysis"), ...
+                CarasLabDB.recordEventColumns("recording")])), "a JSON column is a column");
             tc.verifyError(@() labclient.Bundles.detailColumns("surgery"), "labclient:Bundles:EventType");
         end
 
@@ -769,6 +838,13 @@ classdef LabClientTests < matlab.unittest.TestCase
             req.EventType = "analysis";
             req.Detail = struct("status", "done");
             tc.verifyError(@() be.recordEvent(req), "CarasLabDB:invalidValue");
+            req.Detail = struct("status", 3);   % refused by CarasLabDB too, not only text
+            tc.verifyError(@() be.recordEvent(req), "CarasLabDB:invalidValue");
+            tc.verifyEmpty(tc.Fake.Events);
+            unset = req;
+            unset.EventId = labclient.Bundles.newId();
+            unset.Detail = struct("status", NaN);   % not given: the column is left NULL
+            tc.verifyEqual(string(be.recordEvent(unset).Outcome), "inserted");
             req.Detail = struct("status", "succeeded");
             req.OccurredAt = NaT("TimeZone", "UTC");
             tc.verifyError(@() be.recordEvent(req), "labclient:Refused");
@@ -872,6 +948,67 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyError(@() be.recordEvent(req), "labclient:Refused", "a measure is needed");
             req.Detail = struct("measure", "weight", "bogus", 1);
             tc.verifyError(@() be.recordEvent(req), "CarasLabDB:invalidValue");
+        end
+
+        % ---- sending: what a record carries goes as it was captured ---------------------------------
+
+        function aRecordingsHardwareConfigIsSentAsCaptured(tc)
+            % a JSON column given as a value is encoded once, when the record is made: a bundle is decoded
+            % and encoded again before it is sent, which would make a null [] and a list of one its member
+            hw = struct("gains", {{5}}, "ref", NaN, "ports", {{struct("name", "A")}});
+            txt = string(jsonencode(hw));
+            f = tc.file("rig/hw.dat", 1:30);
+            it = labclient.Bundles.item(f, Role="raw", Kind="raw", ArtifactId=labclient.Bundles.newId(), ...
+                Sha256=labclient.fileSha256(f), Root="nas", Rel="rig/hw.dat");
+            b = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), EventType="recording", ...
+                OccurredAt=labclient.Bundles.now(), SubjectId="SUBJ-1", Outputs=it, ...
+                Detail=struct("acquisition_system_code", "intan_rhx", "hardware_config", hw)));
+            tc.verifyFalse(isfield(b.record.event.detail, "hardware_config"));
+            tc.assertTrue(isfield(b.record.event.detail, "hardware_config_json"), "kept as its JSON text");
+            tc.verifyEqual(b.record.event.detail.hardware_config_json, txt);
+            tc.verifyEmpty(labclient.Bundles.problems(b));
+            labclient.Outbox.put(b);
+            tc.verifyEqual(labclient.Outbox.read(b.bundle_id).record.event.detail.hardware_config_json, txt, ...
+                "read back from its file: the same text");
+            r = labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(r.sent, 1, r.message);
+            tc.verifyEqual(tc.Fake.Events(1).detail.hardware_config_json, txt, "sent as it was captured");
+            % JSON text given under <name>_json is kept as it was written
+            given = '{"gains": [5], "ref": null}';
+            b2 = labclient.Bundles.event(EventId=labclient.Bundles.newId(), EventType="recording", ...
+                OccurredAt=labclient.Bundles.now(), SubjectId="SUBJ-1", Detail=struct("hardware_config_json", given));
+            tc.verifyEqual(string(b2.record.event.detail.hardware_config_json), string(given));
+        end
+
+        function anInputThisComputerCannotNameIsListed(tc)
+            % attributes.unresolved_inputs is a list, also of one
+            in = labclient.Bundles.item("/elsewhere/amplifier.dat", Role="raw", Kind="raw", ...
+                Snapshot=struct("bytes", 5000, "mtime", "2026-07-02T14:12:10.000-04:00"));
+            b = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), EventType="analysis", ...
+                OccurredAt=labclient.Bundles.now(), Detail=struct("pipeline_name", "p", "status", "succeeded"), ...
+                Inputs=in));
+            labclient.Outbox.put(b);
+            r = labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(r.sent, 1, r.message);
+            attr = tc.Fake.Events(1).attributes;
+            tc.verifySubstring(attr, '"unresolved_inputs":[{', "a list of one is still a list");
+            a = jsondecode(char(attr));
+            tc.verifyEqual(string(a.unresolved_inputs.path), "/elsewhere/amplifier.dat");
+        end
+
+        function aTimeLeftEmptyIsNotSent(tc)
+            % a started_at of [] (a null in the bundle) is a time not given, as "" is, not one to refuse
+            b = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), EventType="analysis", ...
+                OccurredAt=labclient.Bundles.now(), Detail=struct("pipeline_name", "p", "started_at", [], ...
+                "finished_at", labclient.Bundles.now(), "status", "succeeded")));
+            tc.verifyEmpty(labclient.Bundles.problems(b));
+            labclient.Outbox.put(b);
+            r = labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(r.sent, 1, r.message);
+            tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done");
+            d = tc.Fake.Events(1).detail;
+            tc.verifyFalse(isfield(d, "started_at"), "not sent");
+            tc.verifyClass(d.finished_at, "datetime");
         end
 
         % ---- sending: a file replaced by new bytes at the same path -----------------------------------
@@ -1056,6 +1193,40 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifySubstring(labclient.Outbox.note(fb.bundle_id, "held").reason, "not the bytes of the file it copies");
         end
 
+        function aCopyThatOverwroteAFileIsFinishedWhenSentAgain(tc)
+            % the send stopped after the copy was registered and before what it overwrote was marked replaced
+            rel = "rig/ov.mat";
+            ev = tc.record(tc.file(rel, 1:50), Subject="SUBJ-1");
+            labclient.Outbox.put(ev);
+            labclient.Sync.flush(Budget=10);
+            a0 = tc.Fake.Artifacts.artifact_id(1);
+            f = tc.file(rel, 1:70);   % a copy written over it
+            id = labclient.Bundles.newId();
+            it = labclient.Bundles.item(f, Role="raw", Kind="session", ArtifactId=id, Root="nas", Rel=rel, ...
+                Sha256=labclient.fileSha256(f), Attributes=struct("overwrote", true));
+            fb = labclient.Bundles.files(EventId=ev.bundle_id, Outputs=it);
+            labclient.Outbox.put(fb);
+            tc.Fake.Fail = struct("Method", "addDisposition", "Identifier", "labclient:Refused", ...
+                "Message", "cut off (fake)", "AfterWrite", false);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(fb.bundle_id), "failed");
+            tc.assertEqual(height(tc.Fake.Artifacts), 2, "the copy was registered");
+            tc.assertEqual(height(tc.Fake.Dispositions), 0, "what it overwrote was not marked");
+
+            labclient.Outbox.move(fb.bundle_id, "pending", Reason="tried again by the test");
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(fb.bundle_id), "done");
+            D = tc.Fake.Dispositions;
+            tc.verifyEqual([D.artifact_id, D.disposition, D.successor_artifact_id], [a0, "replaced", id], ...
+                "finished when sent again");
+            be = labclient.DB.connect();
+            P = be.artifacts(struct("StorageRootId", 1, "RelativePath", rel, "PresentOnly", true));
+            tc.verifyEqual(P.artifact_id, id, "one present file at the path");
+            labclient.Outbox.move(fb.bundle_id, "pending");   % and again: nothing twice
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(height(tc.Fake.Dispositions), 1);
+        end
+
         % ---- sending: copies of a file already in the database, from either toolbox --------------------
 
         function aNoDatasetRecordOfAFileAlreadyThereIsACopyOfItsEvent(tc)
@@ -1115,6 +1286,99 @@ classdef LabClientTests < matlab.unittest.TestCase
             A = tc.Fake.Artifacts;
             tc.verifyTrue(all(A.produced_by_event_id == b1.bundle_id));
             tc.verifyEqual(tc.called("copyOfSession"), 0, "an event with no session gives the folder none");
+        end
+
+        function aRecordOfTheFilesOfAWithdrawnEventIsHeld(tc)
+            % an event entered in error is retracted and its files stay active rows: the same recording,
+            % recorded again for the right subject, is not absorbed as a "copy" of the withdrawn event
+            b1 = tc.record(tc.file("rig/wrong.mat", 1:77), Subject="SUBJ-1");
+            labclient.Outbox.put(b1);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(b1.bundle_id), "done");
+            tc.Fake.Retracted(end + 1, 1) = b1.bundle_id;
+            b2 = tc.record(tc.file("rig/right.mat", 1:77), Subject="SUBJ-2");   % the same bytes
+            labclient.Outbox.put(b2);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(b2.bundle_id), "held");
+            tc.verifySubstring(labclient.Outbox.note(b2.bundle_id, "held").reason, ...
+                "event " + b1.bundle_id + ", which was retracted");
+            tc.verifyEqual(height(tc.Fake.Artifacts), 1, "nothing filed under the withdrawn event");
+            tc.verifyEqual(numel(tc.Fake.Events), 1, "nor recorded beside it");
+
+            % corrected while its files stayed with it: held as well
+            b3 = tc.record(tc.file("rig/first.mat", 1:78), Subject="SUBJ-1");
+            b4 = tc.record(tc.file("rig/fixed.mat", 1:79), Subject="SUBJ-1");   % stands for its correction
+            labclient.Outbox.put(b3);
+            labclient.Outbox.put(b4);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(numel(tc.Fake.Events), 3);
+            tc.Fake.Superseded = [tc.Fake.Superseded; table(b3.bundle_id, b4.bundle_id, ...
+                'VariableNames', {'event_id', 'superseded_by'})];
+            b5 = tc.record(tc.file("rig/again.mat", 1:78), Subject="SUBJ-1");
+            labclient.Outbox.put(b5);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(b5.bundle_id), "held");
+            tc.verifySubstring(labclient.Outbox.note(b5.bundle_id, "held").reason, ...
+                "its version in force is " + b4.bundle_id);
+            tc.verifyFalse(any(tc.Fake.Artifacts.artifact_id == b5.record.outputs(1).artifact_id));
+        end
+
+        function aCopyKeepsItsOtherFilesAndItsInputs(tc)
+            % a copy of a recording is that recording: nothing it names is dropped -- its other files become
+            % the event's files too, and what it read becomes the event's inputs
+            p = tc.record(tc.file("rig/protocol.mat", 1:21), Subject="SUBJ-1");
+            b1 = tc.record(tc.file("rig/k.mat", 1:91), Subject="SUBJ-1");
+            labclient.Outbox.put(p);
+            labclient.Outbox.put(b1);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual([labclient.Outbox.stateOf(p.bundle_id), labclient.Outbox.stateOf(b1.bundle_id)], ["done", "done"]);
+            pid = p.record.outputs(1).artifact_id;
+            raw = tc.file("copy/k.mat", 1:91);   % byte for byte b1's raw file
+            summary = tc.file("copy/k_summary.csv", uint8('trials,12'));
+            outs = [labclient.Bundles.item(raw, Role="raw", Kind="session", ArtifactId=labclient.Bundles.newId(), ...
+                    Sha256=labclient.fileSha256(raw), Root="nas", Rel="copy/k.mat"), ...
+                labclient.Bundles.item(summary, Role="derived", Kind="summary", ArtifactId=labclient.Bundles.newId(), ...
+                    Sha256=labclient.fileSha256(summary), Root="nas", Rel="copy/k_summary.csv")];
+            in = labclient.Bundles.item(fullfile(tc.Top, "rig", "protocol.mat"), Role="protocol", ArtifactId=pid);
+            b2 = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), EventType="behavior", ...
+                OccurredAt=labclient.Bundles.now(), SubjectId="SUBJ-1", Detail=struct("task", "detect"), ...
+                Outputs=outs, Inputs=in));
+            labclient.Outbox.put(b2);
+            labclient.Sync.flush(Budget=10);
+            st = labclient.Outbox.stateOf(b2.bundle_id);
+            tc.assertEqual(st, "done", labclient.Outbox.note(b2.bundle_id, st).reason);
+            tc.verifySubstring(labclient.Outbox.note(b2.bundle_id, "done").reason, "a copy of the behavior");
+            A = tc.Fake.Artifacts;
+            mine = A(ismember(A.artifact_id, [outs.artifact_id]), :);
+            tc.verifyEqual(height(mine), 2, "both of its files are registered");
+            tc.verifyTrue(all(mine.produced_by_event_id == b1.bundle_id), "as files of the event it is a copy of");
+            s = jsondecode(char(mine.attributes(mine.artifact_id == outs(2).artifact_id)));
+            tc.verifyEqual(string(s.copy_of_event), b1.bundle_id);
+            tc.verifyEqual(string(s.copy_recorded_as), b2.bundle_id);
+            tc.verifyFalse(isfield(s, "copied_from"), "bytes the event has no file of: no source named");
+            tc.verifyEqual(numel(tc.Fake.Events), 2, "no third event");
+            I = tc.Fake.Inputs;
+            tc.verifyEqual([I.event_id, I.artifact_id, I.role], [b1.bundle_id, pid, "protocol"], ...
+                "what it read is an input of that event");
+        end
+
+        function aDatasetRecordOfAnotherSubjectIsNotFiledAsACopy(tc)
+            % the folder of SUBJ-2 holds byte for byte SUBJ-1's file: not filed under SUBJ-1's event,
+            % and the folder's session file is not given SUBJ-1's session
+            tc.registerTool("tool-x");
+            b1 = tc.record(tc.file("sessions/s1/beh.mat", 1:66), Dataset=tc.datasetBlock("s1", "SUBJ-1", "tool-x"));
+            labclient.Outbox.put(b1);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(b1.bundle_id), "done");
+            b2 = tc.record(tc.file("sessions/s2/beh.mat", 1:66), Dataset=tc.datasetBlock("s2", "SUBJ-2", "tool-x"));
+            labclient.Outbox.put(b2);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(b2.bundle_id), "held");
+            why = labclient.Outbox.note(b2.bundle_id, "held").reason;
+            tc.verifySubstring(why, "which is subject SUBJ-1's, not SUBJ-2's");
+            tc.verifySubstring(why, "its folder's name");
+            tc.verifyEqual(tc.called("copyOfSession"), 0, "the folder's session file is left as it was");
+            tc.verifyEqual(height(tc.Fake.Artifacts), 1);
         end
 
         % ---- sending: a record needs its tool ------------------------------------------------------------
@@ -1242,6 +1506,54 @@ classdef LabClientTests < matlab.unittest.TestCase
             labclient.Sync.flush(Budget=10);
             tc.verifyEqual(numel(tc.Fake.Events), 1);
             tc.verifySubstring(labclient.Outbox.note(b.bundle_id, "done").reason, "already in the database");
+        end
+
+        function anInputLeftOutBySendWhoseAnswerWasLostIsStillAdded(tc)
+            % The first send commits, but its answer is lost: the record goes
+            % back to pending and no edges record was made for the input whose
+            % file was not in the database. Sent again it is "existing", and
+            % the input is still left out: the edges record is made then, and
+            % the edge added once the file is there.
+            f = tc.file("rig/lost.mat", 1:40);
+            src = tc.file("rig/lost-input.mat", 41:90);
+            inId = labclient.Bundles.newId();
+            in = labclient.Bundles.item(src, Role="raw", Kind="session", ArtifactId=inId, ...
+                Sha256=labclient.fileSha256(src), Root="nas", Rel="rig/lost-input.mat");
+            out = labclient.Bundles.item(f, Role="derived", Kind="session", ArtifactId=labclient.Bundles.newId(), ...
+                Sha256=labclient.fileSha256(f), Root="nas", Rel="rig/lost.mat");
+            b = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 12), Inputs=in, Outputs=out, ...
+                SubjectId="SUBJ-1"));
+            labclient.Outbox.put(b);
+            tc.Fake.Fail = struct("Method", "recordEvent", "Identifier", "labclient:Unreachable", ...
+                "Message", "the connection dropped after the commit", "AfterWrite", true);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(numel(tc.Fake.Events), 1, "the first send committed");
+            tc.assertEqual(labclient.Outbox.stateOf(b.bundle_id), "pending", "its answer was lost");
+            tc.verifyEmpty(tc.edgesRecords(), "no edges record was made");
+
+            labclient.DB.connect(Force=true);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done", labclient.Outbox.note(b.bundle_id, "pending").reason);
+            n = labclient.Outbox.note(b.bundle_id, "done");
+            tc.verifySubstring(n.reason, "already in the database");
+            tc.verifySubstring(n.reason, "1 input(s) sent later");
+            tc.verifyEqual(numel(tc.Fake.Events), 1, "written once");
+            tc.verifyNotEmpty(tc.edgesRecords(), "the edges record is made on the second send");
+            tc.verifyFalse(any(tc.Fake.Inputs.artifact_id == inId), "the input's file is not there yet");
+
+            % The input's file comes in, with a record of its own; the edge is added.
+            it = labclient.Bundles.item(src, Role="raw", Kind="session", ArtifactId=inId, ...
+                Sha256=labclient.fileSha256(src), Root="nas", Rel="rig/lost-input.mat");
+            labclient.Outbox.put(labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 3), Outputs=it, SubjectId="SUBJ-1")));
+            labclient.Sync.flush(Budget=10);
+            tc.assertTrue(any(tc.Fake.Artifacts.artifact_id == inId), "the input's file is registered");
+            tc.verifyTrue(any(tc.Fake.Inputs.event_id == b.bundle_id & tc.Fake.Inputs.artifact_id == inId), ...
+                "the edge the lost answer would have queued is in the database");
+            tc.verifyEmpty(tc.edgesRecords("pending"), "nothing waits");
         end
 
         function anUnreachableServerLeavesTheOutboxAsItWas(tc)

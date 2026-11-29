@@ -88,7 +88,7 @@ class Events:
             artifacts: list[dict] = []
             old = base.get("supersedes")
             if V.is_provided(old):
-                if carry_inputs:
+                if V.flag_or(carry_inputs, True):
                     inputs = self._rows_as_text("event_input", "r.event_id = %s::uuid", [old],
                                                 "artifact_id")
                     for edge in inputs:
@@ -618,12 +618,20 @@ class Events:
         the record when it can, possibly more than once. In one transaction:
           1. An event with id event_id whose attributes.client_digest equals
              digest is this same record, sent before: nothing is written
-             (outcome "existing"). One with another digest is a different
-             record under that id: CarasLabDBError "idConflict".
+             (outcome "existing"), and what that send left out is reported
+             again: "skipped_inputs" lists the inputs the event still has no
+             edge to, "skipped_replaces" the "replaces" rows still not
+             recorded as replaced by the output (so a caller that lost the
+             first answer can still add them). One with another digest is a
+             different record under that id: CarasLabDBError "idConflict".
           2. An output file already registered with exactly those bytes at
-             that path (storage root, relative path, checksum) is not
-             registered again: the output keeps the existing row, "unchanged"
-             says so and the event lists it in attributes.unchanged_outputs.
+             that path (storage root, relative path, checksum; the path
+             compared as lab.fn_normalized_path writes it, so 'S1\\s1\\a.mat'
+             is 'S1/s1/a.mat') is not registered again: the output keeps the
+             file's active row, "unchanged" says so and the event lists it in
+             attributes.unchanged_outputs. A file whose rows are all withdrawn
+             (retracted, or corrected to describe another file) is refused
+             (CarasLabDBError "fileWithdrawn").
           3. The event (attributes gain client_digest) and its detail row.
           4. Its input edges. An input artifact the database does not have
              is an error, or with missing_inputs="skip" it is left out and
@@ -743,16 +751,54 @@ class Events:
             out["outcome"] = "existing"
             listed = json.loads(found[0]["unchanged_outputs"])
             for k, row in enumerate(outputs):
-                out["output_ids"][k] = self._current_file_row(row)
+                out["output_ids"][k] = self._current_file_row(row)[0]
                 out["unchanged"][k] = out["output_ids"][k] in listed
+            # What the first send left out (missing_inputs="skip") stays out
+            # until it is added: it is reported again, so a caller that lost
+            # the answer to that send can still add it later. An input is left
+            # out while the event has no edge to it; a "replaces" row while it
+            # has no 'replaced' disposition naming the output's row.
+            if inputs:
+                have = set(self._fetch(
+                    f"SELECT artifact_id::text AS artifact_id FROM {self._t('event_input')} "
+                    "WHERE event_id = %s::uuid", [event_id]).column("artifact_id"))
+                out["skipped_inputs"] = [e["artifact_id"] for e in inputs
+                                         if e["artifact_id"] not in have]
+            for k in range(count):
+                replaced, output_id = replaces[k], out["output_ids"][k]
+                if replaced is None or replaced == output_id:
+                    continue
+                if output_id is None or not self._fetch(
+                        f"SELECT 1 AS recorded FROM {self._t('artifact_disposition')} "
+                        "WHERE artifact_id = %s::uuid AND disposition = 'replaced' "
+                        "AND successor_artifact_id = %s::uuid", [replaced, output_id]):
+                    out["skipped_replaces"].append(replaced)
             return out
 
-        # 2. Output files registered already with these bytes at this path.
-        for k, row in enumerate(outputs):
-            current = self._current_file_row(row)
+        # 2. Output files registered already with these bytes at this path:
+        # the file's active row is reused. A file whose rows have all been
+        # withdrawn (retracted, or corrected to describe another file) is
+        # refused: its row must not be reused, and a second original row for
+        # it cannot be registered. The paths are compared as the database
+        # writes them, here too: two outputs that are one file ('S1\\a.mat',
+        # 'S1/a.mat') are refused.
+        looked_up = [self._current_file_row(row) for row in outputs]
+        places = [(row["storage_root_id"], path) for row, (_, _, path) in zip(outputs, looked_up)]
+        if len(set(places)) < len(places):
+            raise V.invalid("outputs names one file (root and path) more than once.")
+        for k, (current, gone, _) in enumerate(looked_up):
             if current is not None:
                 out["output_ids"][k] = current
                 out["unchanged"][k] = True
+            elif gone is not None:
+                row = outputs[k]
+                raise CarasLabDBError(
+                    "fileWithdrawn",
+                    f"outputs[{k + 1}]: no active row describes the file {row['relative_path']} "
+                    f"(storage root {row['storage_root_id']}, checksum {row['checksum']}); it is "
+                    f"registered only by {gone}. Nothing was written: a withdrawn row is not "
+                    "reused, and the file cannot be registered a second time. To register it "
+                    "again, supersede that row's current version (supersede_artifact).")
         if any(out["unchanged"]):
             attributes = _add_json_member(
                 attributes, "unchanged_outputs",
@@ -830,18 +876,39 @@ class Events:
             self._insert("artifact_disposition", values)
         return out
 
-    def _current_file_row(self, artifact: Mapping) -> str | None:
-        """The current row of the file ARTIFACT describes, or None.
+    def _current_file_row(self, artifact: Mapping) -> tuple[str | None, str | None, str]:
+        """(active row, withdrawn row, path) of the file ARTIFACT describes.
 
-        One original row is allowed per (root, path, checksum); its current
-        version (lab.fn_artifact_current) is the row that describes the file now.
+        The path is compared as the database writes it,
+        lab.fn_normalized_path(<given>), the one definition ('S1\\a.mat' is
+        'S1/a.mat'); the third item is that text. trg_artifact_unique_active
+        allows one active row per (root, path, checksum): that row (in
+        lab.artifact_active) is the first item, or None. When the file has
+        rows but none is active (retracted, or superseded by a correction
+        that describes another file), the second item names the last of them
+        and what became of it; otherwise it is None.
         """
         found = self._fetch(
-            f"SELECT {self._t('fn_artifact_current')}(a.artifact_id)::text AS current_id "
-            f"FROM {self._t('artifact')} a WHERE a.supersedes IS NULL "
-            "AND a.storage_root_id = %s AND a.relative_path = %s AND a.checksum = %s",
-            [artifact["storage_root_id"], artifact["relative_path"], artifact["checksum"]])
-        return found[0]["current_id"] if found else None
+            "SELECT p.relative_path, coalesce(v.artifact_id::text, '') AS artifact_id, "
+            "CASE WHEN v.artifact_id IS NULL THEN 'none' WHEN v.is_current THEN 'active' "
+            "WHEN v.is_retracted THEN 'retracted' ELSE 'superseded' END AS state, "
+            "coalesce(v.superseded_by::text, '') AS superseded_by "
+            f"FROM (SELECT {self._t('fn_normalized_path')}(%s) AS relative_path) p "
+            f"LEFT JOIN {self._t('artifact_version')} v ON v.storage_root_id = %s "
+            "AND v.relative_path = p.relative_path AND v.checksum = %s "
+            "ORDER BY v.is_current DESC, (v.superseded_by IS NULL) DESC, "
+            "v.created_at DESC, v.artifact_id",
+            [artifact["relative_path"], artifact["storage_root_id"], artifact["checksum"]])
+        first = found[0]
+        path = first["relative_path"]
+        if first["state"] == "active":
+            return first["artifact_id"], None, path
+        if first["state"] == "retracted":
+            return None, f"artifact {first['artifact_id']}, which was retracted", path
+        if first["state"] == "superseded":
+            return None, (f"artifact {first['artifact_id']}, which was superseded by "
+                          f"artifact {first['superseded_by']}"), path
+        return None, None, path
 
     # ------------------------------------------------------------------
     # Provenance edges

@@ -62,7 +62,7 @@ class Base:
                 "schema must be a plain lower-case identifier (a-z, 0-9 and _, "
                 "not starting with a digit).")
         self.schema = schema
-        self.use_active_views = bool(use_active_views)
+        self.use_active_views = V.flag_or(use_active_views, True)
         self.schema_version: int | None = None
         self.current_person_id: str | None = None
 

@@ -195,7 +195,10 @@ column anywhere. An entity's current tags are the **latest row per
 start of the writing transaction and a client may supply the column, so a
 `remove` that the policy trigger accepted could carry an earlier `applied_at`
 than the `add` it removes. Writers are serialised per (entity, namespace)
-(§9), so insertion order is the order in which the policy accepted the rows.
+(§9), and the policy trigger draws `assignment_id` from its sequence only
+once it holds that lock, whatever the client sends (an id sent with
+`OVERRIDING SYSTEM VALUE` is replaced), so insertion order is the order in
+which the policy accepted the rows.
 
 Two views expose this:
 
@@ -334,6 +337,14 @@ writer waits for the first to commit or roll back and then checks against what
 was committed, so it is refused like any sequential duplicate. The lock is
 held to the end of the transaction; tagging the same entity from two
 long-running transactions makes one wait for the other.
+
+The freeze of a namespace's policy (§3) holds against a first assignment
+made at the same time in the same way: a change of `mutability`,
+`cardinality` or `applies_to` takes a lock per namespace, and every
+assignment takes that lock shared before it reads the policy. Whichever
+comes second waits for the first and sees what it committed: an assignment
+after the change obeys the new policy, and a change after the first
+assignment is refused because the namespace is in use.
 
 `lab.fn_check_integrity()` reports an entity with more than one current tag in
 a single-valued namespace as `tag_cardinality_violation`. That can only be

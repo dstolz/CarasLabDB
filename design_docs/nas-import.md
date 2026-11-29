@@ -155,7 +155,7 @@ FROM lab.storage_root WHERE name = 'nas-rig3';
 | Setting | Meaning | Default |
 |---|---|---|
 | `storage_root_id` | The root the directory lies under. | required |
-| `relative_path` | The directory, relative to the root, with `/` separators. No `.` or `..` segment, no `//`, no trailing `/`, not empty: the root itself cannot be listed, list its folders. | required |
+| `relative_path` | The directory, relative to the root. Stored in one spelling (`lab.fn_normalized_path`): `\` is read as `/`, and `.` segments, `//` and a trailing `/` are removed (`a/./b/` is `a/b`). A `..` segment, an absolute path or a drive letter is refused, and so is an empty path: the root itself cannot be listed, list its folders. | required |
 | `layout` | Which module reads it: `epsych` or `intan` (§12). | required |
 | `rig` | Recorded on the sessions registered from it. | none |
 | `pair_with` | Another directory on the **same root** whose files belong with this one's. Set it on the Intan directory, naming the ePsych directory (§6.5). | none |
@@ -312,7 +312,13 @@ A group is registered only when it has been seen unchanged for at least
 `min_age_min`. It does not use modification times: a backup tool that
 preserves them would make a half-copied recording look old, and a rig clock
 that runs ahead would make a file look young for ever. It uses the scan
-memory and the **database's clock**.
+memory and the **database's clock**: a run's `started_at` and its result's
+`finished_at` are set by the database whatever the tool sends (only the
+schema's owner may give its own, to load the rows of an earlier day), and
+the memory rows' order (`scan_file_id`) and the runs' (`scan_run_id`) are
+drawn by the database too, so a login that can write the logs cannot
+postpone a search, silence an overdue alarm or make an old sighting look
+new.
 
 A run registers a group only when every file listed in it now, registrable
 or held one by one:
@@ -904,11 +910,17 @@ nothing is written (the first bullet).
   paths, each registered file still current and present, the active artifacts
   of an event being corrected, the sessions involved and their paths, a
   session about to be made not blocked, and the events that hold the raw
-  bytes of a copy. The copy of a paired session goes to an event in its
-  recording's session: the recording must be registered there still (in a
-  dry run, a recording the plan registers in it counts). A paired session is
-  applied after its recording (the plan lists the recordings first): its
-  session must exist by then, or the group is refused.
+  bytes of a copy. A paired session is applied after its recording (the plan
+  lists the recordings first): its session must exist by then, or the group
+  is refused.
+- A paired ePsych session (`register`, `attach_copy`, `correct`,
+  `move_session`) goes into its recording's session, the session the plan
+  names for its event: inside the group's transaction, the recording's event
+  must still be registered there (its current version, not retracted, in
+  that session; in a dry run, a recording the plan registers in it counts).
+  A recording corrected into another session, or retracted, since the scan
+  refuses the group, and nothing is written apart from it. (`add_files`
+  only adds files to the session's own event, wherever that is.)
 - With `--reread`: each file the action writes is read to its end again, a
   `.mat` of an ePsych session is checked structurally again, and the SHA-256
   is the plan's. Without it the files are **not read again**: `apply` takes

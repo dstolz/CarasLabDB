@@ -425,9 +425,11 @@ refused, never dropped.
 `get_artifacts` answers "which artifact is this file?": `storage_root_id`
 plus `relative_path` identify a file (`lab.artifact` keeps paths relative to
 the storage root, forward slashes). `relative_path` and
-`relative_path_prefix` are normalised as the schema's
-`lab.fn_normalize_path` normalises a path on insert — backslashes to `/`,
-surrounding whitespace trimmed — so a Windows path can be passed as is once
+`relative_path_prefix` are spelled as the schema's
+`lab.fn_normalized_path` spells a path on insert — backslashes to `/`,
+surrounding whitespace trimmed, and for `relative_path` also runs of `/`
+made one, `.` segments and a trailing `/` removed (a prefix keeps its
+trailing `/`, which narrows it) — so a Windows path can be passed as is once
 the storage root's own part (drive, share) is removed. The prefix is matched
 literally: `LIKE` wildcards in it are escaped, so `G_0421/` does not match
 `GX0421/`. A blank path or prefix is an error (a blank prefix would match

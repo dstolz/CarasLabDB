@@ -37,8 +37,10 @@ classdef Outbox
     %
     %   Two MATLABs (of different toolboxes) may share one outbox: a claim is an
     %   atomic rename, a claim that shows no life for MaxAge seconds goes back
-    %   to pending, and an owner that finds its claim gone does not touch what
-    %   it no longer holds (finish returns false, heartbeat writes nothing).
+    %   to pending (with its note's flags), and an owner that finds its claim
+    %   gone does not touch what it no longer holds (finish returns false,
+    %   heartbeat writes nothing). A claim is its owner's only while its
+    %   heartbeat file names it (owns).
     %
     %   See also labclient.Bundles, labclient.Sync, labclient.Hasher, labclient.DB.folder.
 
@@ -272,7 +274,7 @@ classdef Outbox
                 labclient.Outbox.moveNote(id, s, "claimed");
                 c = struct("id", id, "host", labclient.Bundles.host(), "pid", labclient.Outbox.pid(), ...
                     "claimed_at", labclient.Bundles.now());
-                labclient.Outbox.heartbeat(c);
+                labclient.Outbox.writeBeat(c);   % the claim's heartbeat: what owns looks for
                 return
             end
         end
@@ -280,21 +282,27 @@ classdef Outbox
         function heartbeat(claim)
             %heartbeat  Say that the claim is still being worked on (nothing is written for a claim that was taken back).
             if ~labclient.Outbox.owns(claim); return; end
-            hb = claim;
-            hb.beat_at = labclient.Bundles.now();
-            writeJsonFile(fullfile(labclient.Outbox.root(), "claimed", claim.id + ".claim.json"), hb);
+            labclient.Outbox.writeBeat(claim);
         end
 
         function tf = owns(claim)
-            %owns  True while CLAIM is the claim on its bundle (the bundle is claimed, and by this claim).
-            tf = isfile(labclient.Outbox.file(claim.id, "claimed"));
-            hbFile = fullfile(labclient.Outbox.root(), "claimed", claim.id + ".claim.json");
-            if tf && isfile(hbFile)
-                hb = readJsonFile(hbFile, ErrorOnFail=false);
-                if isstruct(hb) && isfield(hb, "claimed_at")
-                    tf = string(hb.claimed_at) == string(claim.claimed_at) && ...
-                        string(hb.host) == string(claim.host) && isequaln(double(hb.pid), double(claim.pid));
-                end
+            %owns  True while CLAIM is the claim on its bundle: the bundle is claimed, and its heartbeat names this claim.
+            %   A claim whose heartbeat file is gone is nobody's: take writes
+            %   it with the claim, and recoverStale deletes a stale one
+            %   before it gives the bundle back, so an owner whose claim was
+            %   taken back neither finishes nor beats for it, also while
+            %   another MATLAB claims the bundle anew.
+            tf = false;
+            if ~isfile(labclient.Outbox.file(claim.id, "claimed")); return; end
+            hb = readJsonFile(fullfile(labclient.Outbox.root(), "claimed", claim.id + ".claim.json"), ErrorOnFail=false);
+            if ~isstruct(hb) || ~all(isfield(hb, ["claimed_at" "host" "pid"])); return; end
+            try
+                p = double(hb.pid);
+                if isempty(p); p = NaN; end   % a pid not known is written null
+                tf = string(hb.claimed_at) == string(claim.claimed_at) && ...
+                    string(hb.host) == string(claim.host) && isequaln(p, double(claim.pid));
+            catch
+                tf = false;   % a heartbeat that cannot be read names no claim
             end
         end
 
@@ -341,41 +349,45 @@ classdef Outbox
         end
 
         function n = recoverStale(opts)
-            %recoverStale  Give back claims whose heartbeat is older than MaxAge seconds (their MATLAB stopped).
+            %recoverStale  Give back claims that showed no life for MaxAge seconds (their MATLAB stopped).
+            %   A claim shows life by its heartbeat (beat_at). One with no
+            %   heartbeat to read -- its MATLAB stopped between the rename
+            %   and writing it, or the claim is being made this moment -- is
+            %   aged from when this MATLAB first saw it so (a rename keeps a
+            %   file's time, so the bundle file's says nothing of the
+            %   claim). The stale heartbeat is deleted before the bundle
+            %   goes back to pending: from then on the old owner owns
+            %   nothing (owns), and a heartbeat a new owner writes is never
+            %   deleted here. The note's flags (what a person decided, e.g.
+            %   on_behalf) go back with it.
             arguments
                 opts.MaxAge (1,1) double {mustBePositive} = 120
             end
             n = 0;
             d = labclient.Outbox.bundleFiles("claimed");
             nowT = datetime("now", "TimeZone", "local");
+            quiet = strings(1, 0);   % the claims seen with no heartbeat, still claimed
             for k = 1:numel(d)
                 id = string(erase(d(k).name, ".json"));
                 hbFile = fullfile(d(k).folder, id + ".claim.json");
-                beat = NaT("TimeZone", "local");
-                if isfile(hbFile)
-                    hb = readJsonFile(hbFile, ErrorOnFail=false);
-                    if isstruct(hb) && isfield(hb, "beat_at")
-                        try
-                            beat = datetime(string(hb.beat_at), "InputFormat", labclient.Bundles.TimeFormat, ...
-                                "TimeZone", "local");
-                        catch
-                        end
-                    end
-                end
+                [who, beat] = labclient.Outbox.beatOf(hbFile);
                 if isnat(beat)
-                    dt = datetime(d(k).datenum, "ConvertFrom", "datenum", "TimeZone", "local");
-                    beat = dt;   % no heartbeat: the claim's own time
+                    beat = labclient.Outbox.firstQuiet(id, nowT);
+                    quiet(end + 1) = id; %#ok<AGROW>
                 end
-                if seconds(nowT - beat) > opts.MaxAge
-                    try
-                        labclient.Outbox.moveTo(id, "claimed", "pending", "claim given back: its MATLAB stopped");
-                        n = n + 1;
-                    catch
-                        continue   % another MATLAB gave it back first, or its owner just ended it
-                    end
-                    if isfile(hbFile); delete(hbFile); end
+                if seconds(nowT - beat) <= opts.MaxAge; continue; end
+                if labclient.Outbox.beatOf(hbFile) ~= who; continue; end   % claimed anew, or ended, meanwhile
+                flags = labclient.Outbox.note(id, "claimed").flags;
+                if isfile(hbFile); delete(hbFile); end
+                try
+                    labclient.Outbox.moveTo(id, "claimed", "pending", "claim given back: its MATLAB stopped", flags);
+                    n = n + 1;
+                    quiet = quiet(quiet ~= id);
+                catch
+                    % another MATLAB gave it back first, or its owner just ended it
                 end
             end
+            labclient.Outbox.firstQuiet(quiet);   % forget the others
         end
     end
 
@@ -432,6 +444,45 @@ classdef Outbox
             else
                 f = given;
             end
+        end
+
+        function writeBeat(claim)
+            %writeBeat  Write CLAIM's heartbeat file, beat_at now.
+            hb = claim;
+            hb.beat_at = labclient.Bundles.now();
+            writeJsonFile(fullfile(labclient.Outbox.root(), "claimed", claim.id + ".claim.json"), hb);
+        end
+
+        function [who, beat] = beatOf(hbFile)
+            %beatOf  The claim heartbeat file HBFILE names (its claimed_at; "" when none) and its last beat (NaT when none).
+            who = "";
+            beat = NaT("TimeZone", "local");
+            hb = readJsonFile(hbFile, ErrorOnFail=false);
+            if ~isstruct(hb); return; end
+            try
+                if isfield(hb, "claimed_at") && ~isempty(hb.claimed_at); who = string(hb.claimed_at); end
+                if isfield(hb, "beat_at") && ~isempty(hb.beat_at)
+                    beat = datetime(string(hb.beat_at), "InputFormat", labclient.Bundles.TimeFormat, ...
+                        "TimeZone", "local");
+                end
+            catch
+            end
+        end
+
+        function t = firstQuiet(id, nowT)
+            %firstQuiet  When this MATLAB first saw claim ID with no heartbeat (NOWT, the first time it is asked).
+            %   firstQuiet(IDS), with one argument, forgets every claim but IDS.
+            persistent seen
+            if isempty(seen); seen = containers.Map('KeyType', 'char', 'ValueType', 'any'); end
+            t = NaT("TimeZone", "local");
+            if nargin < 2
+                for key = reshape(string(keys(seen)), 1, [])
+                    if ~any(string(id) == key); remove(seen, char(key)); end
+                end
+                return
+            end
+            if ~isKey(seen, char(id)); seen(char(id)) = nowT; end
+            t = seen(char(id));
         end
 
         function moveNote(id, from, to)

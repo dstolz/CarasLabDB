@@ -16,8 +16,10 @@ subjects on the same template.
 
 Every lab member signs in with their own database login. The server opens a
 connection as that login and keeps it, in memory only, for the browser
-session that signed in (an HttpOnly, SameSite=Strict cookie names it); the
-password is used to connect and then dropped. So every row an entry writes
+session that signed in (an HttpOnly, SameSite=Strict cookie names it). The
+server keeps no copy of the password; the database client library (libpq)
+keeps it inside that connection, in this process's memory, until the
+connection is closed. So every row an entry writes
 carries the member's own login, as it would from MATLAB, and the database's
 privileges -- not this server -- decide what the member may do. There is
 never a shared writing login. A session ends at sign-out, after
@@ -26,7 +28,12 @@ connection is lost.
 
 Requests that change something must be POSTs carrying the header
 X-CarasLab-Forms: 1 and, when the browser sends one, an Origin among
---public-origin (or the request's own host). Bodies are JSON, at most 1 MiB,
+--public-origin (or the request's own host). A POST that needs a session
+also names, in X-CarasLab-Login (percent-encoded), the login the page shows
+(for an entry sent from the outbox, its author's): a browser has one cookie,
+so after a sign-in in another tab the cookie may be another member's, and
+such a request is answered 401 signed_out with nothing done. Bodies are
+JSON, at most 1 MiB,
 and may not contain a JSON number with a fraction or exponent: a value is
 sent as the text the user typed, and the database stores that text.
 
@@ -39,7 +46,15 @@ CSV files the server could not write (on Windows, a file open in Excel is
 locked) are retried every minute. Those retries, and --rebuild-csv, read
 the database as the login in the PG* environment variables: a login that
 inherits lab_ro (lab_forms in the deployment guide). Without one, a pending
-file waits for the next change to that subject.
+file waits for the next change to that subject. The server and
+--rebuild-csv take the same lock on the CSV root (csv_export.root_lock), so
+the rebuild can run while the server does.
+
+The times in the CSV files are in --csv-time-zone or, without it, in the
+zone the database gives the login when it connects (its ALTER DATABASE or
+ALTER ROLE setting, else the server's timezone). Every connection the server
+opens then sets its own session to UTC, which is what the JSON API answers
+in.
 
 Connection settings for every login come from the libpq environment
 (PGHOST, PGPORT, PGDATABASE, PGSSLMODE, ...); a member's login and password
@@ -67,7 +82,7 @@ import time
 import traceback
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -75,10 +90,17 @@ import csv_export  # noqa: E402
 
 SCHEMA_VERSION = 1
 MAX_BODY = 1 << 20
-ZONED = re.compile(r"(Z|[+-][0-9]{2}(:?[0-9]{2})?)$")
+# A session's date and time with its UTC offset: a date alone, or a time
+# without an offset, would be read in the database session's zone.
+ZONED = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?"
+                   r"(Z|[+-][0-9]{2}(:?[0-9]{2})?)")
+# The header a POST names the page's login in (percent-encoded).
+LOGIN_HEADER = "X-CarasLab-Login"
 CONNECT_TIMEOUT = 10
 STATEMENT_TIMEOUT_MS = 30000
 LIST_LIMIT = 50
+# The most entries api/entries lists, newest first; it says when there are more.
+ENTRY_LIMIT = 500
 TAG_LIMIT = 5000
 # The most entries one plot reads. A request for more is refused, never cut
 # short: a mean over part of the subjects would be a wrong number.
@@ -355,7 +377,7 @@ SELECT display_tag FROM lab.tag_current WHERE entity_kind = 'subject' AND subjec
 ORDER BY tag
 """
 SQL_CURRENT_VARIABLES = """
-SELECT c.variable, c.label, c.units, c.value, c.set_at
+SELECT c.variable, c.label, c.units, c.value_type, c.value, c.set_at
 FROM lab.variable_current c
 WHERE c.entity_kind = %s AND c.entity_id = %s AND c.variable = ANY(%s::text[])
 """
@@ -558,14 +580,27 @@ class App:
         self._service_warned = 0.0
 
     # ---- connections ----
+    @staticmethod
+    def _utc(conn):
+        """Set CONN's session to UTC (the zone the API answers in). It is set
+        here, not with a startup option, so that the zone the database gives
+        the login stays its reset value: the CSV's default zone
+        (csv_export.read_subject_project)."""
+        try:
+            conn.execute("SET TimeZone = 'UTC'")
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
     def connect_member(self, login, password):
         params = {"user": login, "password": password, "connect_timeout": CONNECT_TIMEOUT,
                   "application_name": "caraslabdb-forms", "autocommit": True,
-                  "options": "-c TimeZone=UTC -c statement_timeout=%d" % STATEMENT_TIMEOUT_MS}
+                  "options": "-c statement_timeout=%d" % STATEMENT_TIMEOUT_MS}
         dbname = os.environ.get("PGDATABASE")
         if dbname:
             params["dbname"] = dbname
-        return self.psycopg.connect(**params)
+        return self._utc(self.psycopg.connect(**params))
 
     def service_conn(self):
         """The PG* login used for CSV retries; None when it cannot connect."""
@@ -575,9 +610,9 @@ class App:
         if conn is not None and not conn.closed:
             return conn
         try:
-            conn = self.psycopg.connect(connect_timeout=CONNECT_TIMEOUT, autocommit=True,
-                                        application_name="caraslabdb-forms-csv",
-                                        options="-c TimeZone=UTC")
+            conn = self._utc(self.psycopg.connect(connect_timeout=CONNECT_TIMEOUT,
+                                                  autocommit=True,
+                                                  application_name="caraslabdb-forms-csv"))
         except Exception as exc:
             if time.monotonic() - self._service_warned > 600:
                 self._service_warned = time.monotonic()
@@ -799,7 +834,7 @@ class App:
             out["mean_subjects"] = len({by_id[k]["subject_id"] for k in with_value})
         return out
 
-    def entries(self, conn, subject_form_id, limit=500):
+    def entries(self, conn, subject_form_id, limit):
         out = []
         for r in self.rows(conn, SQL_ENTRIES, [subject_form_id, limit]):
             r["field_values"] = json.loads(r["field_values"])
@@ -823,6 +858,7 @@ class App:
         if history and history[0]["op"] == "set":
             h = history[0]
             current = {"variable": BASELINE_VARIABLE, "label": var["label"], "units": units,
+                       "value_type": var["value_type"],
                        "value": h["value"], "set_at": h["set_at"], "set_by": h["set_by"],
                        "set_login": h["set_login"], "note": h["note"], "value_id": h["value_id"]}
         problem = None
@@ -902,6 +938,8 @@ def make_handler(app):
                 n = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 raise ApiError(400, "The request has no valid Content-Length.")
+            if n < 0:
+                raise ApiError(400, "The request has no valid Content-Length.")
             if n > MAX_BODY:
                 raise ApiError(413, "The request is larger than 1 MiB.")
             raw = self.rfile.read(n) if n else b"{}"
@@ -919,6 +957,25 @@ def make_handler(app):
             if s is None:
                 raise ApiError(401, "You are signed out. Sign in again; entries not yet saved "
                                     "are kept in this browser.", signed_out=True)
+            if self.command == "POST":
+                # A browser has one cookie for every tab: after a sign-in in
+                # another tab it names that login's session, while this page
+                # still shows (and its outbox item still belongs to) the login
+                # in the header. Nothing is done under another login than the
+                # one the request names. The session itself is left alone: it
+                # is the other tab's.
+                named = self.headers.get(LOGIN_HEADER)
+                if named is None:
+                    raise ApiError(401, "The request does not say which login it is made as "
+                                        "(the page is out of date). Reload the page and sign "
+                                        "in again; nothing was done, and entries not yet "
+                                        "saved are kept in this browser.", signed_out=True)
+                if unquote(named) != s.login:
+                    raise ApiError(401, "This browser has signed in again since this page did "
+                                        "(in another tab or window), as another login, so "
+                                        "nothing was done. Sign in again here; entries not "
+                                        "yet saved are kept in this browser and are sent "
+                                        "while their author is signed in.", signed_out=True)
             if write and not s.can_write:
                 raise ApiError(403, "Your login %s may read but not record data." % s.login)
             return s
@@ -967,9 +1024,23 @@ def make_handler(app):
                 out = {"error": exc.message}
                 out.update(exc.extra)
                 self._send_json(exc.status, out, extra)
-            except psycopg.OperationalError:
-                _log("database connection lost:\n" + traceback.format_exc())
+            except psycopg.OperationalError as exc:
                 tok = self._cookie()
+                s = app.sessions.get(tok)
+                state = getattr(exc, "sqlstate", None) or ""
+                if s is not None and not s.conn.closed and not state.startswith("08"):
+                    # A statement or lock timeout, a deadlock, a serialization
+                    # failure...: the statement failed (and its transaction
+                    # was rolled back), but the connection works, so the
+                    # member stays signed in and may try again.
+                    _log("database error %s on a working connection: %s" % (state, exc))
+                    diag = getattr(exc, "diag", None)
+                    why = (diag.message_primary if diag else None) or exc.__class__.__name__
+                    return self._send_json(503, {"error": "The database did not carry out the "
+                                                          "request (%s); nothing was changed. "
+                                                          "Try again." % why, "code": state},
+                                           extra)
+                _log("database connection lost:\n" + traceback.format_exc())
                 if tok:
                     app.sessions.remove(tok)
                 self._send_json(503, {"error": "The connection to the database was lost. Sign "
@@ -1171,8 +1242,10 @@ def make_handler(app):
     @with_conn
     def r_entries(h, s, body, extra):
         sfid = as_uuid(need(body, "subject_form"), "subject_form")
-        entries = app.entries(s.conn, sfid)
-        return {"entries": entries}
+        # One more than are listed, to know whether there are more.
+        entries = app.entries(s.conn, sfid, ENTRY_LIMIT + 1)
+        return {"entries": entries[:ENTRY_LIMIT], "more": len(entries) > ENTRY_LIMIT,
+                "limit": ENTRY_LIMIT}
 
     @with_conn
     def r_series(h, s, body, extra):
@@ -1265,9 +1338,10 @@ def make_handler(app):
         sfid = as_uuid(need(body, "subject_form_id"), "subject_form_id")
         values = need(body, "values", dict)
         occurred_at = need(body, "occurred_at")
-        if not ZONED.search(occurred_at):
-            raise ApiError(400, "occurred_at must carry its UTC offset (Z or +hh:mm), so that "
-                                "it is not read in another time zone.")
+        if not ZONED.fullmatch(occurred_at):
+            raise ApiError(400, "occurred_at must be a date and time with its UTC offset "
+                                "(YYYY-MM-DDThh:mm and Z or +hh:mm), so that it is not read "
+                                "in another time zone.")
         supersedes = opt(body, "supersedes")
         tags = tag_list(body, False)
         attributes = {"client": "caraslabdb-forms"}
@@ -1450,8 +1524,10 @@ def main(argv=None):
     ap.add_argument("--csv-root", help="folder the per-subject CSV files are written under")
     ap.add_argument("--no-csv", action="store_true", help="write no CSV files")
     ap.add_argument("--csv-time-zone",
-                    help="IANA time zone of the times in the CSV files (default: the "
-                         "database's default zone)")
+                    help="IANA time zone of the times in the CSV files (default: the zone "
+                         "the database gives the login that writes the file when it "
+                         "connects -- its ALTER DATABASE or ALTER ROLE setting, else the "
+                         "server's timezone setting)")
     ap.add_argument("--public-origin", action="append", default=[],
                     help="origin the page is opened from through the proxy, e.g. "
                          "https://labserver.example.edu (repeatable)")

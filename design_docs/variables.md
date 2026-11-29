@@ -140,6 +140,25 @@ UPDATE lab.variable SET units = 'mm' WHERE name = 'probe depth';
 --         and applies_to may only grow
 ```
 
+A published form version binds the variables of its fields in the same way,
+values or not: its field says "a number, in g", the page shows that, and
+every entry made on it is stored under the variable. So once any form
+version has a field bound to a variable, its value type and units are
+frozen and `applies_to` may only grow:
+
+```sql
+UPDATE lab.variable SET units = 'kg' WHERE name = 'body mass';
+-- ERROR:  variable body mass is bound to a field of form daily weights version 1, so its
+--         value type and units are frozen and applies_to may only grow
+```
+
+The freeze holds against a first value (or a form version) written at the
+same moment: a change of the type, the units or `applies_to` takes a lock
+per variable that every value written and every version published takes
+shared, so one waits for the other and the second sees what the first
+committed. A value whose units were checked against `um` is never stored
+under a definition that has just become `mm`.
+
 Write units as plain text (`um`, `g`, `ml`, `dB SPL`, `kHz`). For different
 units, define another variable (`probe depth mm`) and set converted values.
 Numbers are stored as `numeric`, so the digits you type are the digits
@@ -190,7 +209,11 @@ A variable is never deleted, and its name is never changed.
 `lab.variable_value` is the **append-only log**: one row per value set or
 unset, never updated or deleted (like `event`). An entity's current value of
 a variable is the **latest row** for that (entity, variable) in insertion
-order (`value_id`), kept when it is a `set`.
+order (`value_id`), kept when it is a `set`. Writers are serialised per
+(entity, variable), and the policy trigger draws `value_id` from its
+sequence only once it holds that lock, whatever the client sends (an id
+sent with `OVERRIDING SYSTEM VALUE` is replaced), so the latest row is the
+one the database accepted last.
 
 | View / table | Rows |
 |---|---|
@@ -336,7 +359,8 @@ variable; an entry's values are variables on its `observation` event, and
 its note is the reserved variable `entry note`. Publishing a template
 defines the variables its fields name (for events) and adds `event` to an
 existing variable's `applies_to`; the builder shows an existing variable's
-type and units, which the field must match. A value is sent and stored as
+type and units, which the field must match, and once published they are
+frozen (§4). A value is sent and stored as
 the text typed, and a number only in the form `numeric` gives back
 unchanged. See [forms.md](forms.md).
 

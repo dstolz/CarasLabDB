@@ -71,13 +71,20 @@ recorded under that login.
    be reached, the page keeps it (§7) and says so. The Save button stays
    at the bottom of the window while the form is longer than the window.
 
-Under the form, **Entries on this form** lists the entries, newest first.
+Under the form, **Entries on this form** lists the entries, newest first:
+the newest 500 at most. When there are more, the heading says *the newest
+500; there are more*, and a line under it says that the older ones, which
+are in the database and in the CSV, cannot be changed from this list.
 Each has these actions:
 
 - **Correct** loads the entry back into the form. Saving it records a
   correction: the old version stays in the database, and the new one
   replaces it in the list and the CSV. A correction keeps the form version
-  the entry was made on.
+  the entry was made on. A value it leaves unchanged is kept even when its
+  variable has been retired since; a changed one of a retired variable is
+  refused. While a correction is being saved, a change of the same entry's
+  note or tags waits for it, and is then refused: the entry has been
+  corrected, so the change belongs on the correction.
 - **Note** (or Ctrl+E on a row that has focus) changes the note without a
   correction. **history** lists every earlier note, who wrote it and when.
 - **Tags** changes the entry's tags without a correction (§2.2).
@@ -196,8 +203,9 @@ for every form and project of the subject.
   after water restriction ended`), and press **Set baseline** or Enter. The
   value follows the number rule of §5 (`68.40` is kept as `68.40`; `1e3`,
   `070`, `70,5` are refused with the reason) and must be more than 0. It is
-  in the variable's units, shown beside the box (`g`; the first value ever
-  set defines the variable in grams).
+  in the variable's units, shown beside the box: *(g)* (the first value ever
+  set defines the variable in grams), or *(no units: taken as g)* for a
+  variable defined without units.
 - The new value applies from the moment it is saved. Nothing earlier
   changes: the old values stay in the log, entries already made are not
   touched, and the CSV files, which hold entries only, are not rewritten.
@@ -242,10 +250,12 @@ percentage says the same in words.
   *below 85%*).
 - Weights and baselines are compared only in `g`; a weight or baseline in
   `kg` is not converted. A baseline without units is taken as grams, as MATLAB's
-  husbandry grid and `labclient.SubjectCache` take it, and the card and the
-  top of the form say so (*the baseline has no units: taken as g*). A
-  baseline in other units, or none, leaves the card uncoloured and the line
-  says why.
+  husbandry grid and `labclient.SubjectCache` take it, and the page says so:
+  the card with *(the baseline has no units: taken as g)* after the
+  percentage, the top of the form with *(no units: taken as g)* after the
+  baseline. A baseline in other units, a baseline whose variable holds text
+  (MATLAB's grid takes only a number), or none leaves the card uncoloured,
+  and the line says why (*not compared: …*).
 - MATLAB's daily husbandry grid (Ctrl+H) colours a typed weight by the same
   rule, with the same colours and percentage (`CarasLabDBApp.weightBand`).
   It takes a baseline in `g` or without units, as the page does, never in
@@ -345,6 +355,12 @@ and fixed units ([variables.md](variables.md)).
 - Typing a variable name that already exists reuses it. The builder shows
   its type and units, and they must match the field: a number widget for a
   number variable, the same units.
+- Once a version is published, the type and units of its fields' variables
+  can no longer change, even before any entry has a value (the database
+  refuses the edit): the version says "a number, in g", and so must every
+  value stored under it. An entry on a field whose variable no longer holds
+  what the field says is refused, and `lab.fn_check_integrity()` reports
+  one stored before (`observation_invalid`).
 - A new name defines a new variable when the template is published. It
   holds numbers for number widgets and text for the others, in the field's
   units, and applies to events.
@@ -374,9 +390,14 @@ Trailing zeros are kept: `1350.50` is stored, shown and exported as
 - A date or time must exist, and a date and time carries its UTC offset.
 - One-line text has no line breaks.
 - A blank value is no value; a required field must have one.
-- Text, and the note, may not start with `=` or `@`. A spreadsheet that
-  opens the CSV would run such text as a formula. It is refused, not
-  altered.
+- Text, a choice option, the note and the session label may not start
+  with `=`, `@`, a tab or a carriage return, nor with `+` or `-` unless the
+  whole text is a plain number as above (`-3` and `-0.25` are fine; `+1`,
+  `-x` and `-` are not). A spreadsheet that opens the CSV would run such
+  text as a formula. It is refused, not altered (`lab.fn_formula_problem`
+  is the rule).
+- A number with more digits than PostgreSQL's `numeric` holds (131072
+  before the point, 16383 after) is refused like any other bad number.
 
 The page checks these as you type. The database checks them again
 (`lab.fn_observation_problems`), so no client can store a value that breaks
@@ -396,7 +417,7 @@ The server keeps one file per subject per project:
 | `Event ID` | the current version's event id |
 | `Subject`, `Project` | |
 | `Form`, `Form version` | the template and the version the entry was made on |
-| `Session label`, `Session time` | the time with its UTC offset, in the server's CSV time zone |
+| `Session label`, `Session time` | the time with its UTC offset, in the server's CSV time zone (`--csv-time-zone`; without it, the zone the database gives the login that writes the file: its `ALTER DATABASE` or `ALTER ROLE` setting, else the PostgreSQL server's `timezone`) |
 | `Recorded at`, `Entered by`, `Login` | when the current version was recorded, by whom, under which login |
 | `Corrected` | `yes` when the entry has been corrected |
 | `Note` | the current note |
@@ -431,7 +452,10 @@ same folder and then moved into place, so a reader never sees half a file.
 - **Rebuild everything** (for example after corrections made from MATLAB):
   `python web/forms/server.py --csv-root <root> --rebuild-csv` regenerates
   every file and leaves an up-to-date file untouched. The deployment runs it
-  nightly.
+  nightly. It may run while the server does: both take the lock on
+  `_manifest.lock` in the CSV root from reading a subject's entries to
+  writing its file, so neither writes an older reading over a newer one, nor
+  the manifest from two readings of it.
 
 A CSV file is a copy for analysis, not a record. It is not registered as an
 artifact, because it is rewritten. MATLAB reads it with `readtable(file,
@@ -450,7 +474,11 @@ the database:
 - Sending again is safe. The page gives the entry its id before the first
   send, and the database recognises an entry it already has (§9).
 - An entry is sent only while its author is signed in. Entries of another
-  login wait for that login.
+  login wait for that login. A browser has one sign-in for all its tabs:
+  when someone signs in in another tab, a tab still showing the earlier
+  login sends nothing more. Its next save is refused by the server, the tab
+  shows the sign-in again, and the entry waits in the outbox until its
+  author signs in again.
 - The **Unsent** tab lists what is waiting. *Download (JSON)* and *Download
   (CSV)* save a copy.
 - The page warns before you close it while anything is unsent.
@@ -469,16 +497,24 @@ downloaded file. Both are planned.
 
 - **Each member signs in with their own database login.** The server
   connects as that login and keeps the connection, in memory, for that
-  browser session. The password is used to connect and then dropped. The
+  browser session. The server keeps no copy of the password and writes it
+  nowhere, but the database client library (libpq) keeps it inside the open
+  connection, in the server process's memory, until the session ends. The
   database's own privileges (`lab_rw`) decide what a member may do. There is
   no shared writing login. Logins that are not in `lab_rw`, and superusers,
   cannot sign in.
 - The session cookie is `HttpOnly`, `SameSite=Strict` and, when deployed,
   `Secure` with the `__Host-` prefix. A session ends at sign-out, after 30
   minutes without a request, after 12 hours, or when its connection is lost.
+  A statement that fails on a working connection (a timeout, a deadlock)
+  does not end it: the request is answered `503`, to be tried again.
   Repeated wrong passwords for one login are slowed down.
 - Every request that changes something must carry `X-CarasLab-Forms: 1` and
-  come from the page's own origin.
+  come from the page's own origin. It also names the login the page shows
+  (`X-CarasLab-Login`; for an entry from the outbox, its author's). A
+  browser has one cookie for all its tabs, so after a sign-in in another tab
+  it may be another login's session; a request that names another login than
+  its session's is answered `401` (`signed_out`), and nothing is done.
 - The page loads nothing from elsewhere and runs no inline script, under a
   strict Content-Security-Policy. Everything a person typed, including a
   template's labels, is put on the page as text, never as HTML.
@@ -535,7 +571,7 @@ downloaded file. Both are planned.
 | `lab.fn_set_variable('subject', subject_id, 'baseline weight', p_number => value, p_note => note)` | sets a subject's baseline weight (§2.3); `p_units => 'g'` only when the variable is not defined yet |
 | `lab.observation_active` | active entries with `field_values` (values as stored text), `note` and `tags` (current tags, as stored); the plot reads it too |
 | `lab.fn_subject_project_columns(subject_id, project_id)` | a subject's CSV columns for a project |
-| `lab.fn_form_definition_problems(definition, strict)`, `lab.fn_observation_problems(form, version, values)` | the checks, for clients to run first |
+| `lab.fn_form_definition_problems(definition, strict)`, `lab.fn_observation_problems(form, version, values)`, `lab.fn_formula_problem(text)` | the checks, for clients to run first (`fn_formula_problem` is the spreadsheet-formula rule, NULL when a text is fine) |
 | `lab.fn_tag_problem(kind, tag)` | what stops a tag from being put on that kind of entity, or `NULL` |
 | `lab.fn_entry_tag_problems(form, version, tags, current)`, `lab.fn_form_tags(form, version)` | the checks of an entry's chosen tags; the tags a version puts on every entry |
 
@@ -580,9 +616,23 @@ The page uses these JSON endpoints, under the page's own path.
 | `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/variables?q=`, `api/tags`, `api/tag/check?tag=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/series?subject_form=&variable=&compare=`, `api/note-history?event_id=`, `api/baseline?subject=` |
 | `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw`, `api/baseline` |
 
-The answers carry the database's own messages for refusals: `409` for
-`CLB01` and `CLB03`, `422` for `CLB02` with its `problems`. Any other
-failure is a fixed message, with the cause in the server's log.
+Every `POST` but `api/login` and `api/logout` names, in `X-CarasLab-Login`
+(percent-encoded), the login the page shows; when that is not the
+session's login it is answered `401` with `signed_out`, nothing done and the
+session left as it is (§8). The answers carry the database's own messages
+for refusals: `409` for `CLB01` and `CLB03`, `422` for `CLB02` with its
+`problems`. A statement that fails on a working connection (a statement or
+lock timeout, a deadlock) is `503` with its SQLSTATE as `code` and without
+`signed_out`: nothing was changed, and the request may be sent again. A lost
+connection is `503` with `signed_out`. Any other failure is a fixed
+message, with the cause in the server's log.
+
+`api/entry/submit` takes `occurred_at` as a date and time with its UTC
+offset (`2026-11-14T14:30:00.000Z`, `2026-11-14T09:30-05:00`, at most six
+decimals of a second); anything else, a date alone included, is `400`.
+`api/entries` lists the newest `limit` (500) active entries of a subject
+form, newest first, and `more` is `true` when there are older ones it does
+not list.
 
 Tags (§2.2): `api/tags` lists the tags that can be put on an entry, retired
 ones marked, each with its namespace's `mutability` and `cardinality`, and
@@ -619,9 +669,11 @@ that is neither a number nor a choice, and `compare` on a choice, are
 
 - `variable`: the definition of `baseline weight`, or `null` before it is
   defined; `units`: its units (`g` before it is defined);
-- `current`: `value` (the text stored), `units`, `set_at`, `set_by`,
+- `current`: `value` (the text stored), `units`, `value_type` (`number` or
+  `text`: the page compares only a number), `set_at`, `set_by`,
   `set_login`, `note` and `value_id`, or `null` when there is no current
-  value;
+  value (the header's `subject_variables` in `api/context` carry
+  `value_type` too);
 - `history`: every row of the log for the subject, newest first, with `op`
   `set` or `unset`; `latest_value_id`: the id of the newest, or `null`;
 - `problem`: why the page cannot set it (retired, holds text, does not

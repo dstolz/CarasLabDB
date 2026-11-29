@@ -1,5 +1,6 @@
-# Schema, privilege, live-dashboard, verifier, MCP server and Python client
-# checks against every supported PostgreSQL major version (job `tests`); the
+# Schema, privilege, live-dashboard, verifier, backup and restore, MCP server
+# and Python client checks against every supported PostgreSQL major version
+# (job `tests`); the
 # R client with RPostgres (`r-client`); the MATLAB files parsed with Octave
 # (`matlab-syntax`); the toolboxes' calls into +labclient (`consumers`); and
 # the MATLAB tests of tests/matlab/ in MATLAB, against a PostgreSQL service
@@ -68,6 +69,15 @@ jobs:
       - name: Schema assertions
         run: psql -X -v ON_ERROR_STOP=1 -d lab_test -f tests/schema_test.sql
 
+      # Two writers at once: the locks the policy triggers take, which a
+      # single session (schema_test.sql) cannot see. It commits rows, so it
+      # has a database of its own.
+      - name: Schema under concurrent writers
+        run: |
+          createdb lab_concurrency
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_concurrency -f design_docs/schema.sql
+          PGDATABASE=lab_concurrency python tests/check_schema_concurrency.py
+
       - name: Grant script applies, twice
         run: |
           psql -X -q -v ON_ERROR_STOP=1 -d lab_test -f design_docs/grants.sql
@@ -107,10 +117,19 @@ jobs:
           psql -X -q -v ON_ERROR_STOP=1 -d lab_forms -f design_docs/schema.sql -f design_docs/grants.sql
           PGDATABASE=lab_forms python tests/check_forms_server.py
 
+      # A skipped test fails the step, as for the Python client: the
+      # read-only login's test skips itself when it cannot create or
+      # authenticate that login, and the step would still be green.
       - name: MCP server tests (unit and integration)
         env:
           CARASLABDB_TEST_DB: lab_test
-        run: python -m pytest -q mcp-server/tests
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs mcp-server/tests | tee mcp.log
+          if grep -q -i "skipped" mcp.log; then
+            echo "A test of the MCP server was skipped."
+            exit 1
+          fi
 
       # Commits rows and creates a throw-away login in lab_rw, so it runs as
       # the superuser on a database of its own with the grants. A skipped
@@ -131,6 +150,26 @@ jobs:
         env:
           PGDATABASE: lab_test   # holds the rows the MCP tests seeded
         run: python tests/check_lab_data.py
+
+      # A backup of the database the steps above filled, its --check, --check
+      # failing on a dump cut short, a restore (--no-roles: the roles are on
+      # this server) that matches the manifest, and a backup during which
+      # rows are written. It commits those rows, so it comes after every step
+      # that reads lab_test. First with the server's own programs in its
+      # container, as on the Synology (--pg-exec), since pg_dump refuses a
+      # server newer than itself; then with the runner's, as on Windows and
+      # Linux, where they are the server's version.
+      - name: Backup and restore, end to end
+        env:
+          PGDATABASE: lab_test
+        run: |
+          python tests/check_backup_restore.py --pg-exec "docker exec -i -e PGUSER=postgres ${{ job.services.postgres.id }}"
+          client=$(pg_dump --version | grep -oE '[0-9]+' | head -n 1)
+          if [ "$client" -eq "${{ matrix.postgres }}" ]; then
+            python tests/check_backup_restore.py
+          else
+            echo "The runner's pg_dump is version $client: checked through the container only."
+          fi
 
       - name: Live dashboard page is up to date with its generator
         run: |

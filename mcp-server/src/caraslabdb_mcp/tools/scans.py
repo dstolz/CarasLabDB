@@ -235,7 +235,7 @@ def register(app):
         """
         _one_of(status, SCAN_STATUSES, "status")
         relative_path = _path(relative_path, "relative_path")
-        relative_path_prefix = _path(relative_path_prefix, "relative_path_prefix")
+        relative_path_prefix = _path(relative_path_prefix, "relative_path_prefix", prefix=True)
         table = "lab.scan_file_latest" if latest_per_file else "lab.scan_file"
         return db.select_from(table, {
             "storage_root_id": storage_root_id, "relative_path": relative_path,

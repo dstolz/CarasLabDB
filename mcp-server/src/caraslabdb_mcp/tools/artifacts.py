@@ -1,20 +1,40 @@
 """Read tools for artifacts (files on the NAS) and their consumption/verification records."""
 
+import re
 from typing import Optional
 
 from .. import db
 from . import OptText
 
+# The white space lab.fn_normalized_path trims: space, tab, LF, CR, FF, VT.
+_PATH_SPACE = " \t\n\r\f\x0b"
 
-def _path(value, name):
-    """A path filter as the database stores paths: forward slashes, trimmed.
 
-    Mirrors lab.fn_normalize_path (btrim(replace(path, '\\', '/'))). A blank
-    path is refused: as a prefix it would match every file.
+def normalized_path(value):
+    """VALUE spelled as lab.fn_normalized_path spells a path, step for step:
+    backslashes to '/', the white space at either end trimmed, runs of '/'
+    made one, '.' segments removed, a trailing '/' removed. The integration
+    tests hold it equal to the database's function."""
+    value = value.replace("\\", "/").strip(_PATH_SPACE)
+    value = re.sub(r"/{2,}", "/", value)
+    value = re.sub(r"^(\./)+", "", value)
+    value = re.sub(r"/\.(?=/|\Z)", "", value)
+    return re.sub(r"/\Z", "", value)
+
+
+def _path(value, name, prefix=False):
+    """A path filter as the database stores paths (lab.fn_normalized_path).
+
+    A prefix only has its backslashes made '/' and its ends trimmed: removing
+    its trailing '/' would widen the match ("G-1/" to "G-1", which matches
+    "G-10/"). A blank path is refused: as a prefix it would match every file.
     """
     if value is None:
         return None
-    value = value.replace("\\", "/").strip()
+    if prefix:
+        value = value.replace("\\", "/").strip(_PATH_SPACE)
+    else:
+        value = normalized_path(value)
     if not value:
         raise ValueError(f"{name} must not be empty; leave it out to apply no filter.")
     return value
@@ -115,7 +135,7 @@ def register(app):
             # Get-FileHash, for one, prints upper-case.
             checksum = checksum.strip().lower()
         relative_path = _path(relative_path, "relative_path")
-        relative_path_prefix = _path(relative_path_prefix, "relative_path_prefix")
+        relative_path_prefix = _path(relative_path_prefix, "relative_path_prefix", prefix=True)
         if present_only and not active_only:
             raise ValueError("present_only=True needs active_only=True: only a current "
                              "row's file can be present.")

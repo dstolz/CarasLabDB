@@ -42,7 +42,9 @@ classdef Sync
     %     labclient.Sync.registerTool(name, hooks, TakesUntagged=false)   % see "Tools and their hooks"
     %
     %   Sending a "files" record (labclient.Bundles.files) registers copies of
-    %   files an event produced, once each, after the event; an item that
+    %   files an event produced, once each, after the event (an event
+    %   corrected since: its version in force; a retracted one holds the
+    %   record); an item that
     %   names the artifact it Replaces (new bytes at the same path of a file
     %   of an event already sent) records that file as replaced by it -- or,
     %   when that file was replaced before, the version at the path now
@@ -51,7 +53,11 @@ classdef Sync
     %   water_ml, health_status; a column not measured is not sent).
     %   A record whose raw files are byte for byte files of a recording or
     %   behavior event already in the database is recorded as a copy of that
-    %   event's files, whichever toolbox sent it first.
+    %   event's files, whichever toolbox sent it first: all its files become
+    %   files of that event, and its inputs that event's inputs. It is held
+    %   when that event is not in force (retracted, or corrected while its
+    %   files stayed with it), or is another subject's than the one the
+    %   record names or its dataset gives.
     %
     %   Tools and their hooks. A record about a dataset FOLDER (the folder
     %   of one recording, say) needs the toolbox that made it for three
@@ -631,13 +637,13 @@ classdef Sync
                 % A second copy of a recording (or behavior session) already in
                 % the database: its files are copies of that event's, not a
                 % new recording.
-                [cs, S, E, why, from, also] = labclient.Sync.copyOf(be, b.record.outputs);
-                if cs == "ambiguous"
+                [cs, S, E, why, from, also, Er] = labclient.Sync.copyOf(be, b.record.outputs);
+                if cs == "ambiguous" || cs == "withdrawn"
                     state = "held";
                     reason = why;
                     return
                 elseif cs == "copy"
-                    [state, reason] = labclient.Sync.sendCopy(be, b, S, E, from, roots, s);
+                    [state, reason] = labclient.Sync.sendCopy(be, b, S, E, Er, from, roots, s);
                     return
                 end
             end
@@ -678,7 +684,8 @@ classdef Sync
                 attr = labclient.Sync.addMember(attr, "raw_files_also_in_events", string(jsonencode(cellstr(also))));
             end
             if ~isempty(unresolved)
-                attr = labclient.Sync.addMember(attr, "unresolved_inputs", string(jsonencode(unresolved)));
+                % a list, also of one (jsonencode writes a 1x1 struct as an object)
+                attr = labclient.Sync.addMember(attr, "unresolved_inputs", string(jsonencode(num2cell(unresolved))));
             end
             if any(note.flags == labclient.Sync.OnBehalf)
                 attr = labclient.Sync.addMember(attr, "sent_on_behalf_of", string(jsonencode(by)));
@@ -686,7 +693,7 @@ classdef Sync
             d = ev.detail;
             for f = ["started_at" "finished_at"]
                 if isfield(d, f)
-                    if string(d.(f)) == ""
+                    if isempty(d.(f)) || all(string(d.(f)) == "", "all")   % not given ([] is a null in the bundle)
                         d = rmfield(d, f);
                     else
                         d.(f) = labclient.Sync.parseTime(d.(f));
@@ -753,17 +760,21 @@ classdef Sync
             end
         end
 
-        function [state, S, E, why, from, also] = copyOf(be, items)
+        function [state, S, E, why, from, also, Er] = copyOf(be, items)
             %copyOf  Whether the raw files ITEMS are, by their SHA-256, the files of one event already in the database.
             %   STATE "copy": each is a raw file of event E (session S; FROM
-            %   the artifact each copies): byte for byte the same raw files
-            %   are the same recording, wherever they were copied to.
-            %   "ambiguous": they are all files of more than one event (WHY
-            %   names them). "none": not all of them are files of one event;
-            %   ALSO lists the events some of them are files of (a settings
-            %   file can be the same in two recordings). "unhashed": a
-            %   SHA-256 is not known yet.
-            state = "none"; S = ""; E = ""; why = ""; from = strings(1, 0); also = strings(1, 0);
+            %   the artifact each copies; ER the event's row): byte for byte
+            %   the same raw files are the same recording, wherever they were
+            %   copied to. "ambiguous": they are all files of more than one
+            %   event (WHY names them). "withdrawn": they are the files of one
+            %   event that is not in force -- retracted, or corrected while
+            %   these files stayed with it (a withdrawn event's files stay
+            %   active rows) -- or that cannot be read; WHY says which, and a
+            %   record is never filed under it. "none": not all of them are
+            %   files of one event; ALSO lists the events some of them are
+            %   files of (a settings file can be the same in two recordings).
+            %   "unhashed": a SHA-256 is not known yet.
+            state = "none"; S = ""; E = ""; why = ""; from = strings(1, 0); also = strings(1, 0); Er = table();
             if isempty(items); return; end
             items = items(string({items.role}) == "raw");
             if isempty(items); return; end
@@ -794,6 +805,17 @@ classdef Sync
                     " already in the database: one recording recorded twice there. Check those events.";
                 return
             end
+            % the event they are files of, read from every version: it must be in force
+            [cur, st, how, Er] = labclient.Sync.currentEvent(be, common);
+            if st ~= "current" || cur ~= common
+                state = "withdrawn";
+                Er = table();
+                if st == "current"; how = how + ", while these files stayed with it"; end
+                why = "Its raw files are, by their SHA-256, the files of event " + common + ", which " + how + ...
+                    ": a record is not filed under an event that is not in force. Retract those files too, to " + ...
+                    "record it as an event of its own, or file them under the event in force; then release it.";
+                return
+            end
             state = "copy";
             E = common;
             from = strings(1, n);
@@ -806,35 +828,65 @@ classdef Sync
             also = strings(1, 0);
         end
 
-        function [state, reason] = sendCopy(be, b, S, E, from, roots, s)
-            %sendCopy  Record B's raw files as copies of event E's (session S), and give its folder that session.
+        function [state, reason] = sendCopy(be, b, S, E, Er, from, roots, s)
+            %sendCopy  Record B as a copy of event E (session S, ER its row): B's files become E's, and its folder takes that session.
+            %   B's raw files are byte for byte E's (FROM: the artifact each
+            %   of them copies), so B is the same recording and nothing it
+            %   names is dropped: every output is registered as a file of E
+            %   (a raw one with copied_from, any other with copied_from when
+            %   E has a file of its bytes), and its inputs become inputs of E
+            %   (an edges record, sent once their files are in the
+            %   database). Held, nothing written, when an output is not
+            %   under a storage root the database has, or when the subject B
+            %   is about -- the one it names, or the one its dataset's
+            %   session, session file or folder name gives -- is not E's.
             ev = b.record.event;
             items = b.record.outputs;
-            items = items(string({items.role}) == "raw");
             [outs, why] = labclient.Sync.outputs(items, roots, s);
             if why ~= ""
                 state = "held";
                 reason = why;
                 return
             end
-            want = string(b.record.subject_id);
-            if want ~= ""
-                % a record that names its subject must not file its files under another's event
-                Er = be.eventRows(struct("EventId", E));
-                if height(Er) > 0 && string(Er.subject_id(1)) ~= "" && string(Er.subject_id(1)) ~= want
-                    state = "held";
-                    reason = "Its files are, byte for byte, files of " + ev.event_type + " event " + E + ...
-                        ", which is subject " + string(Er.subject_id(1)) + "'s, not " + want + "'s. Check both.";
-                    return
-                end
+            % a record must not file its files under another animal's event
+            ds = b.record.dataset;
+            if string(ds.folder) ~= ""
+                [want, whose] = labclient.Sync.datasetSubject(be, b.record, roots, s);
+            else
+                want = string(b.record.subject_id);
+                whose = "the subject it names";
             end
+            host = labclient.Sync.cellText(Er, "subject_id");
+            if want ~= "" && host ~= want
+                if host == ""
+                    of = "which names no subject";
+                else
+                    of = "which is subject " + host + "'s";
+                end
+                state = "held";
+                reason = "Its files are, byte for byte, files of " + ev.event_type + " event " + E + ...
+                    ", " + of + ", not " + want + "'s (" + whose + "). Check both.";
+                return
+            end
+            [ins, unresolved] = labclient.Sync.inputs(be, b.record.inputs, roots, s);
+            src = strings(1, numel(outs));   % the file of E each output copies ("" for none)
+            src(string({items.role}) == "raw") = from;
             n = 0;
             for k = 1:numel(outs)
                 labclient.Sync.beat();
                 o = outs(k);
                 there = be.artifacts(struct("StorageRootId", o.storage_root_id, "RelativePath", o.relative_path));
                 if height(there) > 0 && any(string(there.checksum) == lower(o.checksum)); continue; end   % that file already
-                attr = labclient.Sync.addMember(o.attributes_json, "copied_from", string(jsonencode(from(k))));
+                if src(k) == ""
+                    % a file of the recording that is not one of its raw files: a copy of E's file of these bytes, if E has one
+                    A = be.artifacts(struct("Checksum", lower(o.checksum), "ProducedByEventId", E));
+                    if height(A) > 0; A = A(string(A.artifact_id) ~= string(o.artifact_id), :); end
+                    if height(A) > 0; src(k) = string(A.artifact_id(1)); end
+                end
+                attr = o.attributes_json;
+                if src(k) ~= ""
+                    attr = labclient.Sync.addMember(attr, "copied_from", string(jsonencode(src(k))));
+                end
                 attr = labclient.Sync.addMember(attr, "copy_of_event", string(jsonencode(E)));
                 attr = labclient.Sync.addMember(attr, "copy_recorded_as", string(jsonencode(ev.event_id)));
                 be.addArtifact(struct("ArtifactId", o.artifact_id, "ProducedByEventId", E, ...
@@ -842,7 +894,10 @@ classdef Sync
                     "SizeBytes", o.size_bytes, "Role", o.role, "Format", o.format, "AttributesJson", attr));
                 n = n + 1;
             end
-            ds = b.record.dataset;
+            if ~isempty(ins)
+                % what the recording read, as inputs of E (sendEdges waits for a file not there yet)
+                labclient.Outbox.put(labclient.Bundles.edges(EventId=E, Inputs=ins, CapturedBy=b.captured_by));
+            end
             if string(ds.folder) ~= "" && S ~= ""
                 % the folder's session file takes that session (the tool's own file, so its hook);
                 % a record of no dataset has none, and an event with no session gives none
@@ -855,8 +910,14 @@ classdef Sync
             else
                 where = "session " + S;
             end
-            reason = sprintf("a copy of the %s %s (%s), already in the database: %d file(s) recorded as its copies", ...
+            reason = sprintf("a copy of the %s %s (%s), already in the database: %d file(s) registered as its files", ...
                 ev.event_type, E, where, n);
+            if ~isempty(ins)
+                reason = reason + sprintf("; %d input(s) to be added to it (an edges record)", numel(ins));
+            end
+            if ~isempty(unresolved)
+                reason = reason + sprintf("; %d input(s) this computer cannot name, not recorded", numel(unresolved));
+            end
         end
 
         function [state, reason] = sendFiles(be, b)
@@ -868,21 +929,39 @@ classdef Sync
             %   version of it at the path now, as replaced (replaceFile). A
             %   file already registered with the same bytes at the same place
             %   is that file. A disposition already recorded is not recorded
-            %   again.
+            %   again. A send cut off half way is finished when it is sent
+            %   again (a copy registered before still records what it
+            %   overwrote).
+            %
+            %   The event is looked for in every version: one corrected since
+            %   gets the files as files of its version in force (the
+            %   correction moved its files there too); one retracted (or
+            %   whose last correction was) holds the record.
             s = labclient.Settings.load();
             ev = b.record.event_id;
-            if height(be.eventRows(struct("EventId", ev))) == 0
+            [target, st, how] = labclient.Sync.currentEvent(be, ev);
+            if st == "missing"
                 state = "pending";
                 reason = "waiting: the event that produced these files (" + ev + ") is not in the database yet";
+                return
+            elseif st ~= "current"
+                state = "held";
+                reason = "The event that produced these files, " + ev + ", " + how + ": they are not registered " + ...
+                    "as files of an event that is not in force. Discard this record, or restore the event by a " + ...
+                    "correction and release it.";
                 return
             end
             roots = be.storageRoots();
             idOf = containers.Map('KeyType', 'char', 'ValueType', 'char');   % a copy's id -> the row that describes it
             notes = strings(1, 0);
+            if target ~= ev
+                notes(end + 1) = "the event " + ev + " was corrected since: its files are filed under " + target;
+            end
             for k = 1:numel(b.record.outputs)
                 labclient.Sync.beat();
                 it = b.record.outputs(k);
                 a = jsondecode(char(it.attributes_json));
+                overwrote = isfield(a, "overwrote") && isequal(a.overwrote, true);
                 if isfield(a, "copied_from_sha256") && strlength(string(a.copied_from_sha256)) == 64 ...
                         && string(a.copied_from_sha256) ~= it.sha256
                     state = "held";
@@ -902,6 +981,12 @@ classdef Sync
                 if height(be.artifacts(struct("ArtifactId", it.artifact_id))) > 0
                     idOf(char(it.artifact_id)) = char(it.artifact_id);   % sent before
                     notes = [notes, labclient.Sync.replaceFile(be, it, it.artifact_id, b.captured_at)]; %#ok<AGROW>
+                    if overwrote
+                        % what it overwrote: the send before may have stopped after the copy was registered
+                        there = be.artifacts(struct("StorageRootId", rid(1), "RelativePath", rel));
+                        there = there(string(there.artifact_id) ~= it.artifact_id & string(there.checksum) ~= it.sha256, :);
+                        labclient.Sync.overwritten(be, there, it.artifact_id, b.captured_at);
+                    end
                     continue
                 end
                 there = be.artifacts(struct("StorageRootId", rid(1), "RelativePath", rel));
@@ -911,20 +996,14 @@ classdef Sync
                     notes(end + 1) = rel + " was registered already"; %#ok<AGROW>
                     continue
                 end
-                be.addArtifact(struct("ArtifactId", it.artifact_id, "ProducedByEventId", ev, ...
+                be.addArtifact(struct("ArtifactId", it.artifact_id, "ProducedByEventId", target, ...
                     "StorageRootId", double(rid(1)), "RelativePath", rel, "Checksum", it.sha256, ...
                     "SizeBytes", it.bytes, "Role", it.role, "Format", it.format, ...
                     "AttributesJson", it.attributes_json));
                 idOf(char(it.artifact_id)) = char(it.artifact_id);
                 notes = [notes, labclient.Sync.replaceFile(be, it, it.artifact_id, b.captured_at)]; %#ok<AGROW>
-                if isfield(a, "overwrote") && isequal(a.overwrote, true)
-                    for j = 1:height(there)
-                        old = string(there.artifact_id(j));
-                        if labclient.Sync.disposed(be, old); continue; end
-                        be.addDisposition(struct("ArtifactId", old, "Disposition", "replaced", ...
-                            "SuccessorArtifactId", it.artifact_id, "OccurredAt", labclient.Sync.parseTime(b.captured_at), ...
-                            "Note", "overwritten by a copy", "AttributesJson", "{}"));
-                    end
+                if overwrote
+                    labclient.Sync.overwritten(be, there, it.artifact_id, b.captured_at);
                 end
             end
             for k = 1:numel(b.record.dispositions)
@@ -936,7 +1015,7 @@ classdef Sync
                         string(D.successor_artifact_id) == succ)
                     continue   % recorded before
                 end
-                if height(be.artifacts(struct("ArtifactId", d.artifact_id))) == 0
+                if height(be.artifacts(struct("ArtifactId", d.artifact_id, "ActiveOnly", false))) == 0   % every version
                     state = "pending";
                     reason = "waiting: the file " + d.artifact_id + " is not in the database yet";
                     return
@@ -1047,6 +1126,135 @@ classdef Sync
             tf = height(D) > 0 && string(D.disposition(1)) ~= "restored";   % newest first
         end
 
+        function overwritten(be, there, newId, capturedAt)
+            %overwritten  Record the files THERE (rows at a copy's place, other bytes) as replaced by the copy NEWID, each once.
+            for j = 1:height(there)
+                old = string(there.artifact_id(j));
+                if labclient.Sync.disposed(be, old); continue; end
+                be.addDisposition(struct("ArtifactId", old, "Disposition", "replaced", ...
+                    "SuccessorArtifactId", newId, "OccurredAt", labclient.Sync.parseTime(capturedAt), ...
+                    "Note", "overwritten by a copy", "AttributesJson", "{}"));
+            end
+        end
+
+        function [cur, state, how, row] = currentEvent(be, id)
+            %currentEvent  Event ID as the database has it now, its corrections followed (as lab.fn_event_current).
+            %   STATE "current": CUR is the version in force (ID itself, or
+            %   the correction that replaced it last) and ROW its row.
+            %   "withdrawn": the version its corrections lead to was
+            %   retracted, or they cannot be followed. "missing": the
+            %   database has no event ID. HOW says what became of it, in
+            %   words ("was retracted"; "" for an event in force as it is).
+            %   Every version is read (ActiveOnly=false): a corrected or a
+            %   retracted event is not "not in the database yet".
+            cur = ""; how = ""; row = table();
+            id = string(id);
+            at = id;
+            seen = at;
+            for hop = 1:labclient.Sync.ReplaceHops
+                T = be.eventRows(struct("EventId", at, "ActiveOnly", false));
+                if height(T) == 0
+                    if at == id
+                        state = "missing";
+                        how = "is not in the database";
+                    else
+                        state = "withdrawn";
+                        how = "was corrected by " + at + ", which is not in the database";
+                    end
+                    return
+                end
+                next = labclient.Sync.cellText(T, "superseded_by");
+                if next ~= ""
+                    if any(seen == next)
+                        state = "withdrawn";
+                        how = "has corrections that lead back to it";
+                        return
+                    end
+                    seen(end + 1) = next; %#ok<AGROW>
+                    at = next;
+                    continue
+                end
+                if labclient.Sync.cellFlag(T, "is_retracted")
+                    state = "withdrawn";
+                    if at == id
+                        how = "was retracted";
+                    else
+                        how = "was corrected by " + at + ", which was retracted";
+                    end
+                    return
+                end
+                cur = at;
+                state = "current";
+                row = T(1, :);
+                if at ~= id; how = "was corrected since (its version in force is " + at + ")"; end
+                return
+            end
+            state = "withdrawn";
+            how = "was corrected more than " + labclient.Sync.ReplaceHops + " times: its version in force was not looked for";
+        end
+
+        function [subject, whose] = datasetSubject(be, rec, roots, s)
+            %datasetSubject  The subject dataset record REC is about, found as resolveSession finds it, nothing written ("" for none).
+            %   The subject of its session in the database (the one the
+            %   record or the folder's session file names, or the one at the
+            %   folder), else the one its session file names, else the one
+            %   its folder's name gives. WHOSE says which.
+            ds = rec.dataset;
+            hooks = labclient.Sync.hooks(labclient.Bundles.toolOf(struct("record", rec)));
+            ses = hooks.readSession(string(ds.folder), string(ds.name));
+            for sid = unique([string(ds.session_id), string(ses.session_id)], "stable")
+                if sid == ""; continue; end
+                T = be.sessions(struct("SessionId", sid));
+                if height(T) > 0
+                    subject = labclient.Sync.cellText(T, "subject_id");
+                    whose = "the subject of its session " + sid;
+                    return
+                end
+            end
+            [root, rel] = labclient.Roots.locate(string(ds.folder), s);
+            rootId = roots.root_id(string(roots.name) == root);
+            if root ~= "" && ~isempty(rootId)
+                T = be.sessions(struct("StorageRootId", rootId(1), "RelativePath", rel));
+                if height(T) > 0
+                    subject = labclient.Sync.cellText(T, "subject_id");
+                    whose = "the subject of the session at its folder, " + rel;
+                    return
+                end
+            end
+            subject = string(ses.subject_id);
+            if ~isscalar(subject) || ismissing(subject); subject = ""; end
+            whose = "the subject its session file names";
+            if subject == ""
+                subject = string(ds.subject_folder_id);
+                whose = "the subject its folder's name gives";
+            end
+        end
+
+        function t = cellText(T, name)
+            %cellText  Column NAME of T's first row as text ("" when T has no such column, or it holds nothing).
+            t = "";
+            if height(T) == 0 || ~any(string(T.Properties.VariableNames) == name); return; end
+            x = T.(char(name))(1);
+            if iscell(x); x = x{1}; end
+            if isempty(x); return; end
+            x = string(x);
+            if isscalar(x) && ~ismissing(x); t = x; end
+        end
+
+        function tf = cellFlag(T, name)
+            %cellFlag  Column NAME of T's first row as true or false (false when T has no such column).
+            tf = false;
+            if height(T) == 0 || ~any(string(T.Properties.VariableNames) == name); return; end
+            x = T.(char(name))(1);
+            if iscell(x); x = x{1}; end
+            if islogical(x) || isnumeric(x)
+                tf = isscalar(x) && ~isnan(double(x)) && double(x) ~= 0;
+            elseif isstring(x) || ischar(x)
+                x = string(x);
+                tf = isscalar(x) && any(lower(strtrim(x)) == ["t" "true" "1"]);
+            end
+        end
+
         function t = whenOf(D)
             %whenOf  When the newest disposition of D happened, zoned (NaT when it cannot be told).
             %   D is what a backend's dispositions gives, newest first. The
@@ -1148,7 +1356,7 @@ classdef Sync
                         return
                     end
                     [cs, S, ~, cwhy] = labclient.Sync.copyOf(be, rb.record.outputs);
-                    if cs == "ambiguous"
+                    if cs == "ambiguous" || cs == "withdrawn"
                         why = cwhy;
                         return
                     elseif cs == "copy"

@@ -957,8 +957,10 @@ def test_artifact_file_lookup(seed5):
         return sorted(r["artifact_id"] for r in call("get_artifacts", **filters)["rows"])
 
     assert ids(relative_path=f"{sub}/s1/raw_1.dat") == [seed5["art1"]]
-    # Windows separators and stray whitespace are normalised, as on insert.
+    # Windows separators and stray whitespace are normalised, as on insert,
+    # and so are doubled '/', '.' segments and a trailing '/'.
     assert ids(relative_path=f"  {sub}\\s1\\raw_1.dat\n") == [seed5["art1"]]
+    assert ids(relative_path=f"./{sub}//s1/./raw_1.dat/\t") == [seed5["art1"]]
     assert ids(relative_path=f"{sub}/s1/bs.dat") == [seed5["art_bs"]]
     assert ids(relative_path=f"{sub}/s1/RAW_1.dat") == []
     assert ids(relative_path=f"{sub}/s1/raw_1.dat",
@@ -1253,3 +1255,15 @@ def test_scan_files_page_and_limit(seed_scan):
     seen = {r["scan_file_id"] for r in page["rows"] + rest["rows"]}
     assert len(seen) == 4
     assert call("get_scan_files", limit=10**9)["limit"] == db.MAX_LIMIT
+
+
+def test_the_path_filter_spells_a_path_as_the_database_does():
+    import psycopg
+    from caraslabdb_mcp.tools.artifacts import normalized_path
+    cases = ["a/b", "a\\b", " a/b ", "\ta/b\r\n", "a//b", "a///b//c", "./a", "././a/b",
+             "a/./b", "a/././b", "a/.", "a/b/", "a//", ".", "./", "/a", "a/../b",
+             "C:\\x", "a/.b/c", "a/b./c", "a/..", "\x0ba\x0c", "a/ b /c", "a\u00a0"]
+    with psycopg.connect(dbname=TEST_DB, autocommit=True) as conn:
+        for given in cases:
+            stored = conn.execute("SELECT lab.fn_normalized_path(%s)", [given]).fetchone()[0]
+            assert normalized_path(given) == stored, given

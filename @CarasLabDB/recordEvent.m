@@ -21,15 +21,24 @@ function out = recordEvent(obj, eventType, opts)
 %   harmless. In one transaction RECORDEVENT:
 %     1. Looks for an event with id EventId. One whose
 %        attributes.client_digest equals Digest is this same record, sent
-%        before: nothing is written (out.Outcome "existing"). One with
-%        another digest, or none, is a different record under that id:
-%        CarasLabDB:idConflict, and nothing is written.
+%        before: nothing is written (out.Outcome "existing"), and what that
+%        send left out is reported again: out.SkippedInputs lists the inputs
+%        the event still has no edge to, out.SkippedReplaces the "replaces"
+%        rows still not recorded as replaced by the output (so a caller that
+%        lost the first answer can still add them). One with another digest,
+%        or none, is a different record under that id: CarasLabDB:idConflict,
+%        and nothing is written.
 %     2. Looks up each output file by (storage root, relative path,
-%        checksum). A file already registered with exactly those bytes at
-%        that path is not registered again -- a row describes a file once
-%        (uq_artifact_file_original): the output keeps the existing row,
+%        checksum), the path compared as the database writes it
+%        (lab.fn_normalized_path: 'G-0421\s1\out.mat' is 'G-0421/s1/out.mat').
+%        A file already registered with exactly those bytes at that path is
+%        not registered again -- a row describes a file once
+%        (uq_artifact_file_original): the output keeps the file's active row,
 %        out.Unchanged says so, and the event lists the row in
-%        attributes.unchanged_outputs.
+%        attributes.unchanged_outputs. A file whose rows are all withdrawn
+%        (retracted, or corrected to describe another file) is refused
+%        (CarasLabDB:fileWithdrawn): that row is not reused, and the file
+%        cannot be registered a second time.
 %     3. Inserts the event (attributes gain client_digest, and
 %        unchanged_outputs when there are any) and its detail row.
 %     4. Inserts its input edges. An input artifact the database does not
@@ -62,11 +71,15 @@ function out = recordEvent(obj, eventType, opts)
 %                needs SubjectId (or a SessionId, which gives it), and its
 %                id and digest make it as safe to send twice as any other.
 %   A jsonb value (parameters, environment, hardware_config, Attributes, an
-%   output's attributes) is a struct (sent through jsonencode) or
+%   output's attributes) is a struct (sent through jsonencode; a NaN or Inf
+%   in it is refused, CarasLabDB:invalidJson, never stored as null) or
 %   CarasLabDB.jsonText(text) (sent as written). Every datetime must carry
 %   a time zone (CarasLabDB:unzonedTime): a record sent later, or from
 %   another computer, must not depend on the zone of the computer that
-%   sends it.
+%   sends it. A column ending in _at takes a datetime, never text (which the
+%   session's zone would read), and n_channels, trials_completed, size_bytes
+%   and storage_root_id a whole number (CarasLabDB:invalidValue): the
+%   database would round 64.6 to 65 without a word.
 %
 %   Inputs is a struct array with fields artifact_id and, optionally, role.
 %   Outputs is a struct array with fields storage_root_id, relative_path
@@ -94,8 +107,10 @@ function out = recordEvent(obj, eventType, opts)
 %       OutputIds      string column, one per output: the row that now
 %                      describes that file (its own new row, or the existing one)
 %       Unchanged      logical column: the file was registered already
-%       SkippedInputs  string column: input artifact ids left out (MissingInputs="skip")
-%       SkippedReplaces string column: "replaces" rows left out (MissingInputs="skip")
+%       SkippedInputs  string column: input artifact ids left out (MissingInputs="skip");
+%                      for "existing", the inputs the event has no edge to
+%       SkippedReplaces string column: "replaces" rows left out (MissingInputs="skip");
+%                      for "existing", those not recorded as replaced by the output
 %
 %   See also CARASLABDB, ADDANALYSISEVENT, ADDARTIFACT, ADDEVENTINPUT,
 %   CARASLABDB.JSONTEXT.
@@ -137,6 +152,7 @@ function out = recordEvent(obj, eventType, opts)
     for f = reshape(string(fieldnames(opts.Detail)), 1, [])
         v = opts.Detail.(char(f));
         local_requireZone(v, "Detail." + f);
+        v = CarasLabDB.pColumnValue(f, v, "Detail");   % a time zoned, a count whole
         detail = obj.pSet(detail, f, v);
     end
     if eventType == "analysis" && isfield(detail, "status")
@@ -178,6 +194,7 @@ function out = recordEvent(obj, eventType, opts)
             if ischar(v)
                 v = string(v);
             end
+            v = CarasLabDB.pColumnValue(f, v, "Outputs");   % size_bytes, storage_root_id whole
             a = obj.pSet(a, f, v);
         end
         for f = ["storage_root_id", "relative_path", "checksum"]
@@ -199,6 +216,8 @@ function out = recordEvent(obj, eventType, opts)
         outputs{k} = a;
         where(k) = string(a.storage_root_id) + ":" + a.relative_path;
     end
+    % Checked again in the transaction, on the paths as the database writes
+    % them (lab.fn_normalized_path), where 'a\b' and 'a/b' are one file.
     if numel(unique(where)) < numel(where)
         error("CarasLabDB:invalidValue", "Outputs names one file (root and path) more than once.");
     end
@@ -206,6 +225,13 @@ function out = recordEvent(obj, eventType, opts)
     % The digest goes into the event's attributes, where step 1 of a later
     % send finds it.
     attrs = obj.pAddJsonMember(opts.Attributes, "client_digest", digest, false);
+    % Formatted here, so a value that cannot be written (NaN or Inf in a
+    % JSON value: CarasLabDB:invalidJson) fails before any statement is sent.
+    CarasLabDB.sqlLiteral(attrs);
+    CarasLabDB.pColsVals(detail);
+    for k = 1:numel(outputs)
+        CarasLabDB.pColsVals(outputs{k});
+    end
 
     fake = struct("EventId", eventId, "OccurredAt", opts.OccurredAt, ...
         "SubjectId", opts.SubjectId, "SessionId", opts.SessionId, "Notes", opts.Notes, ...

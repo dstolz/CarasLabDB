@@ -514,12 +514,20 @@ CarasLabDB$set("public", "supersede_event", function(
 # it can, possibly more than once. In one transaction:
 #   1. An event with id event_id whose attributes.client_digest equals digest
 #      is this same record, sent before: nothing is written (outcome
-#      "existing"). One with another digest is a different record under that
-#      id: CarasLabDB_idConflict.
+#      "existing"), and what that send left out is reported again:
+#      skipped_inputs lists the inputs the event still has no edge to,
+#      skipped_replaces the "replaces" rows still not recorded as replaced by
+#      the output (so a caller that lost the first answer can still add
+#      them). One with another digest is a different record under that id:
+#      CarasLabDB_idConflict.
 #   2. An output file already registered with exactly those bytes at that
-#      path (storage root, relative path, checksum) is not registered again:
-#      the output keeps the existing row, "unchanged" says so and the event
-#      lists it in attributes.unchanged_outputs.
+#      path (storage root, relative path, checksum; the path compared as
+#      lab.fn_normalized_path writes it, so 'S1\s1\a.mat' is 'S1/s1/a.mat')
+#      is not registered again: the output keeps the file's active row,
+#      "unchanged" says so and the event lists it in
+#      attributes.unchanged_outputs. A file whose rows are all withdrawn
+#      (retracted, or corrected to describe another file) is refused
+#      (CarasLabDB_fileWithdrawn).
 #   3. The event (attributes gain client_digest) and its detail row.
 #   4. Its input edges. An input artifact the database does not have is an
 #      error, or with missing_inputs = "skip" it is left out and listed in
@@ -655,18 +663,60 @@ CarasLabDB$set("private", "record_event_rows", function(
     out$outcome <- "existing"
     listed <- as.character(unlist(json_parse(found$unchanged_outputs[1])))
     for (k in seq_len(count)) {
-      out$output_ids[k] <- private$current_file_row(outputs[[k]])
+      out$output_ids[k] <- private$current_file_row(outputs[[k]])$id
       out$unchanged[k] <- !is.na(out$output_ids[k]) && out$output_ids[k] %in% listed
+    }
+    # What the first send left out (missing_inputs = "skip") stays out until
+    # it is added: it is reported again, so a caller that lost the answer to
+    # that send can still add it later. An input is left out while the event
+    # has no edge to it; a "replaces" row while it has no 'replaced'
+    # disposition naming the output's row.
+    if (length(inputs)) {
+      ids <- vapply(inputs, function(e) e$artifact_id, character(1))
+      have <- private$fetch(
+        paste0("SELECT artifact_id::text AS artifact_id FROM ", private$t("event_input"),
+               " WHERE event_id = $1::uuid"), list(event_id))$artifact_id
+      out$skipped_inputs <- ids[!(ids %in% have)]
+    }
+    for (k in seq_len(count)) {
+      replaced <- replaces[k]
+      if (is.na(replaced) || same_text(replaced, out$output_ids[k])) next
+      recorded <- FALSE
+      if (!is.na(out$output_ids[k])) {
+        recorded <- nrow(private$fetch(
+          paste0("SELECT 1 AS recorded FROM ", private$t("artifact_disposition"),
+                 " WHERE artifact_id = $1::uuid AND disposition = 'replaced'",
+                 " AND successor_artifact_id = $2::uuid"),
+          list(replaced, out$output_ids[k]))) > 0L
+      }
+      if (!recorded) out$skipped_replaces <- c(out$skipped_replaces, replaced)
     }
     return(out)
   }
 
-  # 2. Output files registered already with these bytes at this path.
+  # 2. Output files registered already with these bytes at this path: the
+  # file's active row is reused. A file whose rows have all been withdrawn
+  # (retracted, or corrected to describe another file) is refused: its row
+  # must not be reused, and a second original row for it cannot be
+  # registered. The paths are compared as the database writes them, here
+  # too: two outputs that are one file ('S1\a.mat', 'S1/a.mat') are refused.
+  looked_up <- lapply(outputs, function(row) private$current_file_row(row))
+  places <- vapply(seq_len(count), function(k) {
+    paste0(number_text(outputs[[k]]$storage_root_id), ":", looked_up[[k]]$path)
+  }, character(1))
+  if (anyDuplicated(places)) invalid("outputs names one file (root and path) more than once.")
   for (k in seq_len(count)) {
-    current <- private$current_file_row(outputs[[k]])
-    if (!is.na(current)) {
-      out$output_ids[k] <- current
+    if (!is.na(looked_up[[k]]$id)) {
+      out$output_ids[k] <- looked_up[[k]]$id
       out$unchanged[k] <- TRUE
+    } else if (!is.na(looked_up[[k]]$gone)) {
+      row <- outputs[[k]]
+      caras_stop("fileWithdrawn", "outputs[[", k, "]]: no active row describes the file ",
+                 row$relative_path, " (storage root ", number_text(row$storage_root_id),
+                 ", checksum ", row$checksum, "); it is registered only by ",
+                 looked_up[[k]]$gone, ". Nothing was written: a withdrawn row is not reused, ",
+                 "and the file cannot be registered a second time. To register it again, ",
+                 "supersede that row's current version (supersede_artifact).")
     }
   }
   if (any(out$unchanged)) {
@@ -744,18 +794,40 @@ CarasLabDB$set("private", "record_event_rows", function(
   out
 })
 
-# The current row of the file ARTIFACT describes, or NA. One original row is
-# allowed per (root, path, checksum); its current version
-# (lab.fn_artifact_current) is the row that describes the file now.
+# The file ARTIFACT describes, as a list: id (its active row, or NA), gone
+# (when the file has rows but none is active -- retracted, or superseded by a
+# correction that describes another file -- the last of them and what became
+# of it; else NA) and path. The path is compared as the database writes it,
+# lab.fn_normalized_path(<given>), the one definition ('S1\a.mat' is
+# 'S1/a.mat'); path is that text. trg_artifact_unique_active allows one
+# active row per (root, path, checksum).
 CarasLabDB$set("private", "current_file_row", function(artifact) {
   bound <- binder()
-  found <- private$fetch(
-    paste0("SELECT ", private$t("fn_artifact_current"), "(a.artifact_id)::text AS current_id ",
-           "FROM ", private$t("artifact"), " a WHERE a.supersedes IS NULL ",
-           "AND a.storage_root_id = ", bound$add(artifact$storage_root_id),
-           " AND a.relative_path = ", bound$add(artifact$relative_path),
-           " AND a.checksum = ", bound$add(artifact$checksum)), bound$values())
-  if (nrow(found)) found$current_id[1] else NA_character_
+  path <- bound$add(artifact$relative_path)
+  root <- bound$add(artifact$storage_root_id)
+  checksum <- bound$add(artifact$checksum)
+  sql <- paste0(
+    "SELECT p.relative_path, coalesce(v.artifact_id::text, '') AS artifact_id, ",
+    "CASE WHEN v.artifact_id IS NULL THEN 'none' WHEN v.is_current THEN 'active' ",
+    "WHEN v.is_retracted THEN 'retracted' ELSE 'superseded' END AS state, ",
+    "coalesce(v.superseded_by::text, '') AS superseded_by ",
+    "FROM (SELECT ", private$t("fn_normalized_path"), "(", path, ") AS relative_path) p ",
+    "LEFT JOIN ", private$t("artifact_version"), " v ON v.storage_root_id = ", root,
+    " AND v.relative_path = p.relative_path AND v.checksum = ", checksum,
+    " ORDER BY v.is_current DESC, (v.superseded_by IS NULL) DESC, ",
+    "v.created_at DESC, v.artifact_id")
+  found <- private$fetch(sql, bound$values())
+  out <- list(id = NA_character_, gone = NA_character_, path = found$relative_path[1])
+  state <- found$state[1]
+  if (same_text(state, "active")) {
+    out$id <- found$artifact_id[1]
+  } else if (same_text(state, "retracted")) {
+    out$gone <- paste0("artifact ", found$artifact_id[1], ", which was retracted")
+  } else if (same_text(state, "superseded")) {
+    out$gone <- paste0("artifact ", found$artifact_id[1], ", which was superseded by artifact ",
+                       found$superseded_by[1])
+  }
+  out
 })
 
 # ---------------------------------------------------------------------------

@@ -106,6 +106,17 @@
     if (c === 0) { const n = Math.max(fa.length, fb.length); const x = fa.padEnd(n, "0"), y = fb.padEnd(n, "0"); c = x < y ? -1 : x > y ? 1 : 0; }
     return c * sa;
   }
+  // What a spreadsheet opening the CSV would run as a formula (forms.md §5;
+  // the rule and the words of lab.fn_formula_problem, which the database
+  // applies too): text, a note or a session label that starts with "=",
+  // "@", a tab or a carriage return, or with "+" or "-" unless it is a plain
+  // number (numberOk, lab.fn_form_number_ok: -3, -0.25). It is refused,
+  // never rewritten. Returns why, or null.
+  function formulaProblem(v) {
+    if (!/^[=@\t\r]/.test(v) && !(/^[+-]/.test(v) && !numberOk(v))) return null;
+    const first = v[0] === "\t" ? "a tab" : v[0] === "\r" ? "a carriage return" : `"${v[0]}"`;
+    return `starts with ${first}${/^[+-]/.test(v) ? " and is not a plain number" : ""}, which a spreadsheet opening the CSV would run as a formula: start it with another character`;
+  }
   function valueProblem(f, v) {
     switch (f.widget) {
       case "number":
@@ -118,8 +129,7 @@
       case "text":
       case "longtext":
         if (f.widget === "text" && /[\r\n]/.test(v)) return "must be a single line";
-        if (/^[=@]/.test(v)) return 'starts with "=" or "@", which a spreadsheet opening the CSV would run as a formula: start it with another character';
-        return null;
+        return formulaProblem(v);
       case "choice":
         return (f.options || []).some((o) => o.value === v) ? null : `"${v}" is not one of the choices`;
       case "yesno":
@@ -158,6 +168,7 @@
     ctx: null,           // /api/context result for it
     edit: null,          // {mode: 'new'|'correct', entry, formBundle}
     entries: [],
+    entriesMore: false,  // api/entries listed the newest only: there are more
     templates: [],
     builder: null,
     projects: null,
@@ -192,11 +203,18 @@
     if (!on) banner("The forms server cannot be reached. Entries you save are kept in this browser and sent when it answers again.", "error");
     else if ($("banner").classList.contains("error")) banner(null);
   }
-  async function api(method, path, body) {
+  // A POST names the login it is made as: AS (an outbox item's author), else
+  // the login this page shows. The browser's one cookie may by now be
+  // another login's (a sign-in in another tab); the server then does nothing
+  // and answers 401 signed_out, so nothing is recorded under a login the
+  // page does not show.
+  async function api(method, path, body, as) {
     const opts = { method, credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } };
     if (method === "POST") {
       opts.headers["Content-Type"] = "application/json";
       opts.headers["X-CarasLab-Forms"] = "1";
+      const login = as || (S.session && S.session.login);
+      if (login) opts.headers["X-CarasLab-Login"] = encodeURIComponent(login);
       opts.body = JSON.stringify(body || {});
     }
     let resp;
@@ -208,8 +226,7 @@
       throw new NetError("no answer");
     }
     setOnline(true);
-    if (resp.status === 401 && data.signed_out) signedOut();
-    if (resp.status === 503 && data.signed_out) signedOut();
+    if ((resp.status === 401 || resp.status === 503) && data.signed_out) signedOut(data.error);
     if (!resp.ok) throw new ApiError(resp.status, data);
     return data;
   }
@@ -285,10 +302,10 @@
     const run = async () => {
       let sent = 0, waiting = 0;
       for (const item of await obAll()) {
-        if (item.login !== S.session.login || item.state === "attention") continue;
+        if (!S.session || item.login !== S.session.login || item.state === "attention") continue;
         const path = item.kind === "entry" ? "api/entry/submit" : "api/entry/note";
         try {
-          const out = await api("POST", path, item.payload);
+          const out = await api("POST", path, item.payload, item.login);
           await obDelete(item.id);
           sent++;
           if (item.id !== quiet && item.kind === "entry" && S.subject && item.summary && item.summary.subject_id === S.subject.subject.subject_id) subjectSent = true;
@@ -342,10 +359,10 @@
   }
 
   // --------------------------------------------------------------- sign-in
-  function signedOut() {
+  function signedOut(why) {
     if (!S.session) return;
     S.session = null;
-    showSignedOut("You were signed out. Sign in again; anything not yet sent is kept in this browser.");
+    showSignedOut(why || "You were signed out. Sign in again; anything not yet sent is kept in this browser.");
   }
   function showSignedOut(msg) {
     $("tabs").hidden = true; $("btn-logout").hidden = true; $("who").textContent = "";
@@ -597,7 +614,7 @@
         const lw = S.subject.latest_weight;
         now.appendChild(el("p", { class: "small muted", text: lw ? `Latest weight: ${withUnits(lw.value, lw.units)}, ${fmtDateTime(lw.occurred_at)} (${weightSource(lw)}).` : "No weight recorded." }));
         if (b.problem) now.appendChild(el("div", { class: "alert error", text: b.problem }));
-        unitsText.textContent = b.units ? ` (${b.units})` : " (no units)";
+        unitsText.textContent = b.units ? ` (${b.units})` : " (no units: taken as g)";
         value.disabled = note.disabled = save.disabled = !!b.problem;
         clear(hist);
         if (b.history.length) {
@@ -658,7 +675,8 @@
   // (once it is a value the form would save). A candidate that corrects the
   // one on record replaces it; at the same time, the typed value wins, then
   // a waiting entry. Weights and baselines are compared only in g (never in
-  // kg or other units, which are said, not converted), a baseline without
+  // kg or other units, which are said, not converted; nor a baseline whose
+  // variable holds text), a baseline without
   // units taken as g (as MATLAB's husbandry grid and
   // labclient.SubjectCache take it, and the card says so), and exactly: on
   // the decimal text, as whole numbers (BigInt), never as JavaScript floats.
@@ -704,6 +722,9 @@
   // (unitless: true, for the page to say so).
   function weightAgainst(value, units, b) {
     if (!b) return { why: "no baseline weight to compare with" };
+    // a variable that holds text is not compared, whatever its text (MATLAB's
+    // husbandry grid takes only a baseline stored as a number)
+    if (b.value_type !== "number") return { why: `the baseline weight ${b.value} is stored as text, not as a number` };
     const unitless = b.units == null || b.units === "";
     const bUnits = unitless ? "g" : b.units;
     const bg = grams(b.value, bUnits);
@@ -800,8 +821,13 @@
       case "genotype": return ["Genotype", s.genotype || "—"];
       case "date_of_birth": return ["Date of birth", s.date_of_birth || "unknown"];
       case "age": {
-        if (!s.date_of_birth || !occurred) return ["Age at the session", "unknown"];
-        const days = Math.floor((occurred - new Date(s.date_of_birth + "T00:00:00")) / 86400000);
+        const born = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s.date_of_birth || "");
+        if (!born || !occurred) return ["Age at the session", "unknown"];
+        // calendar days, from the date of birth to the session's date in the
+        // browser's zone: counted on UTC midnights, so that a day of 23 or 25
+        // hours (a daylight-saving change) is still one day
+        const days = (Date.UTC(occurred.getFullYear(), occurred.getMonth(), occurred.getDate())
+          - Date.UTC(Number(born[1]), Number(born[2]) - 1, Number(born[3]))) / 86400000;
         return ["Age at the session", `${days} days (${(days / 7).toFixed(1)} weeks)`];
       }
       case "source": return ["Source", s.source || "—"];
@@ -959,18 +985,21 @@
     occurred.value = localInputValue(now);
     label.value = ed.mode === "correct" ? ed.entry.session_label : defaultLabel(occurred.value);
     labelEdited = ed.mode === "correct";
-    const dupMsg = el("div", { class: "msg warn" });
+    const dupMsg = el("div", { class: "msg warn" }), labelMsg = el("div", { class: "msg" });
     const checkDup = () => {
       const v = label.value.trim();
       const dup = v && c.labels.includes(v) && !(ed.mode === "correct" && ed.entry.session_label === v);
       dupMsg.textContent = dup ? "This subject form already has an entry with this session label." : "";
+      const problem = formulaProblem(label.value);
+      labelMsg.textContent = problem ? "The label " + problem : "";
+      markInvalid(label, !!problem);
     };
     occurred.addEventListener("input", () => { if (!labelEdited) label.value = defaultLabel(occurred.value); checkDup(); refreshHeader(); });
     label.addEventListener("input", () => { labelEdited = true; checkDup(); });
     checkDup();
     card.appendChild(el("div", { class: "fields form-section" },
       fieldBox(2, el("label", { class: "flabel", for: "f-occurred", text: "Session date and time" }), occurred, el("div", { class: "help", text: ZONE ? "In your time zone, " + ZONE + "." : "In your time zone." })),
-      fieldBox(2, el("label", { class: "flabel", for: "f-label", text: "Session label" }), label, el("div", { class: "help", text: "Free text; follows the date and time until you change it." }), dupMsg)));
+      fieldBox(2, el("label", { class: "flabel", for: "f-label", text: "Session label" }), label, el("div", { class: "help", text: "Free text; follows the date and time until you change it." }), dupMsg, labelMsg)));
 
     // the fields, one grid per section
     const controls = [];
@@ -1069,10 +1098,11 @@
     }
     const occ = occurred.value ? withOffset(occurred.value) : null;
     if (!occ) { markInvalid(occurred, true); firstBad = firstBad || occurred; } else markInvalid(occurred, false);
-    const lab = label.value;
-    if (!lab.trim() || lab !== lab.trim()) { markInvalid(label, true); firstBad = firstBad || label; } else markInvalid(label, false);
-    const noteText = note.value;
-    if (/^[=@]/.test(noteText)) { markInvalid(note, true); firstBad = firstBad || note; toast('The note starts with "=" or "@", which a spreadsheet would run as a formula.', "error"); }
+    const lab = label.value, labProblem = formulaProblem(lab);
+    if (!lab.trim() || lab !== lab.trim() || labProblem) { markInvalid(label, true); firstBad = firstBad || label; } else markInvalid(label, false);
+    if (labProblem) toast(`The session label ${labProblem}.`, "error");
+    const noteText = note.value, noteProblem = formulaProblem(noteText);
+    if (noteProblem) { markInvalid(note, true); firstBad = firstBad || note; toast(`The note ${noteProblem}.`, "error"); }
     if (firstBad) { (firstBad.querySelector ? (firstBad.querySelector("input") || firstBad) : firstBad).focus(); status.textContent = "Fix the marked fields."; return; }
 
     const sf = S.ctx.subject_form;
@@ -1112,6 +1142,13 @@
     } else if (left.state === "attention") {
       status.textContent = "";
       showServerProblems(left, controls, tagField);
+    } else if (!S.session) {
+      // This page's sign-in ended while it was sent (the server says why on
+      // the sign-in screen): the entry waits for its author to sign in again.
+      status.textContent = "";
+      toast("Not sent: this page is signed out. The entry is kept in this browser and is sent when " + left.login + " signs in again.", "warn");
+      S.edit = { mode: "new", entry: null, bundle: S.ctx.form };
+      renderEntry();
     } else {
       // Kept for later: clear the form for the next entry (a correction is
       // not offered twice), and say where the entry is.
@@ -1457,7 +1494,9 @@
     const p = $("history-panel");
     if (!S.sfId) { p.hidden = true; return; }
     try {
-      S.entries = (await api("GET", "api/entries" + q({ subject_form: S.sfId }))).entries;
+      const out = await api("GET", "api/entries" + q({ subject_form: S.sfId }));
+      S.entries = out.entries;
+      S.entriesMore = !!out.more;
     } catch (e) { return; }
     renderHistory();
   }
@@ -1466,7 +1505,9 @@
     const p = clear($("history-panel"));
     p.hidden = false;
     const card = el("div", { class: "card" });
-    card.appendChild(el("h2", { text: `Entries on this form (${S.entries.length})` }));
+    // The server lists the newest entries only, and says when there are more.
+    card.appendChild(el("h2", { text: S.entriesMore ? `Entries on this form (the newest ${S.entries.length}; there are more)` : `Entries on this form (${S.entries.length})` }));
+    if (S.entriesMore) card.appendChild(el("p", { class: "alert", text: `Only the newest ${S.entries.length} entries are listed here. The older ones are in the database and in the subject's CSV file, but cannot be corrected, re-tagged, given a new note or withdrawn from this list.` }));
     if (!S.entries.length) { card.appendChild(el("p", { class: "muted", text: "None yet." })); p.appendChild(card); return; }
     const fields = fieldsOf(S.ctx.form.definition).slice(0, 4);
     const thead = el("tr", null, el("th", { text: "Session" }), el("th", { text: "Label" }), ...fields.map((f) => el("th", { text: f.label || (S.ctx.form.variables[f.variable] || {}).label || f.variable })), el("th", { text: "Tags" }), el("th", { text: "Note" }), el("th", { text: "Entered by" }), el("th", { text: "" }));
@@ -1506,7 +1547,8 @@
   async function editNote(entry) {
     const text = await inputDialog("Note", `Entry of ${entry.session_label}. The earlier note is kept in the entry's history.`, entry.note || "", true);
     if (text === null) return;
-    if (/^[=@]/.test(text)) { toast('The note starts with "=" or "@", which a spreadsheet would run as a formula.', "error"); return; }
+    const problem = formulaProblem(text);
+    if (problem) { toast(`The note ${problem}.`, "error"); return; }
     await enqueue("note", { event_id: String(entry.event_id), note: text.trim() ? text : null }, { subject_id: S.ctx.subject.subject_id, form: S.ctx.subject_form.form_label, session_label: entry.session_label, what: "note" });
     await flush();
     const left = (await obAll()).filter((i) => i.kind === "note" && i.payload.event_id === String(entry.event_id));
@@ -1514,7 +1556,7 @@
       const bad = left.find((i) => i.state === "attention");
       await obDelete(bad.id); await refreshOutboxCount();
       toast("The note was not changed: " + bad.last_error, "error");
-    } else if (left.length) toast("The server could not be reached; the note change will be sent automatically.", "warn");
+    } else if (left.length) toast(S.session ? "The server could not be reached; the note change will be sent automatically." : "Not sent: this page is signed out. The note change is kept in this browser and is sent when you sign in again.", "warn");
     else { toast("Note saved."); loadHistory(); }
   }
 

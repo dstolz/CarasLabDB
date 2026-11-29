@@ -169,6 +169,7 @@ P="sudo docker exec -i caraslabdb-postgres-1 psql -X -v ON_ERROR_STOP=1"
 $P -U postgres -d postgres -c "CREATE ROLE lab_admin LOGIN CREATEROLE PASSWORD 'CHANGE_ME_ADMIN';"
 $P -U postgres -d postgres -c "CREATE DATABASE lab OWNER lab_admin;"
 $P -U postgres -d postgres -c "REVOKE ALL ON DATABASE lab FROM PUBLIC;"
+$P -U postgres -d lab -c "REVOKE CREATE ON SCHEMA public FROM PUBLIC;"
 $P -U lab_admin -d lab -f /schema/schema.sql
 $P -U lab_admin -d lab -f /schema/grants.sql
 $P -U lab_admin -d lab -c "SELECT max(version) FROM lab.schema_version;"
@@ -328,10 +329,11 @@ python3 /volume1/docker/caraslabdb/app/tools/backup_lab.py \
     /volume1/docker/caraslabdb/backups
 ```
 
-It writes the dump, the roles and a manifest, verifies the dump before
-keeping it, and prunes sets older than 30 days only after a new one is in
-place. A second daily task monitors it; it fails when there is no readable
-dump newer than 26 hours, and Task Scheduler can e-mail on failure:
+It writes the dump, the roles and a manifest (counted in the dump's own
+snapshot), reads the dump back to its end before keeping it, and prunes sets
+older than 30 days only after a new one is in place. A second daily task
+monitors it; it fails when there is no dump newer than 26 hours that reads
+to its end, and Task Scheduler can e-mail on failure:
 
 ```bash
 python3 /volume1/docker/caraslabdb/app/tools/backup_lab.py \

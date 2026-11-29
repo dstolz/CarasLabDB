@@ -228,6 +228,7 @@ class Variables:
         still carries them forward; set_variable refuses new ones. Retiring
         a variable that is already retired changes nothing.
         """
+        retired = V.flag_or(retired, True)
         name = V.normalize_variable_name(name)
         found = self._fetch(
             f"SELECT (retired_at IS NOT NULL) AS is_retired FROM {self._t('variable')} "

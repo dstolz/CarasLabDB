@@ -59,8 +59,13 @@ _UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f
 _TAG_NAMESPACE_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _TAG_VALUE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 _VARIABLE_RE = re.compile(r"^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$")
-# The white space PostgreSQL's \s matches in lab.fn_canonical_variable.
-_WHITESPACE_RE = re.compile(r"[ \t\n\r\f\v]+")
+# White space in a variable name: every character of the Unicode White_Space
+# property. PostgreSQL's \s in lab.fn_canonical_variable folds those of them
+# the database's locale counts as space (glibc's C.UTF-8: all but U+0085,
+# U+00A0, U+2007 and U+202F; C: the ASCII ones), so a name the database
+# accepts is never refused here, and the name sent is already canonical.
+_WHITESPACE_RE = re.compile(
+    "[ \t\n\r\f\v\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+")
 _JSON_NUMBER_RE = re.compile(r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$")
 
 
@@ -87,6 +92,19 @@ def is_provided(value: Any) -> bool:
     if isinstance(value, decimal.Decimal) and value.is_nan():
         return False
     return True
+
+
+def flag_or(value: Any, default: bool) -> bool:
+    """A True / False argument, or DEFAULT when it is not given (is_provided).
+
+    None (or NaN / pandas NA) for a flag whose default is True must not mean
+    False: carry_inputs=None would drop a correction's input edges and
+    latest_per_file=None read the whole scan log. The R client's flag_or is
+    the same rule for NULL and NA.
+    """
+    if not is_provided(value):
+        return default
+    return bool(plain(value))
 
 
 def plain(value: Any) -> Any:
@@ -600,7 +618,8 @@ def normalize_variable_name(name: str) -> str:
         normalize_variable_name(" Probe   Depth ")  -> "probe depth"
 
     Mirrors lab.fn_canonical_variable: lower case, every run of white space
-    reduced to one space, the spaces at either end removed. A name that then
+    (the Unicode White_Space characters, a no-break space too) reduced to one
+    space, the spaces at either end removed. A name that then
     is not words of a-z, 0-9, _ and - separated by single spaces and starting
     with a letter, or is longer than 63 characters, raises CarasLabDBError
     "invalidVariableName".

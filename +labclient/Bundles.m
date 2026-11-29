@@ -27,8 +27,9 @@ classdef Bundles
     %                  inputs; "files": event_id, artifacts, dispositions)
     %
     %   Everything the database stores as JSON (parameters, environment,
-    %   attributes) is kept as JSON text in a string member (*_json), so it
-    %   is sent exactly as captured and never decoded and encoded again.
+    %   hardware_config, attributes) is kept as JSON text in a string member
+    %   (*_json), so it is sent exactly as captured and never decoded and
+    %   encoded again.
     %   Times are text with their zone offset and microseconds (timeText).
     %
     %     b = labclient.Bundles.event(Name=Value)     % build a bundle
@@ -49,7 +50,7 @@ classdef Bundles
         ItemFields = ["artifact_id" "path" "root" "rel" "bytes" "mtime" "sha256" "role" ...
             "format" "kind" "replaces" "attributes_json"]
         Untagged = "(untagged)"   % what toolOf gives for a dataset record that names no tool; never a tool's name
-        JsonDetail = ["parameters" "environment"]   % detail columns that hold JSON: carried as text, as <name>_json
+        JsonDetail = ["parameters" "environment" "hardware_config"]   % detail columns that hold JSON: carried as text, as <name>_json
         Statuses = ["running" "succeeded" "failed"] % what an analysis event's status may be
     end
 
@@ -166,9 +167,14 @@ classdef Bundles
             %   Inputs=, Outputs=, CapturedAt=, CapturedBy=, After=).
             %   EventType is "analysis", "recording", "behavior" or
             %   "husbandry"; OccurredAt text from timeText; Detail a struct of
-            %   the type's detail columns (parameters and environment as
-            %   parameters_json / environment_json text; husbandry: measure,
-            %   weight_g, water_ml, health_status); Attributes a struct.
+            %   the type's detail columns (husbandry: measure, weight_g,
+            %   water_ml, health_status); Attributes a struct. A JSON column
+            %   (JsonDetail: parameters, environment, hardware_config) is
+            %   given as JSON text under <name>_json; one given as a value
+            %   under its own name (a struct, say) is encoded here, once, and
+            %   kept as that text, since a bundle is decoded and encoded again
+            %   before it is sent, which would change it (a null, a list of
+            %   one).
             %
             %   Dataset (noDataset, the default, or a struct with a folder
             %   and a tool, for a record about a dataset folder) and
@@ -201,11 +207,19 @@ classdef Bundles
                     "An event about a dataset folder takes its subject from the dataset's session: leave SubjectId empty.");
             end
             if opts.CapturedAt == ""; opts.CapturedAt = labclient.Bundles.now(); end
+            detail = opts.Detail;
+            for f = labclient.Bundles.JsonDetail
+                if isfield(detail, f) && ~isfield(detail, f + "_json") && labclient.Bundles.isGiven(detail.(f)) ...
+                        && ~labclient.Bundles.isText(detail.(f))
+                    detail.(f + "_json") = string(jsonencode(detail.(f)));
+                    detail = rmfield(detail, f);
+                end
+            end
             ev = struct("event_id", opts.EventId, "event_type", opts.EventType, ...
                 "occurred_at", opts.OccurredAt, "notes", opts.Notes, ...
                 "performer", struct("person_id", string(opts.Performer.person_id), ...
                 "person_email", string(opts.Performer.person_email)), ...
-                "attributes_json", string(jsonencode(opts.Attributes)), "detail", opts.Detail);
+                "attributes_json", string(jsonencode(opts.Attributes)), "detail", detail);
             rec = struct("dataset", labclient.Bundles.dataset(opts.Dataset), "subject_id", opts.SubjectId, ...
                 "event", ev, "inputs", labclient.Bundles.items(opts.Inputs), ...
                 "outputs", labclient.Bundles.items(opts.Outputs));
@@ -411,8 +425,12 @@ classdef Bundles
             %     - a Detail field that is not a column of that type of
             %       event (detailColumns; a JsonDetail column may be given
             %       as <name>_json), a started_at or finished_at that is
-            %       not time text, an analysis status given as text that is
-            %       none of Statuses, a husbandry event with no measure.
+            %       not time text, an analysis status given (as text or
+            %       not: a number is refused as CarasLabDB refuses it; []
+            %       and NaN are not given) that is none of Statuses, a
+            %       husbandry event with no measure;
+            %     - a dataset's recording_start that is not time text (the
+            %       sender reads it when the record makes its session).
             %   It judges what the sender judges and no more: a husbandry
             %   field that was not measured is not sent, so its name is not
             %   looked at (notMeasured). It never says a record is wrong
@@ -455,9 +473,13 @@ classdef Bundles
                             && ~(labclient.Bundles.isText(v) && (strlength(string(v)) == 0 ...
                             || labclient.Bundles.isTimeText(string(v))))
                         p(end + 1) = "Detail " + f + " is not a time written as labclient.Bundles.timeText writes one"; %#ok<AGROW>
-                    elseif type == "analysis" && f == "status" && labclient.Bundles.isText(v) ...
-                            && ~any(string(v) == labclient.Bundles.Statuses)
-                        p(end + 1) = "Detail status is """ + string(v) + """: it must be one of " + ...
+                    elseif type == "analysis" && f == "status" && labclient.Bundles.badStatus(v)
+                        if labclient.Bundles.isText(v)
+                            shown = """" + string(v) + """";
+                        else
+                            shown = "a " + class(v) + ", not text";
+                        end
+                        p(end + 1) = "Detail status is " + shown + ": it must be one of " + ...
                             strjoin(labclient.Bundles.Statuses, ", "); %#ok<AGROW>
                     end
                 end
@@ -466,6 +488,18 @@ classdef Bundles
                         && labclient.Bundles.isText(d.measure) && strlength(strtrim(string(d.measure))) > 0;
                     if ~named
                         p(end + 1) = "a husbandry event must say what was measured (Detail measure)";
+                    end
+                end
+            catch
+            end
+            try
+                ds = b.record.dataset;
+                if isfield(ds, "folder") && strlength(string(ds.folder)) > 0 && isfield(ds, "recording_start")
+                    rs = ds.recording_start;
+                    if ~isempty(rs) && ~(labclient.Bundles.isText(rs) && (strlength(string(rs)) == 0 ...
+                            || labclient.Bundles.isTimeText(string(rs))))
+                        p(end + 1) = "its dataset's recording_start is not a time written as " + ...
+                            "labclient.Bundles.timeText writes one (it is the start of the session the record makes)";
                     end
                 end
             catch
@@ -599,6 +633,30 @@ classdef Bundles
         function tf = isText(v)
             %isText  True for one piece of text: a char row or a string scalar.
             tf = (ischar(v) && (isrow(v) || isempty(v))) || (isstring(v) && isscalar(v) && ~ismissing(v));
+        end
+
+        function tf = isGiven(v)
+            %isGiven  True for a value CarasLabDB.recordEvent writes (its pIsProvided): not [], NaN, NaT or a missing string.
+            if isstring(v)
+                tf = isscalar(v) && ~ismissing(v);
+            elseif isdatetime(v)
+                tf = ~isempty(v) && ~all(isnat(v(:)));
+            elseif isnumeric(v)
+                tf = ~isempty(v) && ~all(isnan(v(:)));
+            elseif isa(v, "missing")
+                tf = false;
+            else
+                tf = ~isempty(v);
+            end
+        end
+
+        function tf = badStatus(v)
+            %badStatus  True for an analysis status CarasLabDB.recordEvent refuses: given, and none of Statuses.
+            %   V as the sender sends it: text comes back from a bundle as a
+            %   string (so '' is "", which is given); a number is given too.
+            if ischar(v); v = string(v); end
+            tf = labclient.Bundles.isGiven(v) ...
+                && ~(labclient.Bundles.isText(v) && any(string(v) == labclient.Bundles.Statuses));
         end
 
         function id = uuidWithoutJava()

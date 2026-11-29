@@ -19,12 +19,13 @@ classdef CarasLabDB < handle
 %   getEvents and getArtifacts add the columns superseded_by, is_current
 %   and is_retracted to say what became of each row.
 %
-%   Construction (Name=Value):
+%   Construction (Name=Value), always with your own login (IN ROLE lab_rw;
+%   lab_rw itself is a group role, never a login):
 %       db = CarasLabDB(Username="jdoe", Password=secret, ...
 %                       Server="nas-main.lab", DatabaseName="lab");
-%       db = CarasLabDB(Username="lab_rw", Password=secret, ...
+%       db = CarasLabDB(Username="jdoe", Password=secret, ...
 %                       Server="nas-main.lab", DatabaseName="lab", ...
-%                       PersonEmail="dstolz@umd.edu");
+%                       PersonEmail="jdoe@umd.edu");   % a login not mapped to a person yet
 %
 %   A "current person" resolved at construction auto-populates the
 %   created_by / recorded_by provenance columns on inserts (override per
@@ -921,13 +922,16 @@ classdef CarasLabDB < handle
         function T = getSessions(obj, opts)
             %GETSESSIONS Retrieve sessions filtered by any of the given columns.
             %   Tags= / AnyTags= / NotTags= filter on current tags (see GETEVENTS).
+            %   RelativePath= is compared as the database writes a path
+            %   (lab.fn_normalized_path: "G-0421\s1" and "G-0421/s1/" find
+            %   the session at "G-0421/s1").
             arguments
                 obj (1,1) CarasLabDB
                 opts.SessionId (1,1) string = string(missing)
                 opts.SubjectId (1,1) string = string(missing)
                 opts.Label (1,1) string = string(missing)
                 opts.StorageRootId double {mustBeInteger, mustBeScalarOrEmpty} = []
-                opts.RelativePath (1,1) string = string(missing)   % exactly, '/' separated
+                opts.RelativePath (1,1) string = string(missing)   % as lab.fn_normalized_path writes it
                 opts.Tags string = strings(1, 0)       % must carry all of these
                 opts.AnyTags string = strings(1, 0)    % ... and at least one of these
                 opts.NotTags string = strings(1, 0)    % ... and none of these
@@ -937,9 +941,12 @@ classdef CarasLabDB < handle
             f = obj.pSet(f, "subject_id", opts.SubjectId);
             f = obj.pSet(f, "label", opts.Label);
             f = obj.pSet(f, "storage_root_id", opts.StorageRootId);
-            f = obj.pSet(f, "relative_path", opts.RelativePath);
+            where = obj.pTagWhere("session", opts.Tags, opts.AnyTags, opts.NotTags);
+            if obj.pIsProvided(opts.RelativePath)
+                where(end+1) = obj.pPathWhere(opts.RelativePath);
+            end
             T = obj.pSelectFrom(obj.pT("session"), f, OrderBy="subject_id, label", ...
-                Where=obj.pTagWhere("session", opts.Tags, opts.AnyTags, opts.NotTags));
+                Where=where);
         end
 
         function T = getEvents(obj, opts)
@@ -1037,10 +1044,11 @@ classdef CarasLabDB < handle
             %   Checksum= is matched as the database stores it: surrounding
             %   whitespace is dropped and the hex lower-cased, so the
             %   upper-case digest some tools print finds the file.
-            %   StorageRootId= and RelativePath= find a file by where it is
-            %   (RelativePath exactly, with '/' separators, as stored);
+            %   StorageRootId= and RelativePath= find a file by where it is,
+            %   RelativePath compared as the database writes a path
+            %   (lab.fn_normalized_path: "S1\s1\a.mat" finds "S1/s1/a.mat");
             %   PathPrefix= keeps the rows whose relative_path starts with
-            %   that text (a folder: end it with '/').
+            %   that text, exactly as given (a folder: end it with '/').
             %   PresentOnly=true reads lab.artifact_present instead: active
             %   rows whose file has not been recorded as replaced, moved or
             %   deleted since (see ADDARTIFACTDISPOSITION) -- where a file is
@@ -1085,8 +1093,10 @@ classdef CarasLabDB < handle
                 f.checksum = lower(strtrim(opts.Checksum));
             end
             f = obj.pSet(f, "storage_root_id", opts.StorageRootId);
-            f = obj.pSet(f, "relative_path", opts.RelativePath);
             where = obj.pTagWhere("artifact", opts.Tags, opts.AnyTags, opts.NotTags);
+            if obj.pIsProvided(opts.RelativePath)
+                where(end+1) = obj.pPathWhere(opts.RelativePath);
+            end
             if obj.pIsProvided(opts.PathPrefix)
                 where(end+1) = "starts_with(relative_path, " + obj.sqlLiteral(opts.PathPrefix) + ")";
             end
@@ -1875,15 +1885,76 @@ classdef CarasLabDB < handle
                     out.OutputIds(k) = obj.pCurrentFileRow(outputs{k});
                     out.Unchanged(k) = ismember(out.OutputIds(k), listed);
                 end
+                % What the first send left out (MissingInputs="skip") stays
+                % out until it is added: it is reported again, so a caller
+                % that lost the answer to that send can still add it later.
+                % An input is left out while the event has no edge to it; a
+                % "replaces" row while it has no 'replaced' disposition
+                % naming the output's row.
+                if ~isempty(inputs)
+                    R = obj.pSelect("SELECT artifact_id::text AS artifact_id FROM " + ...
+                        obj.pT("event_input") + " WHERE event_id = " + litId + ";");
+                    have = strings(0, 1);
+                    if height(R) > 0
+                        have = CarasLabDB.pColText(R.artifact_id);
+                    end
+                    for k = 1:numel(inputs)
+                        if ~ismember(inputs{k}.artifact_id, have)
+                            out.SkippedInputs(end+1, 1) = inputs{k}.artifact_id;
+                        end
+                    end
+                end
+                for k = 1:nOut
+                    r = replaces(k);
+                    if ismissing(r) || r == "" || r == out.OutputIds(k)
+                        continue
+                    end
+                    recorded = false;
+                    if out.OutputIds(k) ~= ""
+                        D = obj.pSelect("SELECT 1 AS recorded FROM " + ...
+                            obj.pT("artifact_disposition") + " WHERE artifact_id = " + ...
+                            obj.sqlLiteral(r) + "::uuid AND disposition = 'replaced' " + ...
+                            "AND successor_artifact_id = " + obj.sqlLiteral(out.OutputIds(k)) + "::uuid;");
+                        recorded = height(D) > 0;
+                    end
+                    if ~recorded
+                        out.SkippedReplaces(end+1, 1) = r;
+                    end
+                end
                 return
             end
 
-            % 2. Output files registered already with these bytes at this path.
+            % 2. Output files registered already with these bytes at this
+            % path: the file's active row is reused. A file whose rows have
+            % all been withdrawn (retracted, or corrected to describe
+            % another file) is refused: its row must not be reused, and a
+            % second original row for it cannot be registered. The paths
+            % are compared as the database writes them, here too: two
+            % outputs that are one file ('S1\a.mat', 'S1/a.mat') are refused.
+            ids = strings(nOut, 1);
+            gone = strings(nOut, 1);
+            where = strings(nOut, 1);
             for k = 1:nOut
-                id = obj.pCurrentFileRow(outputs{k});
-                if id ~= ""
-                    out.OutputIds(k) = id;
+                [ids(k), gone(k), stored] = obj.pCurrentFileRow(outputs{k});
+                where(k) = string(outputs{k}.storage_root_id) + ":" + stored;
+            end
+            if numel(unique(where)) < nOut
+                error("CarasLabDB:invalidValue", ...
+                    "Outputs names one file (root and path) more than once.");
+            end
+            for k = 1:nOut
+                if ids(k) ~= ""
+                    out.OutputIds(k) = ids(k);
                     out.Unchanged(k) = true;
+                elseif gone(k) ~= ""
+                    a = outputs{k};
+                    error("CarasLabDB:fileWithdrawn", ...
+                        "Outputs(%d): no active row describes the file %s (storage root %s, " + ...
+                        "checksum %s); it is registered only by %s. Nothing was written: a " + ...
+                        "withdrawn row is not reused, and the file cannot be registered a second " + ...
+                        "time. To register it again, supersede that row's current version " + ...
+                        "(supersedeArtifact).", ...
+                        k, a.relative_path, string(a.storage_root_id), a.checksum, gone(k));
                 end
             end
             if any(out.Unchanged)
@@ -1984,21 +2055,45 @@ classdef CarasLabDB < handle
             end
         end
 
-        function id = pCurrentFileRow(obj, a)
-            %PCURRENTFILEROW The current row of the file A describes, or "" if none.
+        function [id, gone, path] = pCurrentFileRow(obj, a)
+            %PCURRENTFILEROW The active row of the file A describes, or "" if none.
             %   A is an artifact insert struct (storage_root_id, relative_path,
-            %   checksum as stored). uq_artifact_file_original allows one
-            %   original row per (root, path, checksum); its current version
-            %   (lab.fn_artifact_current) is the row that describes the file now.
-            R = obj.pSelect("SELECT " + obj.pT("fn_artifact_current") + ...
-                "(a.artifact_id)::text AS current_id FROM " + obj.pT("artifact") + " a " + ...
-                "WHERE a.supersedes IS NULL AND a.storage_root_id = " + ...
-                obj.sqlLiteral(a.storage_root_id) + " AND a.relative_path = " + ...
-                obj.sqlLiteral(a.relative_path) + " AND a.checksum = " + ...
-                obj.sqlLiteral(a.checksum) + ";");
+            %   checksum as stored). The path is compared as the database
+            %   writes it, lab.fn_normalized_path(<given>), the one definition
+            %   ('S1\a.mat' is 'S1/a.mat'); PATH is that text.
+            %   trg_artifact_unique_active allows one active row per (root,
+            %   path, checksum): that row (in lab.artifact_active) is ID. When
+            %   the file has rows but none is active (retracted, or superseded
+            %   by a correction that describes another file), GONE names the
+            %   last of them and what became of it; otherwise GONE is "".
+            R = obj.pSelect("SELECT p.relative_path, " + ...
+                "coalesce(v.artifact_id::text, '') AS artifact_id, " + ...
+                "CASE WHEN v.artifact_id IS NULL THEN 'none' WHEN v.is_current THEN 'active' " + ...
+                "WHEN v.is_retracted THEN 'retracted' ELSE 'superseded' END AS state, " + ...
+                "coalesce(v.superseded_by::text, '') AS superseded_by " + ...
+                "FROM (SELECT " + obj.pT("fn_normalized_path") + "(" + ...
+                obj.sqlLiteral(string(a.relative_path)) + ") AS relative_path) p " + ...
+                "LEFT JOIN " + obj.pT("artifact_version") + " v ON v.storage_root_id = " + ...
+                obj.sqlLiteral(a.storage_root_id) + " AND v.relative_path = p.relative_path " + ...
+                "AND v.checksum = " + obj.sqlLiteral(a.checksum) + ...
+                " ORDER BY v.is_current DESC, (v.superseded_by IS NULL) DESC, " + ...
+                "v.created_at DESC, v.artifact_id;");
             id = "";
-            if height(R) > 0
-                id = CarasLabDB.pColText(R.current_id(1));
+            gone = "";
+            path = string(a.relative_path);
+            if height(R) == 0
+                return
+            end
+            path = CarasLabDB.pColText(R.relative_path(1));
+            rowId = CarasLabDB.pColText(R.artifact_id(1));
+            switch CarasLabDB.pColText(R.state(1))
+                case "active"
+                    id = rowId;
+                case "retracted"
+                    gone = "artifact " + rowId + ", which was retracted";
+                case "superseded"
+                    gone = "artifact " + rowId + ", which was superseded by artifact " + ...
+                        CarasLabDB.pColText(R.superseded_by(1));
             end
         end
 
@@ -2350,6 +2445,15 @@ classdef CarasLabDB < handle
                     "created_by; the database still records the login. Name a person, call " + ...
                     "setPerson, or ask the database administrator to map the login.");
             end
+        end
+
+        function w = pPathWhere(obj, relativePath)
+            %PPATHWHERE The clause that finds the rows at RELATIVEPATH.
+            %   The path is compared as the database writes it,
+            %   lab.fn_normalized_path(<given>), the one definition of a
+            %   path's spelling, never as the text given.
+            w = "relative_path = " + obj.pT("fn_normalized_path") + "(" + ...
+                obj.sqlLiteral(relativePath) + ")";
         end
 
         function T = pSelectFrom(obj, tableRef, filters, opts)
@@ -2835,11 +2939,55 @@ classdef CarasLabDB < handle
             end
         end
 
-        function s = pMergeOverrides(s, ov)
+        function s = pMergeOverrides(s, ov, what)
             %PMERGEOVERRIDES Copy every field of override struct OV onto S (column names).
+            %   Each value is held to its column's kind first (PCOLUMNVALUE);
+            %   WHAT names the argument in an error, e.g. "DetailOverrides".
             fn = fieldnames(ov);
             for i = 1:numel(fn)
-                s.(fn{i}) = ov.(fn{i});
+                s.(fn{i}) = CarasLabDB.pColumnValue(string(fn{i}), ov.(fn{i}), what);
+            end
+        end
+
+        function v = pColumnValue(name, v, what)
+            %PCOLUMNVALUE A value given for column NAME by its name, held to the column's kind.
+            %   The Name=Value arguments of the add* methods are typed one by
+            %   one; this is the same check where a column arrives as a field
+            %   name (RECORDEVENT's Detail and Outputs, the overrides of a
+            %   correction), as the Python and R clients' column_value make
+            %   it. A column whose name ends in _at takes a datetime that
+            %   carries its time zone: text, or an unzoned datetime, would be
+            %   read in whatever zone the session or this computer has
+            %   (CarasLabDB:unzonedTime). A whole-number column takes a whole
+            %   number: PostgreSQL would round 64.6 to 65, or a storage root
+            %   5.4 to 5, without a word (CarasLabDB:invalidValue). A value
+            %   that is not provided (missing, NaN, NaT, []) is returned as it
+            %   is: it means NULL, or "not given". WHAT names the argument in
+            %   an error, e.g. "Detail".
+            if ~CarasLabDB.pIsProvided(v)
+                return
+            end
+            label = what + "." + name;
+            if endsWith(name, "_at")
+                if ~(isdatetime(v) && isscalar(v))
+                    error("CarasLabDB:invalidValue", "%s must be a datetime, not a %s.", ...
+                        label, class(v));
+                end
+                if isempty(v.TimeZone)
+                    error("CarasLabDB:unzonedTime", ...
+                        "%s has no time zone. Give the zone it was read in, e.g. " + ...
+                        "datetime(..., ""TimeZone"", ""America/New_York"").", label);
+                end
+            elseif any(name == ["n_channels", "trials_completed", "form_version", ...
+                    "size_bytes", "storage_root_id"])
+                if ~(isnumeric(v) && isscalar(v) && isreal(v))
+                    error("CarasLabDB:invalidValue", "%s must be a whole number, not a %s.", ...
+                        label, class(v));
+                end
+                if ~isfinite(v) || v ~= round(v)
+                    error("CarasLabDB:invalidValue", "%s must be a whole number (got %s).", ...
+                        label, string(v));
+                end
             end
         end
 
@@ -2910,8 +3058,9 @@ classdef CarasLabDB < handle
             %   Handles NULLs (string(missing), the missing object, NaN, NaT,
             %   []), text (quotes doubled),
             %   numbers, logicals, datetime (timestamptz), and jsonb (struct /
-            %   containers.Map / dictionary via jsonencode, or JSON text as
-            %   written: CarasLabDB.jsonText).
+            %   containers.Map / dictionary via jsonencode, which would write
+            %   NaN and Inf as null, so they are refused: CarasLabDB:invalidJson;
+            %   or JSON text as written: CarasLabDB.jsonText).
             if isempty(v)
                 out = "NULL";
                 return
@@ -2963,6 +3112,14 @@ classdef CarasLabDB < handle
             end
             if isstruct(v) || isa(v, "containers.Map") || isa(v, "dictionary")
                 js = string(jsonencode(v));
+                % jsonencode writes NaN, Inf and -Inf as null by default: the
+                % value stored would not be the one given. Encoded without
+                % that conversion the text differs exactly when there is one.
+                if js ~= string(jsonencode(v, ConvertInfAndNaN=false))
+                    error("CarasLabDB:invalidJson", ...
+                        "NaN and infinite numbers cannot be written as JSON (they would be " + ...
+                        "stored as null). Leave the member out, or give it as text.");
+                end
                 out = CarasLabDB.pQuoteText(js) + "::jsonb";
                 return
             end
@@ -3132,8 +3289,14 @@ classdef CarasLabDB < handle
             %   Mirrors lab.fn_canonical_variable: lower case, every run of
             %   whitespace reduced to one space, and the spaces at either
             %   end removed, so "Probe  Depth " and "probe depth" are one
-            %   variable everywhere. Nothing else is rewritten: a name that
-            %   then is not words of a-z, 0-9, _ and - separated by single
+            %   variable everywhere. White space is every character of the
+            %   Unicode White_Space property (a no-break space pasted from a
+            %   spreadsheet too): the database's \s folds those of them its
+            %   locale counts as space (under glibc's C.UTF-8 all but U+0085,
+            %   U+00A0, U+2007 and U+202F; under C the ASCII ones only), so a
+            %   name the database accepts is never refused here, and the name
+            %   sent is already the canonical one. Nothing else is rewritten:
+            %   a name that then is not words of a-z, 0-9, _ and - separated by single
             %   spaces and starting with a letter
             %   (^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$), or is longer than 63
             %   characters, raises CarasLabDB:invalidVariableName here,
@@ -3147,7 +3310,10 @@ classdef CarasLabDB < handle
                     error("CarasLabDB:invalidVariableName", ...
                         "A variable name is required (got <missing>).");
                 end
-                n = strip(regexprep(lower(raw), '\s+', ' '), "both", " ");
+                % \s is [ \f\n\r\t\v]; then U+0085, U+00A0, U+1680,
+                % U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000.
+                space = ['[\s' char([133 160 5760 8192:8202 8232 8233 8239 8287 12288]) ']+'];
+                n = strip(regexprep(lower(raw), space, ' '), "both", " ");
                 if strlength(n) > 63 || ...
                         isempty(regexp(char(n), '^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$', 'once'))
                     error("CarasLabDB:invalidVariableName", ...

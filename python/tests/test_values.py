@@ -76,7 +76,10 @@ def test_normalize_variable_name():
     assert normalize_variable_name(" Probe   Depth ") == "probe depth"
     assert normalize_variable_name("ISI_ms") == "isi_ms"
     assert normalize_variable_name("a\tb\n c") == "a b c"
-    for bad in ["", "9lives", "probe.depth", "a" * 64, "naïve", None]:
+    # Unicode white space (a no-break space pasted from a spreadsheet) is white space.
+    assert normalize_variable_name("Probe\u00a0Depth") == "probe depth"
+    assert normalize_variable_name("\u3000probe\u2003 \u2028depth\x85") == "probe depth"
+    for bad in ["", "9lives", "probe.depth", "a" * 64, "naïve", None, "probe\u200bdepth"]:
         with raises("invalidVariableName"):
             normalize_variable_name(bad)
 
@@ -376,3 +379,12 @@ def test_rows_to_frame_keeps_exact_values():
     assert both["f"][2] is None and both["f"][1] != both["f"][1] and both["f"][0] == 0.5
     empty = Rows([], ["a", "b"]).to_frame()
     assert list(empty.columns) == ["a", "b"] and len(empty) == 0
+
+
+def test_a_flag_that_is_not_given_takes_its_default():
+    # None or NaN for a flag whose default is True is "not given", never False
+    for missing in (None, float("nan")):
+        assert V.flag_or(missing, True) is True
+        assert V.flag_or(missing, False) is False
+    assert V.flag_or(False, True) is False and V.flag_or(True, False) is True
+    assert V.flag_or(0, True) is False and V.flag_or(1, False) is True

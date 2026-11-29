@@ -14,7 +14,7 @@ classdef (Abstract) Backend < handle
     %     id = b.addStorageRoot(name, description)
     %     T = b.sessions(filters)    % filters: struct of SubjectId, StorageRootId, RelativePath, ...
     %     T = b.artifacts(filters)   % filters: struct of SessionId, StorageRootId, RelativePath,
-    %                                %   PathPrefix, PresentOnly, ...
+    %                                %   PathPrefix, PresentOnly, ActiveOnly (false: every version), ...
     %     T = b.subjects(filters)    % filters: SubjectId, ProjectId
     %     T = b.projects()           % project_id, name, ...
     %     T = b.species()            % code, common_name
@@ -24,7 +24,9 @@ classdef (Abstract) Backend < handle
     %                                %   RelativePath, StartedAt (zoned or NaT)
     %     out = b.recordEvent(req)   % one event, its inputs and outputs, once (labclient.Sync)
     %     tf = b.addEventInput(eventId, artifactId, role)   % false when it was there
-    %     T = b.eventRows(filters)   % filters: EventId, SessionId (event_id, event_type, occurred_at, ...)
+    %     T = b.eventRows(filters)   % filters: EventId, SessionId (event_id, event_type, occurred_at, ...): the
+    %                                %   events in force; ActiveOnly=false every version, with superseded_by,
+    %                                %   is_current and is_retracted (lab.event_version)
     %     T = b.verifications(id)    % the checks of artifact ID, newest first (status, verified_at, ...)
     %     T = b.dispositions(id)     % what became of artifact ID's file, newest first: the rows recorded
     %                                %   against that artifact (disposition, successor_artifact_id,
@@ -42,8 +44,9 @@ classdef (Abstract) Backend < handle
     %   recordEvent's REQ: EventType ("analysis", "recording", "behavior" or
     %   "husbandry"; husbandry Detail: measure, weight_g, water_ml, health_status), EventId, Digest, OccurredAt (zoned),
     %   SubjectId, SessionId, Notes, AttributesJson (JSON text), RecordedBy
-    %   (a person id), Detail (the type's columns; parameters_json and
-    %   environment_json as JSON text), Inputs (artifact_id, role) and
+    %   (a person id), Detail (the type's columns; parameters_json,
+    %   environment_json and hardware_config_json as JSON text,
+    %   labclient.Bundles.JsonDetail), Inputs (artifact_id, role) and
     %   Outputs (artifact_id, storage_root_id, relative_path, checksum,
     %   size_bytes, role, format, attributes_json, replaces; "" for none).
     %   OUT: EventId, Outcome ("inserted" | "existing"), OutputIds,

@@ -112,7 +112,12 @@ reached as the `postgres` OS user. Create a dedicated, non-superuser owner
 sudo -u postgres psql -c "CREATE ROLE lab_admin LOGIN CREATEROLE PASSWORD 'CHANGE_ME_ADMIN';"
 sudo -u postgres psql -c "CREATE DATABASE lab OWNER lab_admin;"
 sudo -u postgres psql -c "REVOKE ALL ON DATABASE lab FROM PUBLIC;"
+sudo -u postgres psql -d lab -c "REVOKE CREATE ON SCHEMA public FROM PUBLIC;"
 ```
+
+The last line matters on PostgreSQL 14, which lets every role create
+objects in schema `public` (15 and later do not); only `postgres` may take
+that back there (see `grants.sql`).
 
 Put the administrator's password in their own `~/.pgpass` (mode `600`):
 `localhost:5432:*:lab_admin:CHANGE_ME_ADMIN`.
@@ -444,8 +449,9 @@ Open 443 (not 8778) to the lab subnets in the firewall, as in §1.5.
 The event log is append-only and correction history is meaningful, so back up
 the whole database, with its roles, using `tools/backup_lab.py`. It writes a
 dump, the roles (`.globals.sql`: every login, its password hash and its
-memberships) and a manifest of row counts; reads the dump back before
-keeping it; copies and verifies the set with `--copy-to`; and prunes sets
+memberships) and a manifest of row counts, counted in the dump's own
+snapshot; reads the dump back to its end before keeping it; copies and
+verifies the set with `--copy-to`; and prunes sets
 older than `--keep-days` (default 30) only after all of that succeeded. It
 runs as the `postgres` superuser (peer authentication as the `postgres` OS
 user) into a directory that user can write:
@@ -460,7 +466,8 @@ sudo -u postgres python3 /srv/CarasLabDB/tools/backup_lab.py --check 26 -d lab /
 
 `--copy-to` must be storage off the machine (an NFS or SMB mount the
 `postgres` user can write). `--check HOURS` takes no backup and succeeds only
-if a readable dump newer than that exists: use it for monitoring.
+if a dump newer than that exists and reads to its end: use it for
+monitoring.
 
 Schedule them with cron *(not verified in this repository's testing)*. As the
 `postgres` user (`sudo -u postgres crontab -e`):
@@ -499,7 +506,10 @@ PGHOST=dbhost PGDATABASE=lab PGUSER=lab_verifier \
 and, as any login (e.g. `lab_dashboard`), `psql -X -tA -h localhost -U
 lab_dashboard -d lab -c "SELECT * FROM lab.fn_check_integrity()"`: an empty
 result is healthy. Schedule the verifier weekly and the integrity report
-daily from cron, with the password in that OS user's `~/.pgpass`.
+daily from cron, with the password in that OS user's `~/.pgpass`, and alert
+on the verifier's non-zero exit: 1 a file missing or mismatched, 3 a file it
+could not check, 2 an error ([deployment-windows.md](deployment-windows.md)
+§4.2).
 
 **Searching the NAS for new files.** `tools/import_nas_files.py` registers the
 files on the NAS that the database does not know yet, in the directories the

@@ -38,6 +38,23 @@ classdef Api
     %     4  labclient.SubjectCache's baseline_weight_g is the baseline only
     %        when the variable is in g or has no units; in kg or any other
     %        units it is NaN (it was the number whatever the units).
+    %     5  A copy (Sync.copyOf) is never filed under an event that is not
+    %        in force (retracted, or corrected while its files stayed with
+    %        it), nor under another subject's event when the record's
+    %        dataset gives its subject: such a record is held. A copy's
+    %        other outputs are registered as files of that event too, and
+    %        its inputs become that event's (an edges record). A files
+    %        record of an event corrected since goes to its version in
+    %        force; of a retracted one it is held (it waited forever).
+    %        hardware_config joins Bundles.JsonDetail: carried as
+    %        hardware_config_json text, and Bundles.event encodes a JSON
+    %        column given as a value (a struct) once, when the record is
+    %        made. Bundles.problems judges an analysis status that is not
+    %        text (a number) and a dataset's recording_start. A claim is
+    %        owned only while its heartbeat names it (Outbox.owns); a stale
+    %        claim goes back with its note's flags. FakeBackend: Retracted,
+    %        Superseded, eventRows(ActiveOnly=false), and a reused output
+    %        file restored and its "replaces" recorded, as the database does.
     %
     %   The version is about what toolboxes call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -46,7 +63,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 4   % see the list above when this changes, and add to it
+        Version = 5   % see the list above when this changes, and add to it
     end
 
     methods (Static)
