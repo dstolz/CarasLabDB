@@ -210,11 +210,12 @@ CarasLabDB$set("public", "update_variable_definition", function(name, label = NU
 # already retired changes nothing.
 CarasLabDB$set("public", "retire_variable", function(name, retired = TRUE) {
   name <- normalize_variable_name(scalar(name, "name"))
+  retired <- flag_or(retired, "retired", TRUE)
   found <- private$fetch(paste0("SELECT (retired_at IS NOT NULL) AS is_retired FROM ",
                                 private$t("variable"), " WHERE name = $1"), list(name))
   if (!nrow(found)) caras_stop("variableNotFound", "No variable named ", name, ".")
-  if (isTRUE(found$is_retired[1]) == isTRUE(retired)) return(invisible(NULL))
-  private$update("variable", list(retired_at = if (isTRUE(retired)) Sys.time() else NULL),
+  if (isTRUE(found$is_retired[1]) == retired) return(invisible(NULL))
+  private$update("variable", list(retired_at = if (retired) Sys.time() else NULL),
                  "name", name)
   invisible(NULL)
 })

@@ -240,6 +240,18 @@ test_that("a value that carries a name is the same value", {
   }
 })
 
+test_that("a flag that is not given takes its default", {
+  # NA says "not given", as for every argument; isTRUE() would make it FALSE.
+  for (missing in list(NULL, NA)) {
+    expect_identical(flag_or(missing, "flag", TRUE), TRUE)
+    expect_identical(flag_or(missing, "flag", FALSE), FALSE)
+  }
+  expect_identical(flag_or(FALSE, "flag", TRUE), FALSE)
+  expect_identical(flag_or(c(a = TRUE), "flag", FALSE), TRUE)
+  expect_caras(flag_or("yes", "flag", TRUE), "invalidValue")
+  expect_caras(flag_or(c(TRUE, FALSE), "flag", TRUE), "invalidValue")
+})
+
 test_that("a column named by the caller is held to its kind", {
   t <- as.POSIXct("2026-07-02 10:00:00", tz = "America/New_York") + 0.25
   held <- column_value("finished_at", as.POSIXlt(t), "detail")

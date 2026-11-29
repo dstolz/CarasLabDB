@@ -127,6 +127,15 @@ as_flag <- function(x, what) {
   as.logical(scalar(x, what))
 }
 
+# A TRUE / FALSE argument that has a default: DEFAULT when the flag is not
+# given (NULL or NA, as for every argument of this client), else the flag.
+# Not isTRUE(x): that makes NA mean FALSE, so active_only = NA would read the
+# full history and carry_inputs = NA drop a correction's inputs.
+flag_or <- function(x, what, default) {
+  value <- as_flag(x, what)
+  if (is.null(value)) default else value
+}
+
 # A calendar date for a date column: a Date, the date part of a date-time
 # (in its own zone), or text written YYYY-MM-DD.
 as_date <- function(x, what) {

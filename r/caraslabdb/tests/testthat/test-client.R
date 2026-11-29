@@ -10,6 +10,9 @@ test_that("it connects and reads the schema version", {
   expect_true(db$is_open())
   expect_equal(db$schema_version, db$schema_version_expected)
   expect_equal(db$run_query("SELECT $1::int + 1 AS n", list(41))$n, 42)
+  # NA is "not given": the default, TRUE, and not FALSE.
+  expect_true(connect(use_active_views = NA)$use_active_views)
+  expect_false(connect(use_active_views = FALSE)$use_active_views)
   db$disconnect()
   expect_false(db$is_open())
   expect_caras(CarasLabDB$new(dbname = test_db, schema = "lab; DROP SCHEMA lab"),
@@ -571,6 +574,9 @@ test_that("a superseding event carries every value exactly", {
   expect_equal(row$attributes, '{"tare": 0.1000}')
   # The old row leaves the active view and says what replaced it.
   expect_equal(nrow(db$get_events(event_id = old)), 0)
+  # active_only = NA is not given: the active view, not the full history.
+  expect_equal(nrow(db$get_events(event_id = old, active_only = NA)), 0)
+  expect_caras(db$get_event_detail(event_id = old, active_only = NA), "eventNotFound")
   history <- db$get_events(event_id = old, active_only = FALSE)
   expect_equal(history$superseded_by, new)
   expect_false(history$is_current)
@@ -636,8 +642,11 @@ test_that("a correction takes over the event's provenance", {
   expect_equal(db$get_variables("artifact", files$artifact_id)$value, "42")
   expect_equal(nrow(db$get_artifacts(produced_by_event_id = analysis)), 0)
 
+  # carry_inputs = NA is not given: the inputs are carried, as by default.
+  kept <- db$supersede_event(corrected, carry_inputs = NA)
+  expect_equal(db$get_event_inputs(event_id = kept)$artifact_id, raw)
   # carry_inputs = FALSE: the inputs themselves were wrong.
-  again <- db$supersede_event(corrected, carry_inputs = FALSE)
+  again <- db$supersede_event(kept, carry_inputs = FALSE)
   expect_equal(nrow(db$get_event_inputs(event_id = again)), 0)
   db$add_event_input(event_id = again, artifact_id = video)
 
@@ -651,7 +660,7 @@ test_that("a correction takes over the event's provenance", {
   expect_equal(w$text("SELECT size_bytes::text AS v FROM lab.artifact WHERE supersedes = $1",
                       raw), "10")
   report <- db$check_integrity()
-  problems <- report$check_name[report$subject %in% c(corrected, again, moved)]
+  problems <- report$check_name[report$subject %in% c(corrected, kept, again, moved)]
   expect_false("tag_not_carried_forward" %in% problems)
 
   # supersedes = on an add method is the same correction.
@@ -923,6 +932,7 @@ test_that("variable definitions are managed", {
   expect_caras(db$update_variable_definition(uniq("nope "), label = "x"), "variableNotFound")
   db$retire_variable(name)
   db$retire_variable(name)
+  db$retire_variable(name, retired = NA)      # not given: retire, as by default
   expect_equal(nrow(db$get_variable_definitions(name = name)), 0)
   expect_false(is.na(db$get_variable_definitions(name = name,
                                                  include_retired = TRUE)$retired_at))
@@ -1380,6 +1390,13 @@ test_that("the scan logs are read as stored", {
   expect_equal(db$get_scan_directories(scan_directory_id = directory)$n_held, 1)
   # Once searched, the directory's place is frozen by the database.
   expect_db_error(db$update_scan_directory(directory, relative_path = "rig3/elsewhere"))
+  # latest_per_file = NA is not given: the latest row of each file, as by default.
+  db$run_command(paste0(
+    "INSERT INTO lab.scan_file (scan_run_id, storage_root_id, relative_path, status) ",
+    "VALUES ($1::bigint, $2::int, $3, 'cleared')"), list(run, w$root, "rig3/epsych/a_b%.mat"))
+  expect_equal(db$get_scan_files(scan_run_id = run, latest_per_file = FALSE)$status,
+               c("held", "cleared"))
+  expect_equal(db$get_scan_files(scan_run_id = run, latest_per_file = NA)$status, "cleared")
 })
 
 # ---------------------------------------------------------------------------

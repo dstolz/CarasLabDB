@@ -216,7 +216,8 @@ CarasLabDB$set("public", "get_scan_files", function(
     clauses <- c(clauses, paste0("f.scan_run_id = ",
                                  bound$add(as_integer(scan_run_id, "scan_run_id"))))
   }
-  source <- private$t(if (isTRUE(latest_per_file)) "scan_file_latest" else "scan_file")
+  latest <- flag_or(latest_per_file, "latest_per_file", TRUE)
+  source <- private$t(if (latest) "scan_file_latest" else "scan_file")
   where <- if (length(clauses)) paste0(" WHERE ", paste(clauses, collapse = " AND ")) else ""
   private$fetch(paste0(
     "SELECT f.scan_file_id, f.scan_run_id, f.storage_root_id, f.relative_path, ",

@@ -106,7 +106,7 @@ CarasLabDB <- R6::R6Class(
                    "(a-z, 0-9 and _, not starting with a digit).")
       }
       self$schema <- schema
-      self$use_active_views <- isTRUE(as_flag(use_active_views, "use_active_views"))
+      self$use_active_views <- flag_or(use_active_views, "use_active_views", TRUE)
 
       if (!is.null(connection)) {
         self$connection <- connection
@@ -238,8 +238,10 @@ CarasLabDB <- R6::R6Class(
     # Schema-qualified identifier: t("event") is "lab.event".
     t = function(name) paste0(self$schema, ".", name),
 
+    # Whether a read is of the *_active views: active_only, or when it is
+    # not given (NULL or NA) the client's use_active_views.
     active = function(active_only) {
-      if (is.null(active_only)) self$use_active_views else isTRUE(as_flag(active_only, "active_only"))
+      flag_or(active_only, "active_only", self$use_active_views)
     },
 
     # A driver that does not know the uuid and jsonb types says so with a
