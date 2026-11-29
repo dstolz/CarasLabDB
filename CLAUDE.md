@@ -19,9 +19,11 @@ data. It has nine parts:
   the tag tables (`tag_namespace`, `tag`, `tag_assignment`), the variable
   tables (`variable`, `variable_value`), the form tables (`form`,
   `form_version`, `subject_form`, `observation_event`), `retraction`,
-  `artifact_disposition` and the NAS-search tables (`scan_layout`,
-  `scan_directory`, `scan_run`, `scan_run_result`, `scan_file`);
-  `design_docs/tagging.md`, `design_docs/variables.md`,
+  `artifact_disposition`, the NAS-search tables (`scan_layout`,
+  `scan_directory`, `scan_run`, `scan_run_result`, `scan_file`) and the
+  colony and protocol tables (`breeder_pair`, `litter`, `protocol`,
+  `protocol_species_limit`, `protocol_assignment`,
+  `protocol_assignment_withdrawal`); `design_docs/tagging.md`, `design_docs/variables.md`,
   `design_docs/forms.md` and `design_docs/nas-import.md` are the user-facing
   guides.
 - **`@CarasLabDB/`** — a MATLAB class-folder wrapper (`CarasLabDB` class) that
@@ -197,7 +199,9 @@ data. It has nine parts:
   filters on the entity tools, and the NAS-search tools `get_scan_directories`,
   `get_scan_runs`, `get_scan_files` in `tools/scans.py`, over
   `lab.scan_directory_status`, `scan_run` + `scan_run_result`, `scan_file` and
-  `scan_file_latest`). Its one hard invariant is that it cannot write: no write
+  `scan_file_latest`, and `get_breeder_pairs`, `get_litters` (`tools/breeding.py`),
+  `get_protocols`, `get_protocol_assignments`, `get_protocol_usage`
+  (`tools/protocols.py`)). Its one hard invariant is that it cannot write: no write
   tools, every query inside a rolled-back `SET TRANSACTION READ ONLY`
   transaction, and a `SELECT`-only role. No tool accepts a table/column name or
   raw SQL, and every list tool is bounded by `limit` (default 200, max 1000).
@@ -281,8 +285,9 @@ records:
   (`fn_forbid_mutation()`) on `event`, every `*_event` detail table,
   `artifact`, `event_input`, and the logs `artifact_verification`,
   `maintenance_log`, `row_history`, `schema_version`, `tag_assignment`,
-  `variable_value`, `retraction`, `artifact_disposition`, `form_version` and
-  the NAS-search logs `scan_run`, `scan_run_result` and `scan_file`.
+  `variable_value`, `retraction`, `artifact_disposition`, `form_version`,
+  the NAS-search logs `scan_run`, `scan_run_result` and `scan_file`, and the
+  protocol log `protocol_assignment` with `protocol_assignment_withdrawal`.
   Corrections are made
   by inserting a new row whose `supersedes` column points at the row it
   replaces. `event_active` / `artifact_active` views filter to current rows
@@ -312,10 +317,13 @@ records:
 - Two timestamps per event: `occurred_at` (when it happened) vs. `recorded_at`
   (when the row was inserted) — they routinely differ.
 - **Who wrote a row.** `recorded_by` / `created_by` / `verified_by` /
-  `applied_by` / `retracted_by` / `set_by` name a person. The database also
+  `applied_by` / `retracted_by` / `set_by` / `assigned_by` / `withdrawn_by`
+  name a person. The database also
   stamps the login: `event.recorded_login`, `artifact.created_login`,
   `artifact_verification.verified_login`, `tag_assignment.applied_login`,
-  `retraction.retracted_login`, `variable_value.set_login` and, for the NAS
+  `retraction.retracted_login`, `variable_value.set_login`,
+  `protocol_assignment.assigned_login`,
+  `protocol_assignment_withdrawal.withdrawn_login` and, for the NAS
   search, `scan_directory.created_login` and `scan_run.run_login` are set to
   `session_user` by the `trg_*_stamp_login` triggers whatever the client
   sends (NULL only on rows older than pre-launch schema version 4). Clients never send them
@@ -552,7 +560,22 @@ records:
     reports. A layout is one module of `layouts/` plus a `scan_layout` row,
     inserted by the owner. The header cache is an optimisation only: nothing
     may depend on it for correctness.
-- `lab.fn_check_integrity()` has 16 checks (see `database-design.md` §4.2);
+- **The breeding colony and IACUC protocols** (`database-design.md` §3.11).
+  `breeder_pair`, `litter`, `protocol` and `protocol_species_limit` are
+  mutable records in `row_history`; `birth_event.litter_id` refers to
+  `litter`. Which protocol a subject is on is the append-only
+  `protocol_assignment` (never a subject column or variable); its current
+  row is the latest by id that is not withdrawn
+  (`protocol_assignment_current`). **`lab.fn_assign_protocol` and
+  `fn_withdraw_protocol_assignment` are the write path**; the policy
+  triggers (lock per subject, ids and times the database's) refuse the
+  protocol the subject is on now and a date earlier than the current one's.
+  `assigned_on` NULL means "not recorded"; never make one up. A withdrawal
+  is a row of `protocol_assignment_withdrawal` (the shape of `retraction`),
+  never an update. Expired is `lab.fn_protocol_expired` (in force through
+  `expires_on`, by the date in America/New_York, never `current_date`).
+  `protocol_usage` counts per protocol and species.
+- `lab.fn_check_integrity()` has 19 checks (see `database-design.md` §4.2);
   a new invariant that a constraint cannot enforce gets a check there.
 
 Any schema change must preserve this pattern: never add a mutable column
@@ -712,6 +735,11 @@ Key behaviors baked into the class:
   not a correction, no tags or variables), the caller's `ok` check of it,
   and the `moved` disposition. `getArtifactVerifications(ByFile=true)` lists
   the checks of the file across every row describing it.
+- Colony and protocols (inline): `getBreederPairs`, `getLitters`,
+  `getProtocols` (with `is_expired`), `assignProtocol(subjectId,
+  protocolCode, AssignedOn=, Note=, Attributes=, AssignedBy=)`,
+  `withdrawProtocolAssignment(id, reason)`, `getProtocolAssignments(SubjectId=,
+  ProtocolCode=, CurrentOnly=true)`, `getProtocolUsage`.
 - NAS directory searches: `getScanLayouts`, `getScanDirectories` (reads
   `lab.scan_directory_status`, so the schedule is the database's),
   `getScanRuns`, `getScanFiles(Status=, StorageRootId=, PathPrefix=,
@@ -1136,7 +1164,8 @@ to exercise the code:
 - **MATLAB tests**: `runtests("tests/matlab")` — `TagTests` (tags,
   corrections, transactions, the demo script), `VariableTests` (variables,
   retraction, husbandry batch, file registration), `ScanDirectoryTests` (the
-  scan-directory methods and the database's refusals) and `TagGuiTests` (the
+  scan-directory methods and the database's refusals), `ProtocolTests` (the
+  colony and protocol methods) and `TagGuiTests` (the
   app's browse filters, tag editor, variables editor and scan-directories
   dialog, driven with `matlab.uitest`). The shared fixture `tests/matlab/LabScratchDb.m`
   creates and drops a scratch `lab_mtest` database; it is opt-in through

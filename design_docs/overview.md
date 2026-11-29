@@ -40,7 +40,7 @@ reading an analysis event rather than reverse-engineering a folder.
 
 | Component | Role |
 |---|---|
-| PostgreSQL database | Append-only event log, artifact index, provenance graph, tag and variable definitions and their value logs, retractions, file dispositions, the list of NAS directories searched for new files with its run log |
+| PostgreSQL database | Append-only event log, artifact index, provenance graph, tag and variable definitions and their value logs, retractions, file dispositions, the list of NAS directories searched for new files with its run log, the breeding colony (pairs, litters), the IACUC protocols with their approved numbers and the log of which animal is on which |
 | NAS storage | Actual data, laid out as `subject/session/...` |
 | MATLAB class (`CarasLabDB`) | Programmatic push/pull between MATLAB and the database, including tagging (`addTag`, `setTag`, `findByTags`, ...), variables (`setVariable`, `getVariables`, ...), retraction (`retractEvent`, `retractArtifact`) and file dispositions (`addArtifactDisposition`) |
 | Python and R clients (`python/`, `r/caraslabdb/`) | The MATLAB class's methods in Python (`db.add_recording_event(...)`, a list of dicts or a pandas DataFrame back) and in R (`db$add_recording_event(...)`, a data frame back), writing through the same paths ([Python and R clients](python-r-clients.md)) |
@@ -121,6 +121,17 @@ flowchart LR
   the NAS, never creates a subject, and an unattended run only adds. What
   needs a correction is written only after a person has read a plan
   (`scan`, then `apply`). See [NAS import](nas-import.md).
+- **Breeding colony.** Breeder pairs (a dam and a sire, both subjects) and
+  their litters, with the pup count and planned wean date the breeding
+  record gives. A birth event names its litter; the integrity report says
+  when a birth's parents are not its litter's pair's.
+- **Protocol assignment.** Which IACUC protocol an animal is on, from when:
+  an append-only log, so moving an animal to another protocol keeps the
+  earlier one as history. A date the record does not give is stored as not
+  recorded. An assignment entered in error is withdrawn, with a reason, not
+  deleted. Each protocol has the number of animals per species it is
+  approved for; the integrity report says when a protocol has more, and
+  when a live animal is on a protocol that has expired.
 - **Login and person.** Every lab member connects with their own database
   login. The database stamps that login on each row it stores and maps it to
   the member's `person` row (`lab.person.db_login`), so who entered what does

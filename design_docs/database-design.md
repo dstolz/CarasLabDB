@@ -14,7 +14,7 @@ complete runnable DDL lives alongside it in [schema.sql](schema.sql).
 
 ## 1. Overview & ER diagram
 
-The schema has nine layers:
+The schema has ten layers:
 
 1. **Reference tables** — mostly-static vocabulary and registries (`person`,
    `probe`, `pipeline`, `storage_root`, `species`, and the categorical lookups
@@ -46,6 +46,12 @@ The schema has nine layers:
    `scan_layout`), the log of its runs (`scan_run`, `scan_run_result`) and
    its memory of every file it has looked at (`scan_file`). Written by the
    importer, `tools/import_nas_files.py` (§3.10).
+10. **Breeding colony and IACUC protocols** — breeder pairs (`breeder_pair`)
+    and their litters (`litter`), the protocols (`protocol`) and the number
+    of animals each is approved for (`protocol_species_limit`), all mutable;
+    and the append-only log of which protocol each subject is on
+    (`protocol_assignment`), with its withdrawals
+    (`protocol_assignment_withdrawal`) (§3.11).
 
 Alongside the event log, `retraction` records events and artifacts withdrawn
 as entered in error (§4.3).
@@ -120,6 +126,15 @@ erDiagram
     scan_run     ||--o| scan_run_result  : ends_with
     scan_run     ||--o{ scan_file        : wrote
     artifact     |o--o{ scan_file        : registered_as
+
+    subject      |o--o{ breeder_pair     : dam_or_sire
+    breeder_pair ||--o{ litter           : has
+    litter       |o--o{ birth_event      : born_in
+    protocol     ||--o{ protocol_species_limit : approves
+    species      ||--o{ protocol_species_limit : counted_as
+    protocol     ||--o{ protocol_assignment : covers
+    subject      ||--o{ protocol_assignment : assigned
+    protocol_assignment ||--o| protocol_assignment_withdrawal : withdrawn_by
 ```
 
 ---
@@ -212,7 +227,7 @@ Detail tables and their type-specific columns:
 
 | Detail table | Key columns |
 |---|---|
-| `birth_event` | `dam_subject_id`, `sire_subject_id`, `litter_id`, `birth_weight_g` (newborn = base `subject_id`) |
+| `birth_event` | `dam_subject_id`, `sire_subject_id`, `litter_id` (a row of `litter`, §3.11), `birth_weight_g` (newborn = base `subject_id`) |
 | `surgery_event` | `procedure`, `surgeon_id`, `anesthesia`, `target_region`, `hemisphere`, stereotax `ap/ml/dv_mm`, `probe_id`, `outcome` |
 | `recording_event` | `acquisition_system_code`, `probe_id`, `modality`, `sample_rate_hz`, `n_channels`, `duration_s`, `stimulus_protocol`, `hardware_config` |
 | `behavior_event` | `task`, `paradigm`, `stage`, `trials_completed`, `performance`, `reward` |
@@ -376,8 +391,9 @@ given).
 removed row of every `DELETE`, on the mutable tables (the reference tables,
 the project tables, `subject`, `session`, the tag vocabulary
 `tag_namespace` / `tag`, the variable definitions `variable`, the form
-tables `form` and `subject_form`, and the importer's `scan_layout` and
-`scan_directory`). Those
+tables `form` and `subject_form`, the importer's `scan_layout` and
+`scan_directory`, and the colony and protocol tables `breeder_pair`,
+`litter`, `protocol` and `protocol_species_limit`). Those
 tables are edited in place
 by design; this table is what keeps such an edit from erasing the old value
 and who changed it. It is written by the `SECURITY DEFINER` trigger function
@@ -751,6 +767,106 @@ inherits `lab_rw` and is granted `INSERT` on the three logs (`lab_scanner`),
 and a member the owner lets manage the list is granted `INSERT, UPDATE` on
 `scan_directory` by name.
 
+### 3.11 The breeding colony and IACUC protocols
+
+The colony's records and the lab's IACUC protocols. They come first from the
+"CarasLab Master Log" sheet
+([plans/master-log-migration.md](../plans/master-log-migration.md)) and are
+kept here from then on.
+
+| Table | Purpose |
+|---|---|
+| `breeder_pair` | One breeding pair: `pair_code` (primary key, the subject-id rule: not blank, no white space at either end), `dam_subject_id` and `sire_subject_id` (subjects, `ON UPDATE CASCADE`, not the same; either may be unrecorded), `arrived_on`, `retired_on` (not before `arrived_on`), `notes`, `created_*`. Mutable, in `row_history`. |
+| `litter` | One litter: `litter_id` (primary key, the same rule), `pair_code` (`ON UPDATE CASCADE`), `litter_number` (above 0, unique per pair), `born_on`, `n_pups` (0 or more), `scheduled_wean_on`, `claimed_by` (a person), `notes`, `created_*`. Mutable, in `row_history`. |
+| `protocol` | One IACUC protocol: `code` (primary key, the same rule), `title`, `description`, `approved_on`, `expires_on` (not before `approved_on`), `created_*`. Mutable, in `row_history`. |
+| `protocol_species_limit` | `(protocol_code, species_code)` primary key and `approved_n` (0 or more): how many animals of the species the approval letter allows, typed in by hand; `note`, `created_*`. Mutable, in `row_history`. |
+| `protocol_assignment` | **Append-only.** One row each time a subject is put on a protocol: `assignment_id`, `subject_id` (`ON UPDATE CASCADE`), `protocol_code`, `assigned_on`, `note`, `attributes`, `assigned_at`, `assigned_by`, `assigned_login`. |
+| `protocol_assignment_withdrawal` | **Append-only.** The withdrawal of an assignment entered in error: `withdrawal_id`, `assignment_id` (unique), `reason` (required), `withdrawn_at`, `withdrawn_by`, `withdrawn_login`. |
+
+**Records and a log.** The pairs, litters, protocols and approved numbers
+say how things are. They are corrected in place, like a subject, and every
+change is in `row_history`. Which protocol an animal is on is a history: an
+animal moves from one protocol to another, and an inspection asks which
+animals were ever on a protocol. So it is a log, `protocol_assignment`, like
+the tag and variable logs (§3.7, §3.8), and `subject` has no protocol column.
+A subject's protocol now is its latest assignment that is not withdrawn
+(`protocol_assignment_current`). "Latest" is the order in which the database
+took the rows (`assignment_id`), not `assigned_on`: for the reason
+`tag_current` gives, and because `assigned_on` may be unknown. There is no
+stored derived id, for the subject-rename reason of §3.7; a rename cascades
+into `subject_id`, which the rename hatch admits.
+
+**What the record gives, and nothing more.** `assigned_on` is the date the
+animal went onto the protocol as the record states it, and NULL when the
+record states none: the Master Log gives no dates, and none is made up.
+`n_pups` is the breeding record's pup count, kept even when it is fewer than
+the animals filed under the litter. `scheduled_wean_on` is a planned date,
+not an event. A litter's pair and a birth's parents are each kept as
+entered; when they disagree the integrity report says so (§4.2), and neither
+is overwritten.
+
+**Withdrawal, and why it is a table of its own.** An assignment entered in
+error -- the wrong animal, the wrong protocol, an assignment made twice -- is
+withdrawn by appending a `protocol_assignment_withdrawal` row with the reason
+(`lab.fn_withdraw_protocol_assignment`). It follows `lab.retraction` (§4.3),
+the schema's way to say that a row should never have been written: one row
+per withdrawn row (`uq_protocol_assignment_withdrawal`), a reason that may
+not be blank, who and when, and permanent (to undo it, assign again). It is
+not an `op` column in the assignment log, as `add` / `remove` are in
+`tag_assignment` and `set` / `unset` in `variable_value`, because a
+withdrawal is not a change of state at a point in the log. A tag `remove`
+ends a tag from that row on, and the latest row decides. A withdrawal takes
+the row it names out of the log's meaning wherever that row is: withdrawing a
+subject's latest assignment makes the one before it current again, and a
+withdrawn assignment is never counted. As an `op = 'withdraw'` row of the
+same table it would leave `protocol_code` and `assigned_on` meaningless on
+that row and the `assigned_*` columns naming who withdrew, and every reader
+would have to skip such rows: the withdrawal table under another name.
+
+**Policy in the database.** `trg_protocol_assignment_policy` (`BEFORE
+INSERT`, so a raw `INSERT` is held to the rules of `lab.fn_assign_protocol`)
+takes an advisory lock per subject, then draws `assignment_id` and sets
+`assigned_at` to the database's clock, whatever the client sent. It refuses
+an unknown subject or protocol; the protocol the subject is on now (a repeat
+says nothing new; to correct its date or note, withdraw it and assign
+again); and an `assigned_on` earlier than that of the current assignment,
+which would silently become the animal's protocol now. When either date is
+unknown the order cannot be told, and the row entered last is the latest. It
+does not refuse an endpointed animal, an expired protocol or a protocol over
+its approved number: the record is a fact the database must be able to
+hold, and the integrity report says what is wrong (§4.2).
+`trg_protocol_assignment_withdrawal_policy` takes the same lock, refuses an
+assignment that does not exist or is already withdrawn, and sets
+`withdrawal_id` and `withdrawn_at`. `trg_*_stamp_login` set `assigned_login`
+and `withdrawn_login`, and fill in the person mapped to the login when the
+client names nobody. `tests/check_schema_concurrency.py` checks the lock with
+two writers.
+
+**Expired.** `lab.fn_protocol_expired(expires_on, at)` is the one
+definition. A protocol is in force through its expiration date, the last day
+of its approval period, and has expired when the lab's calendar date at that
+instant is later. The lab's date is the date in America/New_York, the zone
+the Master Log's dates are read in. The instant is converted to that zone by
+name, so the answer does not depend on the session's `TimeZone`;
+`current_date` would (at 21:00 in Maryland it is already the next day in
+UTC). An expiration date that is not recorded is not taken as passed: the
+function returns NULL. A lab in another zone changes the one zone name in the
+function.
+
+**Reads and writes.** `protocol_assignment_current` is one row per subject;
+`protocol_assignment_history` is every assignment with `is_withdrawn`,
+`is_current` and its withdrawal; `protocol_usage` is one row per protocol and
+species with `approved_n`, `n_ever_assigned` (the distinct subjects ever
+assigned and not withdrawn: what an approved number counts),
+`n_current_alive` (those on it now that are not endpointed, by
+`subject_current`'s rule: an active endpoint event) and `n_remaining`.
+Subjects with no species recorded are a row of their own, with
+`species_code` NULL. `lab.fn_assign_protocol(subject, code, assigned_on,
+note, attributes, by)` and `lab.fn_withdraw_protocol_assignment(id, reason,
+by)` are the write path; both run with the caller's privileges. `lab_rw`
+inserts and updates the four mutable tables and inserts into the two logs;
+no one is granted `DELETE`. `lab_ro` reads all of it.
+
 ---
 
 ## 4. Immutability & corrections
@@ -759,8 +875,9 @@ Events are facts; facts do not change. The schema forbids `UPDATE` and `DELETE`
 on all event and artifact tables, `event_input`, and the logs
 `artifact_verification`, `maintenance_log`, `row_history`, `schema_version`,
 `tag_assignment`, `variable_value`, `retraction`, `artifact_disposition`,
-`form_version` and the importer's logs `scan_run`, `scan_run_result` and
-`scan_file` via `fn_forbid_mutation()`. A mistake is fixed
+`form_version`, the importer's logs `scan_run`, `scan_run_result` and
+`scan_file`, and the protocol log `protocol_assignment` with its
+`protocol_assignment_withdrawal` via `fn_forbid_mutation()`. A mistake is fixed
 by **appending a superseding row** whose `supersedes` points at the row it
 replaces. The partial unique index on `supersedes` keeps history *linear* — a
 given row can be corrected by at most one successor, so there are no forks.
@@ -789,12 +906,14 @@ longer in force for a current one. `fn_event_current` /
 `fn_event_versions` / `fn_artifact_versions` its whole chain.
 
 **Who wrote a row.** `recorded_by`, `created_by`, `verified_by`,
-`applied_by`, `retracted_by` and `set_by` name a *person*. The database also
-records the *login* that was connected, in `event.recorded_login`,
-`artifact.created_login`, `artifact_verification.verified_login`,
-`tag_assignment.applied_login`, `retraction.retracted_login` and
-`variable_value.set_login`, and for the importer `scan_directory.created_login`
-and `scan_run.run_login`: `trg_*_stamp_login` sets each to `session_user`
+`applied_by`, `retracted_by`, `set_by`, `assigned_by` and `withdrawn_by` name
+a *person*. The database also records the *login* that was connected, in
+`event.recorded_login`, `artifact.created_login`,
+`artifact_verification.verified_login`, `tag_assignment.applied_login`,
+`retraction.retracted_login`, `variable_value.set_login`,
+`protocol_assignment.assigned_login` and
+`protocol_assignment_withdrawal.withdrawn_login`, and for the importer
+`scan_directory.created_login` and `scan_run.run_login`: `trg_*_stamp_login` sets each to `session_user`
 whatever the client sends, the same guarantee `row_history` gives for the
 mutable tables. With one login per lab member that identifies the writer
 without client cooperation; with a shared login it identifies nobody. Only
@@ -882,7 +1001,7 @@ real event everywhere and renders as a blank row.
 
 `lab.fn_check_integrity()` is the scheduled check for that and related
 conditions — run it on a schedule (the deployment guides' scheduled jobs);
-it has 16 checks, and an empty result means healthy:
+it has 19 checks, and an empty result means healthy:
 
 ```sql
 SELECT * FROM lab.fn_check_integrity();
@@ -906,6 +1025,23 @@ SELECT * FROM lab.fn_check_integrity();
 | `disposed_file_found` | warning | A file recorded as replaced, moved or deleted that a later checksum check found at its path with its bytes: one of the two records is wrong |
 | `observation_invalid` | warning | Active form entry whose current values break the rules of the form version it was made on (a required value unset since, a number out of range, a value whose variable's type or units are not the field's); `lab.fn_record_observation` refuses such entries, so this catches values changed afterwards by another client (§3.9) |
 | `scan_directory_overlap` | warning | Two directories of the importer's list, neither `off`, that are the same directory or one inside the other on one storage root (compared without regard to case). `trg_scan_directory_policy` refuses such a row, but it is a trigger and not a constraint, so a pair that got past it (triggers off, or two writers under snapshot isolation) is reported. One row per pair, under the lower id (§3.10) |
+| `birth_parents_disagree_with_litter` | warning | Active birth event whose dam or sire is not the one of the breeder pair its litter is of. A parent that one side does not record is not a disagreement (§3.11) |
+| `protocol_limit_exceeded` | error | More distinct subjects of a species have been assigned to a protocol, and not withdrawn, than it is approved for (`protocol_usage`). Reported against the protocol code, one row per species |
+| `protocol_limit_exceeded` | warning | Subjects assigned to a protocol that has no approved number recorded for their species, or whose species is not recorded: the count cannot be checked |
+| `subject_protocol_expired` | error | Subject that is not endpointed whose protocol now has expired (`lab.fn_protocol_expired`: in force through its expiration date, by the date in America/New_York) |
+
+**Severities of the colony and protocol checks.** An *error* is something
+that must be acted on and does not go away by itself; a *warning* asks a
+person to look. A protocol over its approved number is an error: either the
+lab used more animals than its approval allows, or a record (an assignment,
+a subject's species, the approved number) is wrong, and either way it must
+be dealt with. So is a live animal on an expired protocol: it must be moved
+to a protocol in force, or its endpoint recorded. Animals of a species for
+which no approved number is recorded are a warning: it may only mean that
+the number has not been typed in from the approval letter yet. A birth that
+disagrees with its litter's pair is a warning, like
+`artifact_event_mismatch`: two records disagree, nothing is lost, and a
+person decides which is right.
 
 **Worked example — a recording logged with the wrong sample rate:**
 
@@ -1110,7 +1246,9 @@ createdb lab && psql -d lab -f design_docs/schema.sql
 
 `schema.sql` creates everything described above, in dependency order: the `lab`
 schema; the reference/lookup tables; the `project` tables; the `subject` /
-`session` dimensions; the base `event` and its nine detail tables; `artifact` /
+`session` dimensions; the colony and protocol tables (`breeder_pair`,
+`litter`, `protocol`, `protocol_species_limit`, `protocol_assignment`,
+`protocol_assignment_withdrawal`); the base `event` and its nine detail tables; `artifact` /
 `event_input` / `artifact_verification` / `retraction`; the tag tables
 (`tag_namespace`, `tag`, `tag_assignment`); the variable tables (`variable`,
 `variable_value`); the form tables (`form`, `form_version`, `subject_form`,
@@ -1123,7 +1261,8 @@ the `event_active` /
 `artifact_verification_latest` / `provenance_edge` / `subject_current` /
 `tag_current` / `entity_tags` / `variable_current` / `entity_variables` /
 `observation_active` / `scan_file_latest` / `scan_held` /
-`scan_directory_status` views; `fn_artifact_lineage()` and the
+`scan_directory_status` / `protocol_assignment_current` /
+`protocol_assignment_history` / `protocol_usage` views; `fn_artifact_lineage()` and the
 correction-chain helpers (`fn_event_current()`, `fn_artifact_current()`,
 `fn_event_versions()`, `fn_artifact_versions()`), the tag functions (`fn_tag()`,
 `fn_register_tag()`, `fn_tag_match()`, `fn_find_by_tags()`,
@@ -1136,7 +1275,9 @@ correction-chain helpers (`fn_event_current()`, `fn_artifact_current()`,
 `fn_observation_problems()`, `fn_entry_tag_problems()`, `fn_form_tags()`,
 `fn_canonical_tags()`,
 `fn_subject_project_columns()`, `fn_event_original()`), the schedule functions
-(`fn_scan_status()`, `fn_scan_due()`, `fn_scan_window_open()`),
+(`fn_scan_status()`, `fn_scan_due()`, `fn_scan_window_open()`), the
+protocol functions (`fn_assign_protocol()`, `fn_withdraw_protocol_assignment()`,
+`fn_protocol_expired()`),
 `fn_current_person()`,
 `fn_retract()` and `fn_check_integrity()`;
 and the seed vocabulary
