@@ -2090,6 +2090,198 @@ SELECT pg_temp.assert(
                 'topic:perceptual_learning'],
     'a correction without tags of its own carries the entry''s tags unchanged');
 
+-- ---------------------------------------------------------------------------
+-- Forms: what a published version binds, a correction under a variable
+-- retired since, the spreadsheet-formula rule, numbers too long to store
+-- ---------------------------------------------------------------------------
+INSERT INTO lab.project (project_id, name)
+VALUES ('00000000-0000-0000-0000-0000000000b3', 'forms-rules-project');
+INSERT INTO lab.subject (subject_id, project_id)
+VALUES ('F7', '00000000-0000-0000-0000-0000000000b3');
+SELECT version_number FROM lab.fn_publish_form('rules check', $j${"format": 1, "sections": [{"fields": [
+    {"widget": "number", "variable": "rules mass", "units": "g"},
+    {"widget": "integer", "variable": "rules count"},
+    {"widget": "text", "variable": "rules comment"},
+    {"widget": "number", "variable": "rules depth", "units": "um"}]}]}$j$);
+SELECT lab.fn_add_subject_form('F7', 'rules check') AS sfr \gset
+
+-- A published version binds the variables of its fields: their type and
+-- units are frozen, and applies_to may only grow, before any value is
+-- stored. Label and description stay editable, and a variable no version
+-- binds and with no value is not frozen.
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.variable_value
+                WHERE variable IN ('rules mass', 'rules count', 'rules comment')),
+    'the variables of the rules form have no value yet');
+SELECT pg_temp.expect_error($q$UPDATE lab.variable SET units = 'kg' WHERE name = 'rules mass'$q$,
+    'variable rules mass is bound to a field of form rules check version 1, so its value type '
+    'and units are frozen');
+SELECT pg_temp.expect_error($q$UPDATE lab.variable SET units = NULL WHERE name = 'rules mass'$q$,
+    'bound to a field of form rules check');
+SELECT pg_temp.expect_error($q$UPDATE lab.variable SET units = 'g' WHERE name = 'rules count'$q$,
+    'bound to a field of form rules check');
+SELECT pg_temp.expect_error($q$UPDATE lab.variable SET value_type = 'text' WHERE name = 'rules count'$q$,
+    'bound to a field of form rules check');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.variable SET applies_to = ARRAY['session'] WHERE name = 'rules comment'$q$,
+    'bound to a field of form rules check');
+UPDATE lab.variable SET label = 'Mass', description = 'on the scale' WHERE name = 'rules mass';
+UPDATE lab.variable SET applies_to = applies_to || 'session'::text WHERE name = 'rules comment';
+SELECT lab.fn_define_variable('rules unbound', 'number', 'um');
+UPDATE lab.variable SET units = 'mm' WHERE name = 'rules unbound';
+SELECT pg_temp.assert(
+    (SELECT label || '|' || units FROM lab.variable WHERE name = 'rules mass') = 'Mass|g'
+    AND (SELECT array_to_string(applies_to, ',') FROM lab.variable WHERE name = 'rules comment')
+        = 'event,session'
+    AND (SELECT units FROM lab.variable WHERE name = 'rules unbound') = 'mm',
+    'a bound variable''s label changes and its applies_to grows; an unbound one without values '
+    'can still change its units');
+
+-- Should a bound variable's units or type differ all the same (here with the
+-- guard turned off, as a load could), an entry on the field is refused,
+-- CLB02, and the entries stored before are reported.
+SELECT pg_temp.assert(lab.fn_record_observation(
+    '00000000-0000-0000-0000-00000000f201', :'sfr', '2026-11-22 09:00-05', 'day 1',
+    '{"rules mass": "250", "rules count": "3", "rules depth": "1.50", "rules comment": "ok"}') = 'inserted',
+    'an entry on the rules form is inserted');
+ALTER TABLE lab.variable DISABLE TRIGGER trg_variable_guard;
+UPDATE lab.variable SET units = 'kg' WHERE name = 'rules mass';
+UPDATE lab.variable SET value_type = 'text' WHERE name = 'rules count';
+ALTER TABLE lab.variable ENABLE TRIGGER trg_variable_guard;
+SELECT pg_temp.assert(
+    pg_temp.obs_error('{"rules mass": "250"}', NULL, 'day 2', :'sfr')
+        ~ '^CLB02 .*rules mass: variable rules mass is recorded in kg, not in g'
+    AND pg_temp.obs_error('{"rules count": "3"}', NULL, 'day 2', :'sfr')
+        ~ '^CLB02 .*rules count: variable rules count holds text, so it cannot be a integer field',
+    'an entry on a field whose variable''s units or type are not the field''s is refused, CLB02');
+SELECT pg_temp.assert(
+    (SELECT detail FROM lab.fn_check_integrity()
+      WHERE check_name = 'observation_invalid' AND subject = '00000000-0000-0000-0000-00000000f201')
+        = 'entry on form rules check version 1: rules count: variable rules count holds text, so it '
+          'cannot be a integer field; rules mass: variable rules mass is recorded in kg, not in g',
+    'observation_invalid reports an entry whose variables no longer hold what its fields say');
+ALTER TABLE lab.variable DISABLE TRIGGER trg_variable_guard;
+UPDATE lab.variable SET units = 'g' WHERE name = 'rules mass';
+UPDATE lab.variable SET value_type = 'number' WHERE name = 'rules count';
+ALTER TABLE lab.variable ENABLE TRIGGER trg_variable_guard;
+
+-- A correction may keep the value of a variable retired since: the value is
+-- carried, not written again. A changed value of it, or the same value in a
+-- new entry, is a new value and is refused.
+UPDATE lab.variable SET retired_at = now() WHERE name = 'rules depth';
+SELECT pg_temp.assert(lab.fn_record_observation(
+    '00000000-0000-0000-0000-00000000f202', :'sfr', '2026-11-22 09:00-05', 'day 1',
+    '{"rules mass": "250", "rules count": "3", "rules depth": "1.50", "rules comment": "fixed"}',
+    p_supersedes => '00000000-0000-0000-0000-00000000f201') = 'inserted',
+    'a correction keeps an unchanged value of a variable retired since');
+SELECT pg_temp.assert(
+    (SELECT (field_values->>'rules depth') || '|' || (field_values->>'rules comment')
+       FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f202') = '1.50|fixed'
+    AND (SELECT string_agg(op || ' ' || coalesce(value_num::text, ''), ',' ORDER BY value_id)
+           FROM lab.variable_value
+          WHERE event_id = '00000000-0000-0000-0000-00000000f202' AND variable = 'rules depth') = 'set 1.50',
+    'the retired variable''s value is carried, once, and not written again');
+SELECT pg_temp.expect_error(format($q$
+    SELECT lab.fn_record_observation(gen_random_uuid(), %L, '2026-11-22 09:00-05', 'day 1',
+        '{"rules mass": "250", "rules depth": "1.75"}',
+        p_supersedes => '00000000-0000-0000-0000-00000000f202')$q$, :'sfr'),
+    'rules depth: its variable has been retired and takes no new values');
+SELECT pg_temp.assert(
+    pg_temp.obs_error('{"rules depth": "1.50"}', NULL, 'day 3', :'sfr')
+        ~ '^CLB02 .*rules depth: its variable has been retired',
+    'a new entry is refused the retired variable, also with the value another entry holds');
+UPDATE lab.variable SET retired_at = NULL WHERE name = 'rules depth';
+
+-- The spreadsheet-formula rule (lab.fn_formula_problem): a text that starts
+-- with "=", "@", a tab or a carriage return, or with "+" or "-" and is not a
+-- plain number, is refused -- as a text value, an option, the note or the
+-- session label -- and never rewritten.
+SELECT pg_temp.assert(
+    lab.fn_formula_problem('=1') ~ '^starts with "=", which a spreadsheet opening the CSV would run as a formula'
+    AND lab.fn_formula_problem('@x') ~ '^starts with "@",'
+    AND lab.fn_formula_problem(E'\tx') ~ '^starts with a tab,'
+    AND lab.fn_formula_problem(E'\rx') ~ '^starts with a carriage return,'
+    AND lab.fn_formula_problem('+1') ~ '^starts with "\+" and is not a plain number,'
+    AND lab.fn_formula_problem('-x') ~ '^starts with "-" and is not a plain number,'
+    AND lab.fn_formula_problem('-') IS NOT NULL AND lab.fn_formula_problem('+') IS NOT NULL
+    AND lab.fn_formula_problem('-0') IS NOT NULL AND lab.fn_formula_problem('-1e3') IS NOT NULL
+    AND lab.fn_formula_problem('-3') IS NULL AND lab.fn_formula_problem('-0.25') IS NULL
+    AND lab.fn_formula_problem('x=1') IS NULL AND lab.fn_formula_problem(' =1') IS NULL
+    AND lab.fn_formula_problem(E'x\t') IS NULL AND lab.fn_formula_problem(E'\nx') IS NULL
+    AND lab.fn_formula_problem('3-1') IS NULL AND lab.fn_formula_problem('') IS NULL
+    AND lab.fn_formula_problem(NULL) IS NULL,
+    'fn_formula_problem refuses "=", "@", tab, carriage return, and "+" or "-" before anything '
+    'but a plain number');
+CREATE TEMP TABLE rules_bad (vals jsonb, note text, label text, pattern text);
+INSERT INTO rules_bad VALUES
+    ('{"rules comment": "+1"}', NULL, 'x', 'rules comment: starts with "\+" and is not a plain number'),
+    ('{"rules comment": "-x"}', NULL, 'x', 'rules comment: starts with "-" and is not a plain number'),
+    (jsonb_build_object('rules comment', E'\tx'), NULL, 'x', 'rules comment: starts with a tab'),
+    ('{"rules comment": "@x"}', NULL, 'x', 'rules comment: starts with "@"'),
+    ('{"rules comment": "x"}', '+x', 'x', 'entry note: starts with "\+"'),
+    ('{"rules comment": "x"}', '-', 'x', 'entry note: starts with "-"'),
+    ('{"rules comment": "x"}', E'\rx', 'x', 'entry note: starts with a carriage return'),
+    ('{"rules comment": "x"}', E'\tx', 'x', 'entry note: starts with a tab'),
+    ('{"rules comment": "x"}', NULL, '=x', 'session label: starts with "="'),
+    ('{"rules comment": "x"}', NULL, '@x', 'session label: starts with "@"'),
+    ('{"rules comment": "x"}', NULL, '+1', 'session label: starts with "\+"'),
+    ('{"rules comment": "x"}', NULL, '-x', 'session label: starts with "-"'),
+    ('{"rules comment": "x"}', NULL, E'\tx', 'session label: starts with a tab'),
+    ('{"rules comment": "x"}', NULL, E'\rx', 'session label: starts with a carriage return');
+SELECT pg_temp.assert(NOT EXISTS (
+    SELECT 1 FROM rules_bad b
+    WHERE pg_temp.obs_error(b.vals, b.note, b.label, :'sfr') !~ ('^CLB02 .*' || b.pattern)),
+    'the formula rule refuses text values, the note and the session label: ' ||
+    coalesce((SELECT string_agg(b.pattern || ' -> ' || pg_temp.obs_error(b.vals, b.note, b.label, :'sfr'), '; ')
+              FROM rules_bad b
+              WHERE pg_temp.obs_error(b.vals, b.note, b.label, :'sfr') !~ ('^CLB02 .*' || b.pattern)), ''));
+SELECT pg_temp.assert(lab.fn_record_observation(
+    '00000000-0000-0000-0000-00000000f203', :'sfr', '2026-11-23 09:00-05', '-3',
+    '{"rules comment": "-0.25"}', '-12') = 'inserted',
+    'a text that is a plain negative number is no formula');
+SELECT pg_temp.assert(
+    (SELECT session_label || '|' || (field_values->>'rules comment') || '|' || note
+       FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f203') = '-3|-0.25|-12',
+    'it is stored as typed');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_set_entry_note('00000000-0000-0000-0000-00000000f203', '+x')$q$,
+    'the note starts with "\+" and is not a plain number, which a spreadsheet');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_set_entry_note('00000000-0000-0000-0000-00000000f203', E'\tx')$q$,
+    'the note starts with a tab');
+SELECT pg_temp.assert(lab.fn_set_entry_note('00000000-0000-0000-0000-00000000f203', '-5') = 'set',
+    'a note that is a plain negative number is set');
+SELECT pg_temp.assert(
+    EXISTS (SELECT 1 FROM lab.fn_form_definition_problems($j${"format": 1, "sections": [{"fields": [
+        {"widget": "choice", "variable": "a", "options": [{"value": "+1"}]}]}]}$j$) p
+            WHERE p.problem ~ '^option "\+1" starts with "\+" and is not a plain number')
+    AND EXISTS (SELECT 1 FROM lab.fn_form_definition_problems(jsonb_build_object('format', 1,
+        'sections', jsonb_build_array(jsonb_build_object('fields', jsonb_build_array(jsonb_build_object(
+            'widget', 'choice', 'variable', 'a',
+            'options', jsonb_build_array(jsonb_build_object('value', E'\tx')))))))) p
+            WHERE p.problem ~ 'starts with a tab')
+    AND NOT EXISTS (SELECT 1 FROM lab.fn_form_definition_problems($j${"format": 1, "sections": [{"fields": [
+        {"widget": "choice", "variable": "a",
+         "options": [{"value": "-1"}, {"value": "0"}, {"value": "1"}]}]}]}$j$)),
+    'a choice option is held to the formula rule; -1 is an option like any number');
+
+-- A number with more digits than numeric holds (131072 before the point,
+-- 16383 after) is not a number that can be stored: false, never an error,
+-- and an entry with one is refused like any other bad number.
+SELECT pg_temp.assert(
+    lab.fn_form_number_ok(repeat('9', 131072)) AND lab.fn_form_number_ok('0.' || repeat('1', 16383))
+    AND lab.fn_form_number_ok('-' || repeat('9', 131072) || '.' || repeat('1', 16383))
+    AND NOT lab.fn_form_number_ok(repeat('9', 131073)) AND NOT lab.fn_form_number_ok(repeat('9', 140000))
+    AND NOT lab.fn_form_number_ok('0.' || repeat('1', 16384))
+    AND NOT lab.fn_form_number_ok('0.' || repeat('1', 17000))
+    AND lab.fn_form_integer_ok(repeat('9', 131072)) AND lab.fn_form_integer_ok('-' || repeat('9', 131072))
+    AND NOT lab.fn_form_integer_ok(repeat('9', 131073)) AND NOT lab.fn_form_integer_ok(repeat('9', 140000)),
+    'fn_form_number_ok and fn_form_integer_ok are false for numbers too long to store');
+SELECT pg_temp.assert(
+    pg_temp.obs_error(jsonb_build_object('rules mass', '0.' || repeat('1', 17000)), NULL, 'x', :'sfr')
+        ~ '^CLB02 .*rules mass: "0\.1+" is not a plain decimal number'
+    AND pg_temp.obs_error(jsonb_build_object('rules count', repeat('9', 140000)), NULL, 'x', :'sfr')
+        ~ '^CLB02 .*rules count: "9+" is not a whole number',
+    'an entry with a number too long to store is refused, CLB02, not a numeric overflow');
+
 -- ===========================================================================
 -- Searching listed directories (lab.scan_layout, scan_directory, scan_run,
 -- scan_run_result, scan_file; lab.fn_scan_status)
@@ -3073,6 +3265,81 @@ WHERE scan_directory_id = pg_temp.scan_dir('INTAN_FILES/data/SC1');
 SELECT pg_temp.assert(
     NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity() WHERE check_name = 'scan_directory_overlap'),
     'with one of the two off the overlap is gone');
+
+-- ---------------------------------------------------------------------------
+-- "Latest" is the database's order: the policy triggers draw the ids
+-- ---------------------------------------------------------------------------
+-- tag_current, variable_current, artifact_disposition_latest,
+-- scan_file_latest and the schedule take the latest row by id. A row sent
+-- with OVERRIDING SYSTEM VALUE and an id of its own is given the sequence's
+-- next value instead, so the row written after it is still the latest. (Two
+-- writers at once: tests/check_schema_concurrency.py.)
+SELECT lab.fn_register_tag('topic:forged_order');
+INSERT INTO lab.tag_assignment (assignment_id, entity_kind, subject_id, tag, op)
+    OVERRIDING SYSTEM VALUE
+    VALUES (9000000000000000000, 'subject', 'G2-renamed', 'topic:forged_order', 'add');
+SELECT lab.fn_tag('subject', 'G2-renamed', 'topic:forged_order', 'remove');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.tag_current
+                WHERE entity_id = 'G2-renamed' AND tag = 'topic:forged_order')
+    AND (SELECT max(assignment_id) FROM lab.tag_assignment) < 9000000000000000000,
+    'a tag assignment''s id is the database''s: the remove written after is the latest row');
+
+SELECT lab.fn_set_variable('subject', 'G2-renamed', 'forged order', 100, p_units => 'um');
+INSERT INTO lab.variable_value (value_id, entity_kind, subject_id, variable, op, value_num)
+    OVERRIDING SYSTEM VALUE
+    VALUES (9000000000000000000, 'subject', 'G2-renamed', 'forged order', 'set', 999);
+SELECT lab.fn_set_variable('subject', 'G2-renamed', 'forged order', 200);
+SELECT pg_temp.assert(
+    (SELECT value FROM lab.variable_current
+      WHERE entity_id = 'G2-renamed' AND variable = 'forged order') = '200'
+    AND (SELECT max(value_id) FROM lab.variable_value) < 9000000000000000000,
+    'a value''s id is the database''s: the value set after is the current one');
+
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at)
+VALUES ('00000000-0000-0000-0000-00000000ee01', 'husbandry', 'G2-renamed', now());
+INSERT INTO lab.husbandry_event (event_id, measure, weight_g)
+VALUES ('00000000-0000-0000-0000-00000000ee01', 'weight', 61);
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum)
+VALUES ('00000000-0000-0000-0000-00000000ef01', '00000000-0000-0000-0000-00000000ee01',
+        (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), 'G2/forged-order.csv',
+        repeat('cd', 32));
+INSERT INTO lab.artifact_disposition (disposition_id, artifact_id, disposition, occurred_at)
+    OVERRIDING SYSTEM VALUE
+    VALUES (9000000000000000000, '00000000-0000-0000-0000-00000000ef01', 'deleted', now());
+INSERT INTO lab.artifact_disposition (artifact_id, disposition, occurred_at)
+VALUES ('00000000-0000-0000-0000-00000000ef01', 'restored', now());
+SELECT pg_temp.assert(
+    EXISTS (SELECT 1 FROM lab.artifact_present
+            WHERE artifact_id = '00000000-0000-0000-0000-00000000ef01')
+    AND (SELECT max(disposition_id) FROM lab.artifact_disposition) < 9000000000000000000,
+    'a disposition''s id is the database''s: the file restored after is present');
+
+SELECT pg_temp.scan_add('forged-order/Data', 'report') AS forged_dir \gset
+INSERT INTO lab.scan_run (scan_run_id, scan_directory_id, command, mode, started_at)
+    OVERRIDING SYSTEM VALUE
+    VALUES (9000000000000000000, :forged_dir, 'apply', 'report', '2026-06-01 02:00Z');
+INSERT INTO lab.scan_run (scan_directory_id, command, mode) VALUES (:forged_dir, 'apply', 'report');
+INSERT INTO lab.scan_file (scan_file_id, scan_run_id, storage_root_id, relative_path, size_bytes,
+                           mtime_ns, status)
+    OVERRIDING SYSTEM VALUE
+    SELECT 9000000000000000000, min(scan_run_id), pg_temp.scan_root(), 'forged-order/Data/a.mat',
+           1, 1, 'pending'
+    FROM lab.scan_run WHERE scan_directory_id = :forged_dir;
+INSERT INTO lab.scan_file (scan_run_id, storage_root_id, relative_path, status)
+    SELECT max(scan_run_id), pg_temp.scan_root(), 'forged-order/Data/a.mat', 'cleared'
+    FROM lab.scan_run WHERE scan_directory_id = :forged_dir;
+SELECT pg_temp.assert(
+    (SELECT max(scan_run_id) FROM lab.scan_run) < 9000000000000000000
+    AND (SELECT last_run_started_at > '2026-06-01 02:00Z' FROM lab.fn_scan_status()
+          WHERE scan_directory_id = :forged_dir)
+    AND EXISTS (SELECT 1 FROM lab.scan_run
+                WHERE scan_directory_id = :forged_dir AND started_at = '2026-06-01 02:00Z')
+    AND (SELECT status FROM lab.scan_file_latest
+          WHERE relative_path = 'forged-order/Data/a.mat') = 'cleared'
+    AND (SELECT max(scan_file_id) FROM lab.scan_file) < 9000000000000000000,
+    'the ids of runs and memory rows are the database''s: the ones written after are the latest; '
+    'the owner may give a run''s started_at (rows of an earlier day)');
 
 -- ---------------------------------------------------------------------------
 -- Client metadata probes

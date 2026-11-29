@@ -312,7 +312,13 @@ A group is registered only when it has been seen unchanged for at least
 `min_age_min`. It does not use modification times: a backup tool that
 preserves them would make a half-copied recording look old, and a rig clock
 that runs ahead would make a file look young for ever. It uses the scan
-memory and the **database's clock**.
+memory and the **database's clock**: a run's `started_at` and its result's
+`finished_at` are set by the database whatever the tool sends (only the
+schema's owner may give its own, to load the rows of an earlier day), and
+the memory rows' order (`scan_file_id`) and the runs' (`scan_run_id`) are
+drawn by the database too, so a login that can write the logs cannot
+postpone a search, silence an overdue alarm or make an old sighting look
+new.
 
 A run registers a group only when every file listed in it now, registrable
 or held one by one:
