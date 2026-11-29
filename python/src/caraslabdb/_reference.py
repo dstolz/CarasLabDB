@@ -331,12 +331,19 @@ class Reference:
                      label: str | None = None, storage_root_id: int | None = None,
                      relative_path: str | None = None, tags: Any = None, any_tags: Any = None,
                      not_tags: Any = None) -> Rows:
-        """Sessions, ordered by subject_id, label. relative_path is matched exactly."""
+        """Sessions, ordered by subject_id, label.
+
+        relative_path is compared as the database writes it
+        (lab.fn_normalized_path: 'S1\\s1' and 'S1/s1/' find 'S1/s1').
+        """
+        where = self._tag_where("session", tags, any_tags, not_tags)
+        relative_path = V.as_text(relative_path, "relative_path")
+        if relative_path is not None:
+            where.append((f"relative_path = {self._t('fn_normalized_path')}(%s)",
+                          [relative_path]))
         return self._select_from(
             "session", {"session_id": V.check_uuid(session_id, "session_id"),
                         "subject_id": V.as_text(subject_id, "subject_id"),
                         "label": V.as_text(label, "label"),
-                        "storage_root_id": V.as_integer(storage_root_id, "storage_root_id"),
-                        "relative_path": V.as_text(relative_path, "relative_path")},
-            order_by="subject_id, label",
-            where=self._tag_where("session", tags, any_tags, not_tags))
+                        "storage_root_id": V.as_integer(storage_root_id, "storage_root_id")},
+            order_by="subject_id, label", where=where)

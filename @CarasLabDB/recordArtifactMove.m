@@ -39,8 +39,9 @@ function out = recordArtifactMove(obj, artifactId, opts)
 %   Required:
 %       ARTIFACTID     - the active artifact row whose file moved
 %       StorageRootId  - storage_root.root_id of the new place
-%       RelativePath   - path below that root, '/' separators, as addArtifact
-%                        takes it; it must differ from the old path
+%       RelativePath   - path below that root, as addArtifact takes it (it is
+%                        compared and stored as lab.fn_normalized_path writes
+%                        it: '\' read as '/'); it must differ from the old path
 %       OccurredAt     - when the file moved (datetime; zoned preferred)
 %   Optional Name=Value:
 %       ObservedChecksum - the checksum the caller computed of the file at
@@ -109,8 +110,14 @@ function out = local_write(obj, artifactId, opts, checked)
     end
     old = rows{1};
 
+    % The new path as the database writes it (lab.fn_normalized_path, the one
+    % definition): 'G-0421\archive\raw.dat' is 'G-0421/archive/raw.dat', and
+    % 'G-0421/s1/./raw.dat' is the path the file already has.
+    P = obj.pSelect("SELECT " + obj.pT("fn_normalized_path") + "(" + ...
+        obj.sqlLiteral(opts.RelativePath) + ") AS relative_path;");
+    newPath = CarasLabDB.pColText(P.relative_path(1));
     if double(old.storage_root_id) == opts.StorageRootId ...
-            && old.relative_path == opts.RelativePath
+            && old.relative_path == newPath
         error("CarasLabDB:invalidValue", ...
             "%s is the path artifact %s already has: a move is to another path.", ...
             opts.RelativePath, artifactId);
@@ -128,25 +135,25 @@ function out = local_write(obj, artifactId, opts, checked)
 
     % 1. The row of the bytes at the new path: an active one, or a new one.
     there = obj.getArtifacts(StorageRootId=opts.StorageRootId, ...
-        RelativePath=opts.RelativePath, Checksum=old.checksum, ActiveOnly=true);
+        RelativePath=newPath, Checksum=old.checksum, ActiveOnly=true);
     out = struct("SuccessorArtifactId", string(missing), "Registered", false, ...
         "VerificationId", NaN, "DispositionId", NaN);
     if height(there) > 0
         ids = CarasLabDB.pColText(there.artifact_id);
         present = obj.getArtifacts(StorageRootId=opts.StorageRootId, ...
-            RelativePath=opts.RelativePath, Checksum=old.checksum, PresentOnly=true);
+            RelativePath=newPath, Checksum=old.checksum, ActiveOnly=true, PresentOnly=true);
         if height(present) == 0
             error("CarasLabDB:fileRecordedGone", ...
                 "Artifact %s describes these bytes at %s, but its file is recorded as " + ...
                 "replaced, moved or deleted. Record it 'restored' first, then the move.", ...
-                ids(1), opts.RelativePath);
+                ids(1), newPath);
         end
         out.SuccessorArtifactId = CarasLabDB.pColText(present.artifact_id(1));
     else
         s = struct( ...
             "produced_by_event_id", old.produced_by_event_id, ...
             "storage_root_id",      opts.StorageRootId, ...
-            "relative_path",        opts.RelativePath, ...
+            "relative_path",        newPath, ...
             "checksum",             old.checksum, ...
             "checksum_algo",        old.checksum_algo);
         for col = ["size_bytes", "role", "format", "subject_id", "session_id", "attributes"]

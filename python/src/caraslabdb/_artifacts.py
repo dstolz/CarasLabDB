@@ -204,10 +204,11 @@ class Artifacts:
 
         checksum is matched as the database stores it (surrounding white
         space dropped, hex lower-cased). storage_root_id and relative_path
-        find a file by where it is (the path exactly, '/' separated);
-        path_prefix keeps the rows whose relative_path starts with that text
-        (a folder: end it with '/'). tags / any_tags / not_tags filter on
-        current tags (see get_events).
+        find a file by where it is, the path compared as the database writes
+        it (lab.fn_normalized_path: 'S1\\s1\\a.mat' finds 'S1/s1/a.mat');
+        path_prefix keeps the rows whose relative_path starts with that text,
+        exactly as given (a folder: end it with '/'). tags / any_tags /
+        not_tags filter on current tags (see get_events).
         """
         active = self._active(active_only)
         table = "artifact_active" if active else "artifact_version"
@@ -226,9 +227,12 @@ class Artifacts:
             "role": V.as_text(role, "role"),
             # The column holds lower(btrim(checksum)).
             "checksum": None if checksum is None else checksum.strip().lower(),
-            "storage_root_id": V.as_integer(storage_root_id, "storage_root_id"),
-            "relative_path": V.as_text(relative_path, "relative_path")}
+            "storage_root_id": V.as_integer(storage_root_id, "storage_root_id")}
         where = self._tag_where("artifact", tags, any_tags, not_tags)
+        relative_path = V.as_text(relative_path, "relative_path")
+        if relative_path is not None:
+            where.append((f"relative_path = {self._t('fn_normalized_path')}(%s)",
+                          [relative_path]))
         if V.is_provided(path_prefix):
             # starts_with, never LIKE: '_' and '%' are ordinary characters in a path.
             where.append(("starts_with(relative_path, %s)",
@@ -422,10 +426,18 @@ class Artifacts:
                     "the current row.")
             old = found[0]
             old_checksum = old["checksum"].text
+            # The new path as the database writes it (lab.fn_normalized_path,
+            # the one definition): 'G-0421\archive\raw.dat' is
+            # 'G-0421/archive/raw.dat', and 'G-0421/s1/./raw.dat' is the path
+            # the file already has.
+            given = relative_path
+            relative_path = self._fetch(
+                f"SELECT {self._t('fn_normalized_path')}(%s) AS relative_path",
+                [given])[0]["relative_path"]
             if (int(old["storage_root_id"].text) == storage_root_id
                     and old["relative_path"].text == relative_path):
                 raise V.invalid(
-                    f"{relative_path} is the path artifact {artifact_id} already has: "
+                    f"{given} is the path artifact {artifact_id} already has: "
                     "a move is to another path.")
             observed = None
             if checked:
@@ -433,7 +445,7 @@ class Artifacts:
                 if observed != old_checksum:
                     raise CarasLabDBError(
                         "checksumMismatch",
-                        f"The file at {relative_path} has checksum {observed}, not the "
+                        f"The file at {given} has checksum {observed}, not the "
                         f"{old_checksum} of artifact {artifact_id}: it is not the same bytes, "
                         "so it is not where that file moved.")
 

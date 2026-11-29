@@ -174,9 +174,10 @@ ORDER BY 1, 2;
   `fn_tag_namespace_guard`, `fn_tag_assignment_policy`,
   `fn_normalize_variable`, `fn_variable_guard`, `fn_variable_value_policy`,
   `fn_carry_variables_on_supersede`, `fn_retraction_policy`; plus
-  `fn_rename_subject`, `fn_artifact_lineage`, the correction-chain helpers
-  `fn_event_current` / `fn_artifact_current` / `fn_event_versions` /
-  `fn_artifact_versions`, `fn_check_integrity`, `fn_current_person`,
+  `fn_rename_subject`, `fn_normalized_path` (the spelling of a path),
+  `fn_artifact_lineage`, the correction-chain helpers `fn_event_current` /
+  `fn_artifact_current` / `fn_event_versions` / `fn_artifact_versions`,
+  `fn_check_integrity`, `fn_current_person`,
   `fn_retract`, the tag functions `fn_canonical_tag`, `fn_register_tag`,
   `fn_tag`, `fn_tag_match`, `fn_find_by_tags`, `fn_tag_filter_problems`, and
   the variable functions `fn_canonical_variable`, `fn_define_variable`,

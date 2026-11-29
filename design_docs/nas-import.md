@@ -155,7 +155,7 @@ FROM lab.storage_root WHERE name = 'nas-rig3';
 | Setting | Meaning | Default |
 |---|---|---|
 | `storage_root_id` | The root the directory lies under. | required |
-| `relative_path` | The directory, relative to the root, with `/` separators. No `.` or `..` segment, no `//`, no trailing `/`, not empty: the root itself cannot be listed, list its folders. | required |
+| `relative_path` | The directory, relative to the root. Stored in one spelling (`lab.fn_normalized_path`): `\` is read as `/`, and `.` segments, `//` and a trailing `/` are removed (`a/./b/` is `a/b`). A `..` segment, an absolute path or a drive letter is refused, and so is an empty path: the root itself cannot be listed, list its folders. | required |
 | `layout` | Which module reads it: `epsych` or `intan` (§12). | required |
 | `rig` | Recorded on the sessions registered from it. | none |
 | `pair_with` | Another directory on the **same root** whose files belong with this one's. Set it on the Intan directory, naming the ePsych directory (§6.5). | none |

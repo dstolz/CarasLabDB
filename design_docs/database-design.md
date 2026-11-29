@@ -356,7 +356,19 @@ produce `GERB042\sess01`; storing that alongside a Linux client's
 `GERB042/sess01` would put one folder in the table twice and break both the
 session-to-folder mapping and artifact de-duplication. Same reasoning as
 lower-casing checksums — canonicalise on the way in so one real-world thing is
-always one row.
+always one row. The same goes for the other ways to spell one folder:
+`GERB042/sess01/`, `GERB042//sess01`, `GERB042/./sess01` and a path with a
+tab or a line break at an end are all stored as `GERB042/sess01`.
+`lab.fn_normalized_path` is the one definition of that spelling (backslashes
+to `/`, the white space at either end removed, runs of `/` made one, `.`
+segments and a trailing `/` removed); the `trg_*_normalize_path` triggers
+apply it, the path CHECKs refuse what it cannot repair (an absolute path, a
+drive letter, a `..` segment, nothing left, white space at the end of the
+last name), and a client that looks a row up by a path it was given compares
+with `lab.fn_normalized_path(<given>)`, never with the text as given (the
+three clients' `recordEvent`, `recordArtifactMove`, and `RelativePath=` of
+`getArtifacts` / `getSessions`; a `PathPrefix=` is a prefix, matched as
+given).
 
 ### 3.6 Audit and versioning
 
@@ -710,8 +722,9 @@ it.
   `created_login` and `run_login` to `session_user`. `row_history` does not
   record an `INSERT`, so the creator of a directory is on the row.
 - `trg_scan_directory_normalize_path` and `trg_scan_file_normalize_path`
-  rewrite `\` to `/`, as for artifacts. A directory's path is also held to
-  one spelling: no `.` segment, no `//`, no trailing `/`.
+  normalise a path as for artifacts (`lab.fn_normalized_path`), so a
+  directory's path has one spelling: `a/./b`, `a//b` and `a\b\` are stored
+  as `a/b`, which the nesting rule then compares.
 
 **The schedule has one definition**, `lab.fn_scan_status(p_now)`: one row per
 directory, with its settings (the window as `HH24:MI` text, the interval and

@@ -129,6 +129,51 @@ SELECT pg_temp.expect_error(
        VALUES ('00000000-0000-0000-0000-0000000000e1', 1, '/abs/path.dat', repeat('a', 64))$q$,
     'artifact_path_ck');
 
+-- One folder, one spelling: lab.fn_normalized_path (the trigger's and every
+-- client lookup's one definition) writes what can be repaired as the one
+-- spelling, keeps what cannot be for the CHECKs, and leaves an accepted path
+-- as it is.
+SELECT pg_temp.assert(
+    lab.fn_normalized_path(v.given) IS NOT DISTINCT FROM v.stored,
+    format('fn_normalized_path(%L) = %L, not %L', v.given, v.stored, lab.fn_normalized_path(v.given)))
+FROM (VALUES ('C1/sess01', 'C1/sess01'), ('C1/sess01/', 'C1/sess01'), ('C1//sess01', 'C1/sess01'),
+             ('C1/./sess01', 'C1/sess01'), (E'C1/sess01\t', 'C1/sess01'),
+             (E'\r\n C1\\sess01\\ ', 'C1/sess01'), ('./a', 'a'), ('././a/./b/.', 'a/b'),
+             ('a/.', 'a'), ('a/./', 'a'), ('a//./b', 'a/b'), ('.//a', 'a'),
+             ('.hidden/a..b/...', '.hidden/a..b/...'),
+             -- kept for the CHECKs: absolute, drive letter, '..', nothing left, white space
+             -- inside a name
+             ('/abs/x', '/abs/x'), (E'\\\\nas\\share', '/nas/share'), ('C:\data', 'C:/data'),
+             ('a/../b', 'a/../b'), ('../a', '../a'), ('.', '.'), ('./', ''), ('/', ''),
+             ('   ', ''), ('a /', 'a '), (E'a\tb', E'a\tb'), (NULL, NULL)) AS v(given, stored);
+SELECT pg_temp.expect_error(format($q$
+    INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path)
+    VALUES ('G1', 'spelling', (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), %L)$q$,
+    v.path), 'session_storage_root_id_relative_path_key')
+FROM (VALUES ('G1/s1/'), ('G1//s1'), ('G1/./s1'), (E'G1/s1\t'), (E'./G1\\s1\\\n')) AS v(path);
+SELECT pg_temp.expect_error(format($q$
+    INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path)
+    VALUES ('G1', 'unrepairable', (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), %L)$q$,
+    v.path), 'session_path_ck')
+FROM (VALUES (''), (E' \t'), ('./'), ('/'), ('.'), ('a /'), ('/abs/x'), ('C:\x'), ('a/../b')) AS v(path);
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path, checksum)
+       VALUES ('00000000-0000-0000-0000-0000000000e1',
+               (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'),
+               E'G1//s1/./raw.dat\r\n', repeat('ab', 32))$q$,
+    'active artifact 00000000-0000-0000-0000-0000000000f1 already registers this file');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.project_artifact (project_id, title, storage_root_id, relative_path)
+       VALUES ('00000000-0000-0000-0000-0000000000b1', 'doc',
+               (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), 'docs/x /')$q$,
+    'project_artifact_path_ck');
+INSERT INTO lab.project_artifact (project_id, title, storage_root_id, relative_path)
+VALUES ('00000000-0000-0000-0000-0000000000b1', 'normalised doc',
+        (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), E'docs\\\\plan//./v1.pdf\t');
+SELECT pg_temp.assert(
+    (SELECT relative_path FROM lab.project_artifact WHERE title = 'normalised doc') = 'docs/plan/v1.pdf',
+    'a project file''s path is normalized the same way');
+
 -- ---------------------------------------------------------------------------
 -- The subject_rename escape hatch admits only a real rename (finding 5)
 -- ---------------------------------------------------------------------------
@@ -2389,8 +2434,16 @@ SELECT pg_temp.assert(
 SELECT pg_temp.expect_error(format($q$
     INSERT INTO lab.scan_directory (storage_root_id, relative_path, layout, time_zone, scan_interval_min)
     VALUES (pg_temp.scan_root(), %L, 'epsych', 'UTC', 60)$q$, v.path), 'scan_directory_path_ck')
-FROM (VALUES (''), ('   '), ('/abs/Data'), ('\\nas\share'), ('C:/Data'), ('c:\Data'), ('a/../b'),
-             ('../a'), ('a/..'), ('a/./b'), ('./a'), ('a/.'), ('.'), ('a//b'), ('a/'), ('a\')) AS v(path);
+FROM (VALUES (''), ('   '), (E'\t\r\n'), ('/abs/Data'), ('\\nas\share'), ('C:/Data'), ('c:\Data'),
+             ('a/../b'), ('../a'), ('a/..'), ('.'), ('./'), ('a /')) AS v(path);
+-- What normalizing repairs is written as the one spelling ('a/./b', 'a//b',
+-- 'a/b/', './a/b', 'a\b\' and 'a/b<TAB>' are 'a/b'), so the nesting rule
+-- compares directories, not spellings.
+INSERT INTO lab.scan_directory (storage_root_id, relative_path, layout, time_zone, scan_interval_min, mode)
+VALUES (pg_temp.scan_root(), E'spell\\./ing//dir/.\t', 'epsych', 'UTC', 60, 'off');
+SELECT pg_temp.assert(
+    EXISTS (SELECT 1 FROM lab.scan_directory WHERE relative_path = 'spell/ing/dir'),
+    'a directory''s path is normalized: backslash, ''.'' segments, ''//'', white space at an end');
 SELECT pg_temp.expect_error($q$
     INSERT INTO lab.scan_directory (storage_root_id, layout, time_zone, scan_interval_min)
     VALUES (pg_temp.scan_root(), 'epsych', 'UTC', 60)$q$, 'null value in column "relative_path"');

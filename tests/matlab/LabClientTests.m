@@ -101,6 +101,16 @@ classdef LabClientTests < matlab.unittest.TestCase
                 TakesUntagged=opts.TakesUntagged);
         end
 
+        function ids = edgesRecords(tc, state) %#ok<INUSL>
+            %edgesRecords  The ids of the edges records in the outbox, in STATE ("" for every state).
+            arguments
+                tc
+                state (1,1) string = ""
+            end
+            T = labclient.Outbox.list(State=state);
+            ids = T.id(T.type == "edges");
+        end
+
         function n = called(tc, hook)
             n = 0;
             if isKey(tc.Calls, char(hook)); n = tc.Calls(char(hook)); end
@@ -1496,6 +1506,54 @@ classdef LabClientTests < matlab.unittest.TestCase
             labclient.Sync.flush(Budget=10);
             tc.verifyEqual(numel(tc.Fake.Events), 1);
             tc.verifySubstring(labclient.Outbox.note(b.bundle_id, "done").reason, "already in the database");
+        end
+
+        function anInputLeftOutBySendWhoseAnswerWasLostIsStillAdded(tc)
+            % The first send commits, but its answer is lost: the record goes
+            % back to pending and no edges record was made for the input whose
+            % file was not in the database. Sent again it is "existing", and
+            % the input is still left out: the edges record is made then, and
+            % the edge added once the file is there.
+            f = tc.file("rig/lost.mat", 1:40);
+            src = tc.file("rig/lost-input.mat", 41:90);
+            inId = labclient.Bundles.newId();
+            in = labclient.Bundles.item(src, Role="raw", Kind="session", ArtifactId=inId, ...
+                Sha256=labclient.fileSha256(src), Root="nas", Rel="rig/lost-input.mat");
+            out = labclient.Bundles.item(f, Role="derived", Kind="session", ArtifactId=labclient.Bundles.newId(), ...
+                Sha256=labclient.fileSha256(f), Root="nas", Rel="rig/lost.mat");
+            b = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 12), Inputs=in, Outputs=out, ...
+                SubjectId="SUBJ-1"));
+            labclient.Outbox.put(b);
+            tc.Fake.Fail = struct("Method", "recordEvent", "Identifier", "labclient:Unreachable", ...
+                "Message", "the connection dropped after the commit", "AfterWrite", true);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(numel(tc.Fake.Events), 1, "the first send committed");
+            tc.assertEqual(labclient.Outbox.stateOf(b.bundle_id), "pending", "its answer was lost");
+            tc.verifyEmpty(tc.edgesRecords(), "no edges record was made");
+
+            labclient.DB.connect(Force=true);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done", labclient.Outbox.note(b.bundle_id, "pending").reason);
+            n = labclient.Outbox.note(b.bundle_id, "done");
+            tc.verifySubstring(n.reason, "already in the database");
+            tc.verifySubstring(n.reason, "1 input(s) sent later");
+            tc.verifyEqual(numel(tc.Fake.Events), 1, "written once");
+            tc.verifyNotEmpty(tc.edgesRecords(), "the edges record is made on the second send");
+            tc.verifyFalse(any(tc.Fake.Inputs.artifact_id == inId), "the input's file is not there yet");
+
+            % The input's file comes in, with a record of its own; the edge is added.
+            it = labclient.Bundles.item(src, Role="raw", Kind="session", ArtifactId=inId, ...
+                Sha256=labclient.fileSha256(src), Root="nas", Rel="rig/lost-input.mat");
+            labclient.Outbox.put(labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 3), Outputs=it, SubjectId="SUBJ-1")));
+            labclient.Sync.flush(Budget=10);
+            tc.assertTrue(any(tc.Fake.Artifacts.artifact_id == inId), "the input's file is registered");
+            tc.verifyTrue(any(tc.Fake.Inputs.event_id == b.bundle_id & tc.Fake.Inputs.artifact_id == inId), ...
+                "the edge the lost answer would have queued is in the database");
+            tc.verifyEmpty(tc.edgesRecords("pending"), "nothing waits");
         end
 
         function anUnreachableServerLeavesTheOutboxAsItWas(tc)
