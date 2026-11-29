@@ -211,8 +211,10 @@ test_that("every event type writes its base and detail row", {
   w <- new_world()
   db <- w$db
   probe <- db$add_probe(model = "A1x32")
+  litter <- uniq("L-")       # a birth's litter is a row of lab.litter
+  db$run_command("INSERT INTO lab.litter (litter_id) VALUES ($1)", list(litter))
   made <- c(
-    birth = db$add_birth_event(subject_id = w$subject, occurred_at = when(), litter_id = "L-7",
+    birth = db$add_birth_event(subject_id = w$subject, occurred_at = when(), litter_id = litter,
                                birth_weight_g = 4.2),
     surgery = db$add_surgery_event(subject_id = w$subject, occurred_at = when(),
                                    procedure = "craniotomy", hemisphere = "R",
@@ -1503,6 +1505,130 @@ test_that("the scan logs are read as stored", {
   expect_equal(db$get_scan_files(scan_run_id = run, latest_per_file = FALSE)$status,
                c("held", "cleared"))
   expect_equal(db$get_scan_files(scan_run_id = run, latest_per_file = NA)$status, "cleared")
+})
+
+# ---------------------------------------------------------------------------
+# The breeding colony and IACUC protocols
+# ---------------------------------------------------------------------------
+
+test_that("breeder pairs, litters and protocols are read", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  dam <- uniq("BF-")
+  sire <- uniq("BM-")
+  pair <- uniq("P-")
+  litter <- uniq("L-")
+  code <- uniq("R-")
+  for (subject in c(dam, sire)) {
+    db$add_subject(subject_id = subject, project_id = w$project,
+                   species_code = "meriones_unguiculatus")
+  }
+  db$run_command(paste0("INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, ",
+                        "sire_subject_id, arrived_on) VALUES ($1, $2, $3, '2025-01-10')"),
+                 list(pair, dam, sire))
+  db$run_command(paste0("INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on, ",
+                        "n_pups) VALUES ($1, $2, 1, '2025-05-01', 3)"), list(litter, pair))
+  db$run_command(paste0("INSERT INTO lab.protocol (code, title, approved_on, expires_on) ",
+                        "VALUES ($1, 'Test protocol', '2019-06-26', '2022-06-25')"), list(code))
+
+  expect_equal(db$get_breeder_pairs(pair_code = pair)$dam_subject_id, dam)
+  expect_equal(db$get_breeder_pairs(subject_id = sire)$pair_code, pair)
+  expect_equal(nrow(db$get_breeder_pairs(subject_id = dam, pair_code = uniq("P-"))), 0)
+  litters <- db$get_litters(pair_code = pair)
+  expect_equal(litters$litter_id, litter)
+  expect_equal(litters$n_pups, 3)
+  expect_equal(litters$born_on, as.Date("2025-05-01"))
+  expect_equal(db$get_litters(litter_id = litter)$pair_code, pair)
+  protocol <- db$get_protocols(code = code)
+  expect_equal(names(protocol)[ncol(protocol)], "is_expired")
+  expect_true(protocol$is_expired)
+  expect_equal(protocol$expires_on, as.Date("2022-06-25"))
+
+  # A birth names a litter that exists.
+  event <- db$add_birth_event(subject_id = w$subject, occurred_at = when(), litter_id = litter,
+                              dam_subject_id = dam, sire_subject_id = sire)
+  expect_equal(db$get_event_detail(event_id = event)$litter_id, litter)
+  expect_db_error(db$add_birth_event(subject_id = w$subject, occurred_at = when(),
+                                     litter_id = uniq("NO-")), "litter")
+})
+
+test_that("protocol assignments are a log with withdrawals", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  old <- uniq("R-OLD-")
+  new <- uniq("R-NEW-")
+  db$run_command(paste0("INSERT INTO lab.protocol (code, expires_on) VALUES ($1, '2022-06-25'), ",
+                        "($2, '2099-06-25')"), list(old, new))
+  db$run_command(paste0("INSERT INTO lab.protocol_species_limit (protocol_code, species_code, ",
+                        "approved_n, note) VALUES ($1, 'meriones_unguiculatus', 1, 'letter')"),
+                 list(new))
+
+  # The Master Log gives no date: the assignment says so, and where it came from.
+  first <- db$assign_protocol(w$subject, old, attributes = list(import = list(source_value = old)))
+  second <- db$assign_protocol(w$subject, new, assigned_on = as.Date("2025-07-01"),
+                               note = "moved")
+  expect_true(is.numeric(first) && second > first)
+  now <- db$get_protocol_assignments(subject_id = w$subject)
+  expect_equal(now$assignment_id, second)
+  expect_equal(now$protocol_code, new)
+  expect_equal(now$assigned_on, as.Date("2025-07-01"))
+  expect_equal(now$assigned_by, w$person)
+  expect_true(nzchar(now$assigned_login))
+  expect_equal(db$get_protocol_assignments(protocol_code = new)$subject_id, w$subject)
+  history <- db$get_protocol_assignments(subject_id = w$subject, current_only = FALSE)
+  expect_equal(history$assignment_id, c(first, second))
+  expect_equal(history$is_current, c(FALSE, TRUE))
+  expect_true(is.na(history$assigned_on[1]))
+  expect_equal(jsonlite::fromJSON(history$attributes[1]), list(import = list(source_value = old)))
+  expect_equal(w$text(paste0("SELECT assigned_on::text AS v FROM lab.protocol_assignment ",
+                             "WHERE assignment_id = $1::bigint"), second), "2025-07-01")
+  # current_only = NA is not given: the subjects' protocols now, as by default.
+  expect_equal(db$get_protocol_assignments(subject_id = w$subject, current_only = NA)$assignment_id,
+               second)
+
+  # What the database refuses reaches the caller with its message.
+  expect_db_error(db$assign_protocol(w$subject, new), "is already on protocol")
+  expect_db_error(db$assign_protocol(w$subject, old, assigned_on = "2025-06-30"),
+                  "which is earlier")
+  expect_db_error(db$assign_protocol(w$subject, tolower(new)), "is not registered")
+  # What is refused here, before anything is sent.
+  expect_caras(db$assign_protocol(w$subject, new, attributes = "{}"), "invalidValue")
+  expect_caras(db$assign_protocol(w$subject, new, attributes = list("unnamed")), "invalidValue")
+  expect_caras(db$assign_protocol(w$subject, new, assigned_on = "1 July 2025"), "invalidValue")
+  expect_caras(db$withdraw_protocol_assignment(second, "  "), "reasonRequired")
+  expect_caras(db$withdraw_protocol_assignment(1.5, "a fraction is no id"), "invalidValue")
+
+  # Withdrawn: it stays in the log, marked; the one before is current again
+  # and only that one is counted.
+  withdrawal <- db$withdraw_protocol_assignment(second, "entered for the wrong animal")
+  expect_equal(db$get_protocol_assignments(subject_id = w$subject)$assignment_id, first)
+  row <- db$get_protocol_assignments(subject_id = w$subject, current_only = FALSE)[2, ]
+  expect_equal(row$assignment_id, second)
+  expect_true(row$is_withdrawn)
+  expect_false(row$is_current)
+  expect_equal(row$withdrawal_id, withdrawal)
+  expect_equal(row$withdrawal_reason, "entered for the wrong animal")
+  expect_equal(row$withdrawn_by, w$person)
+  expect_db_error(db$withdraw_protocol_assignment(second, "again"), "already withdrawn")
+
+  usage <- db$get_protocol_usage(protocol_code = new)
+  expect_equal(nrow(usage), 1)
+  expect_equal(usage$species_code, "meriones_unguiculatus")
+  expect_equal(c(usage$approved_n, usage$n_ever_assigned, usage$n_current_alive,
+                 usage$n_remaining), c(1, 0, 0, 1))
+  expect_equal(usage$limit_note, "letter")
+  usage <- db$get_protocol_usage(protocol_code = old, species_code = "meriones_unguiculatus")
+  expect_true(is.na(usage$approved_n))
+  expect_equal(c(usage$n_ever_assigned, usage$n_current_alive), c(1, 1))
+
+  # The subject is alive on a protocol that has expired.
+  report <- db$check_integrity()
+  found <- report[report$check_name == "subject_protocol_expired" & report$subject == w$subject, ]
+  expect_equal(found$severity, "error")
+  expect_equal(found$detail, paste0("on protocol ", old, " (assignment ", sprintf("%.0f", first),
+                                    "), whose approval ended on 2022-06-25"))
 })
 
 # ---------------------------------------------------------------------------

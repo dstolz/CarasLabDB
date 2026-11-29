@@ -12,6 +12,9 @@ function eventId = addBirthEvent(obj, opts)
 %       CarryInputs (with Supersedes=; see below)
 %   Birth-specific Name=Value:
 %       DamSubjectId, SireSubjectId, LitterId, BirthWeightG
+%   LitterId must name a litter that exists (lab.litter; GETLITTERS): the
+%   database refuses any other. A dam or sire that is not the litter's
+%   pair's is reported by CHECKINTEGRITY (birth_parents_disagree_with_litter).
 %
 %   Supersedes=oldEventId makes this event a correction of that one. It then
 %   takes over the old event's provenance in the same transaction, exactly as
