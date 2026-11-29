@@ -6,13 +6,14 @@ from . import _values as V
 from ._artifacts import Artifacts
 from ._base import Base
 from ._events import Events
+from ._protocols import Protocols
 from ._reference import Reference
 from ._scans import Scans
 from ._tags import Tags
 from ._variables import Variables
 
 
-class CarasLabDB(Reference, Events, Artifacts, Tags, Variables, Scans, Base):
+class CarasLabDB(Reference, Events, Artifacts, Tags, Variables, Scans, Protocols, Base):
     """Read and write the Caras Lab metadata database (schema `lab`) from Python.
 
     The Python counterpart of the MATLAB class @CarasLabDB: the same

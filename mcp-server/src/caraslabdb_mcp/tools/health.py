@@ -10,7 +10,8 @@ def register(app):
 
         An empty result means healthy. Each row is (severity, check_name,
         subject, detail): severity is "error" or "warning", and subject is the
-        id (or storage_root:path) of the offending row. The 16 checks:
+        id (or storage_root:path, or protocol code) of the offending row.
+        The 19 checks (protocol_limit_exceeded has two severities):
 
         - event_missing_detail (error): a typed event with no detail row.
         - artifact_verification_failed (error): the latest checksum check of
@@ -51,6 +52,20 @@ def register(app):
           search list (get_scan_directories), neither switched off, that
           are the same directory or lie one inside the other; their files
           would be read under two layouts.
+        - birth_parents_disagree_with_litter (warning): an active birth
+          event whose dam or sire is not the one of the breeder pair its
+          litter is of (see get_litters, get_breeder_pairs); a parent one
+          side does not record is not a disagreement.
+        - protocol_limit_exceeded (error): more distinct subjects of a
+          species have been assigned to an IACUC protocol (and not
+          withdrawn) than it is approved for; subject is the protocol code,
+          one row per species (see get_protocol_usage).
+        - protocol_limit_exceeded (warning): subjects assigned to a
+          protocol that has no approved number recorded for their species,
+          or whose species is not recorded: the count cannot be checked.
+        - subject_protocol_expired (error): a subject that is not
+          endpointed whose protocol now has expired (in force through its
+          expires_on date, by the date in America/New_York).
 
         Errors are listed first, then by check_name and subject. Returns
         {"row_count", "limit", "truncated", "rows"}; `truncated` true means

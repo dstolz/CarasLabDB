@@ -806,7 +806,7 @@ recorded before a database error stay recorded).
 
 ### 4.3 Integrity report
 
-`lab.fn_check_integrity()` returns one row per problem (16 checks; see
+`lab.fn_check_integrity()` returns one row per problem (19 checks; see
 [database-design.md](database-design.md) §4.2); an empty result is healthy.
 Any login can run it; use `lab_dashboard`. Save this as
 `C:\src\CarasLabDB\deploy\integrity.sql` (a file of your own). It prints every

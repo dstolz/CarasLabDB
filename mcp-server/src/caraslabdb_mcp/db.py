@@ -95,6 +95,9 @@ ORDER_BY_SESSION = "subject_id, label"
 ORDER_BY_VERIFICATION_LATEST = "artifact_id"
 ORDER_BY_SCAN_FILE = "scan_file_id DESC"
 ORDER_BY_SCAN_RUN = "scan_run_id DESC"
+# Each subject's assignments in the order the database took them (insertion
+# order, which lab.protocol_assignment_current uses to decide the latest).
+ORDER_BY_PROTOCOL_ASSIGNMENT = "subject_id, assignment_id"
 
 # Every table or view `select_from` may read, with the ordering it gets when
 # the caller passes none. `table` and `order_by` are interpolated as raw SQL
@@ -143,6 +146,17 @@ DEFAULT_ORDER_BY = {
     "lab.scan_run": ORDER_BY_SCAN_RUN,
     "lab.scan_file": ORDER_BY_SCAN_FILE,
     "lab.scan_file_latest": ORDER_BY_SCAN_FILE,
+    "lab.breeder_pair": "pair_code",
+    "lab.litter": "pair_code, litter_number, litter_id",
+    "lab.protocol": "code",
+    "lab.protocol_species_limit": "protocol_code, species_code",
+    "lab.protocol_assignment": ORDER_BY_PROTOCOL_ASSIGNMENT,
+    "lab.protocol_assignment_withdrawal": "withdrawal_id",
+    "lab.protocol_assignment_current": ORDER_BY_PROTOCOL_ASSIGNMENT,
+    "lab.protocol_assignment_history": ORDER_BY_PROTOCOL_ASSIGNMENT,
+    # Unique: one row per (protocol, species), the subjects with no species
+    # recorded being one row of their own (species_code NULL, sorted last).
+    "lab.protocol_usage": "protocol_code, species_code",
 }
 DEFAULT_ORDER_BY.update({t: "event_id" for t in schema_map.EVENT_DETAIL_TABLE.values()})
 
@@ -173,6 +187,7 @@ PAGE_KEYS = {
     ORDER_BY_VARIABLE_VALUE: (("value_id", False, "bigint"),),
     ORDER_BY_VARIABLE_CURRENT: (("entity_kind", False, "text"), ("entity_id", False, "text"),
                                 ("variable", False, "text")),
+    ORDER_BY_PROTOCOL_ASSIGNMENT: (("subject_id", False, "text"), ("assignment_id", False, "bigint")),
 }
 
 # The clause that keeps only active (not superseded, not retracted) events or

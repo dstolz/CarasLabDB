@@ -34,3 +34,4 @@ Collate:
     'tags.R'
     'variables.R'
     'scans.R'
+    'protocols.R'

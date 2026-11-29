@@ -692,6 +692,9 @@ batch and file registration. `ScanDirectoryTests` covers the methods for the
 list of NAS directories searched for new files (`getScanDirectories`,
 `addScanDirectory`, `updateScanDirectory`, `getScanRuns`, `getScanFiles`,
 `canEditScanDirectories`) and the database's refusals reaching the caller.
+`ProtocolTests` covers the breeding colony and protocol methods
+(`getBreederPairs`, `getLitters`, `getProtocols`, `assignProtocol`,
+`withdrawProtocolAssignment`, `getProtocolAssignments`, `getProtocolUsage`).
 `TagGuiTests` drives `CarasLabDBApp`'s browse filters, tag editor, variables
 editor and "Scan directories" dialog (read-only for a member; the owner adds
 and edits a directory) with `matlab.uitest`.
