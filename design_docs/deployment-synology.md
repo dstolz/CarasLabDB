@@ -169,6 +169,7 @@ P="sudo docker exec -i caraslabdb-postgres-1 psql -X -v ON_ERROR_STOP=1"
 $P -U postgres -d postgres -c "CREATE ROLE lab_admin LOGIN CREATEROLE PASSWORD 'CHANGE_ME_ADMIN';"
 $P -U postgres -d postgres -c "CREATE DATABASE lab OWNER lab_admin;"
 $P -U postgres -d postgres -c "REVOKE ALL ON DATABASE lab FROM PUBLIC;"
+$P -U postgres -d lab -c "REVOKE CREATE ON SCHEMA public FROM PUBLIC;"
 $P -U lab_admin -d lab -f /schema/schema.sql
 $P -U lab_admin -d lab -f /schema/grants.sql
 $P -U lab_admin -d lab -c "SELECT max(version) FROM lab.schema_version;"

@@ -112,7 +112,12 @@ reached as the `postgres` OS user. Create a dedicated, non-superuser owner
 sudo -u postgres psql -c "CREATE ROLE lab_admin LOGIN CREATEROLE PASSWORD 'CHANGE_ME_ADMIN';"
 sudo -u postgres psql -c "CREATE DATABASE lab OWNER lab_admin;"
 sudo -u postgres psql -c "REVOKE ALL ON DATABASE lab FROM PUBLIC;"
+sudo -u postgres psql -d lab -c "REVOKE CREATE ON SCHEMA public FROM PUBLIC;"
 ```
+
+The last line matters on PostgreSQL 14, which lets every role create
+objects in schema `public` (15 and later do not); only `postgres` may take
+that back there (see `grants.sql`).
 
 Put the administrator's password in their own `~/.pgpass` (mode `600`):
 `localhost:5432:*:lab_admin:CHANGE_ME_ADMIN`.

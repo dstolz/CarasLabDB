@@ -345,12 +345,16 @@ records:
   made), and `trg_verification_not_future` refuses a `verified_at` more than
   five minutes ahead of the database's clock. `trg_artifact_matches_event` requires an
   artifact's subject/session to agree with its producing event's.
-- **Trigger functions pin `search_path`** (`SET search_path = pg_catalog,
-  pg_temp`) and refer to `lab` objects by qualified name. This is a security
-  boundary: a subject rename cascades into the append-only tables as their
-  owner, and an unpinned trigger function would resolve names with the
-  caller's search path. Any new trigger function must do the same
-  (`tests/roles_test.sql` asserts it). Checks that are triggers rather than
+- **Every function pins `search_path`** (`SET search_path = pg_catalog,
+  pg_temp`), trigger or not, and refers to `lab` objects by qualified name.
+  This is a security boundary: a subject rename cascades into the
+  append-only tables as their owner, and a privileged role (a restore's
+  superuser, the owner) calls `fn_check_integrity` and the others; an
+  unpinned function would resolve names with the caller's search path, where
+  a member could have planted a better-matching overload of a built-in.
+  `grants.sql` also takes CREATE on schema `public` from PUBLIC (granted by
+  PostgreSQL 14). Any new function must pin it (`tests/roles_test.sql`
+  asserts both). Checks that are triggers rather than
   constraints (tag policy, one active row per file, acyclic provenance) take
   a transaction-level advisory lock so they hold under concurrent writers.
 - **Renaming a subject** is `lab.fn_rename_subject` only. `grants.sql` gives

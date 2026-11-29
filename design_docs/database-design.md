@@ -804,11 +804,16 @@ cascades into the append-only tables, and PostgreSQL runs a cascaded `UPDATE`
 — and the triggers it fires — as the *owner* of the referencing table, while
 an unpinned function resolves names with the *caller's* search path, in which
 `pg_temp` comes first for type names. A client able to start the cascade
-could therefore have had its own code run as the owner. Every trigger
-function is declared `SET search_path = pg_catalog, pg_temp` and refers to
-`lab` objects by qualified name; `tests/roles_test.sql` asserts both. For the
-same reason the schema should be owned by a dedicated non-superuser role, not
-by `postgres`.
+could therefore have had its own code run as the owner. The same holds for
+every other function a privileged role calls (`fn_check_integrity` run by a
+restore as the superuser, say): an unpinned one would find a better-matching
+overload a member planted in a schema on the caller's search path before the
+built-in it meant. So every function in schema `lab`, trigger or not, is
+declared `SET search_path = pg_catalog, pg_temp` and refers to `lab` objects
+by qualified name, and `grants.sql` takes CREATE on schema `public` from
+PUBLIC (PostgreSQL 14 grants it; 15 and later do not);
+`tests/roles_test.sql` asserts all three. For the same reason the schema
+should be owned by a dedicated non-superuser role, not by `postgres`.
 
 ### 4.1 The one sanctioned mutation: renaming a subject
 

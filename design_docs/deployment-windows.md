@@ -136,6 +136,7 @@ As `postgres`, once (you are prompted for its password):
 psql -U postgres -d postgres -c "CREATE ROLE lab_admin LOGIN CREATEROLE PASSWORD 'CHANGE_ME_ADMIN';"
 psql -U postgres -d postgres -c "CREATE DATABASE lab OWNER lab_admin;"
 psql -U postgres -d postgres -c "REVOKE ALL ON DATABASE lab FROM PUBLIC;"
+psql -U postgres -d lab -c "REVOKE CREATE ON SCHEMA public FROM PUBLIC;"
 ```
 
 A password typed on a command line stays in the PowerShell history. To set
@@ -150,6 +151,12 @@ it without that, start `psql -U postgres -d postgres` and type
 - `REVOKE ALL ... FROM PUBLIC` means only roles granted `CONNECT` (by
   `grants.sql`: `lab_rw` and `lab_ro`, and so every login in them) can
   connect to `lab`. §6 relies on it to lock clients out during an upgrade.
+- `REVOKE CREATE ON SCHEMA public FROM PUBLIC` stops a member from creating
+  objects in schema `public`, where a function could be found before a
+  built-in through a privileged caller's search path. PostgreSQL 15 and
+  later already withhold it (the command is then harmless); 14 grants it,
+  and only `postgres` may take it back there, so `grants.sql`, run by
+  `lab_admin`, can only warn about it.
 
 ### 1.3 Apply the schema and the grants as the owner
 

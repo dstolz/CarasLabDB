@@ -324,10 +324,26 @@ SELECT pg_temp.assert(
     'nor INSERT on maintenance_log');
 SELECT pg_temp.assert(
     NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                WHERE n.nspname = 'lab' AND p.prorettype = 'pg_catalog.trigger'::regtype
+                WHERE n.nspname = 'lab'
                   AND NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) c
-                                  WHERE c LIKE 'search_path=%')),
-    'every trigger function in schema lab pins its search_path');
+                                  WHERE c = 'search_path=pg_catalog, pg_temp')),
+    'every function in schema lab pins its search_path to pg_catalog, pg_temp: ' ||
+    coalesce((SELECT string_agg(p.oid::regprocedure::text, ', ')
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'lab'
+                AND NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) c
+                                WHERE c = 'search_path=pg_catalog, pg_temp')), ''));
+-- grants.sql (run here as a superuser) leaves no role but public's owner
+-- able to create in schema public, where a planted function would be found
+-- through a caller's search_path.
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1
+                FROM pg_namespace n,
+                     aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a
+                WHERE n.nspname = 'public' AND a.grantee = 0
+                  AND a.privilege_type = 'CREATE')
+    AND NOT has_schema_privilege('rt_member', 'public', 'CREATE'),
+    'PUBLIC (and so a lab member) may not create objects in schema public');
 
 -- ---------------------------------------------------------------------------
 -- The read-only login (lab_ro)

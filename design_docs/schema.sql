@@ -1729,7 +1729,7 @@ CREATE TRIGGER trg_artifact_acyclic
 -- takes a tag from a caller goes through this, so 'Auditory_Cortex',
 -- 'auditory_cortex' and 'tag:auditory_cortex' are one tag everywhere.
 CREATE OR REPLACE FUNCTION lab.fn_canonical_tag(p_tag text) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT CASE WHEN position(':' IN t) > 0 THEN t ELSE 'tag:' || t END
     FROM (SELECT lower(btrim(p_tag)) AS t) s;
 $$;
@@ -2138,7 +2138,7 @@ CREATE TRIGGER trg_subject_id_guard
 -- space. 'Probe  Depth ' and 'probe depth' are one variable everywhere.
 -- Nothing else is rewritten; variable_name_ck rejects the rest.
 CREATE OR REPLACE FUNCTION lab.fn_canonical_variable(p_name text) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT btrim(regexp_replace(lower(p_name), '\s+', ' ', 'g'));
 $$;
 
@@ -3206,7 +3206,7 @@ CREATE VIEW lab.scan_held AS
 -- every row has exactly one current version: the end of its chain. These
 -- return it (the id itself when the row has not been corrected) ...
 CREATE OR REPLACE FUNCTION lab.fn_event_current(p_event_id uuid) RETURNS uuid
-LANGUAGE plpgsql STABLE PARALLEL SAFE AS $$
+LANGUAGE plpgsql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_id   uuid := p_event_id;
     v_next uuid;
@@ -3221,7 +3221,7 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION lab.fn_artifact_current(p_artifact_id uuid) RETURNS uuid
-LANGUAGE plpgsql STABLE PARALLEL SAFE AS $$
+LANGUAGE plpgsql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_id   uuid := p_artifact_id;
     v_next uuid;
@@ -3238,7 +3238,7 @@ $$;
 -- ... and these return every version in the chain an id belongs to, the
 -- current one first.
 CREATE OR REPLACE FUNCTION lab.fn_event_versions(p_event_id uuid) RETURNS SETOF uuid
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     WITH RECURSIVE v AS (
         SELECT e.event_id, e.supersedes FROM lab.event e
         WHERE e.event_id = lab.fn_event_current(p_event_id)
@@ -3249,7 +3249,7 @@ LANGUAGE sql STABLE PARALLEL SAFE AS $$
 $$;
 
 CREATE OR REPLACE FUNCTION lab.fn_artifact_versions(p_artifact_id uuid) RETURNS SETOF uuid
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     WITH RECURSIVE v AS (
         SELECT a.artifact_id, a.supersedes FROM lab.artifact a
         WHERE a.artifact_id = lab.fn_artifact_current(p_artifact_id)
@@ -3300,7 +3300,7 @@ CREATE OR REPLACE FUNCTION lab.fn_artifact_lineage(
 -- STABLE PARALLEL SAFE: read-only, so the planner may cache and parallelize it.
 -- Without this it is treated as VOLATILE (the default) and re-executed per row
 -- whenever it appears in a join.
-LANGUAGE plpgsql STABLE PARALLEL SAFE AS $$
+LANGUAGE plpgsql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF p_direction NOT IN ('up','down') THEN
         RAISE EXCEPTION 'direction must be ''up'' or ''down'', got %', p_direction;
@@ -3386,7 +3386,7 @@ CREATE OR REPLACE FUNCTION lab.fn_register_tag(
     p_description text DEFAULT NULL,
     p_by          uuid DEFAULT NULL
 ) RETURNS text
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_tag  text := lab.fn_canonical_tag(p_tag);
     v_ns   text;
@@ -3445,7 +3445,7 @@ CREATE OR REPLACE FUNCTION lab.fn_tag(
     p_note text DEFAULT NULL,
     p_by   uuid DEFAULT NULL
 ) RETURNS bigint
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_tag  text := lab.fn_canonical_tag(p_tag);
     v_uuid uuid;
@@ -3583,7 +3583,7 @@ CREATE OR REPLACE FUNCTION lab.fn_tag_match(
     p_any  text[] DEFAULT NULL,
     p_none text[] DEFAULT NULL
 ) RETURNS boolean
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     WITH cur AS (
         SELECT c.tag, c.namespace
         FROM lab.tag_current c
@@ -3618,7 +3618,7 @@ CREATE OR REPLACE FUNCTION lab.fn_find_by_tags(
     p_none        text[] DEFAULT NULL,
     p_active_only boolean DEFAULT true
 ) RETURNS TABLE (entity_id text)
-LANGUAGE plpgsql STABLE AS $$
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF p_kind = 'event' THEN
         RETURN QUERY
@@ -3664,7 +3664,7 @@ $$;
 -- use it to resolve "current person" without asking, and trg_*_stamp_login
 -- uses it to attribute a row whose client named no person.
 CREATE OR REPLACE FUNCTION lab.fn_current_person() RETURNS uuid
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT p.person_id FROM lab.person p WHERE p.db_login = session_user::text;
 $$;
 
@@ -3686,7 +3686,7 @@ CREATE OR REPLACE FUNCTION lab.fn_retract(
     p_reason text,
     p_by     uuid DEFAULT NULL
 ) RETURNS bigint
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_out bigint;
 BEGIN
     IF p_kind IS NULL OR p_kind NOT IN ('event', 'artifact') THEN
@@ -3721,7 +3721,7 @@ CREATE OR REPLACE FUNCTION lab.fn_define_variable(
     p_applies_to  text[] DEFAULT NULL,
     p_by          uuid DEFAULT NULL
 ) RETURNS text
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_name  text := lab.fn_canonical_variable(p_name);
     v_units text := nullif(btrim(p_units), '');
@@ -3788,7 +3788,7 @@ CREATE OR REPLACE FUNCTION lab.fn_set_variable(
     p_note        text DEFAULT NULL,
     p_by          uuid DEFAULT NULL
 ) RETURNS bigint
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_name  text := lab.fn_canonical_variable(p_name);
     v_units text := nullif(btrim(p_units), '');
@@ -3868,7 +3868,7 @@ CREATE OR REPLACE FUNCTION lab.fn_unset_variable(
     p_note text DEFAULT NULL,
     p_by   uuid DEFAULT NULL
 ) RETURNS bigint
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_uuid uuid;
     v_out  bigint;
@@ -3908,7 +3908,7 @@ $$;
 -- fn_variable_text is the value as text, whichever kind it is.
 CREATE OR REPLACE FUNCTION lab.fn_variable_number(p_kind text, p_id text, p_name text)
 RETURNS numeric
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT c.value_num FROM lab.variable_current c
     WHERE c.entity_kind = p_kind
       AND c.entity_id = CASE WHEN p_kind IN ('event', 'artifact', 'session', 'project')
@@ -3918,7 +3918,7 @@ $$;
 
 CREATE OR REPLACE FUNCTION lab.fn_variable_text(p_kind text, p_id text, p_name text)
 RETURNS text
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT c.value FROM lab.variable_current c
     WHERE c.entity_kind = p_kind
       AND c.entity_id = CASE WHEN p_kind IN ('event', 'artifact', 'session', 'project')
@@ -3932,7 +3932,7 @@ $$;
 -- trg_*_carry_variables; returns the number of values copied.
 CREATE OR REPLACE FUNCTION lab.fn_carry_variables(p_kind text, p_old_id uuid, p_new_id uuid)
 RETURNS integer
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_n integer;
 BEGIN
     IF p_kind IS NULL OR p_kind NOT IN ('event', 'artifact') THEN
@@ -3989,7 +3989,7 @@ $$;
 -- rewritten. Applied to text values, choice options, the note and the
 -- session label of an entry.
 CREATE OR REPLACE FUNCTION lab.fn_formula_problem(p_text text) RETURNS text
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT CASE
         WHEN left(p_text, 1) IN ('=', '@', chr(9), chr(13))
              OR (left(p_text, 1) IN ('+', '-') AND NOT lab.fn_form_number_ok(p_text))
@@ -5470,7 +5470,7 @@ CREATE OR REPLACE FUNCTION lab.fn_tag_filter_problems(
     p_kind   text,
     p_tokens text[]
 ) RETURNS TABLE (token text, problem text)
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT k.raw,
            CASE
                WHEN n.namespace IS NULL THEN
@@ -5530,7 +5530,7 @@ CREATE OR REPLACE FUNCTION lab.fn_scan_window_open(
     p_scan_directory_id integer,
     p_now               timestamptz DEFAULT now()
 ) RETURNS boolean
-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT CASE
                WHEN d.window_start IS NULL THEN true
                WHEN d.window_start < d.window_end THEN
@@ -5634,7 +5634,7 @@ RETURNS TABLE (
     n_pending            integer,
     n_held               integer
 )
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     WITH b AS (
         SELECT d.*, sr.name AS root_name, c.t,
                make_interval(mins => d.scan_interval_min) AS every,
@@ -5726,7 +5726,7 @@ CREATE VIEW lab.scan_directory_status AS
 -- scheduled run of the tool reads.
 CREATE OR REPLACE FUNCTION lab.fn_scan_due(p_now timestamptz DEFAULT now())
 RETURNS SETOF lab.scan_directory_status
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT * FROM lab.fn_scan_status(p_now) s
     WHERE s.is_due
     ORDER BY s.due_at, s.scan_directory_id;
@@ -5749,7 +5749,7 @@ $$;
 --     SELECT * FROM lab.fn_check_integrity();
 CREATE OR REPLACE FUNCTION lab.fn_check_integrity()
 RETURNS TABLE (severity text, check_name text, subject text, detail text)
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     -- Typed events whose detail row was never written.
     SELECT 'error', 'event_missing_detail', e.event_id::text,
            format('%s event has no row in lab.%s_event', e.event_type, e.event_type)

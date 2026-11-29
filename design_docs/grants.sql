@@ -52,6 +52,34 @@ $$;
 
 GRANT USAGE ON SCHEMA lab TO lab_rw, lab_ro;
 
+-- Nobody but its owner creates objects in schema public. PostgreSQL 14 (and a
+-- cluster upgraded from it) lets every role do so, and a function a member
+-- planted there would be found, through a caller's search_path, before the
+-- built-in a lab function meant (a better-matching overload, the
+-- CVE-2018-1058 pattern) and run with the caller's privileges. Every lab
+-- function also pins its search_path (schema.sql); this closes the schema
+-- too. Only public's owner or a superuser may revoke it: run by anyone else
+-- (lab_admin on PostgreSQL 14, where postgres owns public) this warns, and
+-- the deployment guide's step as postgres does it.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1
+               FROM pg_namespace n,
+                    aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a
+               WHERE n.nspname = 'public' AND a.grantee = 0
+                 AND a.privilege_type = 'CREATE') THEN
+        IF (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
+           OR pg_has_role(current_user,
+                          (SELECT nspowner FROM pg_namespace WHERE nspname = 'public'),
+                          'USAGE') THEN
+            REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+        ELSE
+            RAISE WARNING 'every role may create objects in schema public; as a superuser run: REVOKE CREATE ON SCHEMA public FROM PUBLIC;';
+        END IF;
+    END IF;
+END;
+$$;
+
 -- Read: everything, both roles. Covers the views too.
 GRANT SELECT ON ALL TABLES IN SCHEMA lab TO lab_rw, lab_ro;
 
