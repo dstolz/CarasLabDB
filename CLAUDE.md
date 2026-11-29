@@ -999,7 +999,9 @@ are the walkthroughs, and each suite runs its own.
 ## Running things
 
 CI (`.github/workflows/tests.yml`) runs on PostgreSQL 14, 15, 16 and 17. It
-applies the schema, runs `tests/schema_test.sql`, applies `grants.sql` twice
+applies the schema, runs `tests/schema_test.sql` and, on a database of its
+own, `tests/check_schema_concurrency.py` (two writers at once: the policy
+triggers' locks), applies `grants.sql` twice
 and runs `tests/roles_test.sql` (as members of `lab_rw` / `lab_ro`), runs the
 artifact verifier end to end
 (`tests/check_verify_artifacts.py`), backs up `lab_test`, checks the set,

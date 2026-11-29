@@ -69,6 +69,15 @@ jobs:
       - name: Schema assertions
         run: psql -X -v ON_ERROR_STOP=1 -d lab_test -f tests/schema_test.sql
 
+      # Two writers at once: the locks the policy triggers take, which a
+      # single session (schema_test.sql) cannot see. It commits rows, so it
+      # has a database of its own.
+      - name: Schema under concurrent writers
+        run: |
+          createdb lab_concurrency
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_concurrency -f design_docs/schema.sql
+          PGDATABASE=lab_concurrency python tests/check_schema_concurrency.py
+
       - name: Grant script applies, twice
         run: |
           psql -X -q -v ON_ERROR_STOP=1 -d lab_test -f design_docs/grants.sql

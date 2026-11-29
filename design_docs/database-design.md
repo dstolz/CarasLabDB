@@ -886,7 +886,7 @@ SELECT * FROM lab.fn_check_integrity();
 | `input_retracted` | warning | Active event that consumed an artifact whose current version has been retracted: the analysis rests on a file the lab has withdrawn |
 | `duplicate_active_path` | warning | Two present artifacts at one path; the file can only be one of them, so one was overwritten without a `replaced` disposition (§4.4) |
 | `disposed_file_found` | warning | A file recorded as replaced, moved or deleted that a later checksum check found at its path with its bytes: one of the two records is wrong |
-| `observation_invalid` | warning | Active form entry whose current values break the rules of the form version it was made on (a required value unset since, a number out of range); `lab.fn_record_observation` refuses such entries, so this catches values changed afterwards by another client (§3.9) |
+| `observation_invalid` | warning | Active form entry whose current values break the rules of the form version it was made on (a required value unset since, a number out of range, a value whose variable's type or units are not the field's); `lab.fn_record_observation` refuses such entries, so this catches values changed afterwards by another client (§3.9) |
 | `scan_directory_overlap` | warning | Two directories of the importer's list, neither `off`, that are the same directory or one inside the other on one storage root (compared without regard to case). `trg_scan_directory_policy` refuses such a row, but it is a trigger and not a constraint, so a pair that got past it (triggers off, or two writers under snapshot isolation) is reported. One row per pair, under the lower id (§3.10) |
 
 **Worked example — a recording logged with the wrong sample rate:**
