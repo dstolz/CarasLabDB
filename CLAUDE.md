@@ -41,6 +41,18 @@ data. It has nine parts:
   notice in place of the charts and everything else works. Keep it that way:
   no backend, no other external resources. Timestamps are shown in the
   viewer's time zone (`fmtDate` / `fmtDateTime` / `localDay`).
+  **The Overview** leads with what a person acts on: *Needs attention* (`a`;
+  lab-wide), the projects, *Lab web tools*, *Recently active*, *System
+  status*; the KPIs and charts come last in *Summary figures* (`s`), folded
+  by default (the choice in `localStorage`, charts built only when it
+  opens). **Weight alert**: one implementation, `weightStatus()`, the forms
+  page's rule (latest of the husbandry weights and the `bodyWeightFields`
+  field by session time -- not `lab.subject_current`'s; exact, BigInt; only
+  g, a unitless baseline taken as g and said, kg never converted); live
+  subjects at or below 80% are alerted, below 85% folded. **System
+  status** is judged in the page only: a task failed when `exit_code` is not
+  0, overdue when `read_at - finished_at` exceeds `stale_after_hours`
+  (exactly), not reporting when the server names a problem with its file.
   **Project and subject pages** (`#page=project:<id>` / `#page=subject:<id>`,
   the "project & subject pages" section of the app script): all the data of
   one project or subject in sections, reached from the Overview's project
@@ -87,13 +99,21 @@ data. It has nine parts:
   variable definitions as `variables` and the whole value log as
   `variableValues` (values as text, exactly as stored), `retractions`,
   `dispositions` and `subjectForms` (`lab.subject_form` with the template's
-  label: a subject's association with a project other than its own).
+  label: a subject's association with a project other than its own), and
+  `bodyWeightFields` (each template version's `"body_weight": true` field).
   Current tags, current variable values and "active" are derived in the
   browser, in the same way as `tag_current`, `variable_current` and the
   `*_active` views. The `integrity` summary is not in `lab_data.sql`: it comes
   from `web/live/lab_integrity.sql`, which `server.py` runs on its own
   5-minute cache and splices into the payload (`server.py --dump` prints the
-  full payload). `web/live/lab-dashboard-live.html`
+  full payload). So is `status`: `database` from `web/live/lab_status.sql`
+  (`archive_mode` + `pg_stat_archiver`, `lab.scan_directory_status`; 1-minute
+  cache) and `tasks`, the scheduled tools' status files in `--status-dir`
+  (`<task>.json`, format `caraslabdb-task-status/1`, a contract shared with
+  `tools/`: do not change it; read on a 5-minute cache, every expected task
+  listed, a bad file reported with its problem, never dropped); and `links`
+  (`--forms-url`, default `forms/`, and `--link LABEL=URL`; relative or
+  http(s) only). `web/live/lab-dashboard-live.html`
   is *generated* from the offline demo (swap the synthetic `<script>` for the
   loader, wrap the app IIFE as `window.__initDashboard`); regenerate it if the
   offline demo's app logic changes, rather than editing it by hand. The

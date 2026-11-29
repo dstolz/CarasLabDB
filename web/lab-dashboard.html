@@ -520,6 +520,95 @@ try{
   .vp-table{max-height:420px;overflow:auto;margin-top:6px;}
   .vp-table table.data tbody td{padding:6px 10px;}
   .vp-table-bar{display:flex;align-items:center;gap:10px;margin:4px 0 6px;font-size:12px;}
+
+  /* Overview: what a person acts on comes first (Needs attention, projects,
+     tools, recent activity, system status); the summary figures come last,
+     folded away */
+  .ov-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:var(--gap);margin-bottom:var(--gap);}
+  .ov-grid>.card{margin-bottom:0;min-width:0;}
+  .attn-card{margin-bottom:var(--gap);border-left:4px solid var(--border-strong);}
+  .attn-card.bad{border-left-color:var(--negative);}
+  .attn-card.warn{border-left-color:var(--warn);}
+  .attn-card.good{border-left-color:var(--positive);}
+  .attn-card:focus,.status-card:focus{outline:2px solid var(--accent);outline-offset:2px;}
+  .attn-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap;}
+  .attn-head h3{font-size:15px;}
+  .attn-sub{font-size:12.5px;}
+  .attn-group{margin-top:12px;}
+  .attn-group>h4,.recent-col>h4,.status-group>h4{font-size:11.5px;text-transform:uppercase;letter-spacing:.6px;color:var(--text-secondary);margin:0 0 6px;font-weight:700;}
+  .attn-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 10px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-1);margin-bottom:6px;font-size:13px;min-width:0;}
+  .attn-row .what{font-weight:650;}
+  .attn-row .why{color:var(--text-secondary);overflow-wrap:anywhere;min-width:0;}
+  .attn-row.critical{border-color:rgba(220,53,69,.45);background:rgba(220,53,69,.06);}
+  .attn-row .grow{flex:1 1 220px;min-width:0;overflow-wrap:anywhere;}
+  details.attn-more{margin:4px 0 2px;}
+  details.attn-more>summary{cursor:pointer;font-size:12.5px;color:var(--accent);font-weight:550;padding:2px 0;}
+  details.attn-more>div{margin-top:6px;}
+  .attn-ok{font-size:13px;color:var(--positive);font-weight:600;margin-top:8px;}
+  .small{font-size:12px;}
+  .linkbtn{background:none;border:none;padding:0;font:inherit;color:var(--accent);cursor:pointer;font-weight:550;text-align:left;}
+  .linkbtn:hover{text-decoration:underline;}
+  .linkbtn:focus-visible,a.link:focus-visible,.integ-tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px;}
+  html[data-theme="dark"] .linkbtn{color:#8db4ff;}
+  .pill.wt-critical{background:rgba(220,53,69,.16);color:#b02a37;}
+  .pill.wt-low{background:rgba(217,140,0,.15);color:#a06400;}
+  html[data-theme="dark"] .pill.wt-critical{background:rgba(220,53,69,.26);color:#f4a3a8;}
+  html[data-theme="dark"] .pill.wt-low{background:rgba(217,140,0,.24);color:#ffd28c;}
+  .wt-banner{margin-top:10px;padding:8px 12px;border-radius:8px;font-size:13px;border:1px solid var(--border);background:var(--surface-1);overflow-wrap:anywhere;}
+  .wt-banner.critical{border-color:rgba(220,53,69,.5);background:rgba(220,53,69,.08);}
+  .wt-banner.low{border-color:rgba(217,140,0,.45);background:rgba(217,140,0,.08);}
+  /* the System status panel's states */
+  .pill.st-ok{background:rgba(31,157,85,.13);color:#187a41;}
+  .pill.st-failed{background:rgba(220,53,69,.14);color:#b02a37;}
+  .pill.st-overdue,.pill.st-warning{background:rgba(217,140,0,.16);color:#a06400;}
+  .pill.st-notrep{background:transparent;color:#b02a37;box-shadow:inset 0 0 0 1px rgba(220,53,69,.6);}
+  .pill.st-off,.pill.st-info{background:var(--surface-3);color:#54617a;}
+  .pill.st-running{background:rgba(76,114,176,.14);color:#3a5c94;}
+  html[data-theme="dark"] .pill.st-ok{background:rgba(31,157,85,.22);color:#8fe6ac;}
+  html[data-theme="dark"] .pill.st-failed{background:rgba(220,53,69,.24);color:#f4a3a8;}
+  html[data-theme="dark"] .pill.st-overdue,html[data-theme="dark"] .pill.st-warning{background:rgba(217,140,0,.24);color:#ffd28c;}
+  html[data-theme="dark"] .pill.st-notrep{color:#f4a3a8;box-shadow:inset 0 0 0 1px rgba(244,163,168,.6);}
+  html[data-theme="dark"] .pill.st-off,html[data-theme="dark"] .pill.st-info{color:var(--text-secondary);}
+  html[data-theme="dark"] .pill.st-running{background:rgba(76,114,176,.26);color:#a7c1ec;}
+  .status-card{margin-bottom:var(--gap);}
+  .status-group{margin-top:14px;}
+  .status-table{box-shadow:none;}
+  .status-table table.data tbody td{vertical-align:top;}
+  .status-table td.sum{white-space:normal;min-width:240px;max-width:560px;overflow-wrap:anywhere;}
+  .status-table tr.hl td{background:var(--surface-accent-hover);}
+  .status-line{display:flex;flex-wrap:wrap;gap:3px 10px;align-items:baseline;font-size:13px;padding:6px 0;border-top:1px solid var(--hairline);}
+  .status-line:first-of-type{border-top:none;}
+  .status-line.hl{background:var(--surface-accent-hover);}
+  .recent-card{margin-bottom:var(--gap);}
+  .recent-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:4px;}
+  .recent-col{min-width:0;}
+  .recent-list{list-style:none;margin:0;padding:0;}
+  .recent-list li{display:flex;flex-wrap:wrap;gap:1px 8px;align-items:baseline;padding:5px 0;border-top:1px solid var(--hairline);font-size:13px;min-width:0;}
+  .recent-list li:first-child{border-top:none;}
+  .recent-list .when{font-size:12px;color:var(--text-secondary);margin-left:auto;white-space:nowrap;}
+  .recent-more{margin-top:6px;font-size:12.5px;}
+  .tools-card .tool{padding:8px 0;border-top:1px solid var(--hairline);font-size:13px;}
+  .tools-card .tool:first-of-type{border-top:none;}
+  .tools-card .tool-link{font-size:14px;}
+  .tools-card .tool-key{float:right;}
+  details.summary-figs{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);margin-bottom:var(--gap);}
+  details.summary-figs>summary{padding:14px 18px;cursor:pointer;font-weight:650;font-size:13.5px;list-style:none;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;}
+  details.summary-figs>summary::-webkit-details-marker{display:none}
+  details.summary-figs>summary .chev{transition:transform .18s;color:var(--text-secondary);}
+  details.summary-figs[open]>summary .chev{transform:rotate(90deg);}
+  details.summary-figs>summary .muted{font-weight:400;font-size:12.5px;}
+  .summary-body{padding:0 16px 2px;}
+  .summary-body .chart-grid .card{box-shadow:none;}
+  @media (max-width:920px){ .ov-grid{grid-template-columns:1fr;} .recent-grid{grid-template-columns:1fr;gap:12px;} }
+  @media (max-width:600px){ .summary-body{padding:0 10px 2px;} .card{padding:14px 14px;} .attn-row{padding:7px 8px;}
+    /* the status tables as one block per row, each cell labelled */
+    .status-table table,.status-table tbody,.status-table tr,.status-table td{display:block;width:auto;}
+    .status-table thead{display:none;}
+    .status-table tr{padding:8px 10px;border-bottom:1px solid var(--hairline);}
+    .status-table tr:last-child{border-bottom:none;}
+    .status-table table.data tbody td{padding:2px 0;border:none;white-space:normal;text-align:left;}
+    .status-table td.sum{min-width:0;max-width:none;}
+    .status-table td[data-l]::before{content:attr(data-l) ": ";color:var(--text-secondary);font-size:11.5px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;} }
 </style>
 </head>
 <body>
@@ -653,8 +742,15 @@ try{
                     successor_artifact_id,occurred_at,recorded_at,recorded_by,recorded_login,note} */ ],
   subjectForms:[ /* lab.subject_form + the template's label: {subject_form_id,subject_id,project_id,
                     form_name,form_label,form_version,notes,retired_at,created_at,created_by} */ ],
+  bodyWeightFields:[ /* per template version, the field marked "body_weight": true:
+                        {form_name,form_version,variable} */ ],
   integrity:{ /* summary of lab.fn_check_integrity(): {computed_at,example_limit,
-               checks:[{severity,check_name,count,examples:[{subject,detail}]}]} */ }
+               checks:[{severity,check_name,count,examples:[{subject,detail}]}]} */ },
+  status:{ database:{ /* web/live/lab_status.sql: {computed_at, archive:{mode,...pg_stat_archiver},
+                         scan_directories:[lab.scan_directory_status rows]} */ },
+           tasks:{ /* the status files of --status-dir: {configured,read_at,problem,expected,
+                      files:[{task,file,expected,problem,status,modified_at}]} */ } },
+  links:[ /* the lab's other web tools: {kind,label,href,description} */ ]
 };</pre>
       <p>Field names mirror the schema columns. <code>detail</code> holds the class-table-inheritance columns for that event type (e.g. <code>recording_event.sample_rate_hz</code>), every number in it as the text the database stores (<code>"70.10"</code>, never a JSON number, which a browser reads as a double) and every jsonb column as its JSON text. Superseded rows are detected via the <code>supersedes</code> links and retracted ones via <code>retractions</code>, exactly like the <code>event_active</code> / <code>artifact_active</code> views, and a file's state from the latest of its <code>dispositions</code> (by file: storage root, path and checksum), like <code>artifact_present</code>; each row's current tags and variable values are derived from <code>tagAssignments</code> and <code>variableValues</code> the way <code>lab.tag_current</code> and <code>lab.variable_current</code> derive them (the latest row per entity and tag or variable, by id, counts if it is an <code>add</code> / <code>set</code>).</p>
       <p>The tab, the filters and the open record are kept in the address bar (<code>#tab=…&amp;subject=…&amp;open=subject:…</code>), so any view or record can be linked to; so are a project’s or subject’s page and its plot (<code>#page=subject:…&amp;plot=…</code>).</p>
@@ -673,28 +769,31 @@ try{
 
   <!-- OVERVIEW -->
   <section class="view active" id="view-overview">
-    <div class="card proj-card">
-      <h3>Projects</h3>
-      <div class="card-sub">Each project has a page with all of its data; so has every subject. Find a subject with the search box at the top (g), or from its project’s page.</div>
-      <div class="proj-links" id="proj-links"></div>
+    <div class="card attn-card" id="attention-card" tabindex="-1" aria-labelledby="attention-title">
+      <div class="attn-head"><h3 id="attention-title">Needs attention</h3><span class="muted attn-sub" id="attention-sub"></span></div>
+      <div id="attention-body"></div>
     </div>
-    <div class="kpi-row" id="kpi-row"></div>
-    <div class="chart-grid" id="chart-grid">
-      <div class="card">
-        <h3>Events by type</h3>
-        <div class="card-sub" id="chart-events-sub">Active events in the current selection</div>
-        <div class="chart-wrap"><canvas id="chart-events"></canvas></div>
+    <div class="ov-grid">
+      <div class="card proj-card">
+        <h3>Projects</h3>
+        <div class="card-sub">Each project has a page with all of its data; so has every subject. Find a subject with the search box at the top (g), or from its project’s page.</div>
+        <div class="proj-links" id="proj-links"></div>
       </div>
-      <div class="card">
-        <h3>Lab activity over time</h3>
-        <div class="card-sub" id="chart-time-sub">Events per month, with recordings highlighted</div>
-        <div class="chart-wrap"><canvas id="chart-time"></canvas></div>
+      <div class="card tools-card" id="tools-card">
+        <h3>Lab web tools</h3>
+        <div class="card-sub">The lab’s other pages, where the server offers them</div>
+        <div id="tools-body"></div>
       </div>
-      <div class="card">
-        <h3>Storage by artifact role</h3>
-        <div class="card-sub">Bytes of the files present on the NAS (not replaced, moved or deleted), each counted once</div>
-        <div class="chart-wrap"><canvas id="chart-storage"></canvas></div>
-      </div>
+    </div>
+    <div class="card recent-card" id="recent-card">
+      <h3>Recently active</h3>
+      <div class="card-sub" id="recent-sub">The latest subjects, sessions and form entries in the current selection; a subject opens its page, a session or an entry a quick look</div>
+      <div class="recent-grid" id="recent-body"></div>
+    </div>
+    <div class="card status-card" id="status-card" tabindex="-1" aria-labelledby="status-title">
+      <h3 id="status-title">System status</h3>
+      <div class="card-sub" id="status-sub">The scheduled tasks, WAL archiving, the NAS search and the integrity check</div>
+      <div id="status-body"></div>
     </div>
     <div class="card integ-card" id="integrity-card">
       <h3>Integrity</h3>
@@ -706,6 +805,29 @@ try{
       <div class="card-sub"><span id="tags-meta"></span> · current tags on the rows in the current selection; click a tag to filter by it</div>
       <div id="tags-table" class="tags-table"></div>
     </div>
+    <details class="summary-figs" id="summary-figs">
+      <summary><span class="chev">▶</span> Summary figures <span class="muted">KPIs and charts of the current selection (s)</span></summary>
+      <div class="summary-body">
+        <div class="kpi-row" id="kpi-row"></div>
+        <div class="chart-grid" id="chart-grid">
+          <div class="card">
+            <h3>Events by type</h3>
+            <div class="card-sub" id="chart-events-sub">Active events in the current selection</div>
+            <div class="chart-wrap"><canvas id="chart-events"></canvas></div>
+          </div>
+          <div class="card">
+            <h3>Lab activity over time</h3>
+            <div class="card-sub" id="chart-time-sub">Events per month, with recordings highlighted</div>
+            <div class="chart-wrap"><canvas id="chart-time"></canvas></div>
+          </div>
+          <div class="card">
+            <h3>Storage by artifact role</h3>
+            <div class="card-sub">Bytes of the files present on the NAS (not replaced, moved or deleted), each counted once</div>
+            <div class="chart-wrap"><canvas id="chart-storage"></canvas></div>
+          </div>
+        </div>
+      </div>
+    </details>
   </section>
 
   <!-- PROJECTS -->
@@ -1621,12 +1743,141 @@ try{
   });
   const integrity = {computed_at:iso(NOW), example_limit:20, synthetic:true, checks};
 
+  // -- the body weight on the daily check, and the weight alert -----------------
+  // Drawn after every other stream, so that none of them changes. The daily
+  // check marks its 'body weight' field "body_weight": true (lab.form_version,
+  // forms.md §2.3), so a value there is a weight like a husbandry weight. Some
+  // entries carry the subject's weight of that morning; then a few live
+  // subjects are weighed once more, as the newest weight they have, at
+  // exactly 80% of their baseline, one hundredth of a gram below it (on the
+  // form), one hundredth above it (below 85%: orange, not an alert) and
+  // further below. Every value is decimal text, made from the baseline's
+  // text exactly (BigInt), never through a double. Integrity is not affected.
+  const bodyWeightFields = [{form_name:'daily check', form_version:1, variable:'body weight'}];
+  {
+    variables.push({name:'body weight', label:'Body weight', units:'g', value_type:'number', applies_to:['event'],
+      description:'Weighed before the session; the daily check marks it as the body weight (forms.md §2.3)',
+      retired_at:null, created_at:iso(VAR_AT), created_by:PI.person_id});
+    variables.sort((a,b)=> a.name<b.name?-1:1);
+    const added = [];
+    const addVal = (eid, value, at, by, variable, type) => added.push({value_id:0, entity_kind:'event', entity_id:eid,
+      variable:variable||'body weight', op:'set', value, value_type:type||'number', note:null, set_at:iso(at), set_by:by, set_login:null});
+    const weighed = new Map(events.filter(e=>e.event_type==='husbandry' && e.detail.weight_g!=null)
+      .map(e=>[e.subject_id+'|'+e.occurred_at, e]));
+    events.filter(e=>e.event_type==='observation' && e.detail.form_name==='daily check').forEach(e=>{
+      if(!chance(0.45)) return;
+      const h = weighed.get(e.subject_id+'|'+iso(T(e.occurred_at)-30*60000));   // weighed half an hour before the check
+      if(h) addVal(e.event_id, numText(+(Number(h.detail.weight_g)+rf(0,0.4)).toFixed(1)), T(e.recorded_at), e.recorded_by);
+    });
+    // the subjects' current baselines (latest row by value_id, if a 'set') and endpoints
+    const baseRow = new Map();
+    variableValues.forEach(r=>{ if(r.entity_kind==='subject' && r.variable==='baseline weight'){
+      const p=baseRow.get(r.entity_id); if(!p || r.value_id>p.value_id) baseRow.set(r.entity_id, r); } });
+    const ended = new Set(events.filter(e=>e.event_type==='endpoint').map(e=>e.subject_id));
+    const live = subjects.filter(s=>!ended.has(s.subject_id) && baseRow.has(s.subject_id) && baseRow.get(s.subject_id).op==='set');
+    // PCT100 hundredths of a percent of the baseline's text, exactly, less
+    // LESS units of the place after the baseline's last (67.3 at 80%: 53.84;
+    // less 1: 53.83)
+    const ofBase = (text, pct100, less) => {
+      const dot=text.indexOf('.'), scale=(dot<0?0:text.length-dot-1)+4;
+      const v=BigInt(text.replace('.',''))*BigInt(pct100) - BigInt(less)*1000n;
+      let s=v.toString().padStart(scale+1,'0'); s=s.slice(0,-scale)+'.'+s.slice(-scale);
+      return s.replace(/0+$/,'').replace(/\.$/,'');
+    };
+    const lastWeighed = sid => Math.max(0, ...events.filter(e=>e.subject_id===sid && (e.event_type==='husbandry' || e.event_type==='observation')).map(e=>T(e.occurred_at)));
+    const sfOf = sid => subjectForms.find(f=>f.subject_id===sid && f.form_name==='daily check');
+    const picks = live.slice().sort((a,b)=> a.subject_id<b.subject_id?-1:1).map(s=>[rnd(), s]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+    // [percent of baseline in hundredths, less in hundredths of the baseline's last place, on the form?]
+    [[8000,0,false], [8000,1,true], [8000,-1,false], [7600,0,false]].forEach(([pct, less, onForm], i)=>{
+      const free = picks.filter(x=>!x._weighedLow);
+      const s = (onForm && free.find(x=>sfOf(x.subject_id))) || free[0];
+      if(!s) return;
+      s._weighedLow = true;
+      const sid=s.subject_id, base=baseRow.get(sid).value;
+      const at = Math.min(NOW - 30*60000, Math.max(lastWeighed(sid) + HOUR, NOW - (20 - 4*i)*HOUR));
+      const value = ofBase(base, pct, less);
+      if(onForm && sfOf(sid)){
+        const by=people[4], eid=addEvent('observation', {subject_id:sid, occurred_at:at, recorded_by:by,
+          detail:{subject_form_id:sfOf(sid).subject_form_id, form_name:'daily check', form_version:'1', session_label:iso(at).slice(0,16).replace('T',' ')}});
+        const ev=events[events.length-1]; ev.recorded_at=iso(Math.min(at+10*60000, NOW)); ev.occurred_at=iso(at);
+        addVal(eid, 'intact', T(ev.recorded_at), by.person_id, 'headcap condition', 'text');
+        addVal(eid, value, T(ev.recorded_at), by.person_id);
+      } else {
+        addEvent('husbandry', {subject_id:sid, occurred_at:at, recorded_by:people[4],
+          detail:{measure:'weight', weight_g:value, health_status:pct<8000||less>0?'monitor':'normal'},
+          notes:pct<8000?'Below the 80% line: supplemental water given; vet informed.':''});
+        const ev=events[events.length-1]; ev.recorded_at=iso(Math.min(at+10*60000, NOW)); ev.occurred_at=iso(at);
+      }
+    });
+    subjects.forEach(s=>{ delete s._weighedLow; });
+    const merged = variableValues.concat(added).map((r,i)=>[r,i])
+      .sort((a,b)=> T(a[0].set_at)-T(b[0].set_at) || a[1]-b[1]).map(([r],i)=>Object.assign(r,{value_id:i+1}));
+    variableValues.splice(0, variableValues.length, ...merged);
+  }
+
+  // -- system status --------------------------------------------------------------
+  // What web/live/server.py would put in the payload as `status`: the status
+  // files of the scheduled tasks (one failed, one overdue, one of another
+  // format, one absent, the rest ok) and the database's part (WAL archiving
+  // on, the NAS search with one directory failed, one overdue, one running).
+  // Drawn last, so that the data above is unchanged.
+  const isoUs = t => new Date(t).toISOString().replace(/Z$/, '000+00:00');
+  const status = (()=>{
+    const MIN = 60000;
+    const rec = (task, endAt, mins, code, summary, stale) => ({format:'caraslabdb-task-status/1', task, host:'labserver',
+      started_at:isoUs(endAt - mins*MIN - ri(0,59)*1000), finished_at:isoUs(endAt), exit_code:code, ok:code===0, summary, stale_after_hours:stale});
+    const file = (task, st, problem) => ({task, file:task+'.json', expected:true, problem:problem||null, status:st||null,
+      modified_at:st ? st.finished_at : problem==='no file' ? null : isoUs(NOW - ri(2,30)*DAY)});
+    const vc = {ok:0, missing:0, mismatch:0, unverified:0};
+    presentA.forEach(a=>{ vc[a.verification.status in vc ? a.verification.status : 'unverified']++; });
+    const nightly = NOW - (8*60 + ri(0,40))*MIN, rows = events.length + artifacts.length + variableValues.length + tagAssignments.length;
+    const stamp = iso(nightly).slice(0,19).replace(/[-:]/g,'') + 'Z';
+    const wal = n => '00000001000000030000' + n.toString(16).toUpperCase().padStart(4,'0');
+    const seg = 0xA7 + ri(0,8);
+    const files = [
+      file('backup', rec('backup', nightly, ri(3,9), 0, `lab_${stamp}.dump: 31 tables, ${rows} rows, read to its end; 14 dumps kept, 1 pruned`, 26)),
+      file('backup_check', rec('backup_check', nightly + 20*MIN, 1, 0, `newest dump lab_${stamp}.dump is ${((NOW-nightly)/3600000).toFixed(1)} h old and reads to its end`, 26)),
+      file('verify_artifacts', rec('verify_artifacts', nightly + 50*MIN, ri(30,90), 1,
+        `checked ${presentA.length - vc.unverified} files: ${vc.ok} ok, ${vc.missing} missing, ${vc.mismatch} mismatched; ${vc.unverified} registered since are not yet checked`, 26)),
+      file('base_backup', rec('base_backup', NOW - 9*DAY - 5*HOUR, ri(20,40), 0, `base backup of 3.4 GB to the backup share; WAL from ${wal(0x41)} on is needed to restore it`, 192)),
+      file('wal_check', rec('wal_check', NOW - ri(10,50)*MIN, 1, 0, `archive current: segment ${wal(seg)} archived ${ri(1,9)} min before the check`, 2)),
+      file('forms_csv_rebuild', null, 'the file is of another format, "caraslabdb-task-status/0" (this dashboard reads caraslabdb-task-status/1)'),
+      file('schema_drift', null, 'no file')
+    ];
+    const at = (t, sec) => t==null ? null : sec ? iso(t).replace(/\.\d+Z$/,'Z') : iso(t).replace('Z','000Z');
+    const scan = (id, root, path, layout, mode, o) => Object.assign({scan_directory_id:id, storage_root:root, relative_path:path, layout, rig:null, mode,
+      scan_interval_min:60, last_run_id:null, last_run_command:null, last_run_started_at:null, last_run_outcome:null, last_run_finished_at:null,
+      last_run_message:null, last_ok_finished_at:null, due_at:null, is_due:false, is_overdue:false, is_running:false, n_pending:0, n_held:0}, o);
+    const run = (startMinAgo, outcome, msg, durMin) => ({last_run_id:ri(400,900), last_run_command:'run', last_run_started_at:at(NOW-startMinAgo*MIN,1),
+      last_run_outcome:outcome, last_run_finished_at:outcome?at(NOW-(startMinAgo-durMin)*MIN,1):null, last_run_message:msg});
+    const scans = [
+      scan(1,'nas-main','behavior/rig-A','epsych','register', Object.assign(run(48,'ok',null,3), {rig:'rig-A', last_ok_finished_at:at(NOW-45*MIN,1), due_at:at(NOW+12*MIN,1), n_pending:3})),
+      scan(2,'nas-main','behavior/rig-B','epsych','register', Object.assign(run(31,'failed','a folder could not be listed: behavior/rig-B/2026-07-01 (Permission denied)',1),
+        {rig:'rig-B', last_ok_finished_at:at(NOW-2*HOUR-31*MIN,1), due_at:at(NOW+29*MIN,1)})),
+      scan(3,'nas-main','recordings/rig-A','intan','register', Object.assign(run(9,null,null,0), {rig:'rig-A', is_running:true,
+        last_ok_finished_at:at(NOW-70*MIN,1), due_at:at(NOW-10*MIN,1), is_due:true, n_pending:12, n_held:1})),
+      scan(4,'nas-archive','legacy/2024','intan','report', Object.assign(run(55,'unreachable','the directory was missing or empty',0),
+        {scan_interval_min:1440, last_ok_finished_at:at(NOW-4*DAY-3*HOUR,1), due_at:at(NOW+5*MIN,1), is_overdue:true})),
+      scan(5,'nas-main','scratch','epsych','off', {rig:null})
+    ];
+    return {
+      database:{computed_at:at(NOW,1), synthetic:true,
+        archive:{mode:'on', timeout:'5min', archived_count:2000+ri(0,999), last_archived_wal:wal(seg),
+          last_archived_time:at(NOW-ri(2,6)*MIN), failed_count:2, last_failed_wal:wal(0x52),
+          last_failed_time:at(NOW-11*DAY-ri(1,9)*HOUR), stats_reset:at(NOW-40*DAY,1)},
+        scan_directories:scans},
+      tasks:{configured:true, read_at:isoUs(NOW), problem:null,
+        expected:['backup','backup_check','verify_artifacts','base_backup','wal_check','forms_csv_rebuild','schema_drift'], files}
+    };
+  })();
+
   // expose
   window.LAB_DATA = {
     people, probes, pipelines, storageRoots, species,
     projects, projectMembers, projectArtifacts,
     eventTypeMeta, roleMeta, subjects, sessions, events, artifacts, eventInputs,
-    tagNamespaces, tags, tagAssignments, variables, variableValues, retractions, dispositions, subjectForms, integrity, NOW
+    tagNamespaces, tags, tagAssignments, variables, variableValues, retractions, dispositions, subjectForms,
+    bodyWeightFields, integrity, status, NOW
   };
 })();
 </script>
@@ -1644,7 +1895,7 @@ try{
   ['people','probes','pipelines','storageRoots','species','projects','projectMembers',
    'projectArtifacts','subjects','sessions','events','artifacts','eventInputs',
    'eventTypeMeta','roleMeta','tagNamespaces','tags','tagAssignments',
-   'variables','variableValues','retractions','dispositions','subjectForms'].forEach(k=>{ if(!Array.isArray(D[k])) D[k]=[]; });
+   'variables','variableValues','retractions','dispositions','subjectForms','bodyWeightFields'].forEach(k=>{ if(!Array.isArray(D[k])) D[k]=[]; });
   const NOW = D.NOW;
 
   // ---- lookups ----
@@ -1819,22 +2070,22 @@ try{
     artifactsByEvent.get(a.produced_by_event_id).push(a);
   });
 
-  // subject_current: latest active weight + endpoint status. "Latest" is the
-  // view's own order -- occurred_at DESC, then event_id DESC -- so two weights
-  // entered with the same timestamp resolve to the same row here as in
-  // lab.subject_current (uuids compare bytewise there, i.e. as their text).
+  // subject_current: endpoint status. "Latest" is the view's own order --
+  // occurred_at DESC, then event_id DESC -- so two events entered with the
+  // same timestamp resolve to the same row here as in lab.subject_current
+  // (uuids compare bytewise there, i.e. as their text). A subject's latest
+  // weight is not lab.subject_current's (husbandry weights only) but the
+  // forms page's rule, which also counts the body-weight field of form
+  // entries: see weightStatus().
   const laterEvent = (a,b) => {
     const ka=tsKey(a.occurred_at), kb=tsKey(b.occurred_at);
     return ka!==kb ? ka>kb : String(a.event_id)>String(b.event_id);
   };
   const subjectCurrent = new Map();
-  D.subjects.forEach(s=> subjectCurrent.set(s.subject_id, {latest_weight_g:null, latest_weight_at:null, is_endpointed:false, endpoint_at:null}));
+  D.subjects.forEach(s=> subjectCurrent.set(s.subject_id, {is_endpointed:false, endpoint_at:null}));
   D.events.forEach(e=>{
     if(!isEventActive(e) || !e.subject_id) return;
     const sc = subjectCurrent.get(e.subject_id); if(!sc) return;
-    if(e.event_type==='husbandry' && e.detail && e.detail.weight_g!=null){
-      if(!sc._w || laterEvent(e,sc._w)){ sc._w=e; sc.latest_weight_g=e.detail.weight_g; sc.latest_weight_at=e.occurred_at; }
-    }
     if(e.event_type==='endpoint'){
       if(!sc._e || laterEvent(e,sc._e)){ sc._e=e; sc.is_endpointed=true; sc.endpoint_at=e.occurred_at; }
     }
@@ -2202,7 +2453,7 @@ try{
     if(HAS_CHART) return;
     const grid=document.getElementById('chart-grid');
     if(grid && !grid.querySelector('.chart-offline')) grid.innerHTML='<div class="card chart-offline"><b>Charts unavailable offline.</b> '+
-      'Chart.js could not be loaded from its CDN. Every KPI, table, filter and drill-down below still works.</div>';
+      'Chart.js could not be loaded from its CDN. The KPIs above and every table, filter, link and drill-down on the page still work.</div>';
   }
   function startCharts(){
     if(HAS_CHART) return;
@@ -2768,14 +3019,17 @@ try{
         title:a.title||'', kind:a.kind||'', content_type:a.content_type||'',
         location: a.uri || `${rootName(a.storage_root_id)}:${a.relative_path||''}`,
         description:a.description||'', created_at:a.created_at||'', created_by:personName(a.created_by) })),
-      subjects: subs.map(s=>{ const sc=subjectCurrent.get(s.subject_id)||{};
+      subjects: subs.map(s=>{ const sc=subjectCurrent.get(s.subject_id)||{}, ws=weightStatus(s.subject_id), lw=ws.latest;
         return {
           subject_id:s.subject_id, in_project:assoc.get(s.subject_id), own_project:projectName(s.project_id),
           species:speciesName(s.species_code), sex:s.sex,
           strain:s.strain||'', genotype:s.genotype||'', source:s.source||'',
           date_of_birth:s.date_of_birth||'',
-          latest_weight_g:sc.latest_weight_g!=null?sc.latest_weight_g:'',
-          latest_weight_at:sc.latest_weight_at?fmtDate(sc.latest_weight_at):'',
+          // the forms page's latest weight (husbandry, or a form's body-weight field), as stored
+          latest_weight:lw?lw.value:'', latest_weight_units:lw&&lw.units||'',
+          latest_weight_at:lw?lw.e.occurred_at:'', latest_weight_source:lw?weightSource(lw):'',
+          baseline_weight:ws.base?ws.base.value:'', percent_of_baseline:ws.pct||'',
+          weight_not_compared:ws.why||'',
           status:sc.is_endpointed?'endpointed':'active',
           sessions:sessionCountBySubject.get(s.subject_id)||0,
           events:eventCountBySubject.get(s.subject_id)||0,
@@ -2929,8 +3183,7 @@ try{
       {key:'strain',label:'Strain / genotype',render:s=>esc([s.strain,s.genotype].filter(Boolean).join(' · ')||'—')},
       {key:'source',label:'Source',render:s=>esc(s.source||'—')},
       {key:'_age',label:'Age (d)',cls:'num',sortVal:s=>ageDays(s),render:s=>ageDays(s)==null?'—':ageDays(s)},
-      {key:'_weight',label:'Latest wt (g)',cls:'num',sortVal:s=>{const w=subjectCurrent.get(s.subject_id).latest_weight_g;return w==null?null:Number(w);},
-        render:s=>{const w=subjectCurrent.get(s.subject_id).latest_weight_g;return w!=null?esc(w):'—';}},
+      ...weightCols(s=>s.subject_id),
       {key:'_sessions',label:'Sessions',cls:'num',sortVal:s=>sessionCountBySubject.get(s.subject_id)||0,render:s=>sessionCountBySubject.get(s.subject_id)||0},
       {key:'_events',label:'Events',cls:'num',sortVal:s=>eventCountBySubject.get(s.subject_id)||0,render:s=>eventCountBySubject.get(s.subject_id)||0},
       {key:'_status',label:'Status',sortVal:s=>subjectCurrent.get(s.subject_id).is_endpointed?1:0,
@@ -3119,38 +3372,72 @@ try{
     };
   }
 
-  /* --------------------------------------------- subject dialog: weight plot */
-  // Weights over time from the subject's ACTIVE husbandry events (the rows
-  // lab.subject_current reads), in its order. A current "baseline weight"
-  // variable on the subject, in g (never kg), is drawn as a reference line and
-  // every weight is also given as a percent of it. Without Chart.js the
-  // table is the whole view.
-  function subjectWeights(sid){
-    return D.events.filter(e=>e.subject_id===sid && e.event_type==='husbandry' && isEventActive(e)
-        && e.detail && e.detail.weight_g!=null && Number.isFinite(Number(e.detail.weight_g)))
-      .sort((a,b)=> laterEvent(a,b)?1:laterEvent(b,a)?-1:0);
-  }
-  // The subject's current baseline weight. It is compared only in g: one in
-  // other units is said, never converted, and one without units is taken as
-  // g, as web/forms and the MATLAB husbandry grid take it (and it is said).
-  function subjectBaseline(sid){
-    const v=currentVariables('subject',sid).find(x=>/^baseline[ _-]?weight$/.test(x.name));
-    if(!v) return null;
-    const units=varUnits(v.name), unitless=!units, text=String(v.current.value==null?'':v.current.value);
-    const dec=(unitless || units==='g') ? decParse(text) : null, ok=!!dec && dec.v>0n;
-    return {name:v.name, row:v.current, text, unitless, units:unitless?'g':units,
-            dec:ok?dec:null, grams:ok?Number(text):null,
-            why:ok?null:(unitless || units==='g') ? `is ${text}, not a number more than 0` : `is in ${units}, not in g`};
-  }
-  // A weight in g against the baseline, exactly as web/forms/forms.js does it
-  // (weightAgainst / percentText): 100 * w / b on the decimal texts as whole
-  // numbers (BigInt), never a JavaScript float, rounded half away from zero
-  // to one decimal, or to as many more as it takes to be on the same side of
-  // 80 and 85 as the exact value: 67.99 g of 80 g is 84.99%, never 85.0%.
+  /* ------------------------------------------- weight against the baseline
+     One rule, the forms page's (design_docs/forms.md §2.3, web/forms/forms.js
+     "weight against baseline", and in MATLAB CarasLabDBApp.weightBand):
+       * A subject's weights are its active husbandry weights (weight_g, in g)
+         and the values of its active form entries in the field their template
+         version marks "body_weight": true (D.bodyWeightFields), in that
+         field's variable's units. Its latest weight is the newest by session
+         time, then by event id, as lab.subject_current breaks ties: the
+         forms server's SQL_LATEST_WEIGHT. (lab.subject_current itself reads
+         husbandry weights only.)
+       * The baseline is the subject's current 'baseline weight' variable. One
+         stored as text, not more than 0 or in units other than g is not
+         compared (kg is said, never converted); one without units is taken as
+         g, and the page says so.
+       * The comparison is exact, on the decimal texts as whole numbers
+         (BigInt), never on JavaScript floats: at 80% of the baseline or lower
+         the weight is critical (red), below 85% low (orange). A percentage is
+         shown rounded half away from zero to one decimal, or to as many more
+         as it takes never to sit on the other side of 80 or 85 from the exact
+         value; the exact value is in its tooltip.
+     Everything that shows a weight reads weightStatus(): the weight alert
+     (Needs attention), the Subjects table, the subject's page and dialog,
+     the project page and the project export. Plots place the numbers;
+     everything else shows the text stored. */
+  const BASELINE_VARIABLE = 'baseline weight';
   const WEIGHT_LOW=85n, WEIGHT_CRITICAL=80n;
   const pow10 = k => 10n**BigInt(k);
+  const bodyWeightVars = new Map();          // 'form\u0000version' -> [variable of its body-weight field]
+  D.bodyWeightFields.forEach(r=>{ if(r && r.variable!=null) pushInto(bodyWeightVars, r.form_name+'\u0000'+String(r.form_version), String(r.variable)); });
+  let weightIdx = null;                      // subject_id -> [weight], oldest first, built on first use
+  // a subject's weights: [{e: the event, value: text as stored, units, source: 'husbandry' | 'form', variable}]
+  function subjectWeights(sid){
+    if(!weightIdx){
+      weightIdx = new Map();
+      D.events.forEach(e=>{
+        if(!e.subject_id || !isEventActive(e)) return;
+        const d=e.detail||{};
+        if(e.event_type==='husbandry' && d.weight_g!=null)
+          pushInto(weightIdx, e.subject_id, {e, value:String(d.weight_g), units:'g', source:'husbandry'});
+        else if(e.event_type==='observation')
+          (bodyWeightVars.get(d.form_name+'\u0000'+String(d.form_version))||[]).forEach(v=>{
+            const r=currentRow('event', e.event_id, v);      // an entry without a value there is not a weight
+            if(r) pushInto(weightIdx, e.subject_id, {e, value:String(r.value), units:(varByName.get(v)||{}).units||null, source:'form', variable:v});
+          });
+      });
+      weightIdx.forEach(list=>list.sort((a,b)=> laterEvent(a.e,b.e)?1:laterEvent(b.e,a.e)?-1:0));
+    }
+    return weightIdx.get(sid)||[];
+  }
+  // where a weight comes from, as the forms page says it
+  const weightSource = w => w.source==='form' ? `${formLabel((w.e.detail||{}).form_name)}, ${(w.e.detail||{}).session_label||''}` : 'husbandry';
+  const weightText = w => esc(w.value)+(w.units?' '+esc(w.units):'');
+  // The subject's current baseline weight (a lab.variable_current row with its
+  // definition's type and units), or null.
+  function subjectBaseline(sid){
+    const row=currentRow('subject', sid, BASELINE_VARIABLE); if(!row) return null;
+    const def=varByName.get(BASELINE_VARIABLE)||{};
+    return {name:BASELINE_VARIABLE, row, value:String(row.value), value_type:def.value_type||row.value_type, units:def.units==null?null:def.units};
+  }
+  const baselineText = b => b.units ? `${esc(b.value)} ${esc(b.units)}` : `${esc(b.value)} (no units: taken as g)`;
+  // The sign of 100 * w / b - pct, for a baseline b more than 0.
   const cmpPercent = (w,b,pct) => { const l=100n*w.v*pow10(b.scale), r=pct*b.v*pow10(w.scale); return l<r?-1:l>r?1:0; };
   const bandOf = (below80, below85) => below80 ? 'critical' : below85 ? 'low' : 'ok';
+  // 100 * w / b as text, rounded half away from zero to one decimal, or to as
+  // many more as it takes to be on the same side of 80 and 85 as the exact
+  // value: 67.99 g of 80 g is 84.99%, never 85.0% (forms.js percentText).
   function percentText(w, b){
     const band=bandOf(cmpPercent(w,b,WEIGHT_CRITICAL)<=0, cmpPercent(w,b,WEIGHT_LOW)<0);
     const den=b.v*pow10(w.scale);
@@ -3164,20 +3451,91 @@ try{
       }
     }
   }
-  // a weight's text against a subjectBaseline(): '84.99%', or '—'
-  const pctOf = (wText, base) => { const w=decParse(String(wText==null?'':wText)); return w && base && base.dec ? percentText(w,base.dec)+'%' : '—'; };
+  // 100 * w / b exactly when it ends within 12 decimals, else its first 12
+  // decimals (cut, not rounded) and '…'
+  function exactPercentText(w, b){
+    const num=100n*w.v*pow10(b.scale), den=b.v*pow10(w.scale), neg=num<0n;
+    let r=neg?-num:num; const whole=(r/den).toString(); r%=den;
+    let frac=''; for(let i=0; i<12 && r!==0n; i++){ r*=10n; frac+=(r/den).toString(); r%=den; }
+    return (neg?'-':'')+whole+(frac?'.'+frac:'')+(r!==0n?'…':'');
+  }
+  // How a weight stands against the baseline B (subjectBaseline, or null):
+  // {band: 'critical' | 'low' | 'ok', pct, exact, unitless, w, b} when they
+  // can be compared, else {why}. forms.js weightAgainst, word for word.
+  function weightAgainst(value, units, b){
+    if(!b) return {why:'no baseline weight to compare with'};
+    if(b.value_type!=='number') return {why:`the baseline weight ${b.value} is stored as text, not as a number`};
+    const unitless = b.units==null || b.units==='';
+    const bUnits = unitless ? 'g' : b.units;
+    const bg = bUnits==='g' ? decParse(b.value) : null;
+    if(!bg) return {why: bUnits==='g' ? `the baseline weight ${b.value} is not a number` : `the baseline weight is in ${b.units}, not in g`};
+    if(bg.v<=0n) return {why:'the baseline weight is not more than 0'};
+    const w = units==='g' ? decParse(String(value)) : null;
+    if(!w) return {why: units==='g' ? `${value} is not a number` : `the weight is ${units?'in '+units:'without units'}, not in g`};
+    return {band:bandOf(cmpPercent(w,bg,WEIGHT_CRITICAL)<=0, cmpPercent(w,bg,WEIGHT_LOW)<0),
+            pct:percentText(w,bg), exact:exactPercentText(w,bg), unitless, w, b:bg};
+  }
+  // A subject's latest weight against its baseline: {sid, latest, base, live,
+  // n, band, pct, exact, unitless} or {sid, latest, base, live, n, why}. live:
+  // not endpointed (lab.subject_current.is_endpointed).
+  const weightCache = new Map();
+  function weightStatus(sid){
+    if(weightCache.has(sid)) return weightCache.get(sid);
+    const ws=subjectWeights(sid), latest=ws.length?ws[ws.length-1]:null, base=subjectBaseline(sid);
+    const st=Object.assign({sid, latest, base, live:!(subjectCurrent.get(sid)||{}).is_endpointed, n:ws.length},
+      latest ? weightAgainst(latest.value, latest.units, base) : {why:'no weight recorded'});
+    weightCache.set(sid, st); return st;
+  }
+  // the order of two compared statuses by their exact ratio, the lowest first
+  const byRatio = (x,y) => { const l=x.w.v*pow10(x.b.scale)*y.b.v*pow10(y.w.scale), r=y.w.v*pow10(y.b.scale)*x.b.v*pow10(x.w.scale);
+    return l<r?-1:l>r?1:cmpText(x.sid,y.sid); };
+  const pctTitle = st => `exactly ${st.exact}% (100 × ${st.latest.value} g / ${st.base.value} g)${st.unitless?'; the baseline has no units and is taken as g':''}`;
+  // the percentage as a pill: red at 80% or lower, orange below 85% -- for a
+  // live subject; an endpointed one's is shown plain, it raises no alert
+  function weightPill(st){
+    if(!st.pct) return `<span class="muted" title="Not compared: ${esc(st.why)}">—</span>`;
+    const t=esc(pctTitle(st))+(st.live?'':' · endpointed: no alert');
+    if(st.live && st.band==='critical') return `<span class="pill wt-critical" title="${t}">${esc(st.pct)}%</span>`;
+    if(st.live && st.band==='low') return `<span class="pill wt-low" title="${t}">${esc(st.pct)}%</span>`;
+    return `<span title="${t}">${esc(st.pct)}%</span>`;
+  }
+  // the latest weight and its percentage, as table columns
+  const weightCols = sidOf => [
+    {key:'_weight',label:'Latest weight',cls:'num',sortVal:r=>{ const w=weightStatus(sidOf(r)).latest; return w&&decParse(w.value)?Number(w.value):null; },
+      render:r=>{ const w=weightStatus(sidOf(r)).latest; return w?`<span title="${esc(fmtDateTime(w.e.occurred_at)+' · '+weightSource(w))}">${weightText(w)}</span>`:'—'; }},
+    {key:'_pct',label:'% of baseline',cls:'num',sortVal:r=>{ const st=weightStatus(sidOf(r)); return st.pct!=null?Number(st.pct):null; },
+      render:r=>weightPill(weightStatus(sidOf(r)))}];
+  // one sentence on the latest weight against the baseline, for a dialog or a page
+  function weightLine(st){
+    const w=st.latest, b=st.base;
+    const base = b ? `Baseline ${baselineText(b)} (variable <span class="link" data-open-variable="${esc(b.name)}">${esc(varLabel(b.name))}</span>, set ${esc(fmtDate(b.row.set_at))})` : 'No baseline weight is set';
+    if(!w) return `${base} · no weight recorded`;
+    const latest=`latest ${weightText(w)} (${esc(fmtDateTime(w.e.occurred_at))}, ${esc(weightSource(w))})`;
+    if(!st.pct) return `${base} · ${latest} · <span class="muted">not compared: ${esc(st.why)}</span>`;
+    const chip = st.band==='critical' ? ` <span class="pill wt-critical">${WEIGHT_CRITICAL}% of baseline or lower</span>` : st.band==='low' ? ` <span class="pill wt-low">below ${WEIGHT_LOW}% of baseline</span>` : '';
+    return `${base} · ${latest} = <b title="${esc(pctTitle(st))}">${esc(st.pct)}%</b> of baseline${chip}${st.live?'':' <span class="muted">(endpointed: no alert)</span>'}`;
+  }
+  // the subject page's header line when a live subject's weight is low
+  function weightBanner(st){
+    if(!st.live || !st.pct || st.band==='ok') return '';
+    const w=st.latest, crit=st.band==='critical';
+    return `<div class="wt-banner ${crit?'critical':'low'}" role="status"><b>${crit?`Weight at or below ${WEIGHT_CRITICAL}% of baseline`:`Weight below ${WEIGHT_LOW}% of baseline`}:</b> ${weightText(w)} on ${esc(fmtDateTime(w.e.occurred_at))} (${esc(weightSource(w))}) is <b title="${esc(pctTitle(st))}">${esc(st.pct)}%</b> of the baseline ${baselineText(st.base)}.</div>`;
+  }
+
+  /* --------------------------------------------- subject dialog: weight plot */
+  // Every weight of the subject (subjectWeights) over time, as a table and,
+  // with Chart.js, a plot of those in g; a comparable baseline is drawn as a
+  // reference line and every weight in g is also given as a percent of it.
   function weightSection(sid, pfx){
     pfx=pfx||'weight';
-    const ws=subjectWeights(sid), base=subjectBaseline(sid);
+    const ws=subjectWeights(sid), st=weightStatus(sid), base=st.base;
     let h=`<h4>Weight (${ws.length} measurement${ws.length!==1?'s':''})</h4>`;
-    if(base) h+= base.dec
-      ? `<div class="muted" style="font-size:12.5px;margin:-4px 0 6px">Baseline ${varValue(base.name,base.row)}${base.unitless?' (no units: taken as g)':''} (variable <span class="link" data-open-variable="${esc(base.name)}">${esc(varLabel(base.name))}</span>, set ${esc(fmtDate(base.row.set_at))})${ws.length?` · latest ${esc(ws[ws.length-1].detail.weight_g)} g = <b>${esc(pctOf(ws[ws.length-1].detail.weight_g,base))}</b> of baseline`:''}</div>`
-      : `<div class="cap-note">The baseline weight variable ${esc(base.why)}; it is not drawn.</div>`;
+    h+=`<div class="muted" style="font-size:12.5px;margin:-4px 0 6px">${weightLine(st)}</div>`;
     if(!ws.length) return h+`<div class="lineage-empty">No active weight measurements.</div>`;
-    const b=base&&base.dec;
+    const pct = w => { const c=weightAgainst(w.value, w.units, base); return c.pct ? `<span title="${esc('exactly '+c.exact+'%')}">${esc(c.pct)}%</span>` : `<span class="muted" title="${esc(c.why)}">—</span>`; };
     h+=`<div class="weight-wrap" id="${pfx}-wrap"><canvas id="${pfx}-chart" aria-label="Weight over time"></canvas></div>`;
-    h+=`<details class="var-hist" id="${pfx}-details"><summary>Weights as a table</summary><div class="weight-table"><table class="data"><thead><tr><th>Occurred</th><th class="num">Weight (g)</th>${b?'<th class="num">% of baseline</th>':''}<th></th></tr></thead><tbody>`+
-      ws.slice().reverse().map(e=>`<tr><td>${fmtDateTime(e.occurred_at)}</td><td class="num">${esc(e.detail.weight_g)}</td>${b?`<td class="num">${esc(pctOf(e.detail.weight_g,base))}</td>`:''}<td><span class="link" data-open-event="${esc(e.event_id)}">details</span></td></tr>`).join('')+
+    h+=`<details class="var-hist" id="${pfx}-details"><summary>Weights as a table</summary><div class="weight-table"><table class="data"><thead><tr><th>Occurred</th><th class="num">Weight</th><th>From</th>${base?'<th class="num">% of baseline</th>':''}<th></th></tr></thead><tbody>`+
+      ws.slice().reverse().map(w=>`<tr><td>${fmtDateTime(w.e.occurred_at)}</td><td class="num">${weightText(w)}</td><td>${esc(weightSource(w))}</td>${base?`<td class="num">${pct(w)}</td>`:''}<td><span class="link" data-open-event="${esc(w.e.event_id)}">details</span></td></tr>`).join('')+
       `</tbody></table></div></details>`;
     return h;
   }
@@ -3186,12 +3544,17 @@ try{
     const wrap=document.getElementById(pfx+'-wrap'); if(!wrap) return;
     const showTable=msg=>{ wrap.outerHTML=`<div class="muted" style="font-size:12.5px;margin-bottom:4px">${msg}</div>`; const d=document.getElementById(pfx+'-details'); if(d) d.open=true; };
     if(typeof Chart==='undefined'){ showTable('Chart unavailable (Chart.js did not load); the weights are listed below.'); return; }
-    const ws=subjectWeights(sid), base=subjectBaseline(sid), b=base&&base.grams;
-    // placed as numbers; the tooltip reads the stored text (raw.text)
-    const pts=ws.map(e=>({x:parseTs(e.occurred_at).getTime(), y:Number(e.detail.weight_g), id:e.event_id, text:String(e.detail.weight_g)}));
+    const ws=subjectWeights(sid), st=weightStatus(sid), base=st.base;
+    const bc = base ? weightAgainst(base.value, 'g', base) : null;        // a baseline that can be compared
+    const b = bc && !bc.why ? Number(base.value) : null;
+    // placed as numbers (only weights in g); the tooltip reads the stored text
+    const grams=ws.filter(w=>w.units==='g' && decParse(w.value));
+    const pts=grams.map(w=>({x:parseTs(w.e.occurred_at).getTime(), y:Number(w.value), text:w.value, src:weightSource(w)}));
+    const left=ws.length-grams.length;
+    if(!pts.length){ showTable('No weight in g to plot; the weights are listed below.'); return; }
     let x0=Infinity, x1=-Infinity; pts.forEach(p=>{ if(p.x<x0) x0=p.x; if(p.x>x1) x1=p.x; });
     const sets=[{label:'Weight (g)',data:pts,borderColor:'#8172B3',backgroundColor:'#8172B3',pointRadius:3,borderWidth:2,tension:0}];
-    if(b) sets.push({label:`Baseline ${base.text} g`,data:[{x:x0,y:b},{x:x1,y:b}],borderColor:'#C44E52',borderDash:[6,4],pointRadius:0,borderWidth:1.5,fill:false});
+    if(b!=null) sets.push({label:`Baseline ${base.value} g`,data:[{x:x0,y:b},{x:x1,y:b}],borderColor:'#C44E52',borderDash:[6,4],pointRadius:0,borderWidth:1.5,fill:false});
     const dayOf = v => localDay(new Date(v).toISOString());
     try{
       list.push(new Chart(document.getElementById(pfx+'-chart'),{
@@ -3200,10 +3563,12 @@ try{
           interaction:{mode:'nearest',intersect:false},
           plugins:{legend:{position:'top',labels:{usePointStyle:true,boxWidth:8}},
             tooltip:{callbacks:{title:items=>items.length?dayOf(items[0].parsed.x):'',
-              label:c=>c.datasetIndex===0?` ${c.raw.text} g${b?' · '+pctOf(c.raw.text,base)+' of baseline':''}`:` baseline ${base.text} g`}}},
+              label:c=>{ if(c.datasetIndex!==0) return ` baseline ${base.value} g`;
+                const k=weightAgainst(c.raw.text,'g',base); return ` ${c.raw.text} g${k.pct?' · '+k.pct+'% of baseline':''} · ${c.raw.src}`; }}}},
           scales:{x:{type:'linear',ticks:{maxTicksLimit:6,callback:v=>dayOf(v)},grid:{display:false}},
                   y:{title:{display:true,text:'g'},grid:{color:CSSVAR.getPropertyValue('--chart-grid').trim()}}}}
       }));
+      if(left) wrap.insertAdjacentHTML('afterend', `<div class="cap-note">${left} weight${left!==1?'s are':' is'} not in g (or not a number) and not plotted; the table lists ${left!==1?'them':'it'}.</div>`);
     }catch(err){ showTable('Chart could not be drawn; the weights are listed below.'); }
   }
 
@@ -3243,7 +3608,7 @@ try{
     act.forEach(a=>{ vc[verifStatus(a)]++; });
     let h=`<div class="integ-tiles">`+
       [['ok','Verified ok','ok'],['mismatch','Checksum mismatch','bad'],['missing','Missing','bad'],['unverified','Never verified','warn']]
-        .map(([k,l,c])=>`<div class="integ-tile ${vc[k]?c:''}" data-verif="${k}" title="List these artifacts (the filters are reset)" style="cursor:pointer"><div class="n">${fmtNum(vc[k])}</div><div class="l">${l}</div></div>`).join('')+
+        .map(([k,l,c])=>`<div class="integ-tile ${vc[k]?c:''}" data-verif="${k}" role="button" tabindex="0" title="List these artifacts (the filters are reset)" style="cursor:pointer"><div class="n">${fmtNum(vc[k])}</div><div class="l">${l}</div></div>`).join('')+
       `</div><div class="muted" style="font-size:12px;margin:-8px 0 12px">${fmtNum(act.length)} present artifacts, by the latest check of each one’s file; click a tile to list them (lab-wide: the filters are reset).</div>`;
     const I=D.integrity;
     if(!I || typeof I!=='object'){
@@ -3258,7 +3623,7 @@ try{
       if(!checks.length) h+=`<div class="lineage-empty">No problems found.</div>`;
       checks.forEach(c=>{
         const ex=Array.isArray(c.examples)?c.examples:[];
-        h+=`<details class="integ-check"><summary><span class="pill ${cssTok(c.severity)}">${esc(c.severity)}</span><span class="mono">${esc(c.check_name)}</span><span class="muted">${esc(CHECK_HELP[c.check_name]||'')}</span><span class="cnt">${fmtNum(c.count)}</span></summary><div class="integ-ex">`+
+        h+=`<details class="integ-check" id="integ-${cssTok(c.check_name)}"><summary><span class="pill ${cssTok(c.severity)}">${esc(c.severity)}</span><span class="mono">${esc(c.check_name)}</span><span class="muted">${esc(CHECK_HELP[c.check_name]||'')}</span><span class="cnt">${fmtNum(c.count)}</span></summary><div class="integ-ex">`+
           ex.map(integrityExample).join('')+
           (c.count>ex.length?`<div class="cap-note">Showing ${ex.length} example${ex.length!==1?'s':''} of ${fmtNum(c.count)}; run <code>SELECT * FROM lab.fn_check_integrity() WHERE check_name = '${esc(c.check_name)}'</code> for all of them.</div>`:'')+
           `</div></details>`;
@@ -3267,14 +3632,19 @@ try{
     body.innerHTML=h;
     // A tile lists the rows it counts: every present artifact with that
     // check, whatever the filters, so they are reset first.
-    body.querySelectorAll('[data-verif]').forEach(t=>t.onclick=()=>{
-      resetFilters();
-      document.getElementById('artifacts-search').value='';
-      document.getElementById('artifacts-role').value='all';
-      document.getElementById('artifacts-verif').value=t.dataset.verif;
-      document.getElementById('artifacts-file').value='present';
-      renderAll(); showView('artifacts');
-    });
+    body.querySelectorAll('[data-verif]').forEach(t=>{ t.onclick=()=>listVerification(t.dataset.verif);
+      t.onkeydown=e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); listVerification(t.dataset.verif); } }; });
+  }
+  // every present artifact whose file's latest check is STATUS, whatever the
+  // filters (they are reset first): the rows an Integrity tile counts
+  function listVerification(status){
+    if(currentPage){ currentPage=null; renderPage(); }
+    resetFilters();
+    document.getElementById('artifacts-search').value='';
+    document.getElementById('artifacts-role').value='all';
+    document.getElementById('artifacts-verif').value=status;
+    document.getElementById('artifacts-file').value='present';
+    renderAll(); showView('artifacts'); window.scrollTo(0,0);
   }
   document.getElementById('integrity-body').addEventListener('click',ev=>{
     const el=ev.target.closest(OPEN_SEL); if(!el) return; ev.preventDefault(); openFromLink(el);
@@ -3396,6 +3766,9 @@ try{
       ['Esc','Close the open dialog'],
       ['c','Copy a link to the open record (the URL also always holds the tab, filters and open record)'],
       ['1 – 7','Switch tabs (Overview → Variables); on a project or subject page, leave it for that tab'],
+      ['a','Go to Needs attention on the Overview (weights at or below 80% of baseline, system status, integrity)'],
+      ['s','Show or hide the summary figures (KPIs and charts) at the end of the Overview'],
+      ['e','Open the data-entry forms page (where the server links one)'],
       ['g','Go to the page of a subject or project: type part of its ID or name, ↑ ↓, Enter'],
       ['o','In a project or subject dialog: open its page'],
       ['p','On a project or subject page: go to its plot (← → read the values when the plot has the focus)'],
@@ -3428,6 +3801,9 @@ try{
     if(e.key==='/'){ e.preventDefault(); focusCurrentSearch(); return; }
     if(e.key==='#'){ e.preventDefault(); if(currentPage) leavePage(); document.getElementById('f-tags').focus(); return; }
     if(e.key==='g'){ e.preventDefault(); document.getElementById('goto').focus(); return; }
+    if(e.key==='a'){ e.preventDefault(); goOverviewCard('attention-card'); return; }
+    if(e.key==='s'){ e.preventDefault(); toggleSummaryFigures(); return; }
+    if(e.key==='e'){ const f=formsLink(); if(f){ e.preventDefault(); location.href=f.href; } return; }
     if(e.key==='p' && currentPage){ const c=document.getElementById('pg-sec-plot'), v=document.getElementById('pg-plot-var');
       if(c){ e.preventDefault(); c.scrollIntoView({behavior:'smooth',block:'start'}); if(v) v.focus({preventScroll:true}); } return; }
     if(e.key==='t'){ document.getElementById('theme-toggle').click(); return; }
@@ -3456,7 +3832,8 @@ try{
       ['Genotype',s.genotype||'—'],
       ['Source',s.source||'—'],
       ['Date of birth',s.date_of_birth||'— (acquired)'],
-      ['Latest weight',sc.latest_weight_g!=null?`${sc.latest_weight_g} g (${fmtDate(sc.latest_weight_at)})`:'—'],
+      ['Latest weight',(()=>{ const st=weightStatus(sid), w=st.latest; if(!w) return '—';
+        return `${weightText(w)} <span class="muted">(${esc(fmtDateTime(w.e.occurred_at))}, ${esc(weightSource(w))})</span> ${weightPill(st)}`; })(),true],
       ['Status', sc.is_endpointed?`<span class="pill superseded">endpointed ${fmtDate(sc.endpoint_at)}</span>`:'<span class="pill active">active</span>',true],
       ['Sessions',subSessions.length],
       ['Artifacts',`${arts.length} · ${fmtBytes(arts.reduce((a,x)=>a+(x.size_bytes||0),0))}`],
@@ -4420,6 +4797,14 @@ try{
     ]);
     h+='<nav class="pg-toc" id="pg-toc"></nav>';
 
+    // the weight alert of the project's subjects (own and through a form)
+    const pw=sc.subjects.map(m=>weightStatus(m.s.subject_id)).filter(x=>x.live && x.pct);
+    const pcrit=pw.filter(x=>x.band==='critical').sort(byRatio), plow=pw.filter(x=>x.band==='low').sort(byRatio);
+    if(pcrit.length || plow.length)
+      h+=section('attention',`Weight alert (${fmtNum(pcrit.length)} at or below ${WEIGHT_CRITICAL}%)`,
+        `Live subjects of this project whose latest weight is at or below ${WEIGHT_CRITICAL}% of their baseline weight, then those below ${WEIGHT_LOW}%; compared exactly, as the forms page compares them.`,
+        weightAlertList(pcrit, plow, {open:!pcrit.length}));
+
     // subjects, searchable; an ID is a link to the subject's page
     const subCols=[
       {key:'_id',label:'Subject',sortVal:m=>m.s.subject_id,render:m=>subjectLink(m.s.subject_id,`<span class="mono" style="font-weight:650">${esc(m.s.subject_id)}</span>`)},
@@ -4429,7 +4814,7 @@ try{
       {key:'_sex',label:'Sex',sortVal:m=>m.s.sex,render:m=>`<span class="pill">${esc(m.s.sex)}</span>`},
       {key:'_strain',label:'Strain / genotype',sortVal:m=>[m.s.strain,m.s.genotype].filter(Boolean).join(' '),render:m=>esc([m.s.strain,m.s.genotype].filter(Boolean).join(' · ')||'—')},
       {key:'_age',label:'Age (d)',cls:'num',sortVal:m=>ageDays(m.s),render:m=>ageDays(m.s)==null?'—':ageDays(m.s)},
-      {key:'_wt',label:'Latest wt (g)',cls:'num',sortVal:m=>{ const w=(subjectCurrent.get(m.s.subject_id)||{}).latest_weight_g; return w==null?null:Number(w); },render:m=>{ const w=(subjectCurrent.get(m.s.subject_id)||{}).latest_weight_g; return w!=null?esc(w):'—'; }},
+      ...weightCols(m=>m.s.subject_id),
       {key:'_sess',label:'Sessions',cls:'num',sortVal:m=>sessionCountBySubject.get(m.s.subject_id)||0,render:m=>sessionCountBySubject.get(m.s.subject_id)||0},
       {key:'_ev',label:'Events',cls:'num',sortVal:m=>eventCountBySubject.get(m.s.subject_id)||0,render:m=>eventCountBySubject.get(m.s.subject_id)||0},
       {key:'_last',label:'Last event',sortVal:m=>tsKey(lastEventAt(m.s.subject_id)),render:m=>fmtDate(lastEventAt(m.s.subject_id))},
@@ -4509,19 +4894,20 @@ try{
     const sess=sessionsBySubject.get(sid)||[];
     const allArts=artifactsBySubject.get(sid)||[], activeArts=allArts.filter(isArtifactActive);
     const entries=activeEvs.filter(e=>e.event_type==='observation');
-    const base=subjectBaseline(sid);
+    const wst=weightStatus(sid), w=wst.latest;
     const age=ageDays(s);
     SECTIONS.length=0;
     let h=crumbs([{view:'subjects',label:'Subjects'},{html:`<span class="mono">${esc(sid)}</span>`}]);
     h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Subject</div><h2 class="mono">${esc(sid)}</h2>
-      <div class="pg-sub">${esc(speciesName(s.species_code))} · ${esc(s.sex)} · ${sc.is_endpointed?`<span class="pill superseded">endpointed ${esc(fmtDate(sc.endpoint_at))}</span>`:'<span class="pill active">active</span>'}</div></div>
-      <div class="pg-projects"><div class="pg-kind">Projects</div>${subjectProjectLinks(sid,{mark:true,sep:'<br>'})}</div></div>
+      <div class="pg-sub">${esc(speciesName(s.species_code))} · ${esc(s.sex)} · ${sc.is_endpointed?`<span class="pill superseded">endpointed ${esc(fmtDate(sc.endpoint_at))}</span>`:'<span class="pill active">active</span>'}${wst.live&&wst.pct&&wst.band!=='ok'?' · '+weightPill(wst):''}</div></div>
+      <div class="pg-projects"><div class="pg-kind">Projects</div>${subjectProjectLinks(sid,{mark:true,sep:'<br>'})}${formsLinkHtml(' <span class="muted">·</span> ')}</div></div>
+      ${weightBanner(wst)}
       ${s.notes?`<p class="pg-desc">${esc(s.notes)}</p>`:''}
       ${entityTags('subject',sid).length?`<div class="pg-tags">${tagChips('subject',sid)}</div>`:''}</div>`;
-    const w=sc.latest_weight_g;
     h+=kpis([
       {c:'c6',label:'Age',value:age==null?'—':`${fmtNum(age)} d`,sub:s.date_of_birth?`born ${esc(s.date_of_birth)}`:'acquired (no date of birth)'},
-      {c:'c5',label:'Latest weight',value:w!=null?`${esc(w)} g`:'—',sub:w!=null?`${esc(fmtDate(sc.latest_weight_at))}${base&&base.dec?` · ${esc(pctOf(w,base))} of baseline`:''}`:'no active weight'},
+      {c:'c5',label:'Latest weight',value:w?weightText(w):'—',
+        sub:w?`${esc(fmtDate(w.e.occurred_at))} · ${wst.pct?`<span title="${esc(pctTitle(wst))}">${esc(wst.pct)}% of baseline</span>`:`not compared: ${esc(wst.why)}`}`:'no active weight'},
       {c:'c1',label:'Sessions',value:fmtNum(sess.length),sub:`${fmtNum(activeEvs.filter(e=>e.event_type==='recording').length)} recording events`},
       {c:'c2',label:'Events',value:fmtNum(activeEvs.length),sub:'active'},
       {c:'c3',label:'Form entries',value:fmtNum(entries.length),sub:plural((subjectFormsBySubject.get(sid)||[]).length,'subject form','subject forms')},
@@ -4536,12 +4922,12 @@ try{
         ['Created',`${esc(fmtDateTime(s.created_at))}${s.created_by?' · '+esc(personName(s.created_by)):''}`,true],
         ['Tags',tagChips('subject',sid)||'—',true]])+variablesSection('subject',sid));
 
+    const nW=subjectWeights(sid).length;
+    h+=section('weight',`Weight (${plural(nW,'measurement','measurements')})`,'Its active husbandry weights and the body-weight field of its form entries, as the forms page reads them (the latest by session time is compared with the baseline; forms.md §2.3); a current baseline weight is drawn as a reference line.',
+      weightSection(sid,'pg-weight').replace(/^<h4>[^<]*<\/h4>/,''));
     h+=section('plot','Variables over time',
       'One variable over this subject’s sessions, events, form entries or files; numbers can be compared with other subjects. Works without a network connection.',
       plotSection());
-    const nW=subjectWeights(sid).length;
-    h+=section('weight',`Weight (${plural(nW,'measurement','measurements')})`,'From the subject’s active husbandry events (the rows lab.subject_current reads); a current baseline weight variable is drawn as a reference line.',
-      weightSection(sid,'pg-weight').replace(/^<h4>[^<]*<\/h4>/,''));
 
     // form entries: one table per subject form, values as stored
     const sfs=(subjectFormsBySubject.get(sid)||[]).slice();
@@ -4710,6 +5096,348 @@ try{
     });
   }
 
+  /* =============================================================== the Overview
+     What a person acts on comes first: Needs attention (the weight alert,
+     the system status items that are not ok, the integrity check's errors
+     and warnings), the projects, the lab's other web tools, the recent
+     subjects, sessions and form entries, the System status panel. The KPIs
+     and charts come last, folded away (Summary figures). */
+
+  // ---- the lab's other web tools (server.py --forms-url / --link) -------------
+  // A relative path (resolved against this page, as the deployment guide's
+  // proxy serves the forms page at forms/ beside the dashboard) or an http(s)
+  // address; anything else (javascript:, file:, //host) is not a link.
+  const toolHref = u => { const s=String(u==null?'':u);
+    if(!s || s!==s.trim() || /["<>\\\u0000-\u001f\u007f]/.test(s) || s.startsWith('//')) return null;
+    const m=/^([A-Za-z][A-Za-z0-9+.-]*):/.exec(s);
+    return !m || (/^https?$/i.test(m[1]) && /^https?:\/\//i.test(s)) ? s : null; };
+  const toolLinks = () => Array.isArray(D.links) ? D.links.filter(l=>l && typeof l==='object' && toolHref(l.href) && String(l.label||'').trim()) : null;
+  const formsLink = () => { const ls=toolLinks(); return ls ? ls.find(l=>l.kind==='forms')||null : null; };
+  const formsLinkHtml = sep => { const f=formsLink(); return f ? `${sep||''}<a class="link" href="${esc(toolHref(f.href))}" title="Open the data-entry forms page (e)">Enter data →</a>` : ''; };
+  function renderTools(){
+    const box=document.getElementById('tools-body'); if(!box) return;
+    const ls=toolLinks();
+    if(!ls){
+      box.innerHTML=`<div class="tool"><div class="muted" style="font-weight:600">Data-entry forms</div>
+        <div class="muted small">On the lab server the forms page is at <code>forms/</code>, beside the live dashboard (design_docs/deployment-windows.md §3.6), and its link is here (<span class="mono">e</span>). This demo has no server, so there is nothing to open.</div></div>`;
+      return;
+    }
+    if(!ls.length){ box.innerHTML='<div class="muted small">No other web tool is linked. <code>server.py --forms-url URL</code> and <code>--link LABEL=URL</code> add them.</div>'; return; }
+    box.innerHTML=ls.map(l=>`<div class="tool">${l.kind==='forms'?'<span class="mono muted tool-key" title="Shortcut">e</span>':''}<a class="link tool-link" href="${esc(toolHref(l.href))}">${esc(l.label)} →</a>
+      <div class="muted small">${esc(l.description||l.href)}</div></div>`).join('');
+  }
+
+  // ---- System status ------------------------------------------------------------
+  // The payload's `status` (web/live/server.py): `tasks`, the status files of
+  // the scheduled tools, and `database`, lab_status.sql (WAL archiving, the
+  // NAS search); and the integrity summary. Each item is judged here, once,
+  // for the panel and for Needs attention:
+  //   a task      failed when exit_code is not 0; overdue when it finished
+  //               more than stale_after_hours before the files were read
+  //               (read_at, exactly, in microseconds); not reporting when its
+  //               file is absent, unreadable or not of the format (the
+  //               server says what is wrong);
+  //   archiving   off when archive_mode is off; failed when its latest
+  //               failure is newer than its latest success; not reporting
+  //               when nothing was archived since the statistics' reset;
+  //               whether it keeps up is the wal_check task's to report;
+  //   a directory as lab.fn_scan_status has it: failed when its latest
+  //               search ended failed or unreachable, overdue, running, off.
+  // Everything shown is as written: summaries, messages, names.
+  const STATE = {ok:['st-ok','ok'], failed:['st-failed','failed'], overdue:['st-overdue','overdue'], notrep:['st-notrep','not reporting'],
+    off:['st-off','off'], running:['st-running','running'], warning:['st-warning','warnings'], info:['st-info','no search yet'], none:['st-info','none listed']};
+  const stPill = (state, text) => { const s=STATE[state]||STATE.info; return `<span class="pill ${s[0]}">${esc(text||s[1])}</span>`; };
+  const TASK_LABELS = {backup:'Database backup', backup_check:'Backup check', verify_artifacts:'File verification',
+    base_backup:'Base backup (point-in-time recovery)', wal_check:'WAL archive check', forms_csv_rebuild:'Forms CSV rebuild', schema_drift:'Schema drift check'};
+  // a UTC ISO-8601 text ('…Z' or '…+00:00', up to microseconds) as exact
+  // microseconds since the epoch, or null
+  function isoMicros(s){
+    const m=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|\+00:00)$/.exec(String(s==null?'':s)); if(!m) return null;
+    const ms=Date.UTC(+m[1], +m[2]-1, +m[3], +m[4], +m[5], +m[6]); if(!Number.isFinite(ms)) return null;
+    return BigInt(ms)*1000n + BigInt((m[7]||'').padEnd(6,'0'));
+  }
+  const HOUR_US = 3600n*1000000n;
+  // A duration in microseconds as hours, cut (never rounded) to one decimal,
+  // or to as many more as it takes to show it more than LIMIT hours when it
+  // is: 26.04 h against 26 is "26.04 h", never "26.0 h"; with days from 48 h.
+  function hoursText(us, limit){
+    let txt='';
+    for(let k=1; k<=9; k++){
+      const q=us*10n**BigInt(k)/3600000000n, s=q.toString().padStart(k+1,'0');
+      txt=s.slice(0,-k)+'.'+s.slice(-k);
+      if(limit==null || us<=BigInt(limit)*HOUR_US || q>BigInt(limit)*10n**BigInt(k)) break;
+      if(k===9) txt+='…';
+    }
+    const days=us/(24n*HOUR_US/10n);
+    return `${txt} h`+(us>=48n*HOUR_US?` (${Number(days)/10} days)`:'');
+  }
+  let statusMemo=null;
+  function statusModel(){
+    if(statusMemo) return statusMemo;
+    const S = D.status && typeof D.status==='object' ? D.status : null;
+    const out = {present:!!S, tasks:[], tasksNote:null, readAt:null, db:null, dbNote:null, archive:null, scans:[], scansNote:null, integrity:null};
+    // the tasks
+    const T = S && S.tasks && typeof S.tasks==='object' ? S.tasks : null;
+    if(!S) out.tasksNote = 'The status is not part of this data: web/live/server.py adds it (lab_data.sql on its own does not).';
+    else if(!T) out.tasksNote = 'The payload has no task status.';
+    else if(!T.configured){
+      out.tasksNote = 'The status folder is not configured: start web/live/server.py with --status-dir DIR, the folder the scheduled tools write their status files to.';
+      out.tasks.push({key:'tasks-folder', group:'task', label:'Scheduled tasks', state:'notrep', time:null,
+        summary:'the status folder is not configured (server.py --status-dir)', attention:true});
+    } else {
+      out.readAt = T.read_at||null;
+      const readUs = isoMicros(T.read_at);
+      if(T.problem) out.tasks.push({key:'tasks-folder', group:'task', label:'Status folder', state:'notrep', time:null, summary:String(T.problem), attention:true});
+      const files = Array.isArray(T.files) ? T.files.filter(f=>f && typeof f==='object') : [];
+      // every expected task is listed, its entry there or not
+      (Array.isArray(T.expected)?T.expected:[]).forEach(t=>{ if(!files.some(f=>f.task===t)) files.push({task:t, file:t+'.json', expected:true, problem:'not in the payload', status:null}); });
+      files.forEach((f,i)=>{
+        const key='task-'+i, label=TASK_LABELS[f.task]||String(f.task), unexpected=f.expected===false;
+        const s=f.status;
+        const valid = s && typeof s==='object' && Number.isInteger(s.exit_code) && Number.isInteger(s.stale_after_hours) && isoMicros(s.finished_at)!=null;
+        if(f.problem!=null || !valid){
+          out.tasks.push({key, group:'task', task:f.task, file:f.file, label, unexpected, state:'notrep', time:null, modified:f.modified_at||null,
+            summary: f.problem==='no file' ? `no status file (${f.file})` : `${f.file}: ${f.problem!=null?f.problem:'not readable'}`, attention:!unexpected});
+          return;
+        }
+        const fin=isoMicros(s.finished_at), age = readUs!=null ? readUs-fin : null;
+        const failed = s.exit_code!==0, overdue = age!=null && age > BigInt(s.stale_after_hours)*HOUR_US;
+        const notes=[];
+        if(failed && overdue) notes.push(`and overdue: finished ${hoursText(age, s.stale_after_hours)} before the files were read, more than its ${s.stale_after_hours} h`);
+        else if(overdue) notes.push(`finished ${hoursText(age, s.stale_after_hours)} before the files were read, more than its ${s.stale_after_hours} h`);
+        if(age!=null && age<0n) notes.push('finished after the files were read: the two computers’ clocks differ');
+        if(unexpected) notes.push('not one of the tasks this dashboard expects');
+        out.tasks.push({key, group:'task', task:f.task, file:f.file, label, unexpected, state:failed?'failed':overdue?'overdue':'ok',
+          time:s.finished_at, exit:s.exit_code, host:s.host, stale:s.stale_after_hours, summary:s.summary, notes, attention:failed||overdue});
+      });
+    }
+    // the database
+    const db = S && S.database && typeof S.database==='object' ? S.database : null;
+    out.db = db;
+    if(!S) out.dbNote = 'not part of this data';
+    else if(!db || db.error) out.dbNote = db && db.error ? String(db.error) : 'The payload has no database status.';
+    if(out.dbNote && S){
+      out.archive = {key:'archive', group:'db', label:'WAL archiving', state:'notrep', time:null, summary:out.dbNote, attention:true};
+      out.scansNote = out.dbNote;
+      out.scans.push({key:'scans', group:'scan', label:'NAS search', state:'notrep', time:null, summary:out.dbNote, attention:true});
+    } else if(db){
+      const a = db.archive && typeof db.archive==='object' ? db.archive : null;
+      const base = {key:'archive', group:'db', label:'WAL archiving'};
+      if(!a) out.archive = Object.assign(base, {state:'notrep', time:null, summary:'pg_stat_archiver was not read', attention:true});
+      else if(a.mode==='off') out.archive = Object.assign(base, {state:'off', time:null, attention:true,
+        summary:'archive_mode is off: the server archives no WAL, so the database can be restored only to its last dump, not to a point in time.'});
+      else {
+        const ok=isoMicros(a.last_archived_time), bad=isoMicros(a.last_failed_time);
+        const since = a.stats_reset ? ` since ${fmtDateTime(a.stats_reset)}` : '';
+        const counts = `${fmtNum(a.archived_count)} segment${a.archived_count!==1?'s':''} archived and ${fmtNum(a.failed_count)} failure${a.failed_count!==1?'s':''}${since}`;
+        if(bad!=null && (ok==null || bad>ok)) out.archive = Object.assign(base, {state:'failed', time:a.last_failed_time, attention:true,
+          summary:`archiving ${a.last_failed_wal||'a segment'} failed and nothing has been archived since; ${counts}`});
+        else if(ok==null) out.archive = Object.assign(base, {state:'notrep', time:null, attention:true,
+          summary:`archive_mode is ${a.mode}, but no WAL segment has been archived${since}`});
+        else out.archive = Object.assign(base, {state:'ok', time:a.last_archived_time, attention:false,
+          summary:`last archived ${a.last_archived_wal||'—'}; ${counts}${bad!=null?`, the last failure ${fmtDateTime(a.last_failed_time)}`:''}`});
+        out.archive.notes = [`archive_mode ${a.mode}${a.timeout!=null?`, archive_timeout ${a.timeout}`:''}; whether archiving keeps up is the WAL archive check’s to report`];
+      }
+      const dirs = Array.isArray(db.scan_directories) ? db.scan_directories : null;
+      if(!dirs){ out.scansNote='lab.scan_directory_status was not read'; out.scans.push({key:'scans', group:'scan', label:'NAS search', state:'notrep', time:null, summary:out.scansNote, attention:true}); }
+      else if(!dirs.length) out.scansNote='No NAS directory is listed in lab.scan_directory.';
+      else dirs.forEach((r,i)=>{
+        const failed = r.last_run_outcome==='failed' || r.last_run_outcome==='unreachable';
+        const state = r.mode==='off' ? 'off' : failed ? 'failed' : r.is_overdue ? 'overdue' : r.is_running ? 'running' : r.last_run_id==null ? 'info' : 'ok';
+        const notes=[];
+        if(failed && r.is_overdue) notes.push('and overdue: no scheduled search has ended ok for more than its interval plus 26 hours');
+        else if(r.is_overdue) notes.push('no scheduled search has ended ok for more than its interval plus 26 hours');
+        if(r.is_running && state!=='running') notes.push('a search is running');
+        out.scans.push({key:'scan-'+i, group:'scan', label:`${r.storage_root}:${r.relative_path}`, dir:r, state, notes,
+          time:r.last_run_finished_at||r.last_run_started_at||null,
+          summary: r.last_run_message!=null ? String(r.last_run_message) : r.last_run_outcome ? `the last search ended ${r.last_run_outcome}` : r.last_run_id!=null ? 'the last search has no result yet' : 'no search has run yet',
+          attention: r.mode!=='off' && (failed || !!r.is_overdue)});
+      });
+    }
+    // the integrity summary
+    const I=D.integrity;
+    if(I && typeof I==='object'){
+      if(!Array.isArray(I.checks)) out.integrity={key:'integrity', group:'db', label:'Integrity check', state:'notrep', time:null, summary:String(I.error||'the integrity report is unavailable'), attention:false};
+      else {
+        const nE=I.checks.filter(c=>c.severity==='error').reduce((s,c)=>s+(c.count||0),0), nW=I.checks.filter(c=>c.severity!=='error').reduce((s,c)=>s+(c.count||0),0);
+        out.integrity={key:'integrity', group:'db', label:'Integrity check', state:nE?'failed':nW?'warning':'ok', time:I.computed_at||null, attention:false,
+          summary: nE||nW ? `lab.fn_check_integrity(): ${plural(nE,'error','errors')}, ${plural(nW,'warning','warnings')} (listed under Integrity)` : 'lab.fn_check_integrity() found nothing'};
+      }
+    }
+    statusMemo=out; return out;
+  }
+  const notesText = it => (it.notes||[]).filter(Boolean).map(n=>` <span class="muted">· ${esc(n)}</span>`).join('');
+  function renderStatus(){
+    const body=document.getElementById('status-body'), sub=document.getElementById('status-sub'); if(!body) return;
+    const M=statusModel();
+    const parts=[];
+    if(M.readAt) parts.push(`task files read ${fmtDateTime(M.readAt)} (the server reads them every 5 minutes)`);
+    if(M.db && M.db.computed_at) parts.push(`database status ${fmtDateTime(M.db.computed_at)}${M.db.synthetic?' (synthetic)':''}`);
+    sub.textContent = `The scheduled tasks, WAL archiving, the NAS search and the integrity check; lab-wide, whatever the filters${parts.length?' · '+parts.join(' · '):''}.`;
+    let h='';
+    // the scheduled tasks
+    h+=`<div class="status-group"><h4>Scheduled tasks</h4>`;
+    if(M.tasksNote) h+=`<div class="lineage-empty">${esc(M.tasksNote)}</div>`;
+    const rows=M.tasks.filter(t=>t.key!=='tasks-folder' || !M.tasksNote);
+    if(rows.length) h+=`<div class="table-wrap status-table"><table class="data"><thead><tr><th>State</th><th>Task</th><th>Finished</th><th class="num">Exit</th><th>Summary, as written</th><th>Host</th></tr></thead><tbody>`+
+      rows.map(t=>`<tr id="status-row-${esc(t.key)}"><td>${stPill(t.state)}</td><td><b>${esc(t.label)}</b>${t.task&&t.label!==t.task?` <span class="muted mono">${esc(t.task)}</span>`:''}${t.unexpected?' <span class="pill">not expected</span>':''}</td>`+
+        `<td data-l="Finished">${t.time?esc(fmtDateTime(t.time)):'—'}${t.stale?`<div class="muted small">expected every ${esc(t.stale)} h at most</div>`:''}</td><td class="num" data-l="Exit code">${t.exit==null?'—':esc(t.exit)}</td>`+
+        `<td class="sum">${esc(t.summary)}${notesText(t)}</td><td class="mono small" data-l="Host">${esc(t.host||'')}</td></tr>`).join('')+`</tbody></table></div>`;
+    h+=`</div>`;
+    // the database: archiving and integrity
+    h+=`<div class="status-group"><h4>Database</h4>`;
+    [M.archive, M.integrity].filter(Boolean).forEach(it=>{
+      h+=`<div class="status-line" id="status-row-${esc(it.key)}">${stPill(it.state)} <b>${esc(it.label)}</b>${it.time?` <span class="muted">${esc(fmtDateTime(it.time))}</span>`:''} <span class="grow">${esc(it.summary)}${notesText(it)}</span>`+
+        (it.key==='integrity'?` <button type="button" class="linkbtn" data-goto-card="integrity-card">Integrity ↓</button>`:'')+`</div>`;
+    });
+    if(!M.archive && !M.integrity) h+=`<div class="lineage-empty">${esc(M.dbNote||'Not part of this data.')}</div>`;
+    h+=`</div>`;
+    // the NAS search
+    h+=`<div class="status-group"><h4>NAS search</h4>`;
+    const dirs=M.scans.filter(s=>s.dir);
+    if(M.scansNote) h+=`<div class="lineage-empty">${esc(M.scansNote)}</div>`;
+    if(dirs.length) h+=`<div class="table-wrap status-table"><table class="data"><thead><tr><th>State</th><th>Directory</th><th>Mode</th><th>Last search</th><th>Summary, as written</th><th>Next due</th><th class="num">Pending · held</th></tr></thead><tbody>`+
+      dirs.map(s=>{ const r=s.dir; return `<tr id="status-row-${esc(s.key)}"><td>${stPill(s.state)}</td><td><span class="mono">${esc(s.label)}</span>${r.rig?` <span class="pill">${esc(r.rig)}</span>`:''} <span class="muted small">${esc(r.layout)}</span></td>`+
+        `<td data-l="Mode">${esc(r.mode)}</td><td data-l="Last search">${r.last_run_started_at?esc(fmtDateTime(r.last_run_started_at)):'—'}${r.last_run_outcome?` <span class="muted">→ ${esc(r.last_run_outcome)}</span>`:''}${r.last_ok_finished_at?`<div class="muted small">last ok ${esc(fmtDateTime(r.last_ok_finished_at))}</div>`:''}</td>`+
+        `<td class="sum">${esc(s.summary)}${notesText(s)}</td><td data-l="Next due">${r.mode==='off'?'—':r.due_at?esc(fmtDateTime(r.due_at)):'—'}${r.is_due?' <span class="muted">(due)</span>':''}</td><td class="num" data-l="Pending · held">${fmtNum(r.n_pending)} · ${fmtNum(r.n_held)}</td></tr>`; }).join('')+`</tbody></table></div>`;
+    h+=`</div>`;
+    body.innerHTML=h;
+  }
+
+  // ---- Needs attention ------------------------------------------------------------
+  // One weight row: the subject (a link to its page), its project, the weight
+  // as stored, when, from where, the baseline and the exact percentage.
+  function weightAttnRow(x){
+    const w=x.latest, s=subjectById.get(x.sid)||{};
+    return `<div class="attn-row${x.band==='critical'?' critical':''}">${weightPill(x)} <span class="what">${subjectLink(x.sid)}</span>`+
+      ` ${s.project_id?`<span class="muted">${projectLink(s.project_id)}</span>`:''} <span><b>${weightText(w)}</b> <span class="muted">on ${esc(fmtDateTime(w.e.occurred_at))} · ${esc(weightSource(w))}</span></span>`+
+      ` <span class="why">baseline ${baselineText(x.base)}</span> <button type="button" class="linkbtn small" data-open-event="${esc(w.e.event_id)}">entry</button></div>`;
+  }
+  // CRIT (at or below 80%) in full, LOW (below 85%) folded; opts.open opens LOW
+  function weightAlertList(crit, low, opts){
+    let h = crit.length ? crit.map(weightAttnRow).join('') : `<div class="muted small" style="margin:2px 0 6px">No live subject’s latest weight is at or below ${WEIGHT_CRITICAL}% of its baseline weight.</div>`;
+    if(low.length) h+=`<details class="attn-more"${opts&&opts.open?' open':''}><summary>${plural(low.length,'more subject','more subjects')} below ${WEIGHT_LOW}% of baseline (watch)</summary><div>${low.map(weightAttnRow).join('')}</div></details>`;
+    return h;
+  }
+  function integrityAttention(){
+    const I=D.integrity; if(!I || typeof I!=='object') return [];
+    if(!Array.isArray(I.checks)) return [`<div class="attn-row">${stPill('notrep')} <span class="what">Integrity check</span> <span class="why">${esc(I.error||'the integrity report is unavailable')}</span></div>`];
+    const vc={mismatch:0, missing:0, unverified:0}; D.artifacts.filter(isArtifactPresent).forEach(a=>{ const v=verifStatus(a); if(v in vc) vc[v]++; });
+    const list = (k,label) => vc[k] ? ` <button type="button" class="linkbtn" data-list-verif="${k}">list ${fmtNum(vc[k])} ${label}</button>` : '';
+    return I.checks.slice().sort((a,b)=>(a.severity==='error'?0:1)-(b.severity==='error'?0:1) || String(a.check_name).localeCompare(String(b.check_name))).map(c=>{
+      const links = c.check_name==='artifact_verification_failed' ? list('missing','missing')+list('mismatch','mismatched')
+        : c.check_name==='artifact_never_verified' ? list('unverified','never verified')
+        : ` <button type="button" class="linkbtn" data-integ="${esc(cssTok(c.check_name))}">examples</button>`;
+      return `<div class="attn-row"><span class="pill ${cssTok(c.severity)}">${esc(c.severity)}</span> <span class="what mono">${esc(c.check_name)}</span>`+
+        `<b>${fmtNum(c.count)}</b><span class="why">${esc(CHECK_HELP[c.check_name]||'')}</span>${links}</div>`;
+    });
+  }
+  function renderAttention(){
+    const card=document.getElementById('attention-card'), body=document.getElementById('attention-body'), sub=document.getElementById('attention-sub');
+    if(!card) return;
+    const live=D.subjects.map(s=>weightStatus(s.subject_id)).filter(x=>x.live);
+    const crit=live.filter(x=>x.pct && x.band==='critical').sort(byRatio), low=live.filter(x=>x.pct && x.band==='low').sort(byRatio);
+    const notCmp=live.filter(x=>x.latest && !x.pct).sort((a,b)=>cmpText(a.sid,b.sid)), noWeight=live.filter(x=>!x.latest).length;
+    const M=statusModel();
+    const sys=[...M.tasks, M.archive, ...M.scans].filter(x=>x && x.attention);
+    const integ=integrityAttention();
+    const nErr=(D.integrity&&Array.isArray(D.integrity.checks)?D.integrity.checks:[]).filter(c=>c.severity==='error').length;
+    let h=`<div class="attn-group"><h4>Weight at or below ${WEIGHT_CRITICAL}% of baseline${crit.length?` (${fmtNum(crit.length)})`:''}</h4>`+weightAlertList(crit, low);
+    if(notCmp.length || noWeight){
+      h+=`<details class="attn-more"><summary>Not judged: ${notCmp.length?plural(notCmp.length,'live subject','live subjects')+' whose weight cannot be compared':''}${notCmp.length&&noWeight?', ':''}${noWeight?plural(noWeight,'live subject','live subjects')+' with no weight recorded':''}</summary><div>`+
+        notCmp.map(x=>`<div class="attn-row"><span class="what">${subjectLink(x.sid)}</span> <span>${weightText(x.latest)} <span class="muted">on ${esc(fmtDateTime(x.latest.e.occurred_at))}</span></span> <span class="why">not compared: ${esc(x.why)}</span></div>`).join('')+
+        (noWeight?`<div class="muted small">${plural(noWeight,'live subject has','live subjects have')} no active weight (husbandry, or a form’s body-weight field).</div>`:'')+`</div></details>`;
+    }
+    h+=`<div class="muted small" style="margin-top:4px">Live (not endpointed) subjects, lab-wide, whatever the filters: each one’s latest weight — the newest of its husbandry weights and its forms’ body-weight field — against its current baseline weight, exactly, in g only, as the forms page compares them.</div></div>`;
+    h+=`<div class="attn-group"><h4>System${sys.length?` (${fmtNum(sys.length)})`:''}</h4>`+
+      (sys.length ? sys.map(it=>`<div class="attn-row">${stPill(it.state)} <span class="what">${esc(it.label)}</span> ${it.time?`<span class="muted">${esc(fmtDateTime(it.time))}</span>`:''} <span class="why grow">${esc(it.summary)}${notesText(it)}</span> <button type="button" class="linkbtn" data-goto-status="${esc(it.key)}">details</button></div>`).join('')
+        : `<div class="muted small">${M.present?'Every scheduled task reported ok in time, WAL archiving and the NAS search are ok.':'The system status is not part of this data.'}</div>`)+`</div>`;
+    h+=`<div class="attn-group"><h4>Integrity${integ.length?` (${fmtNum(integ.length)} check${integ.length!==1?'s':''})`:''}</h4>`+
+      (integ.length ? integ.join('') : `<div class="muted small">${D.integrity?'lab.fn_check_integrity() found nothing.':'The integrity report is not part of this data.'}</div>`)+`</div>`;
+    body.innerHTML=h;
+    const bad=crit.length || sys.some(x=>x.state==='failed' || x.state==='notrep') || nErr;
+    card.classList.toggle('bad', !!bad);
+    card.classList.toggle('warn', !bad && !!(low.length || sys.length || integ.length));
+    card.classList.toggle('good', !bad && !low.length && !sys.length && !integ.length);
+    sub.textContent = `${plural(crit.length,'subject','subjects')} at or below ${WEIGHT_CRITICAL}% · ${plural(sys.length,'system item','system items')} · ${plural(integ.length,'integrity check','integrity checks')} with rows`;
+  }
+
+  // ---- Recently active ------------------------------------------------------------
+  const RECENT_N = 8;
+  const byEventDesc = (a,b) => laterEvent(a,b)?-1:laterEvent(b,a)?1:0;
+  function renderRecent(){
+    const box=document.getElementById('recent-body'); if(!box) return;
+    const evs=filteredEvents().filter(isEventActive);
+    const last=new Map(); evs.forEach(e=>{ if(!e.subject_id || !subjectById.has(e.subject_id)) return; const p=last.get(e.subject_id); if(!p || laterEvent(e,p)) last.set(e.subject_id,e); });
+    const subs=[...last.values()].sort(byEventDesc).slice(0,RECENT_N);
+    const sess=filteredSessions().filter(s=>s.started_at).sort((a,b)=>cmpText(tsKey(b.started_at),tsKey(a.started_at)) || cmpText(String(b.session_id),String(a.session_id))).slice(0,RECENT_N);
+    const entries=evs.filter(e=>e.event_type==='observation').sort(byEventDesc).slice(0,RECENT_N);
+    const when = iso => `<span class="when">${esc(fmtDateTime(iso))}</span>`;
+    const col = (title, items, more) => `<div class="recent-col"><h4>${title}</h4>${items.length?`<ul class="recent-list">${items.join('')}</ul>`:'<div class="muted small">None in the current selection.</div>'}<div class="recent-more">${more}</div></div>`;
+    box.innerHTML =
+      col('Subjects', subs.map(e=>{ const s=subjectById.get(e.subject_id), st=weightStatus(e.subject_id);
+        return `<li>${subjectLink(e.subject_id)}${st.live&&st.pct&&st.band!=='ok'?' '+weightPill(st):''} <span class="muted small">${s.project_id?projectLink(s.project_id):''} · ${esc(etName(e.event_type))}</span>${when(e.occurred_at)}</li>`; }),
+        `<button type="button" class="linkbtn" data-goto-tab="subjects">All subjects →</button>`)+
+      col('Sessions', sess.map(s=>`<li><button type="button" class="linkbtn mono" data-open-session="${esc(s.session_id)}" title="A quick look at the session">${esc(s.label)}</button> ${subjectLink(s.subject_id)}${s.rig?` <span class="muted small">${esc(s.rig)}</span>`:''}${when(s.started_at)}</li>`),
+        `<button type="button" class="linkbtn" data-goto-tab="sessions">All sessions →</button>`)+
+      col('Form entries', entries.map(e=>{ const d=e.detail||{}, f=subjectFormById.get(d.subject_form_id);
+        return `<li><button type="button" class="linkbtn" data-open-event="${esc(e.event_id)}" title="A quick look at the entry">${esc(formLabel(d.form_name))}</button> ${subjectLink(e.subject_id)} <span class="muted small">${esc(d.session_label||'')}${f&&f.project_id?' · '+projectLink(f.project_id):''}</span>${when(e.occurred_at)}</li>`; }),
+        `<button type="button" class="linkbtn" data-goto-tab="events" data-event-type="observation">All form entries →</button>${formsLinkHtml(' <span class="muted">·</span> ')}`);
+  }
+
+  // ---- moving about the Overview ------------------------------------------------
+  // to a card of the Overview (from a page or another tab), focused
+  function goOverviewCard(id){
+    closeModal();
+    if(currentPage) leavePage('overview'); else showView('overview');
+    const c=document.getElementById(id); if(!c) return;
+    if(c.tagName==='DETAILS') c.open=true;
+    c.scrollIntoView({behavior:'smooth', block:'start'});
+    if(c.tabIndex<0 && !c.hasAttribute('tabindex')) c.setAttribute('tabindex','-1');
+    c.focus({preventScroll:true});
+  }
+  function flash(el){ if(!el) return; el.classList.add('hl'); setTimeout(()=>el.classList.remove('hl'), 1600); }
+  document.getElementById('view-overview').addEventListener('click', ev=>{
+    let el;
+    if((el=ev.target.closest('[data-goto-status]'))){ ev.preventDefault();
+      const row=document.getElementById('status-row-'+el.dataset.gotoStatus);
+      (row||document.getElementById('status-card')).scrollIntoView({behavior:'smooth', block:'center'}); flash(row); return; }
+    if((el=ev.target.closest('[data-goto-card]'))){ ev.preventDefault(); goOverviewCard(el.dataset.gotoCard); return; }
+    if((el=ev.target.closest('[data-integ]'))){ ev.preventDefault();
+      const d=document.getElementById('integ-'+el.dataset.integ); if(d){ d.open=true; d.scrollIntoView({behavior:'smooth', block:'center'}); } return; }
+    if((el=ev.target.closest('[data-list-verif]'))){ ev.preventDefault(); listVerification(el.dataset.listVerif); return; }
+    if((el=ev.target.closest('[data-goto-tab]'))){ ev.preventDefault();
+      if(el.dataset.eventType){ F.event=el.dataset.eventType; document.getElementById('f-event').value=F.event; renderAll(); }
+      showView(el.dataset.gotoTab); window.scrollTo(0,0); return; }
+    if(ev.target.closest('#integrity-body')) return;        // the Integrity card has its own handler
+    el=ev.target.closest(OPEN_SEL); if(!el || el.closest('a[href]')) return;
+    ev.preventDefault(); openFromLink(el);
+  });
+
+  // ---- Summary figures: folded, the choice remembered for this viewer -------------
+  // The KPIs and the charts are drawn only while the section is open; the
+  // charts are built the first time it opens (loadCharts, with its notice
+  // when Chart.js does not load).
+  const SUMMARY_KEY = 'labdash-summary-open';
+  const summaryFigs = document.getElementById('summary-figs');
+  let chartsRequested = false;
+  try{ summaryFigs.open = localStorage.getItem(SUMMARY_KEY)==='1'; }catch(e){ summaryFigs.open=false; }
+  function drawSummaryFigures(){
+    if(!summaryFigs.open) return;
+    renderKPIs();
+    if(!chartsRequested){ chartsRequested=true; loadCharts(); } else updateCharts();
+  }
+  summaryFigs.addEventListener('toggle', ()=>{
+    try{ localStorage.setItem(SUMMARY_KEY, summaryFigs.open?'1':'0'); }catch(e){}
+    drawSummaryFigures();
+  });
+  function toggleSummaryFigures(){
+    closeModal();
+    if(currentPage) leavePage('overview'); else if(currentView!=='overview') showView('overview');
+    summaryFigs.open = !summaryFigs.open;
+    if(summaryFigs.open) summaryFigs.scrollIntoView({behavior:'smooth', block:'start'});
+  }
+
   /* ---------------------------------------------------------------- render all */
   function renderAll(){
     document.getElementById('tc-projects').textContent=filteredProjects().length;
@@ -4717,7 +5445,7 @@ try{
     document.getElementById('tc-sessions').textContent=filteredSessions().length;
     document.getElementById('tc-events').textContent=filteredEvents().length;
     document.getElementById('tc-artifacts').textContent=filteredArtifacts().length;
-    renderKPIs(); updateCharts(); renderTagsPanel(); renderProjectLinks();
+    drawSummaryFigures(); renderRecent(); renderTagsPanel(); renderProjectLinks();
     renderProjects(); renderSubjects(); renderSessions(); renderEvents(); renderArtifacts();
     if(treeMode==='tree') renderProjectsTree();
     renderPage();
@@ -4958,9 +5686,9 @@ try{
   // go
   populateFilters();
   document.getElementById('tc-variables').textContent=D.variables.length;
-  renderVariables(); renderIntegrity();
+  renderVariables(); renderIntegrity(); renderAttention(); renderStatus(); renderTools();
+  // the charts are loaded when the Summary figures are opened (drawSummaryFigures)
   if(location.hash.length>1) applyHash(); else renderAll();
-  loadCharts();
 })();
 </script>
 </body>

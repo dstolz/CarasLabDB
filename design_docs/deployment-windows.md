@@ -497,8 +497,20 @@ set PGPORT=5432
 set PGDATABASE=lab
 set PGUSER=lab_dashboard
 rem set PGPASSFILE=C:\Users\svc-caraslabdb\AppData\Roaming\postgresql\pgpass.conf
-"C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\web\live\server.py --host 127.0.0.1 --port 8778 >> C:\ProgramData\CarasLabDB\dashboard.log 2>&1
+"C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\web\live\server.py --host 127.0.0.1 --port 8778 --status-dir C:\ProgramData\CarasLabDB\status >> C:\ProgramData\CarasLabDB\dashboard.log 2>&1
 ```
+
+`--status-dir` is the folder the scheduled jobs of §4 write their status
+files to (one `<task>.json` each); the Overview's *System status* panel
+reads it every 5 minutes and lists every expected task, its file there or
+not, and *Needs attention* the ones that failed, are overdue or do not
+report. The service account needs read access to it. Without the option
+the panel says the folder is not configured. The panel also shows WAL
+archiving (`pg_stat_archiver`, which `lab_dashboard` may read) and the NAS
+search. The Overview links the forms page (§3.6) as `forms/`, relative to
+the dashboard, which is where the proxy below serves it; give
+`--forms-url URL` if it is elsewhere (`--forms-url ""` leaves the link out),
+and `--link LABEL=URL` for another page.
 
 Register it (elevated; the account needs the "Log on as a batch job" right,
 §9):

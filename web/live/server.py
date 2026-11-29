@@ -7,14 +7,32 @@ live Postgres database and returns the whole ``LAB_DATA`` payload the
 dashboard expects. Everything the browser needs comes from the same origin,
 so there are no CORS concerns.
 
-The payload is lab_data.sql's JSON with one more key, ``integrity``: the
-summary of lab.fn_check_integrity() that lab_integrity.sql computes. That
-query costs about as much as the whole export on a large database (about 2 s
-each at 50,000 events and 50,000 artifacts), so it has its own cache: a
-result is reused for INTEGRITY_CACHE_SECONDS (5 min), and once it is older
-the next export starts a refresh in the background and ships the previous
-result meanwhile (the page shows when it was computed). Only the very first
-export waits for it, and the two queries then run side by side.
+The payload is lab_data.sql's JSON with three more keys:
+
+``integrity``
+    the summary of lab.fn_check_integrity() that lab_integrity.sql computes.
+    That query costs about as much as the whole export on a large database
+    (about 2 s each at 50,000 events and 50,000 artifacts), so it has its own
+    cache: a result is reused for INTEGRITY_CACHE_SECONDS (5 min), and once it
+    is older the next export starts a refresh in the background and ships the
+    previous result meanwhile (the page shows when it was computed). Only the
+    very first export waits for it, and the queries then run side by side.
+``status``
+    the System status panel's data: ``database``, what lab_status.sql
+    reports (WAL archiving from pg_stat_archiver, the NAS search from
+    lab.scan_directory_status), on a cache of DB_STATUS_CACHE_SECONDS; and
+    ``tasks``, the status files the scheduled tools write into the folder
+    given with ``--status-dir`` (one ``<task>.json`` per task, format
+    caraslabdb-task-status/1, see read_task_status), read on a cache of
+    TASK_STATUS_CACHE_SECONDS (5 min). Every expected task is listed, its
+    file there or not; a file that is absent, unreadable, malformed or of
+    another format is listed with what is wrong with it, never left out. The
+    page judges each one (ok / failed / overdue / not reporting).
+``links``
+    the lab's other web tools, for the Overview's links: the data-entry forms
+    page (``--forms-url``, by default ``forms/``, the path the deployment
+    guide's reverse proxy serves it at, relative to the dashboard) and any
+    ``--link LABEL=URL``.
 
 A finished export is reused for CACHE_SECONDS (5 s), counted from the moment
 it finished, so page loads and refreshes inside that window share it however
@@ -56,14 +74,19 @@ Usage:
     PGDATABASE=lab python web/live/server.py --port 8778
     # then open http://127.0.0.1:8778/
 
+    # with the scheduled tools' status files:
+    PGDATABASE=lab python web/live/server.py --status-dir C:\\ProgramData\\CarasLabDB\\status
+
     # or write the payload the page would get to a file and exit:
     PGDATABASE=lab python web/live/server.py --dump > lab-data.json
 """
 
 import argparse
+import datetime
 import gzip
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -74,6 +97,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 SQL_PATH = os.path.join(HERE, "lab_data.sql")
 INTEGRITY_SQL_PATH = os.path.join(HERE, "lab_integrity.sql")
+STATUS_SQL_PATH = os.path.join(HERE, "lab_status.sql")
 PAGE = "/lab-dashboard-live.html"
 CACHE_SECONDS = 5.0
 # After a failed export, answer from the failure for this long instead of
@@ -90,6 +114,18 @@ INTEGRITY_UNAVAILABLE = json.dumps({
     "error": "The integrity report could not be computed. The dashboard "
              "server's log has the cause.",
 })
+# The database's part of the status panel (lab_status.sql) is cheap, but it
+# is not needed fresher than this; a failure is retried after
+# DB_STATUS_ERROR_RETRY_SECONDS, and meanwhile the payload carries this:
+DB_STATUS_CACHE_SECONDS = 60.0
+DB_STATUS_ERROR_RETRY_SECONDS = 30.0
+DB_STATUS_UNAVAILABLE = json.dumps({
+    "computed_at": None, "archive": None, "scan_directories": None,
+    "error": "The database status could not be read. The dashboard server's log "
+             "has the cause.",
+})
+# The scheduled tools' status files (--status-dir) are read again after this.
+TASK_STATUS_CACHE_SECONDS = 300.0
 CONNECT_TIMEOUT = 10        # seconds; PGCONNECT_TIMEOUT overrides
 STATEMENT_TIMEOUT = 120     # seconds; LAB_DASHBOARD_STATEMENT_TIMEOUT overrides
 
@@ -123,6 +159,265 @@ def export_deadline():
     still-running export is given up on: both timeouts plus a margin for
     compressing and handing over a large payload."""
     return connect_timeout() + statement_timeout() + 15.0
+
+
+# --------------------------------------------------------------------------
+# The scheduled tools' status files (--status-dir).
+#
+# The contract, shared with the tools that write them (tools/): the folder
+# holds one file per task, <task>.json, each one UTF-8 JSON object with
+# exactly these keys:
+#
+#   format             "caraslabdb-task-status/1"
+#   task               the task's name: the file's name without .json
+#   host               the computer it ran on
+#   started_at,        UTC ISO 8601 with microseconds and +00:00
+#   finished_at        (2026-11-29T03:15:00.123456+00:00)
+#   exit_code          the tool's exit code, a whole number
+#   ok                 true exactly when exit_code is 0
+#   summary            one line, at most 500 characters
+#   stale_after_hours  a whole number: the task is overdue when it has not
+#                      finished for longer than this
+#
+# Nothing here judges a task: read_task_status lists every expected task and
+# every other <name>.json in the folder, each with the object it holds when
+# that object keeps the contract, else with what is wrong (problem). The page
+# judges: failed when exit_code is not 0, overdue when read_at - finished_at
+# is more than stale_after_hours, not reporting when there is a problem.
+# --------------------------------------------------------------------------
+STATUS_TASKS = ("backup", "backup_check", "verify_artifacts", "base_backup",
+                "wal_check", "forms_csv_rebuild", "schema_drift")
+STATUS_FORMAT = "caraslabdb-task-status/1"
+STATUS_KEYS = ("format", "task", "host", "started_at", "finished_at", "exit_code", "ok",
+               "summary", "stale_after_hours")
+STATUS_FILE_MAX_BYTES = 65536
+STATUS_SUMMARY_MAX = 500
+STATUS_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$")
+# where str.splitlines() splits: a summary with any of these is not one line
+LINE_BREAKS = "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+
+
+def utc_now_text():
+    """Now, in the status files' form: UTC with microseconds and +00:00."""
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+
+
+def _shown(value, limit=80):
+    """A JSON value as it is written, cut short for a message."""
+    text = json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _os_reason(err):
+    """An OSError's reason without the path (which can name the account)."""
+    return err.strerror or type(err).__name__
+
+
+def _unique_object(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("the key %s appears more than once" % _shown(key))
+        out[key] = value
+    return out
+
+
+def _no_constant(name):
+    raise ValueError("%s is not a JSON number" % name)
+
+
+def _whole(value):
+    """A whole number the browser reads exactly (within 2**53)."""
+    return isinstance(value, int) and not isinstance(value, bool) and abs(value) < 2 ** 53
+
+
+def _status_time_problem(key, value):
+    if not isinstance(value, str) or not STATUS_TIME.match(value):
+        return ("%s is %s, not a UTC time with microseconds "
+                "(YYYY-MM-DDTHH:MM:SS.ffffff+00:00)" % (key, _shown(value)))
+    try:
+        datetime.datetime.fromisoformat(value)
+    except ValueError:
+        return "%s is %s, which is not a date and time" % (key, _shown(value))
+    return None
+
+
+def status_problems(obj, task):
+    """What keeps OBJ (the parsed file of TASK) from the contract: a list of
+    sentences, empty when it keeps it."""
+    if not isinstance(obj, dict):
+        return ["the file holds JSON but not one object"]
+    if "format" not in obj:
+        return ['the file has no "format": it is not a %s file' % STATUS_FORMAT]
+    if obj["format"] != STATUS_FORMAT:
+        return ["the file is of another format, %s (this dashboard reads %s)"
+                % (_shown(obj["format"]), STATUS_FORMAT)]
+    out = []
+    missing = [k for k in STATUS_KEYS if k not in obj]
+    extra = sorted(k for k in obj if k not in STATUS_KEYS)
+    if missing:
+        out.append("keys missing: " + ", ".join(missing))
+    if extra:
+        out.append("keys the format does not have: " + ", ".join(_shown(k) for k in extra))
+    if "task" in obj and obj["task"] != task:
+        out.append("task is %s, not %s (the file's name)" % (_shown(obj["task"]), _shown(task)))
+    if "host" in obj and not isinstance(obj["host"], str):
+        out.append("host is %s, not text" % _shown(obj["host"]))
+    times_ok = True
+    for key in ("started_at", "finished_at"):
+        if key in obj:
+            problem = _status_time_problem(key, obj[key])
+            if problem:
+                out.append(problem)
+                times_ok = False
+        else:
+            times_ok = False
+    # both in one fixed form, so the text compares as the times do
+    if times_ok and obj["finished_at"] < obj["started_at"]:
+        out.append("finished_at is before started_at")
+    if "exit_code" in obj and not _whole(obj["exit_code"]):
+        out.append("exit_code is %s, not a whole number (within 2**53)" % _shown(obj["exit_code"]))
+    if "ok" in obj:
+        if not isinstance(obj["ok"], bool):
+            out.append("ok is %s, not true or false" % _shown(obj["ok"]))
+        elif _whole(obj.get("exit_code")) and obj["ok"] != (obj["exit_code"] == 0):
+            out.append("ok is %s but exit_code is %d"
+                       % ("true" if obj["ok"] else "false", obj["exit_code"]))
+    if "summary" in obj:
+        summary = obj["summary"]
+        if not isinstance(summary, str):
+            out.append("summary is %s, not text" % _shown(summary))
+        else:
+            if any(c in LINE_BREAKS for c in summary):
+                out.append("summary is more than one line")
+            if len(summary) > STATUS_SUMMARY_MAX:
+                out.append("summary is %d characters, more than %d"
+                           % (len(summary), STATUS_SUMMARY_MAX))
+    if "stale_after_hours" in obj:
+        hours = obj["stale_after_hours"]
+        if not _whole(hours) or hours < 1:
+            out.append("stale_after_hours is %s, not a whole number of 1 or more (within 2**53)"
+                       % _shown(hours))
+    return out
+
+
+def read_status_file(path, name, task, expected):
+    """One entry of read_task_status: the file NAME (at PATH) of TASK."""
+    entry = {"task": task, "file": name, "expected": expected, "problem": None,
+             "status": None, "modified_at": None}
+    try:
+        with open(path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            data = fh.read(STATUS_FILE_MAX_BYTES + 1)
+    except FileNotFoundError:
+        entry["problem"] = "no file"
+        return entry
+    except OSError as err:
+        sys.stderr.write("status file %s could not be read: %s\n" % (path, err))
+        entry["problem"] = "the file could not be read (%s)" % _os_reason(err)
+        return entry
+    entry["modified_at"] = datetime.datetime.fromtimestamp(
+        st.st_mtime, datetime.timezone.utc).isoformat(timespec="microseconds")
+    if len(data) > STATUS_FILE_MAX_BYTES:
+        entry["problem"] = "the file is larger than %d bytes" % STATUS_FILE_MAX_BYTES
+        return entry
+    if not data.strip():
+        entry["problem"] = "the file is empty"
+        return entry
+    if data.startswith(b"\xef\xbb\xbf"):
+        entry["problem"] = ("the file starts with a byte-order mark; the format is UTF-8 "
+                            "JSON without one")
+        return entry
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        entry["problem"] = "the file is not UTF-8 text"
+        return entry
+    try:
+        obj = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_no_constant)
+    except ValueError as err:
+        entry["problem"] = "the file is not valid JSON: %s" % err
+        return entry
+    problems = status_problems(obj, task)
+    if problems:
+        entry["problem"] = "; ".join(problems)
+    else:
+        entry["status"] = {k: obj[k] for k in STATUS_KEYS}
+    return entry
+
+
+def read_task_status(status_dir):
+    """The ``tasks`` part of the status panel, read now.
+
+    configured  whether a folder was given (--status-dir)
+    read_at     when the files were read (the page judges "overdue" at it)
+    problem     why the folder could not be listed, or null
+    expected    the tasks the panel always lists
+    files       one entry per expected task, then one per other .json file
+                in the folder, by name: {task, file, expected, problem,
+                status, modified_at}; status is the file's object when it
+                keeps the contract (problem null), else null
+    """
+    out = {"configured": status_dir is not None, "read_at": None, "problem": None,
+           "expected": list(STATUS_TASKS), "files": []}
+    if status_dir is None:
+        return out
+    out["read_at"] = utc_now_text()
+    try:
+        names = os.listdir(status_dir)
+    except OSError as err:
+        sys.stderr.write("status folder %s could not be listed: %s\n" % (status_dir, err))
+        out["problem"] = "the status folder could not be listed (%s)" % _os_reason(err)
+        out["files"] = [{"task": t, "file": t + ".json", "expected": True,
+                         "problem": "the status folder could not be listed", "status": None,
+                         "modified_at": None} for t in STATUS_TASKS]
+        return out
+    own = {os.path.normcase(t + ".json") for t in STATUS_TASKS}
+    for task in STATUS_TASKS:
+        name = task + ".json"
+        out["files"].append(read_status_file(os.path.join(status_dir, name), name, task, True))
+    others = sorted(n for n in names
+                    if n.lower().endswith(".json") and os.path.normcase(n) not in own)
+    for name in others:
+        out["files"].append(read_status_file(os.path.join(status_dir, name), name,
+                                              name[:-len(".json")], False))
+    return out
+
+
+def tool_links(forms_url="forms/", extra=()):
+    """The ``links`` part of the payload: the data-entry forms page (unless
+    FORMS_URL is empty) and every (label, url) of EXTRA."""
+    out = []
+    if forms_url:
+        out.append({"kind": "forms", "label": "Data-entry forms", "href": forms_url,
+                    "description": "Enter a session of a subject on a form, and build the "
+                                   "form templates (web/forms)."})
+    for label, url in extra:
+        out.append({"kind": "link", "label": label, "href": url, "description": None})
+    return out
+
+
+def link_problem(url):
+    """Why URL cannot be a link of the page, or None: only a relative path or
+    an http(s) address is one (never javascript:, file: or //host)."""
+    if not url or url != url.strip() or any(c in url for c in '"<>\\') \
+            or any(ord(c) < 32 or ord(c) == 127 for c in url):
+        return "not a plain URL"
+    scheme = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", url)
+    if scheme:
+        name = scheme.group(1).lower()
+        if name not in ("http", "https") or not url.lower().startswith(name + "://"):
+            return "only an http(s) address or a relative path can be a link"
+        return None
+    if url.startswith("//"):
+        return "an address that starts with // is not allowed; give http(s)://"
+    return None
+
+
+# The server's configuration: main() sets it; --dump and the tests use it as
+# it is (no status folder, the default forms link).
+STATUS_DIR = None
+LINKS = tool_links()
 
 
 # --------------------------------------------------------------------------
@@ -231,84 +526,123 @@ def fetch_lab_data(sql):
     return _fetch_via_psql(sql)
 
 
-def merge_payload(data_json, integrity_json):
-    """lab_data.sql's JSON object with ``"integrity": <integrity_json>`` added.
+def status_json(database_json, tasks_json):
+    """The payload's ``status`` object from its two parts, as JSON text."""
+    return '{"database":' + database_json.strip() + ',"tasks":' + tasks_json.strip() + "}"
 
-    Both are JSON text and stay text: the payload is spliced, not parsed and
-    re-serialised (see _fetch_via_psycopg).
+
+def merge_payload(data_json, integrity_json, status_text, links_json):
+    """lab_data.sql's JSON object with ``integrity``, ``status`` and
+    ``links`` added.
+
+    Every part is JSON text and stays text: the payload is spliced, not
+    parsed and re-serialised (see _fetch_via_psycopg).
     """
     body = data_json.rstrip()
     if not body.endswith("}"):
         raise ValueError("lab_data.sql did not return a JSON object")
-    return body[:-1] + ',"integrity":' + integrity_json.strip() + "}"
+    return (body[:-1] + ',"integrity":' + integrity_json.strip()
+            + ',"status":' + status_text.strip() + ',"links":' + links_json.strip() + "}")
+
+
+def _fetch_or(sql, unavailable, what):
+    try:
+        return fetch_lab_data(sql)
+    except Exception:
+        sys.stderr.write("%s failed:\n%s" % (what, traceback.format_exc()))
+        return unavailable
 
 
 def fetch_payload():
-    """The whole payload, both queries run now and uncached (``--dump`` and
-    tests/check_lab_data.py). The integrity summary is the fixed
-    INTEGRITY_UNAVAILABLE object if its query fails."""
+    """The whole payload, every part read now and uncached (``--dump`` and
+    tests/check_lab_data.py). A summary whose query fails is its fixed
+    *_UNAVAILABLE object."""
     data = fetch_lab_data(SQL)
-    try:
-        integrity = fetch_lab_data(INTEGRITY_SQL)
-    except Exception:
-        sys.stderr.write("integrity summary failed:\n" + traceback.format_exc())
-        integrity = INTEGRITY_UNAVAILABLE
-    return merge_payload(data, integrity)
+    integrity = _fetch_or(INTEGRITY_SQL, INTEGRITY_UNAVAILABLE, "integrity summary")
+    database = _fetch_or(STATUS_SQL, DB_STATUS_UNAVAILABLE, "database status")
+    tasks = json.dumps(read_task_status(STATUS_DIR))
+    return merge_payload(data, integrity, status_json(database, tasks), json.dumps(LINKS))
 
 
 # --------------------------------------------------------------------------
-# The integrity summary's own, longer-lived cache.
+# The summaries' own, longer-lived caches: the integrity summary, the
+# database's status and the task status files.
 # --------------------------------------------------------------------------
-class _IntegrityJob:
+class _Job:
     def __init__(self):
         self.started = time.monotonic()
         self.done = threading.Event()
         self.raw = None
 
 
-_integ_lock = threading.Lock()
-_integ = {"at": None, "raw": None, "failed_at": None, "job": None}
+class _SummaryCache:
+    """One part of the payload computed apart from the export, as JSON text.
+
+    get() starts a refresh when the cached one is older than TTL seconds (or
+    there is none), but returns the cached one at once if there is one, stale
+    or not. With nothing cached it waits up to wait_seconds for the refresh,
+    and returns UNAVAILABLE if that fails or is late. After a failure no
+    refresh starts for RETRY seconds.
+    """
+
+    def __init__(self, name, compute, ttl, retry, unavailable):
+        self.name, self.compute = name, compute
+        self.ttl, self.retry, self.unavailable = ttl, retry, unavailable
+        self.lock = threading.Lock()
+        self.at = self.raw = self.failed_at = self.job = None
+
+    def _run(self, job):
+        try:
+            job.raw = self.compute()
+        except Exception:
+            sys.stderr.write("%s failed:\n%s" % (self.name, traceback.format_exc()))
+        with self.lock:
+            if self.job is job:
+                self.job = None
+                if job.raw is None:
+                    self.failed_at = time.monotonic()
+                else:
+                    self.at, self.raw, self.failed_at = time.monotonic(), job.raw, None
+        job.done.set()
+
+    def get(self, wait_seconds):
+        with self.lock:
+            now = time.monotonic()
+            fresh = self.at is not None and now - self.at < self.ttl
+            resting = self.failed_at is not None and now - self.failed_at < self.retry
+            job = self.job
+            if not fresh and not resting and (job is None or now - job.started > export_deadline()):
+                job = self.job = _Job()
+                threading.Thread(target=self._run, args=(job,), name="lab-" + self.name,
+                                 daemon=True).start()
+            raw = self.raw
+        if raw is not None:
+            return raw
+        if job is not None and wait_seconds > 0 and job.done.wait(wait_seconds) and job.raw:
+            return job.raw
+        return self.unavailable
 
 
-def _run_integrity(job):
-    try:
-        job.raw = fetch_lab_data(INTEGRITY_SQL)
-    except Exception:
-        sys.stderr.write("integrity summary failed:\n" + traceback.format_exc())
-    with _integ_lock:
-        if _integ["job"] is job:
-            _integ["job"] = None
-            if job.raw is None:
-                _integ["failed_at"] = time.monotonic()
-            else:
-                _integ.update(at=time.monotonic(), raw=job.raw, failed_at=None)
-    job.done.set()
+_integrity = _SummaryCache("integrity summary", lambda: fetch_lab_data(INTEGRITY_SQL),
+                           INTEGRITY_CACHE_SECONDS, INTEGRITY_ERROR_RETRY_SECONDS,
+                           INTEGRITY_UNAVAILABLE)
+_db_status = _SummaryCache("database status", lambda: fetch_lab_data(STATUS_SQL),
+                           DB_STATUS_CACHE_SECONDS, DB_STATUS_ERROR_RETRY_SECONDS,
+                           DB_STATUS_UNAVAILABLE)
+# Reading the files does not fail (what is wrong with a file is said in its
+# entry); the fallback is for an error in the reader itself.
+_task_status = _SummaryCache(
+    "task status files", lambda: json.dumps(read_task_status(STATUS_DIR)),
+    TASK_STATUS_CACHE_SECONDS, 30.0,
+    json.dumps({"configured": True, "read_at": None,
+                "problem": "the status files could not be read; the dashboard server's "
+                           "log has the cause",
+                "expected": list(STATUS_TASKS), "files": []}))
 
 
 def integrity_json(wait_seconds):
-    """The integrity summary as JSON text for the next payload.
-
-    Starts a refresh when the cached one is older than INTEGRITY_CACHE_SECONDS
-    (or there is none), but returns the cached one at once if there is one,
-    stale or not. With nothing cached it waits up to wait_seconds for the
-    refresh, and returns INTEGRITY_UNAVAILABLE if that fails or is late.
-    """
-    with _integ_lock:
-        now = time.monotonic()
-        fresh = _integ["at"] is not None and now - _integ["at"] < INTEGRITY_CACHE_SECONDS
-        resting = (_integ["failed_at"] is not None
-                   and now - _integ["failed_at"] < INTEGRITY_ERROR_RETRY_SECONDS)
-        job = _integ["job"]
-        if not fresh and not resting and (job is None or now - job.started > export_deadline()):
-            job = _integ["job"] = _IntegrityJob()
-            threading.Thread(target=_run_integrity, args=(job,), name="lab-integrity",
-                             daemon=True).start()
-        raw = _integ["raw"]
-    if raw is not None:
-        return raw
-    if job is not None and wait_seconds > 0 and job.done.wait(wait_seconds) and job.raw:
-        return job.raw
-    return INTEGRITY_UNAVAILABLE
+    """The integrity summary as JSON text for the next payload."""
+    return _integrity.get(wait_seconds)
 
 
 # --------------------------------------------------------------------------
@@ -341,10 +675,16 @@ _inflight = None
 def _run_export(job):
     global _inflight
     try:
-        integrity_json(0)       # start a refresh, if one is due, alongside the export
+        for part in (_integrity, _db_status, _task_status):
+            part.get(0)         # start a refresh, if one is due, alongside the export
         data = fetch_lab_data(SQL)
-        waited = time.monotonic() - job.started
-        raw = merge_payload(data, integrity_json(max(1.0, export_deadline() - waited)))
+
+        def left():
+            return max(1.0, export_deadline() - (time.monotonic() - job.started))
+
+        raw = merge_payload(data, _integrity.get(left()),
+                            status_json(_db_status.get(left()), _task_status.get(left())),
+                            json.dumps(LINKS))
         raw = raw.encode("utf-8")
         job.raw, job.gz = raw, gzip.compress(raw, compresslevel=6)
     except Exception:  # DB down, bad creds, missing schema, timeout, ...
@@ -522,17 +862,49 @@ class Handler(SimpleHTTPRequestHandler):
 
 SQL = _load_sql()
 INTEGRITY_SQL = _load_sql(INTEGRITY_SQL_PATH)
+STATUS_SQL = _load_sql(STATUS_SQL_PATH)
+
+
+def _link_arg(text):
+    label, sep, url = text.partition("=")
+    if not sep or not label.strip() or not url:
+        raise argparse.ArgumentTypeError("%r is not LABEL=URL" % text)
+    problem = link_problem(url)
+    if problem:
+        raise argparse.ArgumentTypeError("%r: %s" % (url, problem))
+    return label.strip(), url
+
+
+def _forms_url_arg(text):
+    problem = link_problem(text) if text else None
+    if problem:
+        raise argparse.ArgumentTypeError("%r: %s" % (text, problem))
+    return text
 
 
 def main():
+    global STATUS_DIR, LINKS
     ap = argparse.ArgumentParser(description="Live Caras Lab dashboard server.")
     ap.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8778, help="HTTP port (default 8778)")
     ap.add_argument("--db", help="database name (overrides/sets PGDATABASE)")
+    ap.add_argument("--status-dir", metavar="DIR",
+                    help="the folder the scheduled tools write their status files "
+                         "(<task>.json) to; without it the System status panel says the "
+                         "folder is not configured")
+    ap.add_argument("--forms-url", type=_forms_url_arg, default="forms/", metavar="URL",
+                    help="the data-entry forms page, relative to the dashboard or an "
+                         "http(s) address (default forms/, where the deployment guide's "
+                         "proxy serves it); an empty value leaves the link out")
+    ap.add_argument("--link", type=_link_arg, action="append", default=[],
+                    metavar="LABEL=URL",
+                    help="another lab web tool to link from the Overview (repeatable)")
     ap.add_argument("--dump", action="store_true",
                     help="write the /api/data payload to stdout and exit")
     args = ap.parse_args()
 
+    STATUS_DIR = args.status_dir
+    LINKS = tool_links(args.forms_url, args.link)
     if args.db:
         os.environ["PGDATABASE"] = args.db
     os.environ.setdefault("PGDATABASE", "lab")
@@ -547,8 +919,10 @@ def main():
     print("  database : %s" % os.environ.get("PGDATABASE"))
     print("  data API : %sapi/data" % url)
     print("  timeouts : connect %d s, export %d s" % (connect_timeout(), statement_timeout()))
-    print("  caches   : payload %g s, integrity summary %g s"
-          % (CACHE_SECONDS, INTEGRITY_CACHE_SECONDS))
+    print("  caches   : payload %g s, integrity summary %g s, database status %g s, "
+          "status files %g s" % (CACHE_SECONDS, INTEGRITY_CACHE_SECONDS,
+                                DB_STATUS_CACHE_SECONDS, TASK_STATUS_CACHE_SECONDS))
+    print("  status   : %s" % (STATUS_DIR or "no --status-dir (the panel says so)"))
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         print("  WARNING  : listening on %s with no authentication and no TLS -- "
               "anyone who can reach this port can read the whole database export."

@@ -9,7 +9,7 @@
 --   projectMembers, projectArtifacts, subjects, sessions, events,
 --   artifacts, eventInputs, eventTypeMeta, roleMeta, tagNamespaces, tags,
 --   tagAssignments, variables, variableValues, retractions, dispositions,
---   subjectForms, NOW
+--   subjectForms, bodyWeightFields, NOW
 --
 -- The integrity summary (`integrity`) is NOT computed here: it is
 -- lab_integrity.sql, which server.py runs on its own, longer-lived cache
@@ -76,6 +76,14 @@
 --     to use for it there. An observation event's detail names its
 --     subject_form_id, so the dashboard's project and subject pages read a
 --     form entry's project from it.
+--   * Body-weight fields: `bodyWeightFields` names, for each template version
+--     (lab.form_version) that marks a field "body_weight": true, the
+--     variable that field is bound to -- the same selection as the forms
+--     server's latest weight (web/forms/server.py SQL_LATEST_WEIGHT). The
+--     dashboard's latest weight of a subject is, as on the forms page, the
+--     newest by session time of its active husbandry weights and the values
+--     of its active form entries in that field (design_docs/forms.md §2.3);
+--     the weight alert compares it with the subject's baseline weight.
 --
 -- This file is a single statement. Run it standalone to produce a static
 -- export (without the integrity summary):
@@ -328,6 +336,23 @@ subject_forms AS (
     ) ORDER BY sf.subject_id, sf.form_name, sf.subject_form_id), '[]'::json) AS j
     FROM lab.subject_form sf
     JOIN lab.form f ON f.name = sf.form_name
+),
+body_weight_fields AS (
+    -- fn_form_definition_problems holds a definition to one such field, a
+    -- number in g; the CASEs only keep a definition of another shape from
+    -- failing the whole export (it would give no row).
+    SELECT coalesce(json_agg(json_build_object(
+        'form_name', fv.form_name, 'form_version', fv.version,
+        'variable', fl.value ->> 'variable'
+    ) ORDER BY fv.form_name, fv.version, sec.n, fl.n), '[]'::json) AS j
+    FROM lab.form_version fv
+    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(fv.definition -> 'sections') = 'array'
+                                                 THEN fv.definition -> 'sections' ELSE '[]'::jsonb END)
+                       WITH ORDINALITY sec(value, n)
+    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(sec.value -> 'fields') = 'array'
+                                                 THEN sec.value -> 'fields' ELSE '[]'::jsonb END)
+                       WITH ORDINALITY fl(value, n)
+    WHERE fl.value -> 'body_weight' = 'true'::jsonb
 )
 SELECT json_build_object(
     'NOW',              (extract(epoch FROM now()) * 1000)::bigint,
@@ -353,10 +378,11 @@ SELECT json_build_object(
     'variableValues',   variable_values.j,
     'retractions',      retractions.j,
     'dispositions',     dispositions.j,
-    'subjectForms',     subject_forms.j
+    'subjectForms',     subject_forms.j,
+    'bodyWeightFields', body_weight_fields.j
 ) AS lab_data
 FROM people, probes, pipelines, storage_roots, species, projects,
      project_members, project_artifacts, subjects, sessions, events,
      artifacts, event_inputs, event_type_meta, role_meta, tag_namespaces,
      tags, tag_assignments, variables, variable_values, retractions, dispositions,
-     subject_forms;
+     subject_forms, body_weight_fields;
