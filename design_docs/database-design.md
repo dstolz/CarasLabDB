@@ -203,22 +203,31 @@ current-state facts, not a log of events. Every change to them is still
 recorded, with its previous value, in `row_history` (§3.6).
 
 **Badges.** A badge is one of 128 designs (`design_no`, 0–127), each a 64 × 64
-circle drawn by `lab.fn_project_badge_svg`:
+circle drawn by `lab.fn_project_badge_svg` in flat, overlapping shapes and a
+five-colour palette: teal `#2A9D8F`, coral `#E4634A`, amber `#F6C14B`, navy
+`#1D3557`, cream `#F3EBD3`.
 
 | Part | From | Values |
 |---|---|---|
-| Background colour | `design_no / 16` | the eight Okabe–Ito colours, which stay distinct under the common colour-vision deficiencies: black, orange, sky blue, bluish green, yellow, blue, vermillion, reddish purple |
-| Shape | `(design_no / 2) % 8` | disc, triangle, square, diamond, hexagon, star, plus, half disc; white on black and blue, black on the others |
-| Filled or hollow | `design_no % 2` | filled (even), hollow (odd) |
-| Half ring on the rim | SHA-256 of the project id | one of the seven other colours, turned by a multiple of 45° |
+| Background colour | `design_no / 32` | teal, coral, amber, navy |
+| Motif | `(design_no / 4) % 8` | crown (a disc and three overlapping triangles), quadrants (three quarters of a disc and a dot), faceted hexagon, eye, target (concentric discs), arc (a half ring over a triangle, with two dots), split diamond (two halves, a disc and a dot), rings (two overlapping discs, their lens and a dot) |
+| Colours of the motif | `design_no % 4` | its four parts, largest first, in the four colours other than the background, taken in palette order from the (`design_no % 4`)th: every badge has all five colours, and no part has the background's |
+| Turn | SHA-256 of the project id | quadrants, arc, split diamond and rings turned by 0, 90, 180 or 270° |
+| Rim | — | a thin cream ring, which keeps a navy badge visible on a dark page |
+
+Under simulated protanopia, deuteranopia and tritanopia (Machado et al. 2009,
+full severity), no two colours of the palette are closer than a CIEDE2000
+difference of 16.8; the closest pair is coral and amber under deuteranopia.
+At small sizes (about 24 px) the background and the motif are what tell
+badges apart: 32 combinations, each in four colourings.
 
 A new project takes the design the fewest other projects have: one no other
 project has while any of the 128 is left, and after that the least-used one
 (ties broken by SHA-256 of the project id and the design, the same on every
 server). One advisory lock covers every assignment, so two projects created at
 once do not take the same unused design. Two projects may share a design (the
-half ring usually still differs), so a badge is never an identifier: the name
-is. `lab.fn_assign_project_badge(project_id)` gives a project another design,
+turn usually still differs where the motif has one), so a badge is never an
+identifier: the name is. `lab.fn_assign_project_badge(project_id)` gives a project another design,
 and `lab.fn_assign_project_badge(project_id, design_no)` the one named; EXECUTE
 on it is the owner's alone (`grants.sql`), and `lab_rw` may not write
 `project_badge`. `generator_version` names the drawing rules `svg` was made

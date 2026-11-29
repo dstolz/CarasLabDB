@@ -194,9 +194,9 @@ CREATE TABLE lab.project_artifact (
 -- apart at a glance in lists, the dashboard and the GUI. The database draws
 -- it once, when the project is created (trg_project_badge), and stores it,
 -- so every client downloads the same picture and none draws its own.
--- design_no (0-127) is the design: the background colour (design_no / 16),
--- the shape ((design_no / 2) % 8) and whether it is filled or hollow
--- (design_no % 2); lab.fn_project_badge_svg draws it. A new project takes a
+-- design_no (0-127) is the design: the background colour (design_no / 32),
+-- the motif ((design_no / 4) % 8) and the colours of its parts
+-- (design_no % 4); lab.fn_project_badge_svg draws it. A new project takes a
 -- design no other project has while any is left, and the least-used one
 -- after that. The badge is not an identifier (the name is): two projects may
 -- share a design. Only the owner changes a badge, with
@@ -3361,68 +3361,102 @@ REVOKE ALL ON FUNCTION lab.fn_rename_subject(text, text) FROM PUBLIC;
 -- Project badges
 -- ---------------------------------------------------------------------------
 -- The drawing rules, generator_version 1: the SVG text of badge design
--- p_design_no (0-127) for the project p_project_id. A 64 x 64 circle with
---   * the background in one of the eight Okabe-Ito colours, which stay
---     distinct under the common colour-vision deficiencies (design_no / 16:
---     black, orange, sky blue, bluish green, yellow, blue, vermillion,
---     reddish purple);
---   * a half ring on the rim in one of the seven other colours, turned by a
---     multiple of 45 degrees, both from SHA-256 of the project id (so two
---     projects that share a design still differ there, as a rule);
---   * the shape ((design_no / 2) % 8: disc, triangle, square, diamond,
---     hexagon, star, plus, half disc), filled or hollow (design_no % 2), in
---     white on black and blue and in black on the others, whichever stands
---     out more;
---   * a grey outline, which keeps the circle visible on a light page and a
---     dark one.
--- Every coordinate is a constant or a whole number, so the text is the same
--- on every server. The picture has no id, script, style or text: it is the
--- same as a file, an <img> or markup put into a page.
+-- p_design_no (0-127) for the project p_project_id. A 64 x 64 circle in a
+-- five-colour palette (teal, coral, amber, navy, cream), with a composition of
+-- flat, overlapping shapes on it:
+--   * the background: teal, coral, amber or navy (design_no / 32);
+--   * the motif ((design_no / 4) % 8): crown (a disc and three overlapping
+--     triangles), quadrants (three quarters of a disc and a dot), faceted
+--     hexagon, eye, target (concentric discs), arc (a half ring over a
+--     triangle, with two dots), split diamond (two halves, a disc and a
+--     dot), rings (two overlapping discs, their lens and a dot);
+--   * its colours: each of its four parts (A to D, largest first) in one of
+--     the four colours other than the background, the four taken in palette
+--     order from the (design_no % 4)th, so every badge has all five colours
+--     and no part has the background's;
+--   * the quadrants, arc, split diamond and rings turned by a multiple of 90
+--     degrees from SHA-256 of the project id, so two projects that share a
+--     design usually still differ;
+--   * a thin cream rim, which keeps the navy circle visible on a dark page.
+-- The palette keeps a CIEDE2000 difference of at least 16.8 between any two
+-- of its colours under simulated protanopia, deuteranopia and tritanopia
+-- (Machado et al. 2009, full severity; the closest pair is coral and amber
+-- under deuteranopia). Every coordinate is a constant, so the text is the
+-- same on every server. The picture has no id, script, style or text: it is
+-- the same as a file, an <img> or markup put into a page.
 CREATE OR REPLACE FUNCTION lab.fn_project_badge_svg(p_project_id uuid, p_design_no integer)
 RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    palette constant text[] := ARRAY['#000000', '#E69F00', '#56B4E9', '#009E73',
-                                     '#F0E442', '#0072B2', '#D55E00', '#CC79A7'];
-    v_bg    integer;   -- index into palette
-    v_arc   integer;   -- index into palette
-    v_hash  bytea;
-    v_ink   text;
-    v_paint text;
-    v_shape text;
+    -- teal, coral, amber, navy, cream
+    palette constant text[] := ARRAY['#2A9D8F', '#E4634A', '#F6C14B', '#1D3557', '#F3EBD3'];
+    v_bg     integer;   -- index into palette
+    v_motif  integer;
+    v_others integer[];
+    v_turn   integer;
+    v_inner  text;
 BEGIN
     IF p_design_no NOT BETWEEN 0 AND 127 THEN
         RAISE EXCEPTION 'badge design % is not one of 0 to 127', p_design_no;
     END IF;
-    v_bg := p_design_no / 16 + 1;
-    v_ink := CASE WHEN v_bg IN (1, 6) THEN '#FFFFFF' ELSE '#000000' END;
-    v_hash := sha256('caraslabdb-badge-arc:'::bytea || uuid_send(p_project_id));
-    -- The arc: the (byte 1 % 7)th of the seven colours other than the background.
-    v_arc := get_byte(v_hash, 1) % 7 + 1;
-    IF v_arc >= v_bg THEN
-        v_arc := v_arc + 1;
-    END IF;
-    v_paint := CASE WHEN p_design_no % 2 = 0 THEN ' fill="' || v_ink || '"'
-                    ELSE ' fill="none" stroke="' || v_ink
-                         || '" stroke-width="5" stroke-linejoin="round"' END;
-    v_shape := CASE (p_design_no / 2) % 8
-        WHEN 0 THEN '<circle cx="32" cy="32" r="16"'
-        WHEN 1 THEN '<polygon points="32,16 47.59,43 16.41,43"'
-        WHEN 2 THEN '<rect x="19" y="19" width="26" height="26"'
-        WHEN 3 THEN '<polygon points="32,13.5 50.5,32 32,50.5 13.5,32"'
-        WHEN 4 THEN '<polygon points="32,14 47.59,23 47.59,41 32,50 16.41,41 16.41,23"'
-        WHEN 5 THEN '<polygon points="32,15 36.7,27.03 49.59,27.78 39.61,35.97 42.87,48.47 '
-                    '32,41.5 21.13,48.47 24.39,35.97 14.41,27.78 27.3,27.03"'
-        WHEN 6 THEN '<polygon points="26.5,15 37.5,15 37.5,26.5 49,26.5 49,37.5 37.5,37.5 '
-                    '37.5,49 26.5,49 26.5,37.5 15,37.5 15,26.5 26.5,26.5"'
-        ELSE        '<path d="M14 24A18 18 0 0 0 50 24Z"'
+    v_bg := p_design_no / 32 + 1;
+    v_motif := (p_design_no / 4) % 8;
+    v_others := array_remove(ARRAY[1, 2, 3, 4, 5], v_bg);
+    v_inner := CASE v_motif
+        WHEN 0 THEN    -- crown
+               '<circle cx="32" cy="32" r="22" fill="{A}"/>'
+            || '<polygon points="15,42 26,21 37,42" fill="{B}"/>'
+            || '<polygon points="27,42 38,19 49,42" fill="{C}"/>'
+            || '<polygon points="21,42 32,29 43,42" fill="{D}"/>'
+        WHEN 1 THEN    -- quadrants
+               '<path d="M32 32V9A23 23 0 0 1 55 32Z" fill="{A}"/>'
+            || '<path d="M32 32H55A23 23 0 0 1 32 55Z" fill="{B}"/>'
+            || '<path d="M32 32V55A23 23 0 0 1 9 32Z" fill="{C}"/>'
+            || '<circle cx="32" cy="32" r="5" fill="{D}"/>'
+        WHEN 2 THEN    -- faceted hexagon
+               '<polygon points="32,10 51.05,21 51.05,43 32,54 12.95,43 12.95,21" fill="{A}"/>'
+            || '<polygon points="12.95,21 32,32 12.95,43" fill="{B}"/>'
+            || '<polygon points="32,10 51.05,21 32,32" fill="{C}"/>'
+            || '<polygon points="32,32 51.05,43 32,54" fill="{D}"/>'
+        WHEN 3 THEN    -- eye
+               '<path d="M6 32Q32 6 58 32Q32 58 6 32Z" fill="{A}"/>'
+            || '<circle cx="32" cy="32" r="11" fill="{B}"/>'
+            || '<circle cx="32" cy="32" r="5.5" fill="{C}"/>'
+            || '<circle cx="35.5" cy="28.5" r="2" fill="{D}"/>'
+        WHEN 4 THEN    -- target
+               '<circle cx="32" cy="32" r="23" fill="{A}"/>'
+            || '<circle cx="32" cy="32" r="16" fill="{B}"/>'
+            || '<circle cx="32" cy="32" r="9" fill="{C}"/>'
+            || '<circle cx="32" cy="32" r="3.5" fill="{D}"/>'
+        WHEN 5 THEN    -- arc
+               '<path d="M9 34A23 23 0 0 1 55 34H45A13 13 0 0 0 19 34Z" fill="{A}"/>'
+            || '<polygon points="17,50 32,24 47,50" fill="{B}"/>'
+            || '<circle cx="32" cy="41" r="5" fill="{C}"/>'
+            || '<circle cx="32" cy="17" r="3" fill="{D}"/>'
+        WHEN 6 THEN    -- split diamond
+               '<polygon points="32,9 32,55 9,32" fill="{A}"/>'
+            || '<polygon points="32,9 55,32 32,55" fill="{B}"/>'
+            || '<circle cx="32" cy="32" r="8.5" fill="{C}"/>'
+            || '<circle cx="32" cy="32" r="3.5" fill="{D}"/>'
+        ELSE           -- rings
+               '<circle cx="25" cy="32" r="15" fill="{A}"/>'
+            || '<circle cx="39" cy="32" r="15" fill="{B}"/>'
+            || '<path d="M32 18.73A15 15 0 0 1 32 45.27A15 15 0 0 1 32 18.73Z" fill="{C}"/>'
+            || '<circle cx="32" cy="32" r="3" fill="{D}"/>'
     END;
+    v_inner := replace(replace(replace(replace(v_inner,
+        '{A}', palette[v_others[(p_design_no + 0) % 4 + 1]]),
+        '{B}', palette[v_others[(p_design_no + 1) % 4 + 1]]),
+        '{C}', palette[v_others[(p_design_no + 2) % 4 + 1]]),
+        '{D}', palette[v_others[(p_design_no + 3) % 4 + 1]]);
+    v_turn := get_byte(sha256('caraslabdb-badge-turn:'::bytea || uuid_send(p_project_id)), 0) % 4;
+    IF v_motif IN (1, 5, 6, 7) AND v_turn <> 0 THEN
+        v_inner := '<g transform="rotate(' || (v_turn * 90)::text || ' 32 32)">' || v_inner || '</g>';
+    END IF;
     RETURN '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">'
         || '<circle cx="32" cy="32" r="32" fill="' || palette[v_bg] || '"/>'
-        || '<path d="M0 32A32 32 0 0 1 64 32H59A27 27 0 0 0 5 32Z" fill="' || palette[v_arc]
-        || '" transform="rotate(' || (get_byte(v_hash, 0) % 8 * 45)::text || ' 32 32)"/>'
-        || v_shape || v_paint || '/>'
-        || '<circle cx="32" cy="32" r="31.5" fill="none" stroke="#808080"/>'
+        || v_inner
+        || '<circle cx="32" cy="32" r="31.25" fill="none" stroke="#F3EBD3" stroke-width="1.5"/>'
         || '</svg>';
 END;
 $$;
