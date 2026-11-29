@@ -231,7 +231,7 @@ classdef FakeBackend < labclient.Backend
             t = NaT("TimeZone", "UTC");
             if isfield(a, "StartedAt") && ~isnat(a.StartedAt); t = a.StartedAt; t.TimeZone = "UTC"; end
             obj.Sessions = [obj.Sessions; table(string(a.SessionId), string(a.SubjectId), string(a.Label), ...
-                double(a.StorageRootId), string(a.RelativePath), t, ...
+                double(a.StorageRootId), labclient.FakeBackend.normalizedPath(a.RelativePath), t, ...
                 'VariableNames', obj.Sessions.Properties.VariableNames)];
             id = string(a.SessionId);
         end
@@ -302,7 +302,7 @@ classdef FakeBackend < labclient.Backend
                     r = string(o.replaces);
                     if r == ""; continue; end
                     file = obj.Artifacts.artifact_id(mine & obj.Artifacts.storage_root_id == o.storage_root_id & ...
-                        obj.Artifacts.relative_path == o.relative_path & obj.Artifacts.checksum == lower(o.checksum));
+                        obj.Artifacts.relative_path == labclient.FakeBackend.normalizedPath(o.relative_path) & obj.Artifacts.checksum == lower(o.checksum));
                     if isempty(file); continue; end   % the file was registered already: nothing was to be recorded
                     if ~any(obj.Dispositions.artifact_id == r & obj.Dispositions.disposition == "replaced" & ...
                             obj.Dispositions.successor_artifact_id == file(1))
@@ -335,7 +335,7 @@ classdef FakeBackend < labclient.Backend
             for j = 1:n
                 o = req.Outputs(j);
                 hit = obj.Artifacts.storage_root_id == o.storage_root_id & ...
-                    obj.Artifacts.relative_path == o.relative_path & obj.Artifacts.checksum == lower(o.checksum);
+                    obj.Artifacts.relative_path == labclient.FakeBackend.normalizedPath(o.relative_path) & obj.Artifacts.checksum == lower(o.checksum);
                 if any(hit)
                     ids(j) = obj.Artifacts.artifact_id(find(hit, 1));
                     unchanged(j) = true;
@@ -348,7 +348,7 @@ classdef FakeBackend < labclient.Backend
                 if ids(j) == ""; ids(j) = labclient.Bundles.newId(); end
                 jsondecode(char(o.attributes_json));
                 newRows = [newRows; table(ids(j), string(req.EventId), double(o.storage_root_id), ...
-                    string(o.relative_path), lower(string(o.checksum)), double(o.size_bytes), string(o.role), ...
+                    labclient.FakeBackend.normalizedPath(o.relative_path), lower(string(o.checksum)), double(o.size_bytes), string(o.role), ...
                     string(o.format), subject, string(req.SessionId), string(o.attributes_json), ...
                     'VariableNames', obj.Artifacts.Properties.VariableNames)]; %#ok<AGROW>
             end
@@ -474,7 +474,7 @@ classdef FakeBackend < labclient.Backend
             if any(obj.Artifacts.artifact_id == a.ArtifactId)
                 error("labclient:Refused", "duplicate key value violates unique constraint artifact_pkey (fake)");
             end
-            if any(obj.Artifacts.storage_root_id == a.StorageRootId & obj.Artifacts.relative_path == a.RelativePath ...
+            if any(obj.Artifacts.storage_root_id == a.StorageRootId & obj.Artifacts.relative_path == labclient.FakeBackend.normalizedPath(a.RelativePath) ...
                     & obj.Artifacts.checksum == lower(a.Checksum))
                 error("labclient:Refused", "uq_artifact_file_original: the file is registered already (fake)");
             end
@@ -483,7 +483,7 @@ classdef FakeBackend < labclient.Backend
             end
             jsondecode(char(a.AttributesJson));
             obj.Artifacts = [obj.Artifacts; table(string(a.ArtifactId), string(a.ProducedByEventId), ...
-                double(a.StorageRootId), string(a.RelativePath), lower(string(a.Checksum)), double(a.SizeBytes), ...
+                double(a.StorageRootId), labclient.FakeBackend.normalizedPath(a.RelativePath), lower(string(a.Checksum)), double(a.SizeBytes), ...
                 string(a.Role), string(a.Format), obj.Events(k).subject_id, obj.Events(k).session_id, ...
                 string(a.AttributesJson), 'VariableNames', obj.Artifacts.Properties.VariableNames)];
             id = string(a.ArtifactId);
@@ -610,6 +610,19 @@ classdef FakeBackend < labclient.Backend
     end
 
     methods (Static, Access = private)
+        function p = normalizedPath(p)
+            %normalizedPath  P spelled as lab.fn_normalized_path spells a path, step for step.
+            %   Backslashes to '/', the white space at either end trimmed, runs of
+            %   '/' made one, '.' segments removed, a trailing '/' removed: what the
+            %   database stores and what the real backend's lookups compare with.
+            p = strrep(string(p), "\", "/");
+            p = regexprep(p, '^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$', '');
+            p = regexprep(p, '/{2,}', '/');
+            p = regexprep(p, '^(\./)+', '');
+            p = regexprep(p, '/\.(?=/|$)', '');
+            p = regexprep(p, '/$', '');
+        end
+
         function tf = isGiven(v)
             %isGiven  True for a value CarasLabDB.recordEvent writes (its pIsProvided): not [], NaN, NaT or a missing string.
             if isstring(v)
@@ -636,6 +649,8 @@ classdef FakeBackend < labclient.Backend
                 col = lower(regexprep(f, '(?<=[a-z])([A-Z])', '_$1'));
                 if col == "path_prefix"
                     keep = keep & startsWith(string(T.relative_path), string(v));
+                elseif col == "relative_path"
+                    keep = keep & string(T.relative_path) == labclient.FakeBackend.normalizedPath(v);
                 elseif col == "present_only" || col == "active_only"
                     continue
                 elseif ismember(col, string(T.Properties.VariableNames))
