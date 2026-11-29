@@ -58,7 +58,7 @@ whatever you choose consistent.
 
 | Login | Kind | Used by | Privileges |
 |---|---|---|---|
-| `postgres` | superuser, created by the installer | the backup jobs (§4.1, §4.5) and the restore runbooks only | everything |
+| `postgres` | superuser, created by the installer | the backup jobs (§4.1, §4.5), the schema drift check (§4.7) and the restore runbooks only | everything |
 | `lab_admin` | login, **not** a superuser, `CREATEROLE` | the lab's database administrator: owns the database and schema, applies migrations, creates and disables logins, renames subjects | owner of `lab` |
 | `lab_rw` | group role, never a login | inherited by every lab member, by the verifier and by the NAS search | read, append, edit the descriptive tables ([`grants.sql`](grants.sql)) |
 | `lab_ro` | group role, never a login | inherited by the dashboard and the MCP server | read only |
@@ -465,7 +465,8 @@ localhost:5432:lab:lab_scanner:CHANGE_ME_SCAN
 localhost:5432:*:postgres:POSTGRES_PASSWORD
 ```
 
-The `postgres` line is for the backup jobs only (§4.1, §4.5). Create the file in
+The `postgres` line is for the backup jobs (§4.1, §4.5) and the schema drift
+check (§4.7) only. Create the file in
 that account's profile (`C:\Users\svc-caraslabdb\AppData\Roaming\postgresql\pgpass.conf`;
 the profile exists once the account has signed in or run a task) and
 restrict it, because libpq on Windows does not check the file's
@@ -1546,7 +1547,8 @@ can be sure of it; where it says **confirm with IT**, the answer is yours.
   computer account on the network) must be able to write. Where the
   off-machine copies should live and whether they are themselves backed up:
   **confirm with IT**.
-- **Credentials** on the machine: the `postgres` password (backup jobs), and
+- **Credentials** on the machine: the `postgres` password (backup jobs and
+  the schema drift check), and
   the dashboard and verifier passwords, in the service account's password
   file with an ACL restricted to that account and Administrators (§3.2).
   The `lab_admin` password is held by the lab's administrator. Where IT
