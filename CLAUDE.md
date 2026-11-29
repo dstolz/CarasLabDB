@@ -85,7 +85,11 @@ data. It has nine parts:
   other side of 80 or 85). "On NAS", the storage chart and the Integrity
   tiles count present files (`isArtifactPresent`, each file once) and a
   tile lists exactly the rows it counts; Age is calendar days to the
-  viewer's date at `NOW` (`ageDays`). Lineage follows
+  viewer's date at `NOW` (`ageDays`). A subject page shows each of its
+  projects' badge (`projectBadges`, `projectBadge`: an `img` from a `data:`
+  URL of the stored SVG text, never markup); the demo's four are the texts
+  the database drew for its synthetic projects, embedded, never drawn in the
+  page. Lineage follows
   `fn_artifact_lineage`: every node the end of its correction chain,
   retracted ones included and marked.
 - **`web/live/`** — a *live* variant of that dashboard. It reuses the exact
@@ -98,7 +102,8 @@ data. It has nine parts:
   JSON text: never a JSON number, which the browser reads as a double), each
   artifact with its file's latest `verification`, the tag vocabulary as
   `tagNamespaces`/`tags` and the whole tag log as `tagAssignments`, the
-  variable definitions as `variables` and the whole value log as
+  variable definitions as `variables`, the project badges as
+  `projectBadges` (`svg` as stored), the whole value log as
   `variableValues` (values as text, exactly as stored), `retractions`,
   `dispositions` and `subjectForms` (`lab.subject_form` with the template's
   label: a subject's association with a project other than its own), and
@@ -222,7 +227,11 @@ data. It has nine parts:
   `kg`, which is not converted), a baseline without units is taken as g (as
   the husbandry grid and `SubjectCache` take it) and the page says so,
   anything else is said, not guessed; the server returns the
-  text stored and does no arithmetic. The MATLAB husbandry grid colours a
+  text stored and does no arithmetic. **Project badges**: `api/subject`
+  and `api/context` carry `project_badge` (the stored SVG text, NULL when
+  none) on the subject and each subject form; `badgeImg` shows it on the
+  subject card, each subject form and the entry form's title, as an `img`
+  from a `data:` URL, never as markup. The MATLAB husbandry grid colours a
   typed weight by the same rule (`CarasLabDBApp.weightBand`, BigDecimal):
   keep the two in step.
 - **`mcp-server/`** — a Python **read-only** Model Context Protocol server
@@ -670,8 +679,9 @@ records:
   `lab.project`) calls `lab.fn_assign_project_badge`, which under one
   advisory lock takes the least-used of the 128 designs (`design_no`: 4
   background colours x 8 motifs of flat, overlapping shapes x 4 colourings,
-  in a five-colour palette; ties by SHA-256 of the project id and the
-  design) and stores
+  in a five-colour palette), of those the one whose background and motif
+  (`design_no / 4`) the fewest projects have (ties by SHA-256 of the project
+  id and the design), and stores
   `lab.fn_project_badge_svg`'s text. Rules a change must keep: clients only read the text
   (`getProjectBadge` / `get_project_badge`, `File=` writes it byte for byte)
   and never draw a badge; only the owner changes one (`fn_assign_project_badge`

@@ -6,7 +6,7 @@
 -- `window.LAB_DATA` contract the dashboard's render code expects:
 --
 --   people, probes, pipelines, storageRoots, species, projects,
---   projectMembers, projectArtifacts, subjects, sessions, events,
+--   projectMembers, projectArtifacts, projectBadges, subjects, sessions, events,
 --   artifacts, eventInputs, eventTypeMeta, roleMeta, tagNamespaces, tags,
 --   tagAssignments, variables, variableValues, retractions, dispositions,
 --   subjectForms, bodyWeightFields, NOW
@@ -137,6 +137,14 @@ project_members AS (
         'project_id', project_id, 'person_id', person_id, 'role', role
     )), '[]'::json) AS j
     FROM lab.project_member
+),
+-- Each project's badge, the SVG text the database drew (lab.project_badge),
+-- exactly as stored; the page shows it as an image from a data: URL.
+project_badges AS (
+    SELECT coalesce(json_agg(json_build_object(
+        'project_id', project_id, 'design_no', design_no, 'svg', svg
+    ) ORDER BY project_id), '[]'::json) AS j
+    FROM lab.project_badge
 ),
 project_artifacts AS (
     SELECT coalesce(json_agg(json_build_object(
@@ -364,6 +372,7 @@ SELECT json_build_object(
     'projects',         projects.j,
     'projectMembers',   project_members.j,
     'projectArtifacts', project_artifacts.j,
+    'projectBadges',    project_badges.j,
     'subjects',         subjects.j,
     'sessions',         sessions.j,
     'events',           events.j,
@@ -382,7 +391,7 @@ SELECT json_build_object(
     'bodyWeightFields', body_weight_fields.j
 ) AS lab_data
 FROM people, probes, pipelines, storage_roots, species, projects,
-     project_members, project_artifacts, subjects, sessions, events,
+     project_members, project_artifacts, project_badges, subjects, sessions, events,
      artifacts, event_inputs, event_type_meta, role_meta, tag_namespaces,
      tags, tag_assignments, variables, variable_values, retractions, dispositions,
      subject_forms, body_weight_fields;

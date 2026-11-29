@@ -55,6 +55,15 @@
 
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); return node; }
 
+  // A project's badge (lab.project_badge), the SVG text the database drew,
+  // shown as an image from a data: URL (the CSP's img-src allows data:),
+  // never as markup put into the page. Nothing when the project has none.
+  function badgeImg(svg, project, size) {
+    if (typeof svg !== "string" || !svg) return null;
+    return el("img", { class: "pbadge" + (size ? " " + size : ""), alt: "", title: project ? "Project " + project : null,
+      src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg) });
+  }
+
   const pad2 = (n) => String(n).padStart(2, "0");
   const ZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { return ""; } })();
 
@@ -811,7 +820,8 @@
     const card = el("div", { class: "card", id: "subject-card" });
     card.appendChild(el("div", { class: "row between gap" },
       el("h2", { text: s.subject_id }),
-      el("span", { class: "muted", text: [s.species, s.sex !== "U" ? (s.sex === "F" ? "female" : "male") : "sex unknown", "project " + s.project].filter(Boolean).join(" · ") })));
+      el("span", { class: "muted" }, [s.species, s.sex !== "U" ? (s.sex === "F" ? "female" : "male") : "sex unknown"].filter(Boolean).join(" · ") + " · ",
+        badgeImg(s.project_badge, s.project), "project " + s.project)));
     if (S.subjectKept) card.appendChild(el("div", { class: "small muted kept-note", text: `As read in this browser at ${fmtDateTime(new Date(S.subjectAt))}: the server cannot be reached.` }));
     if (s.is_endpointed) card.appendChild(el("div", { class: "alert error", text: `This subject has an endpoint event (${fmtDateTime(s.endpoint_at)}). Check that you have the right animal.` }));
     if (S.subject.baseline) card.appendChild(baselineLine());
@@ -823,7 +833,7 @@
         const id = String(f.subject_form_id);
         const upgrade = f.latest_version > f.form_version && !f.retired_at;
         list.appendChild(el("div", { class: "sf" + (id === S.sfId ? " selected" : "") },
-          el("div", { class: "title", text: f.form_label }),
+          el("div", { class: "title" }, badgeImg(f.project_badge, f.project, "lg"), f.form_label),
           el("div", { class: "small muted", text: `${f.form_name} · v${f.form_version} · project ${f.project}` }),
           el("div", { class: "small", text: `${f.n_entries} entr${f.n_entries === 1 ? "y" : "ies"}${f.last_entry_at ? ", last " + fmtDateTime(f.last_entry_at) : ""}` }),
           f.retired_at ? el("div", { class: "chip", text: "retired" }) : null,
@@ -1309,7 +1319,7 @@
     const card = el("div", { class: "card" });
     const title = ed.mode === "correct" ? `Correct the entry of ${ed.entry.session_label}` : `${sf.form_label}`;
     card.appendChild(el("div", { class: "row between gap" },
-      el("h2", { text: title }),
+      el("h2", null, badgeImg(sf.project_badge, sf.project, "lg"), title),
       el("span", { class: "muted small", text: `${sf.form_name} · version ${bundle.version} · project ${sf.project}` })));
     if (S.ctxKept) card.appendChild(el("div", { class: "alert", text: `Offline: this form is as read in this browser at ${fmtDateTime(new Date(S.ctxAt))}. Its version of the template, the top of the form and the previous entry are as they were then. The database checks the entry again when it is sent, and refuses it if the subject's form has moved to another version of the template since.` }));
     if (c.subject.is_endpointed) card.appendChild(el("div", { class: "alert error", text: "This subject has an endpoint event. Check the animal before entering data." }));

@@ -46,8 +46,11 @@ recorded under that login.
    it with the arrow keys and Enter. The subject's forms appear, grouped by
    project, under its **baseline weight**, which can be changed there
    (§2.3), and its latest weight. The card turns orange when that weight is
-   below 85% of the baseline and red at 80% or lower (§2.3). The page opens
-   the form you used last, or the only one.
+   below 85% of the baseline and red at 80% or lower (§2.3). Each form, the
+   subject's own project and the form being filled in carry the project's
+   badge, the picture the database drew for the project when it was created
+   (`lab.project_badge`); the page shows the stored picture and draws none.
+   The page opens the form you used last, or the only one.
 2. **No form yet?** Pick a template under *Add a form from a template*. Pick
    the project (the subject's own is preselected), then press *Add*.
 3. **The top of the form** shows what the template's designer chose: the

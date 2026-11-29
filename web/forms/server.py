@@ -394,17 +394,20 @@ SQL_PROJECTS = """
 SELECT project_id, name, is_active FROM lab.project ORDER BY NOT is_active, lower(name)
 """
 SQL_SUBJECT = """
-SELECT s.subject_id, s.project_id, p.name AS project, s.species_code, sp.common_name AS species,
+SELECT s.subject_id, s.project_id, p.name AS project, pb.svg AS project_badge,
+       s.species_code, sp.common_name AS species,
        s.sex, s.strain, s.genotype, s.source, s.date_of_birth, s.notes,
        sc.latest_weight_g, sc.latest_weight_at, sc.is_endpointed, sc.endpoint_at
 FROM lab.subject s
 JOIN lab.project p ON p.project_id = s.project_id
+LEFT JOIN lab.project_badge pb ON pb.project_id = s.project_id
 LEFT JOIN lab.species sp ON sp.code = s.species_code
 JOIN lab.subject_current sc ON sc.subject_id = s.subject_id
 WHERE s.subject_id = %s
 """
 SQL_SUBJECT_FORMS = """
-SELECT sf.subject_form_id, sf.subject_id, sf.project_id, p.name AS project, sf.form_name,
+SELECT sf.subject_form_id, sf.subject_id, sf.project_id, p.name AS project,
+       pb.svg AS project_badge, sf.form_name,
        f.label AS form_label, sf.form_version,
        (SELECT max(v.version) FROM lab.form_version v WHERE v.form_name = sf.form_name)
            AS latest_version,
@@ -415,12 +418,14 @@ SELECT sf.subject_form_id, sf.subject_id, sf.project_id, p.name AS project, sf.f
          WHERE oa.subject_form_id = sf.subject_form_id) AS last_entry_at
 FROM lab.subject_form sf
 JOIN lab.project p ON p.project_id = sf.project_id
+LEFT JOIN lab.project_badge pb ON pb.project_id = sf.project_id
 JOIN lab.form f ON f.name = sf.form_name
 WHERE sf.subject_id = %s
 ORDER BY sf.retired_at IS NOT NULL, lower(p.name), sf.created_at, sf.form_name
 """
 SQL_SUBJECT_FORM = """
 SELECT sf.subject_form_id, sf.subject_id, sf.project_id, p.name AS project,
+       pb.svg AS project_badge,
        p.description AS project_description, p.started_on AS project_started_on,
        sf.form_name, f.label AS form_label, f.description AS form_description,
        sf.form_version, sf.retired_at,
@@ -428,6 +433,7 @@ SELECT sf.subject_form_id, sf.subject_id, sf.project_id, p.name AS project,
            AS latest_version
 FROM lab.subject_form sf
 JOIN lab.project p ON p.project_id = sf.project_id
+LEFT JOIN lab.project_badge pb ON pb.project_id = sf.project_id
 JOIN lab.form f ON f.name = sf.form_name
 WHERE sf.subject_form_id = %s
 """
