@@ -9,7 +9,9 @@ classdef CarasLabDBApp < handle
 %   that should never have been recorded (Ctrl+Delete); enter the day's
 %   weights and water for all animals at once (Ctrl+H); show the database's
 %   integrity report (Ctrl+I), from which a missing file is looked for by
-%   its checksum and its new place recorded; list the NAS directories that
+%   its checksum and its new place recorded; check whether the selected
+%   file is where it is recorded and, if it is missing, find it by its
+%   contents (Locate file…, Ctrl+O); list the NAS directories that
 %   are searched for new files, and how often (Ctrl+Shift+D; editable by the
 %   schema owner or a login granted it); export any filtered table to the base
 %   workspace; and run vetted read-only custom SQL with history recall.
@@ -67,7 +69,8 @@ classdef CarasLabDBApp < handle
         showVariableEditor(obj, kind, entityId)
         showRetractDialog(obj, kind, entityId)
         saved = showFileDispositionDialog(obj, artifactId)
-        nRecorded = showFindFileDialog(obj, artifactIds, findings)
+        nRecorded = showFindFileDialog(obj, artifactIds, findings, opts)
+        nRecorded = showFileAccessDialog(obj, artifactId)
         showHusbandryEntry(obj)
         showIntegrityReport(obj)
         showScanDirectoriesDialog(obj)
@@ -92,6 +95,8 @@ classdef CarasLabDBApp < handle
         [v, err] = parseNumber(txt)
         [band, pctText] = weightBand(weightText, baselineText)
         t = wallClockTime(day, hh, mm, opts)
+        a = fileAccess(mount, rel, opts)
+        [kind, label, text] = recoveryVerdict(c)
         s = formatValue(v)
         tf = confirmChanges(fig, what, changes, note)
         s = describeRow(db, kind, entityId)
@@ -319,6 +324,7 @@ classdef CarasLabDBApp < handle
             %   Ctrl+D Edit/Supersede · Ctrl+T Tags, Ctrl+L Variables and
             %   Ctrl+Delete Retract for the selected row ·
             %   Ctrl+Shift+F File disposition of the selected artifact ·
+            %   Ctrl+O Locate the selected artifact's file ·
             %   Ctrl+Shift+D Scan directories (tested before Ctrl+D) ·
             %   Ctrl+H Daily husbandry · Ctrl+I Integrity report ·
             %   Enter Apply filters (browse tabs) ·
@@ -364,6 +370,8 @@ classdef CarasLabDBApp < handle
                 obj.onEditVariables();
             elseif key == "delete" && ctrl
                 obj.onRetract();
+            elseif key == "o" && ctrl
+                obj.onLocateFile();
             elseif key == "h" && ctrl
                 obj.onHusbandry();
             elseif key == "i" && ctrl
@@ -454,6 +462,25 @@ classdef CarasLabDBApp < handle
                 return
             end
             obj.showFileDispositionDialog(id);
+        end
+
+        function onLocateFile(obj, ~, ~)
+            %ONLOCATEFILE Is the selected artifact's file where it is recorded? Find it if not (Ctrl+O).
+            d = obj.pCurrentTabDef();
+            if isempty(d) || d.Entity ~= "artifact"
+                uialert(obj.Fig, "Select a file on the Artifacts tab to see whether it is " + ...
+                    "where CarasLabDB expects it.", "Locate file");
+                return
+            end
+            [~, id] = obj.pRequireSelection("Locate file", "Select a row first.");
+            if ismissing(id)
+                return
+            end
+            try
+                obj.showFileAccessDialog(id);
+            catch accessErr
+                uialert(obj.Fig, string(accessErr.message), "Locate file");
+            end
         end
 
         function onHusbandry(obj, ~, ~)
