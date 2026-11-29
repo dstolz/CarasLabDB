@@ -185,14 +185,35 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
 
         function id = supersede(tc, eventId)
             %supersede  Correct event EVENTID (a new version that supersedes it); the new version's id.
+            %   As CarasLabDB.supersedeEvent, each active file of the event is
+            %   re-pointed: a new row of the new version, describing the same
+            %   file, supersedes the file's row.
             if isa(tc.Be, "labclient.FakeBackend")
                 req = tc.request("behavior", struct("task", "detect", "trials_completed", 12));
                 tc.Be.recordEvent(req);
                 id = string(req.EventId);
                 tc.Be.Superseded = [tc.Be.Superseded; table(string(eventId), id, ...
                     'VariableNames', {'event_id', 'superseded_by'})];
+                A = tc.Be.artifacts(struct("ProducedByEventId", string(eventId)));
+                for k = 1:height(A)
+                    row = tc.Be.Artifacts(tc.Be.Artifacts.artifact_id == A.artifact_id(k), :);
+                    row.artifact_id = string(labclient.Bundles.newId());
+                    row.produced_by_event_id = id;
+                    tc.Be.Artifacts = [tc.Be.Artifacts; row];
+                    tc.Be.SupersededArtifacts = [tc.Be.SupersededArtifacts; table(string(A.artifact_id(k)), ...
+                        row.artifact_id, 'VariableNames', {'artifact_id', 'superseded_by'})];
+                end
             else
                 id = string(tc.Fx.Db.supersedeEvent(eventId));
+            end
+        end
+
+        function retractFile(tc, artifactId)
+            %retractFile  Retract artifact row ARTIFACTID, as a person does (lab.fn_retract).
+            if isa(tc.Be, "labclient.FakeBackend")
+                tc.Be.RetractedArtifacts(end + 1, 1) = string(artifactId);
+            else
+                tc.Fx.Db.retractArtifact(artifactId, "BackendContractTests: entered in error");
             end
         end
 
@@ -457,6 +478,42 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifyEqual(labclient.Outbox.stateOf(fb2.bundle_id), "held", tc.said(fb2.bundle_id));
             tc.verifySubstring(labclient.Outbox.note(fb2.bundle_id, "held").reason, "which was retracted");
             tc.verifyEqual(height(tc.Be.artifacts(struct("ArtifactId", id2))), 0);
+        end
+
+        function aSaveAfterTheEventWasCorrectedReplacesItsFileInForce(tc, Kind)
+            % a toolbox names the first version of its file at every save (Replaces); a person's correction of
+            % the event since re-pointed the file to a new row, so the row named is superseded: the save still
+            % replaces the file, through that row's version in force, and nothing is left present beside it
+            tc.start(Kind);
+            name = "fixed/s.mat";
+            [ev, a0] = tc.behavior(name, 1);
+            tc.send(ev);
+            tc.assertEqual(labclient.Outbox.stateOf(ev.bundle_id), "done", tc.said(ev.bundle_id));
+            tc.supersede(ev.bundle_id);
+            a1 = tc.presentAt(name);
+            tc.assertEqual(numel(a1), 1, "the correction re-pointed the file: one row of it in force");
+            tc.assertNotEqual(a1, string(a0), "the row in force is the correction's");
+            [fb, id] = tc.savedAgain(ev, name, 2, a0, datetime("now", "TimeZone", "UTC"));
+            tc.send(fb);
+            tc.verifyEqual(labclient.Outbox.stateOf(fb.bundle_id), "done", tc.said(fb.bundle_id));
+            tc.verifyEqual(tc.presentAt(name), string(id), "the new bytes are the one file at the path");
+            D = tc.Be.fileDisposition(a1);
+            tc.assertEqual(height(D), 1, "the file in force is recorded as gone");
+            tc.verifyEqual([string(D.disposition(1)), string(D.successor_artifact_id(1))], ["replaced", string(id)]);
+            tc.verifySubstring(labclient.Outbox.note(fb.bundle_id, "done").reason, a1);
+            tc.verifyEqual(height(tc.Be.fileDisposition(a0)), 1, "the superseded row's file is the same file");
+
+            % a row withdrawn since (retracted) is not marked replaced: the save says so
+            [ev2, b0] = tc.behavior("withdrawn/s.mat", 3);
+            tc.send(ev2);
+            tc.assertEqual(labclient.Outbox.stateOf(ev2.bundle_id), "done", tc.said(ev2.bundle_id));
+            tc.retractFile(b0);
+            [fb2, id2] = tc.savedAgain(ev2, "withdrawn/s.mat", 4, b0, datetime("now", "TimeZone", "UTC"));
+            tc.send(fb2);
+            tc.verifyEqual(labclient.Outbox.stateOf(fb2.bundle_id), "done", tc.said(fb2.bundle_id));
+            tc.verifySubstring(labclient.Outbox.note(fb2.bundle_id, "done").reason, "withdrawn");
+            tc.verifyEqual(tc.presentAt("withdrawn/s.mat"), string(id2));
+            tc.verifyEqual(height(tc.Be.fileDisposition(b0)), 0, "nothing is recorded against a withdrawn row");
         end
 
         function aFileWrittenAgainWithEarlierBytesIsRestored(tc, Kind)

@@ -55,6 +55,16 @@ classdef Api
     %        claim goes back with its note's flags. FakeBackend: Retracted,
     %        Superseded, eventRows(ActiveOnly=false), and a reused output
     %        file restored and its "replaces" recorded, as the database does.
+    %     6  A replacement (Sync.replaceFile) whose Replaces names a row a
+    %        correction superseded since (a correction of the event re-points
+    %        its files to new rows of the same file) replaces that row's
+    %        version in force; a version in force that is retracted, or at
+    %        another place, is noted and left. Whether a file is gone is the
+    %        file's, whichever of its rows a disposition was recorded against.
+    %        Backend.fileDisposition (lab.artifact_disposition_latest).
+    %        FakeBackend: RetractedArtifacts, SupersededArtifacts,
+    %        artifacts(ActiveOnly=false) as lab.artifact_version, and every
+    %        disposition read by file, as the database reads it.
     %
     %   The version is about what toolboxes call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -63,7 +73,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 5   % see the list above when this changes, and add to it
+        Version = 6   % see the list above when this changes, and add to it
     end
 
     methods (Static)

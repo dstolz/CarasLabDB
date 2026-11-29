@@ -29,7 +29,15 @@ classdef FakeBackend < labclient.Backend
     %   (event_id, and superseded_by, an event of Events). eventRows answers
     %   as lab.event_active, or with ActiveOnly=false as lab.event_version
     %   (superseded_by, is_current, is_retracted); a withdrawn event's files
-    %   stay in Artifacts, as lab.artifact_active keeps them. Fail makes the next
+    %   stay in Artifacts, as lab.artifact_active keeps them. Of an artifact
+    %   row likewise: RetractedArtifacts lists the rows retracted,
+    %   SupersededArtifacts the rows corrected (artifact_id, superseded_by,
+    %   a row of Artifacts: a correction of an event re-points its files to
+    %   new rows that describe the same file); artifacts answers as
+    %   lab.artifact_active, or with ActiveOnly=false as lab.artifact_version.
+    %   A disposition belongs to the file (root, path, checksum), whichever
+    %   row of it it was recorded against: fileDisposition, PresentOnly and
+    %   the disposition policy read it so. Fail makes the next
     %   call of a method fail: struct("Method", "recordEvent", "Identifier",
     %   "CarasLabDB:transactionInterrupted", "Message", "...", "AfterWrite",
     %   false); AfterWrite true writes first and then fails, as a commit
@@ -83,6 +91,9 @@ classdef FakeBackend < labclient.Backend
         Retracted (:,1) string = strings(0, 1)   % ids of the events retracted since they were written
         Superseded table = table(strings(0, 1), strings(0, 1), ...
             'VariableNames', {'event_id', 'superseded_by'})   % the events corrected, and the event that corrected each
+        RetractedArtifacts (:,1) string = strings(0, 1)   % ids of the artifact rows retracted since they were written
+        SupersededArtifacts table = table(strings(0, 1), strings(0, 1), ...
+            'VariableNames', {'artifact_id', 'superseded_by'})   % the artifact rows corrected, and the row that corrected each
     end
 
     properties (SetAccess = private)
@@ -161,14 +172,28 @@ classdef FakeBackend < labclient.Backend
         end
 
         function T = artifacts(obj, filters)
+            %artifacts  As lab.artifact_active; ActiveOnly=false as lab.artifact_version; PresentOnly=true as lab.artifact_present.
             obj.requireOpen("artifacts");
             T = labclient.FakeBackend.filterRows(obj.Artifacts, filters);
+            sup = strings(height(T), 1);
+            for k = 1:height(T)
+                j = find(obj.SupersededArtifacts.artifact_id == T.artifact_id(k), 1);
+                if ~isempty(j); sup(k) = obj.SupersededArtifacts.superseded_by(j); end
+            end
+            ret = reshape(ismember(T.artifact_id, obj.RetractedArtifacts), [], 1);
+            if isfield(filters, "ActiveOnly") && isequal(filters.ActiveOnly, false)
+                T.superseded_by = sup;
+                T.is_current = sup == "" & ~ret;
+                T.is_retracted = ret;
+            else
+                T = T(sup == "" & ~ret, :);
+            end
             if isfield(filters, "PresentOnly") && isequal(filters.PresentOnly, true)
-                % as lab.artifact_present: not replaced, moved or deleted since (or restored)
+                % as lab.artifact_present: its file not replaced, moved or deleted since (or restored)
                 gone = false(height(T), 1);
                 for k = 1:height(T)
-                    D = obj.Dispositions(obj.Dispositions.artifact_id == T.artifact_id(k), :);
-                    gone(k) = height(D) > 0 && D.disposition(end) ~= "restored";
+                    D = obj.fileDisposition(T.artifact_id(k));
+                    gone(k) = height(D) > 0 && D.disposition(1) ~= "restored";
                 end
                 T = T(~gone, :);
             end
@@ -336,10 +361,16 @@ classdef FakeBackend < labclient.Backend
                 o = req.Outputs(j);
                 hit = obj.Artifacts.storage_root_id == o.storage_root_id & ...
                     obj.Artifacts.relative_path == labclient.FakeBackend.normalizedPath(o.relative_path) & obj.Artifacts.checksum == lower(o.checksum);
-                if any(hit)
-                    ids(j) = obj.Artifacts.artifact_id(find(hit, 1));
+                withdrawn = ismember(obj.Artifacts.artifact_id, obj.RetractedArtifacts) | ...
+                    ismember(obj.Artifacts.artifact_id, obj.SupersededArtifacts.artifact_id);
+                if any(hit & ~withdrawn)   % the file's active row, as lab.artifact_active gives it
+                    ids(j) = obj.Artifacts.artifact_id(find(hit & ~withdrawn, 1));
                     unchanged(j) = true;
                     continue
+                end
+                if any(hit)
+                    error("CarasLabDB:fileWithdrawn", "every row of the file %s is withdrawn (fake)", ...
+                        obj.Artifacts.artifact_id(find(hit, 1)));
                 end
                 if ~any(obj.Roots.root_id == o.storage_root_id)
                     error("labclient:Refused", "storage root %d does not exist (fake foreign key)", o.storage_root_id);
@@ -370,8 +401,8 @@ classdef FakeBackend < labclient.Backend
             doneAt.TimeZone = "UTC";
             for j = reshape(find(unchanged), 1, [])
                 % the same bytes written again: a file recorded as gone is back (restored)
-                D = obj.Dispositions(obj.Dispositions.artifact_id == ids(j), :);
-                if height(D) > 0 && D.disposition(end) ~= "restored"
+                D = obj.fileDisposition(ids(j));   % the file's, as CarasLabDB.recordEvent reads it (LatestPerFile)
+                if height(D) > 0 && D.disposition(1) ~= "restored"
                     dsp = [dsp; table(ids(j), "restored", "", doneAt, 'VariableNames', ...
                         obj.Dispositions.Properties.VariableNames)]; %#ok<AGROW>
                 end
@@ -432,6 +463,26 @@ classdef FakeBackend < labclient.Backend
         function T = dispositions(obj, artifactId)
             obj.requireOpen("dispositions");
             T = flipud(obj.Dispositions(obj.Dispositions.artifact_id == string(artifactId), :));   % newest first
+            if ~obj.DispositionTimes; T.occurred_at = []; end
+        end
+
+        function T = fileDisposition(obj, artifactId)
+            %fileDisposition  As lab.artifact_disposition_latest: the newest disposition of artifact ARTIFACTID's file.
+            %   Whichever row of the file (root, path, checksum) it was recorded
+            %   against (disposed_artifact_id); no row: never disposed of.
+            obj.requireOpen("fileDisposition");
+            T = obj.Dispositions([], :);
+            T.disposed_artifact_id = strings(0, 1);
+            k = find(obj.Artifacts.artifact_id == string(artifactId), 1);
+            if isempty(k); return; end
+            rows = obj.Artifacts.artifact_id(obj.Artifacts.storage_root_id == obj.Artifacts.storage_root_id(k) ...
+                & obj.Artifacts.relative_path == obj.Artifacts.relative_path(k) ...
+                & obj.Artifacts.checksum == obj.Artifacts.checksum(k));
+            j = find(ismember(obj.Dispositions.artifact_id, rows), 1, "last");   % the newest
+            if isempty(j); return; end
+            T = obj.Dispositions(j, :);
+            T.disposed_artifact_id = T.artifact_id;
+            T.artifact_id = string(artifactId);
             if ~obj.DispositionTimes; T.occurred_at = []; end
         end
 
@@ -497,7 +548,10 @@ classdef FakeBackend < labclient.Backend
             if isempty(k)
                 error("labclient:Refused", "artifact %s does not exist (fake foreign key)", d.ArtifactId);
             end
-            prev = obj.Dispositions(obj.Dispositions.artifact_id == d.ArtifactId, :);
+            prev = obj.Dispositions(ismember(obj.Dispositions.artifact_id, obj.Artifacts.artifact_id( ...
+                obj.Artifacts.storage_root_id == obj.Artifacts.storage_root_id(k) ...
+                & obj.Artifacts.relative_path == obj.Artifacts.relative_path(k) ...
+                & obj.Artifacts.checksum == obj.Artifacts.checksum(k))), :);   % the file's, as the policy reads it
             gone = height(prev) > 0 && prev.disposition(end) ~= "restored";
             if d.Disposition == "restored"
                 if ~gone; error("labclient:Refused", "the file is present: it cannot be restored (fake)"); end

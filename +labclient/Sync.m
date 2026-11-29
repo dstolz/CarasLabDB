@@ -1050,14 +1050,75 @@ classdef Sync
             %   show as present at the new file's place, and a replacement
             %   whose time cannot be read (noted). Sent again, nothing is
             %   recorded twice.
+            %
+            %   A person's correction of the event re-points its files to new
+            %   rows that describe the same file, so the row named may be
+            %   superseded since: it is followed through its corrections to
+            %   the version in force (versionInForce), which is then the
+            %   earlier file. A version in force that is retracted, or that a
+            %   correction put at another place, is noted and left. Whether a
+            %   file is gone is the file's (fileDisposition), whichever of its
+            %   rows a disposition was recorded against, as the database's
+            %   disposition policy reads it.
             notes = strings(1, 0);
             old = string(it.replaces);
             newId = string(newId);
             if old == "" || old == newId; return; end
-            if height(be.artifacts(struct("ArtifactId", old))) == 0
-                notes = "the replaced file " + old + " is not in the database, not marked replaced";
+            [cur, why] = labclient.Sync.versionInForce(be, old);
+            if why ~= ""
+                notes = why;
                 return
             end
+            if cur == newId; return; end
+            if cur ~= old
+                P = be.artifacts(struct("ArtifactId", cur));
+                N = be.artifacts(struct("ArtifactId", newId));
+                if ~labclient.Sync.samePlace(P, N)
+                    notes = "the replaced file " + old + " was corrected since to a file at another place (" + ...
+                        cur + "): not marked replaced";
+                    return
+                end
+                notes = "the replaced file " + old + " was corrected since: its version in force " + cur + ...
+                    " is the one replaced";
+            end
+            notes = [notes, labclient.Sync.replaceVersion(be, cur, newId, capturedAt)];
+        end
+
+        function [id, why] = versionInForce(be, id)
+            %versionInForce  Artifact row ID followed through its corrections to the version in force; WHY ("" or a sentence) when there is none.
+            %   lab.artifact_version's superseded_by is followed, at most
+            %   ReplaceHops times. A row the database does not have, or a
+            %   version in force that is retracted: WHY says so, and nothing is
+            %   to be marked replaced.
+            why = "";
+            first = id;
+            for hop = 0:labclient.Sync.ReplaceHops
+                A = be.artifacts(struct("ArtifactId", id, "ActiveOnly", false));   % every version
+                if height(A) == 0
+                    why = "the replaced file " + first + " is not in the database, not marked replaced";
+                    return
+                end
+                next = "";
+                if any(string(A.Properties.VariableNames) == "superseded_by")
+                    next = string(A.superseded_by(1));
+                    if ismissing(next); next = ""; end
+                end
+                if next == ""
+                    if any(string(A.Properties.VariableNames) == "is_retracted") && isequal(logical(A.is_retracted(1)), true)
+                        why = "the replaced file " + first + " is withdrawn (its row " + id + ...
+                            " was retracted): not marked replaced";
+                    end
+                    return
+                end
+                id = next;
+            end
+            why = "the replaced file " + first + " was corrected more than " + labclient.Sync.ReplaceHops + ...
+                " times: not marked replaced";
+        end
+
+        function notes = replaceVersion(be, old, newId, capturedAt)
+            %replaceVersion  replaceFile's work once OLD is a version in force: record it (or its present successor) as replaced by NEWID.
+            notes = strings(1, 0);
             when = labclient.Sync.parseTime(capturedAt);
             if ~labclient.Sync.disposed(be, old)
                 be.addDisposition(struct("ArtifactId", old, "Disposition", "replaced", ...
@@ -1070,14 +1131,16 @@ classdef Sync
             seen = old;
             atPath = false;
             for hop = 1:labclient.Sync.ReplaceHops
-                D = be.dispositions(cur);
-                if height(D) == 0 || string(D.disposition(1)) == "restored"   % newest first
+                D = be.fileDisposition(cur);   % the file's newest disposition, whichever row it names
+                if height(D) == 0 || string(D.disposition(1)) == "restored"
                     atPath = true;
                     break
                 end
                 if string(D.disposition(1)) ~= "replaced"; return; end   % moved or deleted: nothing of this chain is at the path
                 next = string(D.successor_artifact_id(1));
                 if ismissing(next) || next == ""; return; end   % replaced by bytes that were never registered
+                [next, why] = labclient.Sync.versionInForce(be, next);   % a successor corrected since: its version in force
+                if why ~= ""; return; end                       % withdrawn since: nothing of this chain is at the path
                 if next == newId; return; end                   % the chain leads to the new file: recorded before
                 if any(seen == next); return; end               % a loop: left
                 at = labclient.Sync.whenOf(D);
@@ -1122,8 +1185,11 @@ classdef Sync
 
         function tf = disposed(be, id)
             %disposed  True when artifact ID's file is recorded as gone (replaced, moved or deleted, not restored since).
-            D = be.dispositions(id);
-            tf = height(D) > 0 && string(D.disposition(1)) ~= "restored";   % newest first
+            %   The file's (root, path, checksum), whichever of its rows the
+            %   disposition was recorded against: a correction's new row of a
+            %   file shares what became of it, as the database's policy reads it.
+            D = be.fileDisposition(id);
+            tf = height(D) > 0 && string(D.disposition(1)) ~= "restored";
         end
 
         function overwritten(be, there, newId, capturedAt)
@@ -1268,6 +1334,13 @@ classdef Sync
             if ~isdatetime(x) || ~isscalar(x) || isnat(x); return; end
             if isempty(x.TimeZone); x.TimeZone = "local"; end
             t = x;
+        end
+
+        function tf = samePlace(A, B)
+            %samePlace  True when artifact rows A and B (one row each) are at one root and path.
+            tf = height(A) == 1 && height(B) == 1 ...
+                && double(A.storage_root_id(1)) == double(B.storage_root_id(1)) ...
+                && string(A.relative_path(1)) == string(B.relative_path(1));
         end
 
         function tf = otherBytesAtTheSamePlace(A, B)
