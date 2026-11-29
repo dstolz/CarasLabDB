@@ -94,14 +94,27 @@ data. It has nine parts:
   It **writes, as each member's own
   login**: the page's sign-in opens a psycopg connection with the member's
   login and password, kept in memory per browser session (HttpOnly,
-  SameSite=Strict cookie; the password is dropped after connecting). Never
+  SameSite=Strict cookie; the server keeps no copy of the password, but
+  libpq keeps it inside the open connection, `conn.info.password`, until the
+  session ends). Never
   replace that with a shared login. POSTs need `X-CarasLab-Forms: 1` and a
-  same-origin `Origin`; JSON bodies refuse fractional numbers, since every
+  same-origin `Origin`, and those with a session `X-CarasLab-Login`, the
+  login the page shows (an outbox item: its author's): one naming another
+  login than the cookie's session (a sign-in in another tab) is 401
+  `signed_out` with nothing done, so nothing is recorded under a login the
+  page does not show. Only a lost connection (closed, or SQLSTATE class 08)
+  signs a member out; a timeout or deadlock is a retryable 503. JSON bodies
+  refuse fractional numbers, since every
   value travels as the text typed. After each change `csv_export.py`
   regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`)
   from the database: atomic replace, `_manifest.json` of the hashes it wrote,
   hand-edited files renamed aside, locked files retried every minute as the
-  `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all. The page uses
+  `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all;
+  `csv_export.root_lock` (a thread lock and a file lock on
+  `_manifest.lock`, shared with `--rebuild-csv`) is held from reading a
+  subject's entries to writing its file. Times are in `--csv-time-zone`, else
+  the login's own default zone (the session's reset value: connections set
+  UTC with `SET`, never with a startup option). The page uses
   no external resources and no inline script (strict CSP), puts all
   user-typed text in with `textContent`, uses relative URLs (it is served
   under `/forms/` by the proxy), and keeps every entry in an IndexedDB outbox

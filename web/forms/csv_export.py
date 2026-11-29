@@ -33,10 +33,18 @@ When the file cannot be replaced (on Windows, Excel holds an open CSV
 locked), write_subject_csv reports "pending" and changes nothing; the caller
 tries again later. The database commit it follows stands either way.
 
+One lock (root_lock) is held from the reading of a subject's entries to the
+writing of its file, and around every change to the manifest: a thread lock
+in this process and a lock on <csv-root>/_manifest.lock, which the forms
+server and its --rebuild-csv (another process) both take. So a file is never
+written from an older reading of the database than the one written before
+it, and two processes never write the manifest from two readings of it.
+
 Standard library only; the database is reached through the connection the
 caller passes (psycopg 3).
 """
 
+import contextlib
 import csv
 import datetime as _dt
 import hashlib
@@ -46,8 +54,10 @@ import os
 import re
 import secrets
 import threading
+import time
 
 MANIFEST = "_manifest.json"
+LOCK_FILE = "_manifest.lock"
 MOVED_DIR = "_moved"
 
 # Metadata columns, before the variables. Variable names are lower case
@@ -71,9 +81,47 @@ _WINDOWS_RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", 
 _BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 MAX_COMPONENT = 80
 
+_process_lock = threading.Lock()
 _manifest_lock = threading.Lock()
-_key_locks = {}
-_key_locks_guard = threading.Lock()
+
+if os.name == "nt":
+    import msvcrt
+
+    def _lock_file(fh):
+        # LK_LOCK gives up after 10 seconds; a rebuild can hold the lock
+        # longer than that between two subjects, so wait without a limit.
+        while True:
+            fh.seek(0)
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                time.sleep(0.05)
+
+    def _unlock_file(fh):
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _lock_file(fh):
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+
+    def _unlock_file(fh):
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def root_lock(root):
+    """The CSV root's lock (see the module's help): held in this process and,
+    through <root>/_manifest.lock, across processes. Not reentrant."""
+    with _process_lock:
+        with open(os.path.join(root, LOCK_FILE), "a+b") as fh:
+            _lock_file(fh)
+            try:
+                yield
+            finally:
+                _unlock_file(fh)
 
 
 def sanitize_component(name):
@@ -147,9 +195,13 @@ ORDER BY oa.occurred_at, oa.entry_id
 
 def read_subject_project(conn, subject_id, project_id, time_zone):
     """(project name, columns, rows) for one subject in one project, read in
-    one transaction with timestamps in TIME_ZONE (None: the database
-    default). Values come back as the text stored: field_values is read as
-    JSON text whose values are all JSON strings."""
+    one transaction with timestamps in TIME_ZONE (None: the zone the
+    database gave the login when it connected -- its ALTER DATABASE or ALTER
+    ROLE setting, else the server's -- which is the session's reset value
+    while the connection was not opened with a TimeZone option; the forms
+    server's connections set UTC with SET, which keeps it). Values come back
+    as the text stored: field_values is read as JSON text whose values are
+    all JSON strings."""
     with conn.transaction():
         cur = conn.cursor()
         if time_zone:
@@ -182,14 +234,6 @@ def read_subject_project(conn, subject_id, project_id, time_zone):
 # --------------------------------------------------------------------------
 # Writing the file
 # --------------------------------------------------------------------------
-def _key_lock(key):
-    with _key_locks_guard:
-        lock = _key_locks.get(key)
-        if lock is None:
-            lock = _key_locks[key] = threading.Lock()
-        return lock
-
-
 def _stamp():
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
@@ -249,17 +293,18 @@ def _set_aside(path, suffix):
 
 
 def write_subject_csv(root, subject_id, project_id, project_name, columns, rows):
-    """Write one subject's CSV for one project. Returns a status dict:
+    """Write one subject's CSV for one project. The caller holds
+    root_lock(ROOT), from before it read COLUMNS and ROWS (export_subject).
+    Returns a status dict:
     {"status": "written" | "unchanged" | "pending" | "conflict", "path": relative path,
      "set_aside": [names of files moved out of the way], "message": text}.
     """
     rel = relative_path(project_name, subject_id)
-    key = "%s\x1f%s" % (subject_id, project_id)
     data = render_csv(columns, rows)
     digest = hashlib.sha256(data).hexdigest()
     path = os.path.join(root, *rel.split("/"))
     set_aside = []
-    with _key_lock(key), _manifest_lock:
+    with _manifest_lock:
         manifest = load_manifest(root)
         files = manifest["files"]
         # The same path already belongs to another subject or project: two
@@ -314,15 +359,19 @@ def write_subject_csv(root, subject_id, project_id, project_name, columns, rows)
 
 
 def export_subject(conn, root, subject_id, project_id, time_zone=None):
-    """Read one subject's entries in one project and write its CSV."""
-    project_name, columns, rows = read_subject_project(conn, subject_id, project_id, time_zone)
-    return write_subject_csv(root, subject_id, project_id, project_name, columns, rows)
+    """Read one subject's entries in one project and write its CSV, holding
+    the root's lock from before the reading to after the writing: an export
+    that reads after another has written cannot be overtaken by it."""
+    with root_lock(root):
+        project_name, columns, rows = read_subject_project(conn, subject_id, project_id,
+                                                           time_zone)
+        return write_subject_csv(root, subject_id, project_id, project_name, columns, rows)
 
 
 def stale_entries(conn, root):
     """Manifest paths whose subject no longer has a form in that project (the
     subject was renamed, or the project removed)."""
-    with _manifest_lock:
+    with root_lock(root), _manifest_lock:
         files = load_manifest(root)["files"]
     with conn.transaction():
         cur = conn.cursor()
@@ -335,7 +384,7 @@ def stale_entries(conn, root):
 def move_stale(root, rels):
     """Move the files at manifest paths RELS into _moved/ and forget them."""
     moved = []
-    with _manifest_lock:
+    with root_lock(root), _manifest_lock:
         manifest = load_manifest(root)
         stamp = _stamp()
         for rel in rels:

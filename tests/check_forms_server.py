@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end check of web/forms/server.py against a scratch database.
 
-Run as a superuser (it creates two throw-away logins) against a database
+Run as a superuser (it creates three throw-away logins, and sets and resets
+the database's default time zone) against a database
 that has schema.sql and grants.sql applied and that this check may write to
 (it commits rows; use a throw-away database):
 
@@ -24,7 +25,13 @@ changing an entry's tags. Then the subject's baseline weight: its refusals,
 a new value, a resend, a value cleared elsewhere and a retired variable.
 Last, the latest weight on record that the subject's card compares with the
 baseline: husbandry weights and the field a template marks as the body
-weight. Exits non-zero on the first problem.
+weight. Along the way: a request that names another login than its
+session's (two members at one browser), two exports of one subject at once
+and --rebuild-csv beside the server, the CSV's default time zone, a
+statement that times out (the member stays signed in) and a lost
+connection, and the list of entries when there are more than it shows.
+Last, text that a spreadsheet would run as a formula. Exits non-zero on the
+first problem.
 """
 import csv
 import decimal
@@ -33,10 +40,12 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -46,6 +55,7 @@ FORMS = os.path.join(HERE, "..", "web", "forms")
 sys.path.insert(0, FORMS)
 
 import psycopg  # noqa: E402
+import psycopg.sql  # noqa: E402
 
 import csv_export  # noqa: E402
 import server  # noqa: E402
@@ -64,6 +74,7 @@ def check(ok, msg):
 
 tag = uuid.uuid4().hex[:8]
 member, reader = "fc_member_" + tag, "fc_reader_" + tag
+member2 = "fc_member2_" + tag
 password = "pw-" + uuid.uuid4().hex
 admin = psycopg.connect(autocommit=True)
 admin.execute("SET TimeZone = '%s'" % TZ)
@@ -80,6 +91,7 @@ def sql(q, params=()):
 # --------------------------------------------------------------------------
 sql("CREATE ROLE %s LOGIN PASSWORD '%s' IN ROLE lab_rw" % (member, password))
 sql("CREATE ROLE %s LOGIN PASSWORD '%s' IN ROLE lab_ro" % (reader, password))
+sql("CREATE ROLE %s LOGIN PASSWORD '%s' IN ROLE lab_rw" % (member2, password))
 person = sql("INSERT INTO lab.person (full_name, db_login) VALUES (%s, %s) RETURNING person_id",
              ("Forms Checker " + tag, member))[0][0]
 p1 = sql("INSERT INTO lab.project (name, description) VALUES (%s, 'first') RETURNING project_id",
@@ -110,11 +122,18 @@ def start(secure):
 app, httpd, base = start(False)
 jar = http.cookiejar.CookieJar()
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+# The login the "page" shows, which every POST names (X-CarasLab-Login).
+signed_in_as = None
 
 
-def call(method, path, body=None, headers=None, raw=None, client=opener, origin=None):
-    """(status, decoded JSON or text, response headers)."""
+def call(method, path, body=None, headers=None, raw=None, client=opener, origin=None,
+         login=None):
+    """(status, decoded JSON or text, response headers). LOGIN is the login
+    the request names (default: signed_in_as; "" names none)."""
     h = {"X-CarasLab-Forms": "1", "Origin": origin or base, "Content-Type": "application/json"}
+    who = signed_in_as if login is None else login
+    if who:
+        h["X-CarasLab-Login"] = urllib.request.quote(who, safe="")
     if headers is not None:
         h = headers
     data = raw if raw is not None else (None if body is None else json.dumps(body).encode())
@@ -163,6 +182,7 @@ check(status == 403, "a POST from another origin is accepted")
 status, out, hdrs = call("POST", "/api/login", {"login": member, "password": password})
 check(status == 200 and out["login"] == member and str(out["person_id"]) == str(person),
       "the member cannot sign in: %s %r" % (status, out))
+signed_in_as = member
 cookie = hdrs.get("Set-Cookie", "")
 check("HttpOnly" in cookie and "SameSite=Strict" in cookie and "Path=/" in cookie,
       "the session cookie lacks its flags: %s" % cookie)
@@ -170,6 +190,21 @@ check(password not in json.dumps(out), "the password is echoed")
 status, out, _ = call("POST", "/api/login", raw=b'{"login": "x", "password": 1.5}')
 check(status == 400 and "send values as text" in out["error"],
       "a JSON number with a fraction is not refused")
+# A negative Content-Length is refused, not read as "until the client stops".
+with socket.create_connection(httpd.server_address[:2], timeout=30) as sock:
+    sock.sendall(b"POST /api/login HTTP/1.1\r\nHost: %s\r\nX-CarasLab-Forms: 1\r\n"
+                 b"Content-Type: application/json\r\nContent-Length: -1\r\n"
+                 b"Connection: close\r\n\r\n" % base[len("http://"):].encode()
+                 + json.dumps({"login": member, "password": password}).encode())
+    sock.shutdown(socket.SHUT_WR)
+    reply = b""
+    while True:
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        reply += chunk
+check(reply.split(b"\r\n", 1)[0].split()[1:2] == [b"400"],
+      "a negative Content-Length is not refused with 400: %r" % reply[:200])
 
 # The Secure variant, as deployed behind HTTPS.
 _, httpd2, base2 = start(True)
@@ -242,6 +277,7 @@ ctx = ok("GET", "/api/context?subject_form=" + sf1)
 check(ctx["subject"]["species"] == "Mongolian gerbil" and ctx["subject"]["sex"] == "F"
       and ctx["subject"]["latest_weight_g"] == "61.5"
       and ctx["subject_variables"]["baseline weight"]["value"] == "70.0"
+      and ctx["subject_variables"]["baseline weight"]["value_type"] == "number"
       and ctx["subject_tags"] == ["topic:forms_check"]
       and ctx["previous_entry"] is None and ctx["form"]["version"] == 1,
       "the subject context is wrong: %r" % {k: ctx[k] for k in ("subject", "subject_variables")})
@@ -302,6 +338,37 @@ check(sql("SELECT recorded_login, recorded_by, attributes->>'client', attributes
 check(sql("SELECT value_num::text FROM lab.variable_value WHERE event_id = %s AND variable = %s",
           (e1, depth))[0][0] == "1350.50", "the number was not stored as typed")
 
+
+def stored(event_id):
+    return bool(sql("SELECT 1 FROM lab.event WHERE event_id = %s", (event_id,)))
+
+
+# Every POST names the login the page shows. One that names none, or another
+# login than its session's, is refused and does nothing; the session stays
+# (in a browser it is another tab's).
+lone = dict(entry1, event_id=str(uuid.uuid4()), session_label="not as " + tag)
+for who, what in (("", "no login"), (member2, "another login")):
+    status, out, hdrs = call("POST", "/api/entry/submit", lone, login=who)
+    check(status == 401 and out.get("signed_out") and "Set-Cookie" not in hdrs,
+          "a write naming %s is not refused with 401: %s %r" % (what, status, out))
+check(not stored(lone["event_id"]), "a write naming another login was stored")
+check(ok("GET", "/api/session")["login"] == member, "a refused write ended the session")
+# Two members at one browser: B signs in (the browser's one cookie is now
+# B's) while A's page is still open. What A's page sends, naming A, is
+# refused, and nothing is recorded under B; B's own page works.
+status, out, _ = call("POST", "/api/login", {"login": member2, "password": password})
+check(status == 200 and out["login"] == member2, "the second member cannot sign in: %r" % out)
+status, out, _ = call("POST", "/api/entry/submit", lone, login=member)
+check(status == 401 and out.get("signed_out") and "another login" in out["error"]
+      and not stored(lone["event_id"]),
+      "a write from the first member's page was made as the second: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/entry/check", {"form_name": form1, "form_version": 1,
+                                                   "values": {depth: "1", ok_var: "yes"}},
+                      login=member2)
+check(status == 200 and out["problems"] == [], "the second member's own page is refused: %r" % out)
+status, out, _ = call("POST", "/api/login", {"login": member, "password": password})
+check(status == 200 and out["login"] == member, "the member cannot sign in again: %r" % out)
+
 # The same entry again (a replay after a lost reply) is "existing"; changed, a conflict.
 out = ok("POST", "/api/entry/submit", entry1)
 check(out["outcome"] == "existing", "a replay is not 'existing': %r" % out)
@@ -318,6 +385,13 @@ check(status == 422 and {p["field"] for p in out["problems"]} == {depth, ok_var}
 status, out, _ = call("POST", "/api/entry/submit",
                       dict(entry1, event_id=str(uuid.uuid4()), occurred_at="2026-11-14T09:30"))
 check(status == 400 and "UTC offset" in out["error"], "an unzoned time is accepted")
+# A date alone would be midnight in the session's zone; seven decimals of a
+# second would be rounded to six.
+for when in ("2026-11-24", "2026-11-14T14:30:00.1234567Z"):
+    eid = str(uuid.uuid4())
+    status, out, _ = call("POST", "/api/entry/submit", dict(entry1, event_id=eid, occurred_at=when))
+    check(status == 400 and "UTC offset" in out["error"] and not stored(eid),
+          "the session time %r is accepted: %s %r" % (when, status, out))
 status, out, _ = call("POST", "/api/entry/check",
                       {"form_name": form1, "form_version": 1, "values": {depth: "-1"}})
 check(status == 200 and {p["field"] for p in out["problems"]} == {depth, ok_var},
@@ -408,6 +482,145 @@ proc = subprocess.run([sys.executable, os.path.join(FORMS, "server.py"), "--csv-
                       capture_output=True, text=True, env=env)
 check(proc.returncode == 0 and "unchanged" in proc.stdout and "written" not in proc.stdout,
       "--rebuild-csv rewrote up-to-date files or failed: %s%s" % (proc.stdout, proc.stderr))
+
+# Two exports of one subject at once (two members saving): the first has
+# read the database, an entry is stored, and the second export starts. The
+# one that read last writes last, so the file is not left without the entry.
+real_read = csv_export.read_subject_project
+first_read, release_first = threading.Event(), threading.Event()
+
+
+def slow_read(*args, **kwargs):
+    out = real_read(*args, **kwargs)
+    if threading.current_thread().name == "export-1":
+        first_read.set()
+        release_first.wait(30)
+    return out
+
+
+def export_in_thread(name, results):
+    def run():
+        conn = psycopg.connect(autocommit=True)
+        try:
+            results[name] = csv_export.export_subject(conn, csv_root, subject, p1, TZ)
+        finally:
+            conn.close()
+    t = threading.Thread(target=run, name=name)
+    t.start()
+    return t
+
+
+race, results = str(uuid.uuid4()), {}
+csv_export.read_subject_project = slow_read
+try:
+    t1 = export_in_thread("export-1", results)
+    check(first_read.wait(30), "the first export did not read the database")
+    sql("SELECT lab.fn_record_observation(%s::uuid, %s::uuid, '2026-11-16T20:00:00Z', %s::text, "
+        "%s::jsonb, NULL::text)", (race, sf2, "race " + tag, json.dumps({depth: "1600"})))
+    t2 = export_in_thread("export-2", results)
+    t2.join(1.5)          # without the lock, the second export is done by now
+    release_first.set()
+    t1.join(60)
+    t2.join(60)
+finally:
+    csv_export.read_subject_project = real_read
+    release_first.set()
+check(results.get("export-1", {}).get("status") in ("written", "unchanged")
+      and results.get("export-2", {}).get("status") == "written",
+      "the two exports at once did not both write: %r" % results)
+rel1, got = check_csv(p1, "after two exports at once")
+check(race in got.decode("utf-8"), "the entry stored between two exports is not in the CSV")
+
+# --rebuild-csv, another process, waits while the server holds the CSV root's
+# lock, and then finds every file up to date.
+started = sql("SELECT clock_timestamp()")[0][0]
+with csv_export.root_lock(csv_root):
+    proc = subprocess.Popen([sys.executable, os.path.join(FORMS, "server.py"), "--csv-root",
+                             csv_root, "--csv-time-zone", TZ, "--rebuild-csv"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    for _ in range(300):    # until it is connected and has listed the subjects
+        if sql("SELECT count(*) FROM pg_stat_activity WHERE application_name = "
+               "'caraslabdb-forms-csv' AND backend_start > %s AND state = 'idle'",
+               (started,))[0][0] or proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    time.sleep(1.0)
+    waited = proc.poll() is None
+out, err = proc.communicate(timeout=120)
+check(waited, "--rebuild-csv did not wait for the server's lock on the CSV root: %s%s" % (out, err))
+check(proc.returncode == 0 and "unchanged" in out and "written" not in out,
+      "--rebuild-csv after the lock rewrote up-to-date files or failed: %s%s" % (out, err))
+check(os.path.exists(os.path.join(csv_root, csv_export.LOCK_FILE))
+      and csv_export.LOCK_FILE not in json.dumps(csv_export.load_manifest(csv_root)),
+      "the lock file is missing, or is in the manifest")
+
+# Without --csv-time-zone the CSV's times are in the zone the database gives
+# the login (here the database's own setting), not in the UTC the server's
+# sessions answer the page in.
+dbname = sql("SELECT current_database()")[0][0]
+tz_roots = [tempfile.mkdtemp(prefix="forms-check-tz-") for _ in range(2)]
+admin.execute(psycopg.sql.SQL("ALTER DATABASE {} SET TimeZone = 'Asia/Kolkata'").format(
+    psycopg.sql.Identifier(dbname)))
+try:
+    proc = subprocess.run([sys.executable, os.path.join(FORMS, "server.py"), "--csv-root",
+                           tz_roots[0], "--rebuild-csv"], capture_output=True, text=True, env=env)
+    mconn = app.connect_member(member, password)
+    try:
+        member_zone = mconn.execute("SHOW TimeZone").fetchone()[0]
+        member_out = csv_export.export_subject(mconn, tz_roots[1], subject, p1)
+    finally:
+        mconn.close()
+finally:
+    admin.execute(psycopg.sql.SQL("ALTER DATABASE {} RESET TimeZone").format(
+        psycopg.sql.Identifier(dbname)))
+check(proc.returncode == 0 and member_out["status"] == "written" and member_zone == "UTC",
+      "the CSV with the database's zone failed: %s%s %r %s" % (proc.stdout, proc.stderr,
+                                                              member_out, member_zone))
+for root in tz_roots:
+    with open(os.path.join(root, *rel1.split("/")), "rb") as fh:
+        rows = list(csv.DictReader(io.StringIO(fh.read().decode("utf-8-sig"))))
+    check(rows and all(r["Session time"].endswith("+05:30") and r["Recorded at"].endswith("+05:30")
+                       for r in rows),
+          "the CSV's default zone is not the database's: %r" % [r["Session time"] for r in rows])
+    shutil.rmtree(root, ignore_errors=True)
+
+# A statement that does not finish (a lock held elsewhere, past the
+# statement timeout) is refused as one to try again; the member stays
+# signed in. Only a lost connection signs out.
+jar2 = http.cookiejar.CookieJar()
+opener2 = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar2))
+before = {id(s) for s in app.sessions._sessions.values()}
+saved_timeout, server.STATEMENT_TIMEOUT_MS = server.STATEMENT_TIMEOUT_MS, 1000
+try:
+    status, out, _ = call("POST", "/api/login", {"login": member, "password": password},
+                          client=opener2)
+finally:
+    server.STATEMENT_TIMEOUT_MS = saved_timeout
+check(status == 200, "a second sign-in failed: %r" % out)
+session2 = [s for s in app.sessions._sessions.values() if id(s) not in before][0]
+blocker = psycopg.connect()
+try:
+    blocker.execute("SELECT 1 FROM lab.subject_form WHERE subject_form_id = %s FOR UPDATE", (sf1,))
+    status, out, hdrs = call("POST", "/api/subject-form/update",
+                             {"subject_form_id": sf1, "retired": False}, client=opener2)
+finally:
+    blocker.rollback()
+    blocker.close()
+check(status == 503 and not out.get("signed_out") and "Set-Cookie" not in hdrs
+      and out.get("code") == "57014",
+      "a statement timeout is not a 503 to try again: %s %r %s" % (status, out, hdrs))
+check(call("GET", "/api/session", client=opener2)[1].get("signed_in"),
+      "a statement timeout signed the member out")
+status, out, _ = call("POST", "/api/subject-form/update",
+                      {"subject_form_id": sf1, "retired": False}, client=opener2)
+check(status == 200, "the request tried again failed: %s %r" % (status, out))
+sql("SELECT pg_terminate_backend(%s)", (session2.conn.info.backend_pid,))
+status, out, hdrs = call("POST", "/api/subject-form/update",
+                         {"subject_form_id": sf1, "retired": False}, client=opener2)
+check(status == 503 and out.get("signed_out") and "Max-Age=0" in hdrs.get("Set-Cookie", ""),
+      "a lost connection does not sign the member out: %s %r" % (status, out))
+check(not call("GET", "/api/session", client=opener2)[1].get("signed_in"),
+      "the session of a lost connection lives on")
 
 # Sanitising names for Windows.
 for raw, want in [("ok name", "ok name"), ("G-0421", "G-0421")]:
@@ -552,6 +765,22 @@ status, out, _ = series(str(uuid.uuid4()), depth)
 check(status == 404, "an unknown subject form is not refused with 404: %s %r" % (status, out))
 status, out, _ = series("not-an-id", depth)
 check(status == 400, "a subject form that is no id is not refused: %s %r" % (status, out))
+
+# The list of entries is the newest ENTRY_LIMIT, and says when there are more.
+saved_limit = server.ENTRY_LIMIT
+try:
+    server.ENTRY_LIMIT = 2
+    out = ok("GET", "/api/entries?subject_form=" + sf1)
+    server.ENTRY_LIMIT = 3
+    out3 = ok("GET", "/api/entries?subject_form=" + sf1)
+finally:
+    server.ENTRY_LIMIT = saved_limit
+check([str(e["event_id"]) for e in out["entries"]] == [a3, a2] and out["more"] is True
+      and out["limit"] == 2,
+      "a list of entries cut at its limit does not say so: %r" % {k: out[k] for k in out
+                                                                  if k != "entries"})
+check([str(e["event_id"]) for e in out3["entries"]] == [a3, a2, e3] and out3["more"] is False,
+      "a list of entries within its limit says there are more: %r" % out3.get("more"))
 
 # The mean is exact decimal arithmetic, rounded half away from zero, and
 # written with all its decimals; a mean that rounds to zero has no sign.
@@ -729,6 +958,7 @@ def baseline_rows():
 
 bw = ok("GET", "/api/baseline?subject=" + subject)
 check(bw["current"]["value"] == "70.0" and bw["units"] == "g" and bw["problem"] is None
+      and bw["current"]["value_type"] == "number"
       and len(bw["history"]) == 1 and bw["latest_value_id"] == bw["history"][0]["value_id"]
       and bw["current"]["value_id"] == bw["latest_value_id"],
       "the baseline does not come back as set: %r" % bw)
@@ -901,6 +1131,41 @@ check(status == 200 and any(p["problem"] == "the body weight field needs units g
                             for p in out["problems"]),
       "a body weight field in kg is not refused: %r" % out)
 
+# --------------------------------------------------------------------------
+# Text a spreadsheet opening the CSV would run as a formula is refused by
+# the database (lab.fn_record_observation, lab.fn_set_entry_note), never
+# altered: text, a note or a session label that starts with "=", "@", a tab
+# or a carriage return, or with "+" or "-" unless it is a plain number.
+# --------------------------------------------------------------------------
+fvalues = {depth: "1", ok_var: "yes"}
+for what, change in (("a session label with =", {"session_label": '=HYPERLINK("http://x","y")'}),
+                     ("a session label with +", {"session_label": "+1"}),
+                     ("a session label with @", {"session_label": "@SUM(A1)"}),
+                     ("text with +", {"values": dict(fvalues, **{remark: "+1+1"})}),
+                     ("text with -", {"values": dict(fvalues, **{remark: "-2+3"})}),
+                     ("text after a tab", {"values": dict(fvalues, **{remark: "\t=1+1"})}),
+                     ("text after a carriage return", {"values": dict(fvalues, **{remark: "\r=1"})}),
+                     ("a note with +", {"note": "+A1"}),
+                     ("a note with -", {"note": "-A1"}),
+                     ("a note after a tab", {"note": "\t=A1"})):
+    eid = str(uuid.uuid4())
+    body = dict(entry1, event_id=eid, values=fvalues)
+    body.update(change)
+    status, out, _ = call("POST", "/api/entry/submit", body)
+    check(status == 422 and out.get("code") == "CLB02" and "formula" in json.dumps(out)
+          and not stored(eid),
+          "%s, which a spreadsheet would run, is not refused: %s %r" % (what, status, out))
+for note in ("+A1", "-A1", "\t=A1"):
+    status, out, _ = call("POST", "/api/entry/note", {"event_id": e3, "note": note})
+    check(status == 422 and "formula" in out["error"],
+          "the note %r, which a spreadsheet would run, is set: %s %r" % (note, status, out))
+# A plain number may start with "-", as text, a note or a session label.
+eid = str(uuid.uuid4())
+out = ok("POST", "/api/entry/submit", dict(entry1, event_id=eid, session_label="-3",
+                                           values=dict(fvalues, **{remark: "-3"}), note="-0.25"))
+check(out["outcome"] == "inserted", "a text that is a plain negative number is refused: %r" % out)
+check_csv(p1, "after the entries a spreadsheet would run")
+
 # Sign-out ends the session.
 ok("POST", "/api/logout", {})
 status, _, _ = call("GET", "/api/forms")
@@ -911,6 +1176,8 @@ shutil.rmtree(csv_root, ignore_errors=True)
 # The logins own nothing and may go; their names stay in the rows they wrote.
 sql("UPDATE lab.person SET db_login = NULL WHERE person_id = %s", (person,))
 sql("DROP ROLE %s" % member)
+sql("DROP ROLE %s" % member2)
 sql("DROP ROLE %s" % reader)
 print("check_forms_server: OK (sign-in, templates, subject forms, entries, corrections, notes, "
-      "withdrawal, the CSV files, the plot's series, the tags, the baseline weight and the latest weight)")
+      "withdrawal, the CSV files, the plot's series, the tags, the baseline weight, the latest "
+      "weight and the formula rule)")

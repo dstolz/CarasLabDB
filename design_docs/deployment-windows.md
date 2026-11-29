@@ -580,7 +580,9 @@ subject on a form, and for building the form templates
 signs in on the page with their own database login, and the server connects
 as that login, so every entry carries the member's login exactly as it would
 from MATLAB. The server keeps the connection in memory for the browser
-session and never stores the password. It needs the `psycopg` package
+session and never writes the password anywhere; the database client library
+(libpq) keeps it inside that open connection, in the server's memory, until
+the session ends. It needs the `psycopg` package
 (`python -m pip install "psycopg[binary]"`).
 
 After every change it rewrites the subject's CSV file for the project under
@@ -608,7 +610,10 @@ set PGUSER=lab_forms
 `--public-origin` is the address people open the page at (scheme and host,
 no path), which the server checks every change request against.
 `--csv-time-zone` is the zone the CSV files give times in, with their UTC
-offset; without it, the database's default zone. Register it as a task
+offset; without it, the zone the database gives the login that writes the
+file (its `ALTER DATABASE` or `ALTER ROLE` setting, else the server's
+`timezone` in `postgresql.conf`); giving it keeps the files' zone from
+depending on those settings. Register it as a task
 exactly like the dashboard (§3.3), named "CarasLabDB forms", with the
 launcher above.
 
@@ -646,7 +651,9 @@ server listens on 127.0.0.1 anyway).
   every minute, as `lab_forms`). A file someone edited by hand is renamed
   `<subject>.edited-<UTC time>.csv` before the new one is written, never
   overwritten. The database is the record; the CSV files can always be
-  rebuilt from it:
+  rebuilt from it, also while the server runs (the two take the same lock,
+  `_manifest.lock` in the CSV root, so the service account needs to create
+  that file there):
 
   ```powershell
   $env:PGUSER = "lab_forms"
