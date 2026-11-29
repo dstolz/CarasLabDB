@@ -675,6 +675,31 @@ SELECT pg_temp.expect_error(
     $q$INSERT INTO lab.event_input (event_id, artifact_id)
        VALUES ('00000000-0000-0000-0000-0000000000e7', '00000000-0000-0000-0000-0000000000f2')$q$,
     'cyclic');
+-- Nor may an artifact correction close one: re-pointing a file at an event
+-- that consumes it (e2 consumes the raw file's chain), or at one that
+-- consumes only a file derived from it and produces nothing (a new analysis
+-- of f2, which was made from the raw file), would make the file its own
+-- ancestor.
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path,
+                                 checksum, role, supersedes)
+       SELECT '00000000-0000-0000-0000-0000000000e2', storage_root_id, relative_path,
+              checksum, role, artifact_id
+       FROM lab.artifact_active WHERE relative_path = 'G1/s1/raw.dat'$q$,
+    'cyclic');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.event (event_id, event_type, occurred_at)
+       VALUES ('00000000-0000-0000-0000-0000000007e9', 'analysis', '2026-09-03 10:00-04');
+       INSERT INTO lab.analysis_event (event_id, status)
+       VALUES ('00000000-0000-0000-0000-0000000007e9', 'succeeded');
+       INSERT INTO lab.event_input (event_id, artifact_id)
+       VALUES ('00000000-0000-0000-0000-0000000007e9', '00000000-0000-0000-0000-0000000000f2');
+       INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path,
+                                 checksum, role, supersedes)
+       SELECT '00000000-0000-0000-0000-0000000007e9', storage_root_id, relative_path,
+              checksum, role, artifact_id
+       FROM lab.artifact_active WHERE relative_path = 'G1/s1/raw.dat'$q$,
+    'cyclic');
 
 -- ---------------------------------------------------------------------------
 -- Verification belongs to the file, not to the artifact row
@@ -698,6 +723,19 @@ SELECT pg_temp.assert(
     NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity()
                 WHERE check_name = 'artifact_verification_failed'),
     'a later ok check of the same file, on any of its rows, clears the failure');
+-- The latest check is the one made last, so a check may not be dated ahead
+-- of the database's clock (by more than five minutes): one dated next month
+-- would stay the latest until then, and a 'mismatch' found meanwhile would
+-- never be reported.
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.artifact_verification (artifact_id, status, verified_at)
+       VALUES ('00000000-0000-0000-0000-0000000000f7', 'ok', now() + interval '30 days')$q$,
+    'is in the future');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.artifact_verification (artifact_id, status, verified_at)
+       VALUES ('00000000-0000-0000-0000-0000000000f7', 'ok',
+               clock_timestamp() + interval '6 minutes')$q$,
+    'is in the future');
 
 -- ---------------------------------------------------------------------------
 -- The login is stamped by the database
@@ -1053,16 +1091,96 @@ SELECT pg_temp.assert(
     AND (SELECT latest_weight_g FROM lab.subject_current WHERE subject_id = 'G2-renamed') = 70.4,
     'superseding a retracted event restores it as a correction');
 
--- A retracted file: gone from the active view and from lineage, and the
+-- A retracted file: gone from the active view but not from lineage, and the
 -- event that consumed it is reported.
 SELECT lab.fn_retract('artifact', '00000000-0000-0000-0000-0000000000f2', 'sorted from the wrong file');
 SELECT pg_temp.assert(
     NOT EXISTS (SELECT 1 FROM lab.artifact_active WHERE artifact_id = '00000000-0000-0000-0000-0000000000f2')
     AND (SELECT is_retracted FROM lab.artifact_version
           WHERE artifact_id = '00000000-0000-0000-0000-0000000000f2')
-    AND NOT EXISTS (SELECT 1 FROM lab.fn_artifact_lineage('00000000-0000-0000-0000-0000000000f1', 'down')
-                    WHERE artifact_id = '00000000-0000-0000-0000-0000000000f2'),
-    'a retracted artifact is not active and drops out of lineage that follows corrections');
+    AND EXISTS (SELECT 1 FROM lab.fn_artifact_lineage('00000000-0000-0000-0000-0000000000f1', 'down')
+                WHERE artifact_id = '00000000-0000-0000-0000-0000000000f2')
+    AND EXISTS (SELECT 1 FROM lab.fn_artifact_lineage('00000000-0000-0000-0000-0000000000f2', 'up')
+                WHERE artifact_id = lab.fn_artifact_current('00000000-0000-0000-0000-0000000000f1')),
+    'a retracted artifact is not active, and lineage that follows corrections still returns it '
+    'in both directions');
+
+-- One rule for retracted rows in both directions: the walk goes through
+-- them. Raw file 7f1 (behavior 7e1) -> analysis 7e2 -> file 7f2 -> analysis
+-- 7e3 -> file 7f3: whatever in the middle is retracted, 7f3 is still derived
+-- from 7f1, and 7f1 is still among the ancestors of 7f3.
+SAVEPOINT lineage_retracted;
+INSERT INTO lab.subject (subject_id, project_id) VALUES ('G7', '00000000-0000-0000-0000-0000000000b1');
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at) VALUES
+    ('00000000-0000-0000-0000-0000000007e1', 'behavior', 'G7', '2026-10-01 09:00+00'),
+    ('00000000-0000-0000-0000-0000000007e2', 'analysis', 'G7', '2026-10-01 10:00+00'),
+    ('00000000-0000-0000-0000-0000000007e3', 'analysis', 'G7', '2026-10-01 11:00+00');
+INSERT INTO lab.behavior_event (event_id) VALUES ('00000000-0000-0000-0000-0000000007e1');
+INSERT INTO lab.analysis_event (event_id, status) VALUES
+    ('00000000-0000-0000-0000-0000000007e2', 'succeeded'),
+    ('00000000-0000-0000-0000-0000000007e3', 'succeeded');
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum)
+SELECT v.id::uuid, v.ev::uuid, r.root_id, v.path, repeat(v.hex, 32)
+FROM lab.storage_root r,
+     (VALUES ('00000000-0000-0000-0000-0000000007f1', '00000000-0000-0000-0000-0000000007e1',
+              'G7/raw.mat', '71'),
+             ('00000000-0000-0000-0000-0000000007f2', '00000000-0000-0000-0000-0000000007e2',
+              'G7/mid.mat', '72'),
+             ('00000000-0000-0000-0000-0000000007f3', '00000000-0000-0000-0000-0000000007e3',
+              'G7/out.mat', '73')) v(id, ev, path, hex)
+WHERE r.name = 'nas-test';
+INSERT INTO lab.event_input (event_id, artifact_id) VALUES
+    ('00000000-0000-0000-0000-0000000007e2', '00000000-0000-0000-0000-0000000007f1'),
+    ('00000000-0000-0000-0000-0000000007e3', '00000000-0000-0000-0000-0000000007f2');
+CREATE TEMP VIEW g7_lineage AS
+SELECT (SELECT string_agg(depth || ':' || event_id || ':' || artifact_id, ' '
+                          ORDER BY depth, artifact_id)
+        FROM lab.fn_artifact_lineage('00000000-0000-0000-0000-0000000007f1', 'down')
+        WHERE depth > 0) AS down_from_raw,
+       (SELECT string_agg(depth || ':' || event_id || ':' || artifact_id, ' '
+                          ORDER BY depth, artifact_id)
+        FROM lab.fn_artifact_lineage('00000000-0000-0000-0000-0000000007f3', 'up')) AS up_from_out;
+SELECT lab.fn_retract('artifact', '00000000-0000-0000-0000-0000000007f2', 'wrong path');
+SELECT pg_temp.assert(
+    (SELECT down_from_raw FROM g7_lineage)
+    = '1:00000000-0000-0000-0000-0000000007e2:00000000-0000-0000-0000-0000000007f2 '
+      '2:00000000-0000-0000-0000-0000000007e3:00000000-0000-0000-0000-0000000007f3'
+    AND (SELECT up_from_out FROM g7_lineage)
+    = '0:00000000-0000-0000-0000-0000000007e3:00000000-0000-0000-0000-0000000007f3 '
+      '1:00000000-0000-0000-0000-0000000007e2:00000000-0000-0000-0000-0000000007f2 '
+      '2:00000000-0000-0000-0000-0000000007e1:00000000-0000-0000-0000-0000000007f1',
+    'a retracted file in the middle: down from the raw file reaches the last file, '
+    'and up from it reaches the raw file, both through the retracted one');
+SELECT lab.fn_retract('event', '00000000-0000-0000-0000-0000000007e2', 'entered in error');
+SELECT pg_temp.assert(
+    (SELECT down_from_raw FROM g7_lineage)
+    = '1:00000000-0000-0000-0000-0000000007e2:00000000-0000-0000-0000-0000000007f2 '
+      '2:00000000-0000-0000-0000-0000000007e3:00000000-0000-0000-0000-0000000007f3'
+    AND (SELECT up_from_out FROM g7_lineage)
+    = '0:00000000-0000-0000-0000-0000000007e3:00000000-0000-0000-0000-0000000007f3 '
+      '1:00000000-0000-0000-0000-0000000007e2:00000000-0000-0000-0000-0000000007f2 '
+      '2:00000000-0000-0000-0000-0000000007e1:00000000-0000-0000-0000-0000000007f1',
+    'a retracted analysis in the middle: the same, in both directions');
+-- The retracted analysis corrected by 7e4 (its input re-declared, its file
+-- left on the old version) and 7e4 retracted in turn: the walk goes through
+-- the current version, 7e4, both ways.
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at, supersedes)
+VALUES ('00000000-0000-0000-0000-0000000007e4', 'analysis', 'G7', '2026-10-01 10:00+00',
+        '00000000-0000-0000-0000-0000000007e2');
+INSERT INTO lab.analysis_event (event_id, status) VALUES ('00000000-0000-0000-0000-0000000007e4', 'succeeded');
+INSERT INTO lab.event_input (event_id, artifact_id)
+VALUES ('00000000-0000-0000-0000-0000000007e4', '00000000-0000-0000-0000-0000000007f1');
+SELECT lab.fn_retract('event', '00000000-0000-0000-0000-0000000007e4', 'still wrong');
+SELECT pg_temp.assert(
+    (SELECT down_from_raw FROM g7_lineage)
+    = '1:00000000-0000-0000-0000-0000000007e4:00000000-0000-0000-0000-0000000007f2 '
+      '2:00000000-0000-0000-0000-0000000007e3:00000000-0000-0000-0000-0000000007f3'
+    AND (SELECT up_from_out FROM g7_lineage)
+    = '0:00000000-0000-0000-0000-0000000007e3:00000000-0000-0000-0000-0000000007f3 '
+      '1:00000000-0000-0000-0000-0000000007e4:00000000-0000-0000-0000-0000000007f2 '
+      '2:00000000-0000-0000-0000-0000000007e1:00000000-0000-0000-0000-0000000007f1',
+    'a retracted correction in the middle: both directions name its current version');
+ROLLBACK TO SAVEPOINT lineage_retracted;
 SELECT lab.fn_retract('artifact',
                       (SELECT artifact_id FROM lab.artifact_active WHERE relative_path = 'G1/s1/raw.dat'),
                       'recorded from the wrong rig');
