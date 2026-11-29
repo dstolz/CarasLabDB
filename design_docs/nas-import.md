@@ -384,6 +384,10 @@ What makes a run safe to repeat:
   the group before it is read. What is not a copy is held:
   - `copy_ambiguous`: the files are those of more than one event;
   - `copy_event_mismatch`: the event is another subject's or of another type;
+  - `copy_session_mismatch`: the group is an ePsych session paired with a
+    recording (§6.5), and the event is in another session than the
+    recording's: added to it, the session would lie apart from its
+    recording;
   - `duplicate_content`: the event is one this tool registered (the same
     bytes under two names on the NAS);
   - `copy_partial`: some of the raw files, a data file (`.mat` or `.rhd`)
@@ -430,7 +434,12 @@ pairing is the rule of `findCopySessions.m` in ephys_analysis:
   date only (§12) is never paired.
 - A paired ePsych session joins the recording's session (when the recording
   was registered from a copy by another client, the session of that
-  client's event). It is registered after its recording is, and is held
+  client's event). Its files are added to another client's event (the copy
+  rule, §6.4) only when that event is in the recording's session: a copy of
+  an event in another session, for example the session another client made
+  for it before the recording reached the NAS, is held
+  (`copy_session_mismatch`), and joining the two is a correction of that
+  event for a person. It is registered after its recording is, and is held
   (`paired_recording_held`) while the recording is held, or when the event it
   was registered under was retracted. Until the recording is registered it
   waits.
@@ -540,13 +549,14 @@ well: a plan never acts on it.
 | `session_label_conflict` | Two sessions of one subject would get the same label. | A person looks at the two. |
 | **Against the database** | | |
 | `would_correct` | The group's event is in the database with another digest: registering would be a correction. | `scan` plans the correction and `apply` writes it, after a person has read the plan (§10.3). |
-| `content_changed` | Other bytes at a registered path: registering them would record the registered file as replaced. Raw data should not change. | `scan` plans a new artifact with the old one recorded `replaced`; `apply` writes it. Several registered files at the path: `scan` holds it too. |
+| `content_changed` | Other bytes at a registered path: registering them would record the registered file as replaced. Raw data should not change. | `scan` plans a new artifact with the old one recorded `replaced`; `apply` writes it. Several registered files at the path: `scan` holds it too. Bytes that were registered at the path before (a file put back) are `registered_but_withdrawn`. |
 | `late_recording` | A recording arrived for an ePsych session already registered in a session of its own. Joining them is a correction. The ePsych session is itself held `would_correct` meanwhile. | `scan` plans the ePsych event corrected into the recording's session (`move_session`) and the recording as new; `apply` writes both. |
 | `path_case_conflict` | The path differs only in case from a registered one, from another listed path, or from the path of a session. | Rename on the NAS. |
-| `registered_but_withdrawn` | The file's artifact, or the group's event, was retracted, or the file was recorded as moved, replaced or deleted. A file's first row can never be entered twice. | A person decides in the database (a `restored` disposition, or superseding a retracted row). |
+| `registered_but_withdrawn` | The file's artifact, or the group's event, was retracted, or the file was recorded as moved, replaced or deleted. Also a file at a registered path whose bytes are again those of an earlier row there that was so withdrawn (a file put back after it was recorded `replaced`): `run` and `scan` hold it alike, since neither a new artifact nor a replacement can register those bytes. A file's first row can never be entered twice. | A person decides in the database (a `restored` disposition, or superseding a retracted row; for a file put back, the row there now recorded `replaced` and the earlier one `restored`), then `scan` and `apply`: the file is `known`. |
 | `copy_ambiguous` | The group's files are files of more than one event already in the database (§6.4). | A person looks at the events named in the reason. |
 | `copy_event_mismatch` | The event the files already belong to is another subject's or of another type. | As above. |
 | `copy_partial` | Some, not all, of the raw files (a data file among them) are raw files of another client's event, or no one event holds them all (§6.4). | `scan` plans `attach_copy`, adding the rest to that event, when every matching file is in one event of the same type and subject; otherwise a person decides. |
+| `copy_session_mismatch` | An ePsych session paired with a recording whose files are a copy of another client's event in another session than the recording's (§6.5). Decided after the files are read; the hold stands while they stay as they are. | A person corrects that event into the recording's session (or decides the files are not that session's), then `scan` and `apply`. |
 | `duplicate_content` | The group's raw files, or some of them, hold bytes this tool registered already under another name. | A person looks at the paths named in the reason. |
 | `session_conflict` | The session the group needs cannot be used: another session holds its label or path, or belongs to another subject, or (a paired session) the session of its recording does not exist or has none. For a session of another client with the folder's label this is decided after the files are read, and only when they are not a copy of that session's files. | A person relabels or moves the other session, then `scan` and `apply`. |
 | `local_time_nonexistent`, `local_time_ambiguous` | The name's wall-clock time does not exist in the zone, or occurs twice (§6.6). | A person decides the time. |
@@ -761,7 +771,7 @@ the result row, writes the report.
 
 | Option | Meaning |
 |---|---|
-| `--root NAME=PATH` | Where storage root NAME is mounted here; repeatable, at least one. Refused: an unknown root, a path that is missing or empty (an unmounted share), two paths one inside the other, a root whose marker names another root. A due directory whose root was not given is skipped and counted. |
+| `--root NAME=PATH` | Where storage root NAME is mounted here; repeatable, at least one. Refused: an unknown root, a path that is missing or empty (an unmounted share), two paths one inside the other (two Windows drives or shares are never nested), a root whose marker names another root. A due directory whose root was not given is skipped and counted. |
 | `--directory ID` | Only this `scan_directory_id`; repeatable. |
 | `--now` | Search the named directories (or all that are not `off`) whether due or not. A run made by hand: it records no `due_at`, never moves the schedule and does not ask whether the window is open. Naming an `off` directory is refused. |
 | `--overrides FILE` | The overrides CSV (§8). |
@@ -846,7 +856,7 @@ A group's action:
 |---|---|
 | `register` | A new session (unless it exists), the event and its detail row, one artifact per new file. |
 | `add_files` | New files on the group's event, which is there with the same digest. |
-| `attach_copy` | The group's files are added to an event another client registered; no event or session is made. Also the rest of a group some of whose data files are already in one event of the same type and subject (`copy_partial`, §6.4); the report lists those files as the copy's extras. |
+| `attach_copy` | The group's files are added to an event another client registered; no event or session is made. For a paired ePsych session, only an event in its recording's session (§6.5). Also the rest of a group some of whose data files are already in one event of the same type and subject (`copy_partial`, §6.4); the report lists those files as the copy's extras. |
 | `correct` | The event is there with another digest. A new event supersedes it (the report lists each changed value, old and new), the event's inputs are carried, each active artifact of the old event is superseded by a row of the new one (every file of the event, including files other clients put on other roots, each named with its root and path), tags are copied (a retired tag is skipped and noted), and the database carries variables. |
 | `move_session` | A `correct` whose only change is the session: a recording arrived for an ePsych session registered on its own. The session it leaves stays and gets a note. |
 | `none` | Nothing to do. |
@@ -894,9 +904,11 @@ nothing is written (the first bullet).
   paths, each registered file still current and present, the active artifacts
   of an event being corrected, the sessions involved and their paths, a
   session about to be made not blocked, and the events that hold the raw
-  bytes of a copy. A paired session is applied after its recording (the plan
-  lists the recordings first): its session must exist by then, or the group
-  is refused.
+  bytes of a copy. The copy of a paired session goes to an event in its
+  recording's session: the recording must be registered there still (in a
+  dry run, a recording the plan registers in it counts). A paired session is
+  applied after its recording (the plan lists the recordings first): its
+  session must exist by then, or the group is refused.
 - With `--reread`: each file the action writes is read to its end again, a
   `.mat` of an ePsych session is checked structurally again, and the SHA-256
   is the plan's. Without it the files are **not read again**: `apply` takes

@@ -738,7 +738,7 @@ def plan(db: Database, s: Sighting, now_us: int) -> Plan:
                         % ", ".join(sorted(hosts)))
             elif len(hosts) == 1:
                 host = next(e for e in s.events.values() if e.event_id in hosts)
-                hold = host_hold(g, host)
+                hold = host_hold(g, host, paired, session_id)
             elif still:
                 hold = _new_event_hold(db, s, g, session_id, paired, by_key)
 
@@ -840,7 +840,16 @@ def partial_copy(db: Database, g: Group, events_of: dict[str, set]) -> tuple[str
     return ("copy_partial", "part of its raw files are another client's: " + said)
 
 
-def host_hold(g: Group, host: EventFact) -> tuple[str, str] | None:
+def host_hold(g: Group, host: EventFact, paired: bool = False, session_id: str | None = None
+              ) -> tuple[str, str] | None:
+    """Why G's files may not be added to HOST, an event that is not G's own, if so.
+
+    PAIRED: G is an ePsych session paired with a recording, whose event is in
+    session SESSION_ID. Such a session belongs in its recording's session: an
+    event in another session is refused (``copy_session_mismatch``), since the
+    files added to it would lie apart from the recording, and joining the two
+    is a correction of that event, which is a person's to make.
+    """
     if host.retracted:
         return ("registered_but_withdrawn", "event %s, which its files belong to, was retracted"
                 % host.event_id)
@@ -848,6 +857,12 @@ def host_hold(g: Group, host: EventFact) -> tuple[str, str] | None:
         return ("copy_event_mismatch", "its files belong to %s event %s of subject %s, not to "
                 "a %s event of subject %s" % (host.event_type, host.event_id, host.subject_id,
                                               g.kind, g.subject_id))
+    if paired and host.session_id != session_id:
+        return ("copy_session_mismatch", "its files belong to event %s in session %s, but the "
+                "recording it pairs with is in session %s: added to that event, the session "
+                "would lie apart from its recording. Joining them is a correction of event %s "
+                "into the recording's session, for a person; then scan and apply"
+                % (host.event_id, host.session_id, session_id, host.event_id))
     return None
 
 
@@ -866,6 +881,21 @@ COMPUTABLE = ("sha256", "md5")     # the checksum algorithms this tool can compa
 def unsupported_sentence(r: ArtifactFact) -> str:
     return ("artifact %s registers this path with a %s checksum, which this tool cannot "
             "compute: a person compares the file" % (r.artifact_id, r.checksum_algo))
+
+
+def withdrawn_bytes_sentence(r: ArtifactFact, rows: list[ArtifactFact]) -> str:
+    """Why a file is held whose bytes artifact R, which is not live, registered at its path.
+
+    A file's first row cannot be entered twice (``uq_artifact_file_original``),
+    and a row that was recorded as replaced is still active: neither a new
+    artifact nor a replacement can register these bytes again.
+    """
+    now = [x.artifact_id for x in rows if x.live]
+    return ("these bytes were registered at this path as artifact %s, which was retracted or "
+            "recorded as moved, replaced or deleted%s: a file's first row cannot be entered "
+            "twice, and a person decides in the database what became of the file"
+            % (r.artifact_id, "; artifact %s registers other bytes there now" % now[0]
+               if now else ""))
 
 
 def _lstat(path: str) -> tuple[int, int] | None:
@@ -968,9 +998,10 @@ def register_group(db: Database, run_id: int, s: Sighting, gp: GroupPlan,
     also reproduces ``labclient.Sync.copyOf``: a group with no event of its
     own whose every ``raw`` file is, by checksum, a ``raw`` file of exactly
     one active event is a copy of that event's files -- its files are added
-    to that event and no event or session is made. Whatever would need a
-    correction, a disposition or a guess is held instead: the transaction
-    then writes ``held`` rows only.
+    to that event and no event or session is made (a paired ePsych session's
+    only when that event is in its recording's session: :func:`host_hold`).
+    Whatever would need a correction, a disposition or a guess is held
+    instead: the transaction then writes ``held`` rows only.
     """
     g = gp.group
     root_id = s.directory.root_id
@@ -986,11 +1017,18 @@ def register_group(db: Database, run_id: int, s: Sighting, gp: GroupPlan,
             rows = at.get(f.path, [])
             same = [r for r in rows if r.live and (r.checksum_algo, r.checksum) in
                     (("sha256", c), ("md5", c5))]
+            withdrawn = [r for r in rows if not r.live and (r.checksum_algo, r.checksum) in
+                         (("sha256", c), ("md5", c5))]
             if any(r.path != f.path for r in rows):
                 file_holds[f.path] = ("path_case_conflict", "registered under a path that "
                                       "differs only in case")
             elif same:
                 known[f.path] = same[0]
+            elif withdrawn:
+                # Bytes registered at this path before (a file put back after it was
+                # recorded as replaced): a file's first row cannot be entered twice.
+                file_holds[f.path] = ("registered_but_withdrawn", _mark(
+                    withdrawn_bytes_sentence(withdrawn[0], rows), c))
             elif any(r.live and r.checksum_algo not in COMPUTABLE for r in rows):
                 file_holds[f.path] = ("checksum_unsupported", unsupported_sentence(
                     next(r for r in rows if r.live and r.checksum_algo not in COMPUTABLE)))
@@ -1063,7 +1101,7 @@ def register_group(db: Database, run_id: int, s: Sighting, gp: GroupPlan,
                     else:
                         host, copy, by_bytes = db.event_facts(common)[one], True, True
             if host is not None:
-                hold = host_hold(g, host)
+                hold = host_hold(g, host, gp.paired, gp.session_id)
 
         rows_out: list[MemoryWrite] = []
         for path, (code, reason) in sorted(file_holds.items()):

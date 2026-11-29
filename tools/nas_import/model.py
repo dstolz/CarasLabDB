@@ -120,6 +120,9 @@ REASON_CODES: dict[str, str] = {
                     "client's event",
     "checksum_unsupported": "database side: the file is registered at this path with a checksum "
                             "algorithm this tool cannot compute",
+    "copy_session_mismatch": "database side: the files of an ePsych session paired with a "
+                             "recording are copies of an event in another session than the "
+                             "recording's",
 }
 
 # Codes of notes: things done or noticed that do not stop registration.

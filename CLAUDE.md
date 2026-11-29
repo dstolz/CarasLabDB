@@ -439,8 +439,12 @@ records:
   - **The copy rule.** A group with no event of its own is added to the one
     active event of another client that holds every one of its raw files (by
     SHA-256); a clash with a session of another client does not hold it
-    before the files are read. Some but not all of its data files in other
-    events is `copy_partial` (in an event this tool wrote: `duplicate_content`):
+    before the files are read. An ePsych session paired with a recording is
+    added only to an event in the recording's session (else
+    `copy_session_mismatch`, by `run` and `scan`; `apply` checks the
+    recording again), never apart from it. Some but not all of its data
+    files in other events is `copy_partial` (in an event this tool wrote:
+    `duplicate_content`):
     `run` never adds part of a recording to another event, and `scan` plans
     `attach_copy` with the rest only when every matching file is in one event
     of the same type and subject. A file another client registered with md5 is

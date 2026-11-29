@@ -920,15 +920,20 @@ def a_paired_session_waits_for_its_recording_in_either_search_order():
     b.off()
 
 
-def other_client(w, root_id, subject, files, label, role="raw"):
-    """Register FILES' bytes as another client would, from a copy on another root."""
-    session_id = q1("INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path) "
-                    "VALUES (%s, %s, %s, %s) RETURNING session_id::text",
-                    (subject, label, root_id, "copies/" + label))
+def other_client(w, root_id, subject, files, label, role="raw", kind="recording",
+                 session_id=None):
+    """Register FILES' bytes as another client would, from a copy on another root.
+
+    A KIND event (recording or behavior) in SESSION_ID, or in a new session labelled LABEL.
+    """
+    if session_id is None:
+        session_id = q1("INSERT INTO lab.session (subject_id, label, storage_root_id, "
+                        "relative_path) VALUES (%s, %s, %s, %s) RETURNING session_id::text",
+                        (subject, label, root_id, "copies/" + label))
     event_id = q1("INSERT INTO lab.event (event_type, subject_id, session_id, occurred_at) "
-                  "VALUES ('recording', %s, %s::uuid, now()) RETURNING event_id::text",
-                  (subject, session_id))
-    conn.execute("INSERT INTO lab.recording_event (event_id) VALUES (%s::uuid)", (event_id,))
+                  "VALUES (%s, %s, %s::uuid, now()) RETURNING event_id::text",
+                  (kind, subject, session_id))
+    conn.execute("INSERT INTO lab.%s_event (event_id) VALUES (%%s::uuid)" % kind, (event_id,))
     made = {}
     for rel, data in files.items():
         made[rel] = q1("INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, "
@@ -1151,6 +1156,97 @@ def the_session_of_a_copied_recording_joins_the_session_of_that_recording():
     w.ok(e, i)
     check(w.last(e)["details"]["would_correct"]["count"] == 0 and w.last(e)["groups_held"] == 0,
           "a later run would correct the behavior event: %s" % w.last(e))
+    steady(w, e, i)
+    w.off()
+    local.off()
+
+
+@named
+def a_paired_session_copied_from_an_event_apart_from_its_recording_is_held():
+    w = World("copyapart")
+    e, i = w.pair()
+    local = World("local")
+    # Subject 1: the other client registered the ePsych session from its local copy, in a
+    # session of its own; the recording reached the NAS only and is registered in its own.
+    s = w.subject(1)
+    rec = recording(w, s, "260307_101800")
+    beh = session(w, s, "260307T101500")
+    ev_b, sess_b, _ids = other_client(w, local.root_id, s, beh, "apart-" + TAG, kind="behavior")
+    # Subject 2: the other client registered the recording and the session in ONE session,
+    # and the NAS holds a copy of each.
+    s2 = w.subject(2)
+    rec2, beh2 = recording(w, s2, "260308_101800"), session(w, s2, "260308T101500")
+    ev_r2, sess2, _ids = other_client(w, local.root_id, s2, rec2, "together-" + TAG)
+    ev_b2 = other_client(w, local.root_id, s2, beh2, "together-b-" + TAG, kind="behavior",
+                         session_id=sess2)[0]
+    before = corrections()
+    w.ok(i, times=2)
+    arts = w.artifacts()
+    rec_sess = arts[next(iter(rec))]["session"]
+    check(rec_sess != sess_b and {arts[p]["event"] for p in rec2} == {ev_r2},
+          "the recordings: %s" % {p: arts[p]["event"] for p in list(rec) + list(rec2)})
+    # The scan holds subject 1's session: added to the other client's event, it would lie
+    # apart from its recording. Subject 2's is attached to the event in its recording's session.
+    code, out, plan = scan(w, e, i)
+    planned = {(g["subject_id"], g["kind"]): g for g in groups_of(plan).values()}
+    g1, g2 = planned[(s, "behavior")], planned[(s2, "behavior")]
+    check(code == 0 and (g1["action"], g1.get("reason_code")) == ("held", "copy_session_mismatch")
+          and ev_b in g1["reason"] and sess_b in g1["reason"] and rec_sess in g1["reason"]
+          and (g2["action"], g2["event"]["id"], g2["event"]["session_id"])
+          == ("attach_copy", ev_b2, sess2),
+          "the scan: %s" % {k: (g["action"], g.get("reason")) for k, g in planned.items()})
+    # The recording's event is moved to another session after the scan: apply refuses.
+    moved = q1("INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path) "
+               "VALUES (%s, %s, %s, %s) RETURNING session_id::text",
+               (s2, "moved-" + TAG, local.root_id, "copies/moved-" + TAG))
+    ev_r2b = q1("INSERT INTO lab.event (event_type, subject_id, session_id, occurred_at, "
+                "supersedes) VALUES ('recording', %s, %s::uuid, now(), %s::uuid) "
+                "RETURNING event_id::text", (s2, moved, ev_r2))
+    conn.execute("INSERT INTO lab.recording_event (event_id) VALUES (%s::uuid)", (ev_r2b,))
+    code, out = apply(w, plan, "--only", g2["key"])
+    check(code == 1 and "REFUSED  %s" % g2["key"] in out and "the recording it pairs with" in out
+          and "in session %s" % moved in out and not set(beh2) & set(w.artifacts()),
+          "apply after the recording moved: %d %s" % (code, out))
+    # The unattended run holds both sessions, after reading them once.
+    w.ok(e, times=2)
+    mem, mem2 = w.memory()[next(iter(beh))], w.memory()[next(iter(beh2))]
+    check(codes(w, list(beh) + list(beh2)) == ["copy_session_mismatch"]
+          and not (set(beh) | set(beh2)) & set(w.artifacts())
+          and ev_b in mem["reason"] and sess_b in mem["reason"] and rec_sess in mem["reason"]
+          and ev_b2 in mem2["reason"] and moved in mem2["reason"]
+          and w.last(e)["details"]["would_correct"]["count"] == 0,
+          "the run: %s %s %s" % (mem, mem2, w.last(e)))
+    w.ok(e)
+    check(w.last(e)["details"]["files_read"] == 0, "the held copies were read again: %s"
+          % w.last(e))
+    # Subject 3 as subject 2, both groups new to the database: a dry run and then apply
+    # attach the recording and then the session, both to the events of the one session.
+    s3 = w.subject(3)
+    rec3, beh3 = recording(w, s3, "260309_101800"), session(w, s3, "260309T101500")
+    ev_r3, sess3, _ids = other_client(w, local.root_id, s3, rec3, "third-" + TAG)
+    ev_b3 = other_client(w, local.root_id, s3, beh3, "third-b-" + TAG, kind="behavior",
+                         session_id=sess3)[0]
+    code, out, plan = scan(w, e, i)
+    planned = {(g["subject_id"], g["kind"]): g for g in groups_of(plan).values()}
+    check([(planned[(s3, k)]["action"], planned[(s3, k)]["event"]["id"])
+           for k in ("recording", "behavior")] == [("attach_copy", ev_r3), ("attach_copy", ev_b3)]
+          and planned[(s2, "behavior")].get("reason_code") == "copy_session_mismatch",
+          "the scan of subject 3: %s"
+          % {k: (g["action"], g.get("reason_code")) for k, g in planned.items()})
+    code, out = apply(w, plan, "--dry-run")
+    check(code == 0 and "2 group(s) would be applied, 0 refused" in out,
+          "the dry run: %d %s" % (code, out))
+    code, out = apply(w, plan)
+    arts = w.artifacts()
+    check(code == 0 and {arts[p]["event"] for p in rec3} == {ev_r3}
+          and {arts[p]["event"] for p in beh3} == {ev_b3}
+          and {arts[p]["session"] for p in list(rec3) + list(beh3)} == {sess3},
+          "apply of subject 3: %d %s" % (code, out))
+    w.ok(e, i, times=2)
+    check(statuses(w, list(rec3) + list(beh3)) == ["registered"]
+          and codes(w, list(beh) + list(beh2)) == ["copy_session_mismatch"]
+          and corrections() == (before[0] + 1,) + before[1:],
+          "after apply: %s %s" % (statuses(w, list(rec3) + list(beh3)), corrections()))
     steady(w, e, i)
     w.off()
     local.off()
@@ -2391,6 +2487,37 @@ def an_added_file_is_one_artifact_and_a_changed_file_one_artifact_and_one_replac
     code, out, again = scan(w, d)
     check({x for x, _n in actions_of(again)} == {"none"}, "a second scan plans %s"
           % actions_of(again))
+    # The first bytes come back. A file's first row is entered once, so neither a new
+    # artifact nor a replacement can register them: the run and the scan hold the file.
+    first, replacement = arts[changed]["id"], new[0][0]
+    w.write(changed, rec[changed])
+    w.ok(d, times=3)
+    m = w.memory()[changed]
+    check(m["code"] == "registered_but_withdrawn" and first in m["reason"]
+          and replacement in m["reason"] and w.last(d)["details"]["files_read"] == 0,
+          "the first bytes back, the run: %s %s" % (m, w.last(d)))
+    code, out, plan = scan(w, d)
+    (g,) = groups_of(plan).values()
+    f = next(x for x in g["files"] if x["path"] == changed)
+    check(code == 0 and g["action"] == "none"
+          and (f["state"], f.get("code")) == ("held", "registered_but_withdrawn"),
+          "the first bytes back, the scan: %s %s" % (g["action"], f))
+    # A person records it (the replacement replaced by the first row, which is restored):
+    # the file is known again.
+    conn.execute("INSERT INTO lab.artifact_disposition (artifact_id, disposition, "
+                 "successor_artifact_id, occurred_at) VALUES (%s::uuid, 'replaced', %s::uuid, "
+                 "now())", (replacement, first))
+    conn.execute("INSERT INTO lab.artifact_disposition (artifact_id, disposition, occurred_at) "
+                 "VALUES (%s::uuid, 'restored', now())", (first,))
+    code, out, plan = scan(w, d)
+    (g,) = groups_of(plan).values()
+    f = next(x for x in g["files"] if x["path"] == changed)
+    check(code == 0 and g["action"] == "add_files"
+          and (f["state"], f["artifact_id"]) == ("known", first),
+          "the scan once it is restored: %s %s" % (g["action"], f))
+    code, out = apply(w, plan)
+    check(code == 0, "apply of the restored file: %d %s" % (code, out))
+    nothing_held_or_pending(w, d)
     w.off()
 
 
