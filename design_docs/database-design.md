@@ -395,7 +395,8 @@ keeping. So `tag_assignment` follows the schema's own rule — never add a
 mutable column where append would do. It is protected by `fn_forbid_mutation()`
 (§4), and there is no "current tags" column on any entity. The view
 `tag_current` takes the latest row per (entity, tag) by `assignment_id` —
-insertion order — and keeps it if it is an `add`; `entity_tags` aggregates
+insertion order, the id drawn by the policy trigger once it holds its lock
+(below), never the client's — and keeps it if it is an `add`; `entity_tags` aggregates
 that into sorted arrays per entity. It is deliberately not ordered by
 `applied_at`: that is the start time of the writing transaction and can be
 supplied by the client, so a `remove` the policy trigger accepted could carry
@@ -433,7 +434,15 @@ theatre. The checks are trigger-based, so — like `trg_artifact_unique_active`
 lock, here on (entity, namespace): without it two sessions could each pass the
 single-cardinality check and both commit, which in an immutable namespace
 could never be repaired. `fn_check_integrity()` reports any such state as
-`tag_cardinality_violation` ([tagging.md](tagging.md) §9).
+`tag_cardinality_violation` ([tagging.md](tagging.md) §9). The trigger draws
+`assignment_id` from the sequence after it holds that lock, whatever the
+client sent: the column default is evaluated before any trigger, so a
+writer that waited would keep an id smaller than the rows the lock holder
+appended meanwhile, and an id sent with `OVERRIDING SYSTEM VALUE` (which a
+plain `INSERT` privilege allows) could stay the latest for ever. The freeze
+of a namespace's policy takes a lock per namespace that every assignment
+takes shared, so a policy change and a first assignment happen one after
+the other.
 
 **Write and read functions.** `lab.fn_tag` is the one write path every client
 uses: it canonicalises, auto-registers a new value in an open namespace, and
@@ -481,7 +490,8 @@ corrected, and who changed it" is worth keeping, so values are a log
 protected by `fn_forbid_mutation()` and there is no value column on any
 entity. `variable_current` takes the latest row per (entity, variable) by
 `value_id` (insertion order, not `set_at`, for the reason given for
-`tag_current`) and keeps it if it is a `set`; `entity_variables` aggregates
+`tag_current`; drawn by the policy trigger under its lock, as there) and
+keeps it if it is a `set`; `entity_variables` aggregates
 an entity's current values into one `jsonb` object. There is no stored
 `entity_id`, for the subject-rename reason of §3.7, and the indexes mirror
 `tag_assignment`'s.
@@ -492,9 +502,13 @@ of the wrong type, or an `unset` with nothing to unset; it serialises
 writers per (entity, variable) with a transaction-level advisory lock.
 `trg_variable_normalize` canonicalises a new definition (name, a label
 defaulting to the name, blank units as NULL). `trg_variable_guard` forbids
-renaming a variable and, once it has any value, freezes `value_type` and
-`units` and lets `applies_to` only grow: the units are part of what every
-stored value means.
+renaming a variable and, once it has any value or a form version binds a
+field to it (§3.9), freezes `value_type` and `units` and lets `applies_to`
+only grow: the units are part of what every stored value means, and a
+published field states them. Such an edit takes a lock per variable that
+the value policy, `lab.fn_set_variable` (before it compares the units it was
+given) and `trg_form_version_policy` take shared, so the freeze holds
+against a first value or a version written at the same moment.
 
 **Write and read functions.** `lab.fn_set_variable(kind, id, name, p_number
 | p_text, p_units, p_label, p_description, p_note, p_by)` is the one write
@@ -565,8 +579,15 @@ a definition could be put on an event at all.
 the text the user typed (a JSON string; a JSON number is refused) and
 accepts a number only in the form `numeric` gives back unchanged, so `1.50`
 is stored and shown as `1.50` and `1e3`, `.5` or `007` are refused with the
-reason rather than rewritten (`lab.fn_form_number_ok`,
-`lab.fn_observation_problems`).
+reason rather than rewritten (`lab.fn_form_number_ok`, which is false, not
+an error, for a number with more digits than `numeric` holds;
+`lab.fn_observation_problems`). Text a spreadsheet opening the CSV would run
+as a formula is refused in a value, a choice option, the note and the
+session label (`lab.fn_formula_problem`: a start of `=`, `@`, tab, carriage
+return, or `+` / `-` before anything but a plain number). A field's variable
+must still hold what the field says (`trg_variable_guard` keeps it so once
+the version is published); an entry on one that does not is refused
+(`CLB02`), and `observation_invalid` reports one stored before.
 
 **Written once, sent many times.** The browser mints the entry's event id and
 keeps the entry until the server confirms it. `lab.fn_record_observation`
@@ -575,7 +596,12 @@ id with the same digest is `existing` and writes nothing (checked before
 anything else, so an entry already stored is never refused on replay);
 another digest is SQLSTATE `CLB01`. Value problems are `CLB02` with the
 problems as JSON in `DETAIL`; correcting an entry that has already been
-corrected is `CLB03`.
+corrected is `CLB03`. A correction holds the lock on the entry it corrects
+that `lab.fn_set_entry_note` and `lab.fn_set_entry_tags` take before they
+decide whether the entry is current, so a note or tags never land on an
+entry whose correction has already carried the old ones, and a second
+correction made at the same time is `CLB03`. A value the correction leaves
+unchanged is carried, so a variable retired since does not refuse it.
 
 **Write and read functions.** `lab.fn_publish_form` (defines the fields'
 variables, registers the template's tags, appends a version unless the
@@ -604,8 +630,8 @@ the plan). The user guide, the tool and the layouts are in
 |---|---|
 | `scan_layout` | `code`, `label`. Seeded `epsych` and `intan`. See §3.1. |
 | `scan_directory` | One directory to search, under a storage root. **Mutable**, recorded in `row_history`. `relative_path`, `layout`, `rig`, `pair_with` (another directory of the same root: a composite foreign key keeps the pair on one root), `time_zone` (a name from `pg_timezone_names`), `scan_interval_min` (1 to 527040), `window_start` / `window_end` (both or neither, whole minutes, wrapping midnight when the start is later), `min_age_min` (default 1440), `mode` (`off`, `report`, `register`; default `report`), `mode_changed_at`, `notes`, `created_at`, `created_by`, `created_login`. |
-| `scan_run` | **Append-only.** One row when a run of one directory starts (`scan` makes none): `command` (`run` or `apply`), `mode` (`report` or `register`), `due_at` (the scheduled time the run answers, as `fn_scan_status` gave it; NULL for a run made by hand, which never moves the schedule), `started_at` (the database's clock), `tool_version`, `host`, `run_login` (stamped). |
-| `scan_run_result` | **Append-only.** One row when a run ends: `outcome` (`ok`, `partial`, `failed`, `unreachable`), the counts of files and groups, `bytes_read`, `message` and a `details` object. A run with no result is running or was interrupted. |
+| `scan_run` | **Append-only.** One row when a run of one directory starts (`scan` makes none): `command` (`run` or `apply`), `mode` (`report` or `register`), `due_at` (the scheduled time the run answers, as `fn_scan_status` gave it; NULL for a run made by hand, which never moves the schedule), `started_at` (the database's clock, set by `trg_scan_run_policy` whatever the client sends; only a role with the owner's privileges gives its own), `tool_version`, `host`, `run_login` (stamped). |
+| `scan_run_result` | **Append-only.** One row when a run ends: `outcome` (`ok`, `partial`, `failed`, `unreachable`), the counts of files and groups, `bytes_read`, `message` and a `details` object; `finished_at` the database's clock (`trg_scan_run_result_policy`, the same rule). A run with no result is running or was interrupted. |
 | `scan_file` | **Append-only.** The scan memory: a row is appended only when what the tool sees of a file differs from its latest row. `scan_run_id`, `storage_root_id`, `relative_path` (as spelled on disk), `size_bytes`, `mtime_ns` (`st_mtime_ns`, a whole number: it is compared for equality), `group_key`, `status`, `reason_code`, `reason`, `artifact_id`. |
 
 **`scan_file.status`** is `pending` (seen, waiting to be seen unchanged),
@@ -652,7 +678,16 @@ it.
   frozen columns takes exclusively, so that edit and a first run happen one
   after the other, never at once. A client that has inserted its `scan_run`
   row reads the directory's row again and has the values its run is
-  recorded under.
+  recorded under. It also draws `scan_run_id` from the sequence and sets
+  `started_at` to the database's clock, whatever the client sent (a role
+  with the owner's privileges keeps the `started_at` it gives), and
+  `trg_scan_run_result_policy` sets `finished_at` by the same rule: the
+  schedule reads the latest run by id and counts from those two times, so a
+  login that could choose them could put a search off as long as it liked
+  and silence its overdue alarm.
+- `trg_scan_file_policy` draws `scan_file_id` from the sequence, whatever
+  the client sent, once it holds a lock per directory of the row's run, so
+  `scan_file_latest` is the order in which the database took the rows.
 - `trg_scan_directory_stamp_login` and `trg_scan_run_stamp_login` set
   `created_login` and `run_login` to `session_user`. `row_history` does not
   record an `INSERT`, so the creator of a directory is on the row.

@@ -77,7 +77,11 @@ Each has these actions:
 - **Correct** loads the entry back into the form. Saving it records a
   correction: the old version stays in the database, and the new one
   replaces it in the list and the CSV. A correction keeps the form version
-  the entry was made on.
+  the entry was made on. A value it leaves unchanged is kept even when its
+  variable has been retired since; a changed one of a retired variable is
+  refused. While a correction is being saved, a change of the same entry's
+  note or tags waits for it, and is then refused: the entry has been
+  corrected, so the change belongs on the correction.
 - **Note** (or Ctrl+E on a row that has focus) changes the note without a
   correction. **history** lists every earlier note, who wrote it and when.
 - **Tags** changes the entry's tags without a correction (§2.2).
@@ -345,6 +349,12 @@ and fixed units ([variables.md](variables.md)).
 - Typing a variable name that already exists reuses it. The builder shows
   its type and units, and they must match the field: a number widget for a
   number variable, the same units.
+- Once a version is published, the type and units of its fields' variables
+  can no longer change, even before any entry has a value (the database
+  refuses the edit): the version says "a number, in g", and so must every
+  value stored under it. An entry on a field whose variable no longer holds
+  what the field says is refused, and `lab.fn_check_integrity()` reports
+  one stored before (`observation_invalid`).
 - A new name defines a new variable when the template is published. It
   holds numbers for number widgets and text for the others, in the field's
   units, and applies to events.
@@ -374,9 +384,14 @@ Trailing zeros are kept: `1350.50` is stored, shown and exported as
 - A date or time must exist, and a date and time carries its UTC offset.
 - One-line text has no line breaks.
 - A blank value is no value; a required field must have one.
-- Text, and the note, may not start with `=` or `@`. A spreadsheet that
-  opens the CSV would run such text as a formula. It is refused, not
-  altered.
+- Text, a choice option, the note and the session label may not start
+  with `=`, `@`, a tab or a carriage return, nor with `+` or `-` unless the
+  whole text is a plain number as above (`-3` and `-0.25` are fine; `+1`,
+  `-x` and `-` are not). A spreadsheet that opens the CSV would run such
+  text as a formula. It is refused, not altered (`lab.fn_formula_problem`
+  is the rule).
+- A number with more digits than PostgreSQL's `numeric` holds (131072
+  before the point, 16383 after) is refused like any other bad number.
 
 The page checks these as you type. The database checks them again
 (`lab.fn_observation_problems`), so no client can store a value that breaks
@@ -535,7 +550,7 @@ downloaded file. Both are planned.
 | `lab.fn_set_variable('subject', subject_id, 'baseline weight', p_number => value, p_note => note)` | sets a subject's baseline weight (§2.3); `p_units => 'g'` only when the variable is not defined yet |
 | `lab.observation_active` | active entries with `field_values` (values as stored text), `note` and `tags` (current tags, as stored); the plot reads it too |
 | `lab.fn_subject_project_columns(subject_id, project_id)` | a subject's CSV columns for a project |
-| `lab.fn_form_definition_problems(definition, strict)`, `lab.fn_observation_problems(form, version, values)` | the checks, for clients to run first |
+| `lab.fn_form_definition_problems(definition, strict)`, `lab.fn_observation_problems(form, version, values)`, `lab.fn_formula_problem(text)` | the checks, for clients to run first (`fn_formula_problem` is the spreadsheet-formula rule, NULL when a text is fine) |
 | `lab.fn_tag_problem(kind, tag)` | what stops a tag from being put on that kind of entity, or `NULL` |
 | `lab.fn_entry_tag_problems(form, version, tags, current)`, `lab.fn_form_tags(form, version)` | the checks of an entry's chosen tags; the tags a version puts on every entry |
 

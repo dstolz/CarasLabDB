@@ -324,7 +324,9 @@ records:
   semantics, and `fn_tag_filter_problems` the check every client runs first
   so a mistyped token is an error rather than a silently wrong result.
   "Latest" in `tag_current` is insertion order (`assignment_id`), never
-  `applied_at`. **No derived `entity_id` column on `tag_assignment`:** the
+  `applied_at`; the policy trigger draws the id after it holds its lock,
+  never the client's (also in `variable_value`, `artifact_disposition`,
+  `scan_run`, `scan_file`: every log read "latest by id"). **No derived `entity_id` column on `tag_assignment`:** the
   subject-rename hatch in `fn_forbid_mutation` passes only if every column
   except `subject_id` is unchanged under the cascade, so a stored copy of the
   id would make `fn_rename_subject` fail for tagged subjects — `entity_id` is
@@ -334,7 +336,8 @@ records:
 - **Variables** (user-defined named values, e.g. `probe depth` = 1200 um on
   a session) use the same pattern as tags: mutable definitions (`variable`,
   in `row_history`; name never changes, `value_type` and `units` frozen once
-  it has a value) and an append-only value log (`variable_value`, `set` /
+  it has a value or a form version binds a field to it, under a lock per
+  variable the value writers share) and an append-only value log (`variable_value`, `set` /
   `unset` rows); `variable_current` is the latest value per entity and
   variable, `entity_variables` all of an entity's values as one jsonb object.
   **`lab.fn_set_variable` is the write path** (defines on first use; setting
@@ -362,7 +365,13 @@ records:
   values, unsets cleared ones and carries tags. Values are the text typed: a
   JSON number is refused, and a number only in the form `numeric::text` gives
   back (`fn_form_number_ok`; `1.50` stays `1.50`, `1e3` is refused, never
-  rewritten). `observation_active` and `fn_subject_project_columns` are the
+  rewritten). Text a spreadsheet would run as a formula is refused in a
+  value, an option, the note and the session label: `lab.fn_formula_problem`
+  is the one rule (a start of `=`, `@`, tab, CR, or `+`/`-` not followed to
+  the end by a plain number by `fn_form_number_ok`), never a rewrite. A
+  correction locks the entry it corrects, the lock `fn_set_entry_note` /
+  `fn_set_entry_tags` take before deciding the entry is current.
+  `observation_active` and `fn_subject_project_columns` are the
   reads (never `entity_variables`, which turns numbers into JSON numbers).
   **Tags of an entry** are ordinary tags on its event, written through
   `lab.fn_tag`, never a column: a template version's `definition.tags`
@@ -384,7 +393,10 @@ records:
   `scan_directory` is the administrator's list of NAS directories to search
   (mutable, in `row_history`, as is `scan_layout`); `scan_run`,
   `scan_run_result` and `scan_file` are append-only logs, never a mutable
-  "status" column. `scan_file` is the scan memory: a row is appended only
+  "status" column; their ids and a run's `started_at` / `finished_at` are
+  the database's (`trg_scan_run_policy`, `trg_scan_run_result_policy`,
+  `trg_scan_file_policy`; only a role with the owner's privileges keeps the
+  times it gives). `scan_file` is the scan memory: a row is appended only
   when what is seen of a file differs from its latest row for that path
   (`status` `pending` / `registered` / `known` / `held` / `cleared`; a
   `pending` row also carries a `reason`: the pairing state of an ePsych

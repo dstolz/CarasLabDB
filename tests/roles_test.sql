@@ -649,5 +649,72 @@ SELECT pg_temp.expect_error(format($q$
 SELECT pg_temp.expect_error($q$UPDATE lab.scan_directory SET mode = 'off'$q$, 'permission denied');
 RESET SESSION AUTHORIZATION;
 
+-- ---------------------------------------------------------------------------
+-- The ids and the run times of the logs are the database's
+-- ---------------------------------------------------------------------------
+-- tag_current, variable_current, artifact_disposition_latest,
+-- scan_file_latest and the schedule take the latest row by id, and the
+-- schedule counts from a run's started_at and finished_at. A member who sends
+-- an id of their own (OVERRIDING SYSTEM VALUE) is given the sequence's next
+-- value, so the row written after it is the latest: a forged row cannot keep
+-- a tag on, a value in place or a file gone for good. The scanner's ids and
+-- run times are the database's too, so it cannot put a search off.
+SET SESSION AUTHORIZATION rt_member;
+SELECT lab.fn_register_tag('topic:forged');
+INSERT INTO lab.tag_assignment (assignment_id, entity_kind, subject_id, tag, op)
+    OVERRIDING SYSTEM VALUE VALUES (9000000000000000000, 'subject', 'R1', 'topic:forged', 'add');
+SELECT lab.fn_tag('subject', 'R1', 'topic:forged', 'remove');
+SELECT lab.fn_set_variable('subject', 'R1', 'forged depth', 100, p_units => 'um');
+INSERT INTO lab.variable_value (value_id, entity_kind, subject_id, variable, op, value_num)
+    OVERRIDING SYSTEM VALUE VALUES (9000000000000000000, 'subject', 'R1', 'forged depth', 'set', 999);
+SELECT lab.fn_set_variable('subject', 'R1', 'forged depth', 200);
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum)
+VALUES ('00000000-0000-0000-0000-0000000000f9', '00000000-0000-0000-0000-0000000000e1',
+        (SELECT root_id FROM lab.storage_root WHERE name = 'nas-roles-test'), 'R1/forged.csv',
+        repeat('ef', 32));
+INSERT INTO lab.artifact_disposition (disposition_id, artifact_id, disposition, occurred_at)
+    OVERRIDING SYSTEM VALUE
+    VALUES (9000000000000000000, '00000000-0000-0000-0000-0000000000f9', 'deleted', now());
+INSERT INTO lab.artifact_disposition (artifact_id, disposition, occurred_at)
+VALUES ('00000000-0000-0000-0000-0000000000f9', 'restored', now());
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.tag_current WHERE entity_id = 'R1' AND tag = 'topic:forged')
+    AND (SELECT value FROM lab.variable_current
+          WHERE entity_id = 'R1' AND variable = 'forged depth') = '200'
+    AND EXISTS (SELECT 1 FROM lab.artifact_present
+                WHERE artifact_id = '00000000-0000-0000-0000-0000000000f9')
+    AND (SELECT max(assignment_id) FROM lab.tag_assignment) < 9000000000000000000
+    AND (SELECT max(value_id) FROM lab.variable_value) < 9000000000000000000
+    AND (SELECT max(disposition_id) FROM lab.artifact_disposition) < 9000000000000000000,
+    'a member''s own id is not kept: the row written after a forged one is the latest');
+RESET SESSION AUTHORIZATION;
+
+SET SESSION AUTHORIZATION rt_scanner;
+INSERT INTO lab.scan_run (scan_run_id, scan_directory_id, command, mode, started_at)
+    OVERRIDING SYSTEM VALUE
+    VALUES (9000000000000000000, :rt_dir, 'apply', 'register', '2000-01-01 00:00Z');
+SELECT max(scan_run_id) AS rt_forged_run FROM lab.scan_run \gset
+INSERT INTO lab.scan_run_result (scan_run_id, outcome, finished_at)
+VALUES (:rt_forged_run, 'ok', '2000-01-01 00:00Z');
+INSERT INTO lab.scan_file (scan_file_id, scan_run_id, storage_root_id, relative_path, size_bytes,
+                           mtime_ns, status)
+    OVERRIDING SYSTEM VALUE
+    VALUES (9000000000000000000, :rt_forged_run, :rt_root, 'R1/later.mat', 5, 5, 'pending');
+INSERT INTO lab.scan_file (scan_run_id, storage_root_id, relative_path, status)
+VALUES (:rt_forged_run, :rt_root, 'R1/later.mat', 'cleared');
+SELECT pg_temp.assert(
+    :rt_forged_run < 9000000000000000000
+    AND (SELECT started_at >= now() FROM lab.scan_run WHERE scan_run_id = :rt_forged_run)
+    AND (SELECT finished_at >= now() FROM lab.scan_run_result WHERE scan_run_id = :rt_forged_run)
+    AND (SELECT status FROM lab.scan_file_latest WHERE relative_path = 'R1/later.mat') = 'cleared'
+    AND (SELECT max(scan_file_id) FROM lab.scan_file) < 9000000000000000000,
+    'the scanner''s ids and run times are the database''s, whatever it sends');
+-- So a run cannot answer a time that has not come by saying it started then.
+SELECT pg_temp.expect_error(format($q$
+    INSERT INTO lab.scan_run (scan_directory_id, command, mode, due_at, started_at)
+    VALUES (%s, 'run', 'register', now() + interval '300 days', now() + interval '300 days')$q$,
+    :rt_dir), 'scan_run_due_ck');
+RESET SESSION AUTHORIZATION;
+
 ROLLBACK;
 \echo 'roles_test.sql: all assertions passed'
