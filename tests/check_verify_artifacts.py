@@ -259,5 +259,23 @@ with tempfile.TemporaryDirectory() as tmp:
     if code != 3 or "Permission denied" not in out:
         fail("a file that could not be reached gave exit %d: %s" % (code, out))
 
+# On Windows a path of 260 characters or more is reached in its extended
+# form, or Windows says it is not found and the file would be recorded
+# 'missing' (a pure string rule, checked here without Windows).
+sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+import verify_artifacts as va  # noqa: E402
+
+deep = "C:\\Lab\\" + "x" * 300 + "\\raw.dat"
+unc = "\\\\nas\\data\\" + "y" * 300 + "\\raw.dat"
+for given, wanted in [("C:\\Lab\\raw.dat", "C:\\Lab\\raw.dat"),
+                      (deep, "\\\\?\\" + deep),
+                      (unc, "\\\\?\\UNC\\" + unc[2:]),
+                      ("\\\\?\\" + deep, "\\\\?\\" + deep)]:
+    if va.fs_path(given, nt=True) != wanted:
+        fail("a Windows path is given to the file system as %r, not %r"
+             % (va.fs_path(given, nt=True)[:40], wanted[:40]))
+if va.fs_path("/" + "z" * 300, nt=False) != "/" + "z" * 300:
+    fail("a long path is rewritten off Windows")
+
 conn.close()
 print("check_verify_artifacts: OK")

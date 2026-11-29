@@ -174,6 +174,24 @@ def resolve(root, relative_path):
     return path
 
 
+# Windows refuses a path of MAX_PATH (260) characters or more unless the
+# machine has long paths enabled, and says FileNotFoundError: without this a
+# file deep in a session folder would be recorded 'missing' while it is there.
+# The extended form (\\?\C:\... or \\?\UNC\server\share\...) has no such
+# limit; it takes an absolute path with backslashes, which resolve() gives.
+WINDOWS_MAX_PATH = 260
+
+
+def fs_path(path, nt=(os.name == "nt")):
+    """PATH as the file system calls are to be given it: on Windows a long
+    path in its extended form, everywhere else (and a short path) as it is."""
+    if not nt or len(path) < WINDOWS_MAX_PATH or path.startswith("\\\\?\\"):
+        return path
+    if path.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + path[2:]
+    return "\\\\?\\" + path
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Verify lab.artifact files against their registered checksums.",
@@ -257,14 +275,14 @@ def main():
             observed = None
             error = None
             try:
-                missing = not stat.S_ISREG(os.stat(path).st_mode)
+                missing = not stat.S_ISREG(os.stat(fs_path(path)).st_mode)
             except (FileNotFoundError, NotADirectoryError):
                 missing = True
             except OSError as exc:
                 missing, error = False, exc
             if not missing and error is None:
                 try:
-                    observed = checksum_of(path, algo)
+                    observed = checksum_of(fs_path(path), algo)
                 except OSError as exc:
                     error = exc
             if missing or error is not None:
