@@ -234,7 +234,7 @@ formats a value into SQL text, and the names that do go into the text
   that reads back as the same double, as the MATLAB class does: `71.9` is
   stored as `71.9`, not `71.900000000000006`, and a whole number as a whole
   number of any size (`72.0` as `72`, `2.0**53` as `9007199254740992`, not
-  `9007199254740992.0`). A Python `Decimal` is stored digit for digit
+  `9007199254740992.0`), in a column as inside a JSON value. A Python `Decimal` is stored digit for digit
   (`Decimal("71.900")` as `71.900`). NaN means "not given"; an infinite
   number is refused (`nonFiniteValue`). R decides which text reads back by
   exact decimal arithmetic, not with `as.numeric()`, which is not correctly

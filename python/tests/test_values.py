@@ -142,6 +142,9 @@ def test_json_encode_keeps_digits():
                                     '"d": 1.50, "ok": true, "none": null, "list": [1, "a"], '
                                     '"t": "2026-07-02"}')
     assert V.json_encode({"é": "ü\n"}) == '{"é": "ü\\n"}'
+    # a whole float is the whole number, as MATLAB's jsonencode and the R client write it
+    assert V.json_encode({"w": 72.0, "big": 2.0**53, "e": 1e22}) == (
+        '{"w": 72, "big": 9007199254740992, "e": 10000000000000000000000}')
     for bad in ({"x": float("nan")}, {"x": float("inf")}, {1: "a"}, {"x": object()},
                 {"x": decimal.Decimal("NaN")}):
         with raises("invalidJson"):

@@ -131,7 +131,9 @@ def json_encode(value: Any) -> str:
     """JSON text of a Python value, with every number's digits kept.
 
     A float is written as the shortest decimal that reads back as the same
-    double, a decimal.Decimal with the digits it has, a datetime or date as
+    double, and a whole one as that whole number (72.0 as 72, as
+    exact_number sends it to a column and as the MATLAB class and the R
+    client write it), a decimal.Decimal with the digits it has, a datetime or date as
     ISO 8601 text and a uuid as its text. NaN and infinities are refused:
     they are not JSON, and jsonb would reject them. A datetime must name its
     zone and is written with its offset; one without is refused
@@ -158,7 +160,7 @@ def json_encode(value: Any) -> str:
         if not math.isfinite(number):
             raise CarasLabDBError(
                 "invalidJson", "NaN and infinite numbers cannot be written as JSON.")
-        return repr(number)
+        return str(exact_number(number))
     if isinstance(value, datetime.datetime):
         return json.dumps(zoned(value, "A date-time in a JSON value").isoformat())
     if isinstance(value, datetime.date):
