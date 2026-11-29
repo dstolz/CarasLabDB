@@ -726,6 +726,7 @@ redirected to one, and each exits non-zero on failure: have Task Scheduler
 | NAS search | every 15 minutes, do not start a new instance | `tools\import_nas_files.py run` as `lab_scanner` (§4.4) |
 | NAS search check | daily | `tools\import_nas_files.py check` (§4.4) |
 | Forms CSV rebuild | daily 03:30 | `web\forms\server.py --rebuild-csv --status-dir C:\ProgramData\CarasLabDB\status` as `lab_forms` (§3.6): picks up corrections and withdrawals of form entries made from MATLAB, and leaves its status file |
+| Schema drift check | daily 07:30 | `tools\check_schema_drift.py` as `postgres` (§4.7): `lab` still has the repository's schema and privileges |
 
 ### 4.1 Backups
 
@@ -1129,6 +1130,80 @@ describes the format.
   dashboard never reads half of one. A status file that cannot be written is
   a warning in the task's output and never changes its exit code, so Task
   Scheduler's result stays the alert.
+
+### 4.7 Schema drift check
+
+`tools\check_schema_drift.py` checks that `lab` still has the schema and the
+privileges that `design_docs\schema.sql` and `grants.sql` of the checkout
+(`C:\src\CarasLabDB`) give: that nobody changed a table, a function or a
+grant by hand, and that no upgrade was left half done. It creates a scratch
+database (`lab_drift_<UTC time>`; a database that already has the name is
+neither used nor dropped), sets it up as §1.2 and §1.3 set up `lab`, with
+the two scripts applied as the owner of `lab`'s schema (`lab_admin`),
+compares `pg_dump --schema-only` of the two, privileges included, and the
+privileges on the two databases, and drops the scratch database. It writes
+nothing to `lab`. Standard library only, with the PostgreSQL programs.
+
+It runs as `postgres`, like the backup: it creates a database, applies the
+scripts there as `lab_admin` (`SET ROLE`), and on PostgreSQL 14 only a
+superuser can set up the scratch database's schema `public` as §1.2 does.
+On 15 and later `lab_admin` given `CREATEDB` can run it instead, but then
+its password has to be in the service account's password file.
+
+**Grants by name.** §1.4 and §7 grant some privileges to logins by name,
+which `grants.sql` cannot know. The check lists every grant to a role other
+than `lab_rw`, `lab_ro`, `PUBLIC` and the owner as *deployment-specific*, and
+each must be in the file given with `--expected-grants`, one per line as the
+check prints it: one that is not, and a line of the file that is not
+granted, fail the check like any other difference. With the logins of §1.4,
+`C:\ProgramData\CarasLabDB\expected-grants.txt` is:
+
+```
+# Grants by name (deployment-windows.md §1.4, §7). Change this file when you grant or revoke one.
+GRANT INSERT ON TABLE lab.scan_file TO lab_scanner;
+GRANT INSERT ON TABLE lab.scan_run TO lab_scanner;
+GRANT INSERT ON TABLE lab.scan_run_result TO lab_scanner;
+```
+
+with a line more for a member who manages the directory list
+(`GRANT INSERT,UPDATE ON TABLE lab.scan_directory TO jdoe;`) or renames
+subjects (`GRANT ALL ON FUNCTION lab.fn_rename_subject(p_old text, p_new text) TO jdoe;`).
+The first run prints every such grant: check each, then put it in the file.
+
+A launcher, `C:\src\CarasLabDB\deploy\check-schema-drift.cmd` (a file of your
+own; `C:\ProgramData\CarasLabDB\status` must exist, `--report-dir` is
+created):
+
+```bat
+@echo off
+set PGHOST=localhost
+set PGPORT=5432
+set PGUSER=postgres
+"C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\check_schema_drift.py ^
+    --pg-bin "C:\Program Files\PostgreSQL\16\bin" -d lab ^
+    --expected-grants C:\ProgramData\CarasLabDB\expected-grants.txt ^
+    --report-dir C:\ProgramData\CarasLabDB\drift-reports ^
+    --status-dir C:\ProgramData\CarasLabDB\status ^
+    --log-file C:\ProgramData\CarasLabDB\schema-drift.log >> C:\ProgramData\CarasLabDB\schema-drift.out 2>&1
+exit /b %ERRORLEVEL%
+```
+
+Register it as `LAB\svc-caraslabdb` like the NAS search check (§4.4), with
+`New-ScheduledTaskTrigger -Daily -At 7:30am` and the name "CarasLabDB schema
+drift check".
+
+- **Exit codes.** 0 the same; 1 a difference: the output names each one and
+  the report in `--report-dir` (the list and a unified diff of the two
+  dumps); 2 a usage or connection error, a scratch name already taken, or a
+  scratch database that could not be dropped (the message names it: drop it
+  by hand).
+- **After an upgrade** (§6) `lab` is compared with the checkout: update the
+  checkout in the same window (step 6), or the next run reports the new
+  version as a difference.
+- **Any other difference** means `lab` was changed outside a migration. Read
+  the report, put `lab` (or the repository) right, and run the check by hand.
+- `--status-dir` writes `schema_drift.json` (format
+  `caraslabdb-task-status/1`) when each run ends, for monitoring.
 
 ---
 

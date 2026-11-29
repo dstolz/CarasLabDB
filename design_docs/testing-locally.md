@@ -528,6 +528,31 @@ written by scipy, its `.rhd` headers are built by the tests), and the Task
 Scheduler definitions. It never drives a clock option of the tool: a sighting
 is made old by inserting a backdated run.
 
+The migration check and the schema drift check need only Python 3 and the
+PostgreSQL programs, and run as a superuser: they create and drop databases
+of their own (`--pg-exec CMD` as for the backup check).
+`tests/check_migrations.py` without options checks that the migrations
+reproduce a fresh install ([migrations/README.md](migrations/README.md));
+before launch, with no migration, it only checks that `schema.sql` and the
+client constants say version 1, and needs no server. `--self-test` proves the
+comparison on fixtures (and on the real schema launched as it is), in
+temporary folders with git:
+
+```powershell
+$env:PGUSER = "postgres"; python tests\check_migrations.py; python tests\check_migrations.py --self-test
+python tests\check_schema_drift.py
+```
+
+**Pass:** `check_migrations: OK (...)`, `check_migrations --self-test: OK
+(N cases)` and `check_schema_drift (end to end): OK`. The last sets up a
+database as the deployment guide sets up `lab` and runs
+`tools\check_schema_drift.py` against it unchanged, with grants made by name,
+and after a column, a function body and a grant are changed; it creates
+throw-away roles and drops everything again. Its run as the owner role (given
+`LOGIN` and `CREATEDB` with a random password) connects over TCP to `PGHOST`
+(default `localhost`), so `pg_hba.conf` must accept a password there; it is
+left out with `--pg-exec`.
+
 ### 1.6 Test the Python and R clients
 
 The Python client (`python/`) and the R client (`r/caraslabdb/`) have the
