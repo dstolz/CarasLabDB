@@ -847,7 +847,13 @@ Rules a change must keep:
   sent and records the old file `replaced` (`Sync.sendFiles`). `Replaces` may
   name any earlier version (EPsych names the first at every save):
   `Sync.replaceFile` follows a version that was replaced since, by its
-  `replaced` dispositions, to the one present at the path. Two rules a change
+  `replaced` dispositions, to the one present at the path, and a row that a
+  correction superseded since (a correction of the event re-points its files
+  to new rows of the same file) to its version in force first
+  (`Sync.versionInForce`; a retracted version, or one at another place, is
+  noted and left). Whether a file is gone is the file's (`Backend.fileDisposition`,
+  `lab.artifact_disposition_latest`), whichever of its rows a disposition was
+  recorded against, as the database's policy reads it. Two rules a change
   must keep: a hop is followed only when it happened no later than this
   record's `captured_at` (records can arrive out of order; when the hop is
   later, the file sent late is the one recorded as replaced, never the newer

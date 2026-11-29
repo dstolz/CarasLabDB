@@ -31,6 +31,11 @@ classdef (Abstract) Backend < handle
     %     T = b.dispositions(id)     % what became of artifact ID's file, newest first: the rows recorded
     %                                %   against that artifact (disposition, successor_artifact_id,
     %                                %   occurred_at as a datetime, ...)
+    %     T = b.fileDisposition(id)  % the newest disposition of artifact ID's FILE (root, path, checksum),
+    %                                %   whichever row of it it was recorded against: no row or one, the
+    %                                %   columns of dispositions plus disposed_artifact_id
+    %                                %   (lab.artifact_disposition_latest). What the database's disposition
+    %                                %   policy and lab.artifact_present read.
     %     T = b.lineage(id, dir)     % depth, event_id, artifact_id; dir "up" (what it came from) or "down"
     %
     %     id = b.addArtifact(a)      % a: ArtifactId, ProducedByEventId, StorageRootId, RelativePath,
@@ -81,6 +86,7 @@ classdef (Abstract) Backend < handle
         T = eventRows(obj, filters)   % ("events" is a classdef keyword)
         T = verifications(obj, artifactId)
         T = dispositions(obj, artifactId)
+        T = fileDisposition(obj, artifactId)
         T = lineage(obj, artifactId, direction)
         id = addArtifact(obj, a)
         addDisposition(obj, d)

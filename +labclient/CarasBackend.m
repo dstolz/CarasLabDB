@@ -210,6 +210,12 @@ classdef CarasBackend < labclient.Backend
             T = obj.Db.getArtifactDispositions(ArtifactId=artifactId);
         end
 
+        function T = fileDisposition(obj, artifactId)
+            %fileDisposition  lab.artifact_disposition_latest for artifact ARTIFACTID: its file's newest disposition.
+            obj.requireOpen();
+            T = obj.Db.getArtifactDispositions(ArtifactId=artifactId, LatestPerFile=true);
+        end
+
         function T = lineage(obj, artifactId, direction)
             obj.requireOpen();
             T = obj.Db.artifactLineage(artifactId, Direction=direction);
