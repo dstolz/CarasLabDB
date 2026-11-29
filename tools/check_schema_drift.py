@@ -73,22 +73,22 @@ import collections
 import datetime
 import difflib
 import hashlib
-import json
 import os
 import re
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
 import traceback
 
+import task_status  # tools/task_status.py, the shared status-file writer
+
 PROG = "check_schema_drift"
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 STATUS_TASK = "schema_drift"
-STATUS_STALE_HOURS = 26
+STATUS_STALE_HOURS = task_status.DEFAULT_STALE_HOURS[STATUS_TASK]
 
 # Separators of psql's unaligned output (-F, -R): never in a name or a value
 # the queries below return.
@@ -530,48 +530,6 @@ def local_roles_of(dump):
 
 
 # ---------------------------------------------------------------------------
-# Task status file (format caraslabdb-task-status/1).
-# PRIVATE COPY: a shared writer for this contract is being added to tools/;
-# replace write_task_status with it once it is there.
-# ---------------------------------------------------------------------------
-def write_task_status(directory, task, started_at, finished_at, exit_code, summary,
-                      stale_after_hours):
-    """Write DIRECTORY/<task>.json atomically. A failure is a warning on stderr
-    and never changes the exit code."""
-    summary = " ".join(str(summary).split())
-    if len(summary) > 500:
-        summary = summary[:497] + "..."
-    document = {
-        "format": "caraslabdb-task-status/1",
-        "task": task,
-        "host": socket.gethostname(),
-        "started_at": started_at.astimezone(datetime.timezone.utc).isoformat(
-            timespec="microseconds"),
-        "finished_at": finished_at.astimezone(datetime.timezone.utc).isoformat(
-            timespec="microseconds"),
-        "exit_code": int(exit_code),
-        "ok": exit_code == 0,
-        "summary": summary,
-        "stale_after_hours": int(stale_after_hours),
-    }
-    path = os.path.join(directory, task + ".json")
-    temporary = os.path.join(directory, ".%s.json.%d.tmp" % (task, os.getpid()))
-    try:
-        with open(temporary, "wb") as out:
-            out.write((json.dumps(document, indent=2) + "\n").encode("utf-8"))
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temporary, path)
-    except OSError as exc:
-        print("%s: WARNING: could not write the status file %s: %s" % (PROG, path, exc),
-              file=sys.stderr)
-        try:
-            os.remove(temporary)
-        except OSError:
-            pass
-
-
-# ---------------------------------------------------------------------------
 # The check
 # ---------------------------------------------------------------------------
 INFO_SQL = """
@@ -871,8 +829,8 @@ def main(argv=None):
         build_parser().print_usage(sys.stderr)
         print("%s: ERROR: %s" % (PROG, exc), file=sys.stderr)
         if status_dir:
-            write_task_status(status_dir, STATUS_TASK, started, utc_now(), 2,
-                              "usage error: %s" % exc, stale_hours)
+            task_status.write_status(status_dir, STATUS_TASK, started, 2,
+                                     "usage error: %s" % exc, stale_hours)
         return 2
     status_dir, stale_hours, log_file = args.status_dir, args.status_stale_hours, args.log_file
 
@@ -905,8 +863,8 @@ def main(argv=None):
             pass
     log_line(log_file, log_entry)
     if status_dir:
-        write_task_status(status_dir, STATUS_TASK, started, utc_now(), code, summary,
-                          stale_hours)
+        task_status.write_status(status_dir, STATUS_TASK, started, code, summary,
+                                 stale_hours)
     return code
 
 

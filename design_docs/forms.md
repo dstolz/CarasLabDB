@@ -8,7 +8,8 @@ the database. For each subject in each project, a CSV file of all its
 entries is kept up to date automatically.
 
 - Server and page: `web/forms/` (`server.py`, `forms.html`, `forms.js`,
-  `forms.css`, `forms-sw.js`, `csv_export.py`, `task_status.py`)
+  `forms.css`, `forms-sw.js`, `csv_export.py`); the status file of
+  `--rebuild-csv --status-dir` is written by `tools/task_status.py`
 - Data model: [database-design.md](database-design.md) §3.9
 - Deployment: [deployment-windows.md](deployment-windows.md) §3.6
 

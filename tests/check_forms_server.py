@@ -683,7 +683,7 @@ check(doc["summary"].startswith("failed: FileExistsError"), "the exception's sum
 doc = task_status(rebuild("--status-dir", status_dir, "--no-csv", root=None), 2, "a usage error")
 check("command line" in doc["summary"], "the usage error's summary: %r" % doc)
 proc = rebuild("--status-dir", os.path.join(status_dir, "missing"))
-check(proc.returncode == 0 and "warning: the status file" in proc.stderr
+check(proc.returncode == 0 and "could not write the status file" in proc.stderr
       and os.listdir(status_dir) == ["forms_csv_rebuild.json"],
       "a status file that cannot be written changed the outcome: %s %s" % (proc.returncode,
                                                                           proc.stderr))

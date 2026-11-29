@@ -17,7 +17,6 @@ offline outbox, security and the reference. The deployment is in
 | `csv_export.py` | Rewrites a subject's CSV for a project from the database: atomic replace, hand-edited files set aside, `_manifest.json`, and `_manifest.lock`, held from the reading to the writing by the server and by `--rebuild-csv`. |
 | `forms.html`, `forms.js`, `forms.css` | The page. No external resources (the plot is SVG drawn by `forms.js`), no inline script, and the outbox kept in IndexedDB, with what it read for use while the server cannot be reached; a downloaded outbox file can be imported (held until its author sends it). |
 | `forms-sw.js` | The service worker: a copy of the page, so that it opens while the server is down. The server writes the hashes of the files into it as it serves it; it never keeps an answer of the API. |
-| `task_status.py` | The status file `--rebuild-csv --status-dir` leaves (format `caraslabdb-task-status/1`). |
 
 ```bash
 PGDATABASE=lab_dev python web/forms/server.py --csv-root /tmp/forms-csv --insecure-cookie

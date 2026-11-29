@@ -149,7 +149,8 @@ data. It has nine parts:
   from the database: atomic replace, `_manifest.json` of the hashes it wrote,
   hand-edited files renamed aside, locked files retried every minute as the
   `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all (with
-  `--status-dir`, its `caraslabdb-task-status/1` file, `task_status.py`);
+  `--status-dir`, its `caraslabdb-task-status/1` file, written by
+  `tools/task_status.py`, loaded by path);
   `csv_export.root_lock` (a thread lock and a file lock on
   `_manifest.lock`, shared with `--rebuild-csv`) is held from reading a
   subject's entries to writing its file. Times are in `--csv-time-zone`, else

@@ -73,7 +73,7 @@ Usage:
     # then open http://127.0.0.1:8779/  (with --insecure-cookie when testing over http)
 
     # regenerate every subject's CSV and exit (as the PG* login), leaving a
-    # status file (caraslabdb-task-status/1, task_status.py) for monitoring:
+    # status file (caraslabdb-task-status/1, tools/task_status.py) for monitoring:
     PGDATABASE=lab PGUSER=lab_forms python web/forms/server.py --csv-root D:\\LabForms --rebuild-csv
         --status-dir C:\\ProgramData\\CarasLabDB\\status
 """
@@ -97,7 +97,21 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import csv_export  # noqa: E402
-import task_status  # noqa: E402
+
+
+def _load_task_status():
+    """tools/task_status.py of this checkout, the one writer of the status
+    files (caraslabdb-task-status/1), loaded by its path so that tools/ is not
+    put on sys.path."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(HERE)), "tools", "task_status.py")
+    spec = importlib.util.spec_from_file_location("caraslabdb_task_status", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+task_status = _load_task_status()
 
 SCHEMA_VERSION = 1
 MAX_BODY = 1 << 20
@@ -1653,7 +1667,7 @@ def make_server(app, host, port):
 
 
 # --------------------------------------------------------------------------
-# --rebuild-csv, the nightly task, and its status file (task_status.py).
+# --rebuild-csv, the nightly task, and its status file (tools/task_status.py).
 # --------------------------------------------------------------------------
 REBUILD_TASK = "forms_csv_rebuild"
 
@@ -1722,9 +1736,8 @@ def rebuild_main(ap, args):
         code, summary = 1, "failed: %s: %s" % (exc.__class__.__name__, exc)
     finally:
         if args.status_dir:
-            task_status.write_status(args.status_dir, REBUILD_TASK, started,
-                                     task_status.utc_now(), code, summary,
-                                     args.status_stale_hours or task_status.DEFAULT_STALE_HOURS)
+            task_status.write_status(args.status_dir, REBUILD_TASK, started, code, summary,
+                                     args.status_stale_hours)
     return code
 
 
@@ -1767,7 +1780,8 @@ def main(argv=None):
                          "(format caraslabdb-task-status/1)")
     ap.add_argument("--status-stale-hours", type=_whole_hours,
                     help="with --status-dir: the hours after which the status file says it is "
-                         "stale (whole number, default %d)" % task_status.DEFAULT_STALE_HOURS)
+                         "stale (whole number, default %d)"
+                         % task_status.DEFAULT_STALE_HOURS[REBUILD_TASK])
     args = ap.parse_args(argv)
 
     if args.db:
