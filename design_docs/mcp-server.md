@@ -60,6 +60,8 @@ mcp-server/
       variables.py                  # get_variable_definitions, get_variables, find_by_variable
       summary.py                    # get_counts (fixed aggregate questions)
       scans.py                      # get_scan_directories, get_scan_runs, get_scan_files
+      breeding.py                   # get_breeder_pairs, get_litters
+      protocols.py                  # get_protocols, get_protocol_assignments, get_protocol_usage
       health.py                     # get_integrity_report
   tests/                            # pytest: unit (no DB) + integration
 ```
@@ -237,7 +239,8 @@ one.
 **Paging.** The listings that grow without bound — `get_events`,
 `get_artifacts`, `get_subjects`, `get_sessions`, `get_entity_tags` (current
 tags and the assignment log), `get_variables`, `find_by_variable`, `get_artifact_verifications`,
-`get_scan_runs` and `get_scan_files` — take an opaque `cursor` and return
+`get_scan_runs`, `get_scan_files` and `get_protocol_assignments` — take an
+opaque `cursor` and return
 `next_cursor`: the cursor that continues after the last row of a truncated
 page, `null` when nothing is left. Calling again with the same arguments and
 `cursor=<next_cursor>` returns the next page; `limit` still caps each page
@@ -317,7 +320,9 @@ through these tools. Every list tool also takes `limit: int = 200`.
 | `variables.py` | `get_variable_definitions(entity_kind, include_retired)` (`lab.variable`), `get_variables(entity_kind, entity_id, name, current_only, active_only)` (current values from `lab.variable_current`, or with `current_only=False` the `lab.variable_value` log oldest first; pageable), `find_by_variable(entity_kind, name, equals, at_least, at_most, text_equals, active_only)` (entities by current value; pageable) |
 | `summary.py` | `get_counts(question, subject_id, project_id, entity_kind, active_only)` — exact counts: `events_by_type`, `artifacts_by_role` (with `total_size_bytes`), `subjects_by_project_species`, `sessions_per_subject`, `current_tags_by_tag`, `current_variables_by_variable` |
 | `scans.py` | The NAS search of [nas-import.md](nas-import.md): `get_scan_directories(scan_directory_id, storage_root_id, mode, due_only, overdue_only)` (`lab.scan_directory_status`: the administrator's list of directories with its schedule as the database computes it, `mode`, `due_at`, `is_due`, `is_overdue`, `is_running`, `n_pending`, `n_held`), `get_scan_runs(scan_directory_id, outcome, command, started_from, started_before)` (`lab.scan_run` joined to its `lab.scan_run_result`, newest first; the result columns are null for a run with no result; pageable), `get_scan_files(storage_root_id, relative_path, relative_path_prefix, status, reason_code, scan_run_id, group_key, latest_per_file)` (the scan memory: each file's latest state from `lab.scan_file_latest`, or with `latest_per_file=False` the log `lab.scan_file`; `status="held"` lists what waits for a person with the `reason_code` and `reason`; a `pending` row can carry a `reason` too, the pairing state of an ePsych session or, with `reason_code` `changed_during_scan`, what a read found; pageable). Paths are matched as `get_artifacts` matches them. Read only: the tool that writes is `tools/import_nas_files.py` (`run`, and `apply` for a reviewed plan). |
-| `health.py` | `get_integrity_report` (wraps `lab.fn_check_integrity()`, all 16 checks described in the docstring — an integration test compares the list with the function; errors first; empty means healthy) |
+| `breeding.py` | `get_breeder_pairs(pair_code, subject_id)` (`lab.breeder_pair`; `subject_id` matches the dam or the sire), `get_litters(litter_id, pair_code)` (`lab.litter`, by pair and litter number; `n_pups` is the record's count, `scheduled_wean_on` a planned date) |
+| `protocols.py` | `get_protocols(code)` (`lab.protocol` with `is_expired` from `lab.fn_protocol_expired`), `get_protocol_assignments(subject_id, protocol_code, current_only)` (each subject's protocol now from `lab.protocol_assignment_current`, or with `current_only=False` the whole log from `lab.protocol_assignment_history`, withdrawn rows marked; pageable), `get_protocol_usage(protocol_code, species_code)` (`lab.protocol_usage`: the approved number and the subjects ever assigned and alive on it now, per species) |
+| `health.py` | `get_integrity_report` (wraps `lab.fn_check_integrity()`, all 19 checks described in the docstring — an integration test compares the list with the function; errors first; empty means healthy) |
 
 ### Corrections: current rows, history, and lineage
 

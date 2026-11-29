@@ -39,8 +39,10 @@ REASON_CODES: dict[str, str] = {
     # walker / any layout
     "symbolic_link": "a symbolic link, junction or other reparse point; never followed",
     "not_a_regular_file": "neither a regular file nor a folder (device, FIFO, socket)",
-    "path_not_storable": "the path cannot be stored as it is (not UTF-8, a backslash, or "
-                         "white space at an end)",
+    "path_not_storable": "the path cannot be stored as it is (not UTF-8, a backslash, a "
+                         "control character, white space at an end, a character outside "
+                         "printable ASCII or one of < > : \" | ? *); no memory row is "
+                         "written for it",
     "unreadable_file": "the file could not be opened or read",
     "changed_during_scan": "the file's size or modification time changed between the "
                            "listing and reading it",

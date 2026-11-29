@@ -50,6 +50,9 @@ stopped looking mounted); 2 on a usage or connection error, or when a
 database or system error stops the run (the rows recorded before it stay).
 Files on roots not given with --root do not count. With --dry-run nothing is
 written.
+
+--status-dir DIR writes DIR/verify_artifacts.json when the run ends, whatever
+the outcome, for the dashboard: see tools/task_status.py.
 """
 
 import argparse
@@ -57,6 +60,8 @@ import hashlib
 import os
 import stat
 import sys
+
+import task_status
 
 CHUNK = 4 * 1024 * 1024
 
@@ -85,7 +90,7 @@ VALUES (%s::uuid, %s, %s, %s::uuid)
 
 def die(msg):
     print("verify_artifacts: " + msg, file=sys.stderr)
-    sys.exit(2)
+    raise task_status.Exit(2, msg)
 
 
 def connect():
@@ -192,7 +197,11 @@ def fs_path(path, nt=(os.name == "nt")):
     return "\\\\?\\" + path
 
 
-def main():
+def main(argv=None):
+    sys.exit(task_status.run_task("verify_artifacts", _main, argv))
+
+
+def _main(run, argv):
     ap = argparse.ArgumentParser(
         description="Verify lab.artifact files against their registered checksums.",
         epilog="Connection settings come from the PG* environment variables.")
@@ -207,7 +216,8 @@ def main():
                          "the database records the login either way)")
     ap.add_argument("--dry-run", action="store_true",
                     help="check and report, but write nothing")
-    args = ap.parse_args()
+    task_status.add_arguments(ap)
+    args = run.parse_args(ap, argv)
     if not args.root:
         ap.error("give at least one --root NAME=PATH")
     if args.limit is not None and args.limit < 1:
@@ -318,25 +328,32 @@ def main():
         stopped = exc
 
     conn.close()
-    print("checked %d file(s): %d ok, %d mismatch, %d missing%s"
-          % (checked, counts["ok"], counts["mismatch"], counts["missing"],
-             " (dry run, nothing recorded)" if args.dry_run else ""))
+    lines = ["checked %d file(s): %d ok, %d mismatch, %d missing%s"
+             % (checked, counts["ok"], counts["mismatch"], counts["missing"],
+                " (dry run, nothing recorded)" if args.dry_run else "")]
     if skipped_root:
-        print("skipped %d artifact(s) on storage roots not given with --root" % skipped_root)
+        lines.append("skipped %d artifact(s) on storage roots not given with --root"
+                     % skipped_root)
     if skipped_algo:
-        print("skipped %d artifact(s) whose checksum algorithm is unavailable here "
-              "(blake3 needs: pip install blake3)" % skipped_algo)
+        lines.append("skipped %d artifact(s) whose checksum algorithm is unavailable here "
+                     "(blake3 needs: pip install blake3)" % skipped_algo)
     if skipped_error:
-        print("skipped %d artifact(s) that could not be read (see above)" % skipped_error)
+        lines.append("skipped %d artifact(s) that could not be read (see above)"
+                     % skipped_error)
     if skipped_gone:
-        print("skipped %d artifact(s) on storage root(s) that stopped looking mounted "
-              "during the run: %s" % (skipped_gone, ", ".join(sorted(gone))))
+        lines.append("skipped %d artifact(s) on storage root(s) that stopped looking mounted "
+                     "during the run: %s" % (skipped_gone, ", ".join(sorted(gone))))
+    for line in lines:
+        print(line)
+    run.summary = "; ".join(lines)
     if stopped is not None:
-        die("stopped by an error after the files counted above (what was recorded "
-            "before it stays recorded): %s" % stopped)
+        message = ("stopped by an error after the files counted above (what was recorded "
+                   "before it stays recorded): %s" % stopped)
+        print("verify_artifacts: " + message, file=sys.stderr)
+        raise task_status.Exit(2, "%s; %s" % (run.summary, message))
     if counts["mismatch"] or counts["missing"]:
-        sys.exit(1)
-    sys.exit(3 if skipped_error or skipped_algo or skipped_gone else 0)
+        return 1
+    return 3 if skipped_error or skipped_algo or skipped_gone else 0
 
 
 if __name__ == "__main__":

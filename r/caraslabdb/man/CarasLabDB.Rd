@@ -83,6 +83,10 @@ CarasLabDB$new(user = NULL, password = NULL, host = NULL, port = NULL,
   \code{can_edit_scan_directories}, \code{get_scan_directories},
   \code{add_scan_directory}, \code{update_scan_directory},
   \code{get_scan_runs}, \code{get_scan_files}.}
+\item{Breeding colony and protocols}{\code{get_breeder_pairs},
+  \code{get_litters}, \code{get_protocols}, \code{assign_protocol},
+  \code{withdraw_protocol_assignment}, \code{get_protocol_assignments},
+  \code{get_protocol_usage}.}
 }
 }
 \section{Values}{

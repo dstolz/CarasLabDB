@@ -11,6 +11,7 @@ classdef Roots
     %     p = labclient.Roots.resolve(root, rel, s)            % "" when ROOT is not mapped here
     %     [ok, why] = labclient.Roots.checkMarker(root, s)
     %     labclient.Roots.writeMarker(folder, name, rootId)
+    %     why = labclient.Roots.pathProblem(rel)                % "" when the database takes REL
     %
     %   A marker file (.caraslabdb-root.json, holding the root's name and id)
     %   sits at the top of each root. A mapping whose folder holds the marker
@@ -136,6 +137,40 @@ classdef Roots
                 "written", string(datetime("now", "TimeZone", "local", ...
                     "Format", "yyyy-MM-dd'T'HH:mm:ssXXX")));
             writeJsonFile(fullfile(folder, labclient.Roots.MarkerFile), m);
+        end
+    end
+
+    methods (Static)
+        function why = pathProblem(rel)
+            %pathProblem  Why the database would refuse REL as a path below a storage root, or "".
+            %   The database takes in a file or folder name printable ASCII
+            %   only (space to "~"), and none of the characters Windows does
+            %   not allow in a name (< > : " | ? *); lab's path CHECKs refuse
+            %   any other, never rewriting it (one accented letter can be
+            %   spelled two ways, so one file could be two paths). Judged as
+            %   the database judges it: after a backslash is read as "/" and
+            %   the white space at either end is removed, as
+            %   lab.fn_normalized_path does. WHY names the characters; the
+            %   file is to be renamed. Nothing else about REL is judged here.
+            arguments
+                rel (1,1) string
+            end
+            why = "";
+            if ismissing(rel); return; end
+            c = char(regexprep(replace(rel, "\", "/"), '^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$', ''));
+            bad = unique(c(c < 32 | c > 126 | ismember(c, '<>:"|?*')), "stable");
+            if isempty(bad); return; end
+            shown = strings(1, numel(bad));
+            for k = 1:numel(bad)
+                if bad(k) < 32 || bad(k) > 126
+                    shown(k) = sprintf("U+%04X", double(bad(k)));
+                else
+                    shown(k) = string(bad(k));
+                end
+            end
+            why = "its path " + rel + " holds " + strjoin(shown, " ") + ": the database " + ...
+                "takes only printable ASCII without < > : "" | ? * in a file or folder name " + ...
+                "(rename the file)";
         end
     end
 

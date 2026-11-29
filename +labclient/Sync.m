@@ -923,7 +923,10 @@ classdef Sync
         function [state, reason] = sendFiles(be, b)
             %sendFiles  Register the copies of files record B and its dispositions, each once.
             %   Waits while the event that produced the files is not in the
-            %   database. A copy whose SHA-256 is not its source's is held. A
+            %   database. A copy whose path holds a character the database
+            %   does not take in a name (labclient.Roots.pathProblem) holds
+            %   the record before any file is sent. A copy whose SHA-256 is
+            %   not its source's is held. A
             %   copy that overwrote a file records that file as replaced. A
             %   file that names the one it Replaces records that one, or the
             %   version of it at the path now, as replaced (replaceFile). A
@@ -956,6 +959,18 @@ classdef Sync
             notes = strings(1, 0);
             if target ~= ev
                 notes(end + 1) = "the event " + ev + " was corrected since: its files are filed under " + target;
+            end
+            for k = 1:numel(b.record.outputs)
+                % a name the database does not take holds the whole record, before any file is sent
+                it = b.record.outputs(k);
+                rel = it.rel;
+                if it.root == ""; [~, rel] = labclient.Roots.locate(it.path, s); end
+                bad = labclient.Roots.pathProblem(rel);
+                if bad ~= ""
+                    state = "held";
+                    reason = "The copy " + it.path + " cannot be recorded: " + bad + ".";
+                    return
+                end
             end
             for k = 1:numel(b.record.outputs)
                 labclient.Sync.beat();
@@ -1405,6 +1420,11 @@ classdef Sync
                 why = "The storage root " + root + " is not in the database: register it in the Database window.";
                 return
             end
+            bad = labclient.Roots.pathProblem(rel);
+            if bad ~= ""
+                why = "The dataset folder " + ds.folder + " cannot be a session: " + bad + ".";
+                return
+            end
             T = be.sessions(struct("StorageRootId", rootId(1), "RelativePath", rel));
             if height(T) > 0
                 if sid == "" || string(T.session_id(1)) == sid
@@ -1495,6 +1515,11 @@ classdef Sync
                 rid = roots.root_id(string(roots.name) == root);
                 if isempty(rid)
                     why = "The storage root " + root + " is not in the database: register it in the Database window.";
+                    return
+                end
+                bad = labclient.Roots.pathProblem(rel);
+                if bad ~= ""
+                    why = "Output " + it.path + " cannot be recorded: " + bad + ".";
                     return
                 end
                 outs(end + 1) = struct("artifact_id", it.artifact_id, "storage_root_id", double(rid(1)), ...

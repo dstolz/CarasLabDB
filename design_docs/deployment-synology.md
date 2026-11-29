@@ -359,6 +359,37 @@ bring a restored copy into service, and for schema upgrades, follow
 [deployment-windows.md](deployment-windows.md) §5 and §6 with
 `docker exec ... psql` in place of `psql`.
 
+**Point-in-time recovery** (*not verified*: nothing of it was run on a
+Synology or in Docker). Continuous WAL archiving and weekly base backups
+(`tools/pitr_lab.py`, [deployment-windows.md](deployment-windows.md) §4.5
+and §5.1) work on the files of the cluster, so the tool runs **inside** the
+container, where those paths are its own (it has no `--pg-exec`); the server
+itself runs the archive helper as its `archive_command`. The `postgres:16`
+image has no Python, so the container needs an image of your own built on it,
+e.g. a Dockerfile `FROM postgres:16` with `RUN apt-get update && apt-get
+install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*`,
+with `tools/` mounted read-only (say at `/app/tools`) and two more folders
+mounted for the archive and the base backups (`/wal-archive`,
+`/base-backups`), on storage that survives the loss of the volume holding
+`pgdata` (another volume, or a remote share mounted in DSM). Then, once,
+`docker exec -u postgres caraslabdb-postgres-1 python3
+/app/tools/pitr_lab.py init-archive /wal-archive`, the lines it prints at the
+end of `pgdata/postgresql.conf`, and a restart of the container. The base
+backup (weekly) and the check (daily) are Task Scheduler scripts of the same
+form: `docker exec -u postgres caraslabdb-postgres-1 python3
+/app/tools/pitr_lab.py base-backup --archive-dir /wal-archive /base-backups`,
+and `check` with the same arguments. `prepare-restore` likewise writes a new
+data directory into a mounted folder, which a second container of the same
+image can then run on another port. Whether the helper's hard links work on
+the mounted folders, and the whole procedure, must be tried with a drill on
+the NAS.
+
+**Status files.** The backup, its check, the base backup and the WAL check
+take `--status-dir DIR` and write `DIR/<task>.json` when they end, for the
+dashboard ([deployment-windows.md](deployment-windows.md) §4.6); for the
+tasks run inside the container, `DIR` is a path there (a mounted folder).
+The folder holds no secrets.
+
 **Integrity report**, a daily task:
 
 ```bash

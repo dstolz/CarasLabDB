@@ -393,9 +393,10 @@ whose row counts match the manifest. Add `--pg-bin "C:\Program
 Files\PostgreSQL\16\bin"` if the programs are not on the PATH.
 
 `tests/check_backup_restore.py` does the same end to end, and also checks
-that `--check` fails on a dump cut short and that rows written during a
+that `--check` fails on a dump cut short, that rows written during a
 backup (just before and just after `pg_dump`) leave the restore matching
-its manifest. It commits those rows (two `lab.project` rows named
+its manifest, and the status files `--status-dir` writes (also for a failed
+run, a usage error and an unexpected exception). It commits those rows (two `lab.project` rows named
 `backup-check-*-<random>`), so run it on a scratch database with the grants,
 as a superuser; it needs `pip install "psycopg[binary]"` and the PostgreSQL
 programs on the PATH (or `--pg-exec CMD`, passed to both tools):
@@ -405,6 +406,29 @@ $env:PGUSER = "postgres"; $env:PGDATABASE = "lab_test"; python tests\check_backu
 ```
 
 **Pass:** `check_backup_restore: OK`.
+
+`tests/check_pitr.py` is the point-in-time recovery drill (`tools/pitr_lab.py`,
+[deployment-windows.md](deployment-windows.md) §4.5 and §5.1). It needs the
+PostgreSQL **server** programs (`initdb`, `pg_ctl`, `postgres`, and `psql`,
+`pg_basebackup`, `pg_verifybackup`, `pg_waldump` of the same version) and an
+account PostgreSQL accepts, not root. It initialises its own clusters in a
+temporary folder on free ports of 127.0.0.1, and touches no other server and
+no `PG*` variable:
+
+```bash
+python3 tests/check_pitr.py --pg-bin /usr/lib/postgresql/16/bin   # as root: sudo -u postgres ...
+```
+
+**Pass:** `check_pitr: OK (...)`. It archives through the helper (the same
+bytes again is success; other bytes, the header of another segment or of
+another server are refused and nothing is replaced), takes a base backup,
+restores to a recorded time (paused there with exactly the rows committed up
+to it), takes the database out of that cluster with `backup_lab.py` and
+`restore_lab.py`, restores to the end of the archive, prunes with a second
+base backup, and checks that `check` fails on broken archiving, a damaged and
+an old base backup, and that a base backup prunes nothing while archiving
+fails. It is written to run on Windows as well (`--pg-bin "C:\Program
+Files\PostgreSQL\16\bin"`), but has been run on Linux only.
 
 The file verifier and the live dashboard's export have end-to-end checks.
 `tests/check_verify_artifacts.py` writes rows, so give it its own database;
@@ -418,7 +442,9 @@ $env:PGDATABASE = "lab_test"; python tests\check_lab_data.py
 dropdb -U postgres lab_verify
 ```
 
-**Pass:** `check_verify_artifacts: OK` and `check_lab_data: OK (...)`.
+**Pass:** `check_verify_artifacts: OK` and `check_lab_data: OK (...)`. The
+verifier's check also reads the status file each run writes with
+`--status-dir`.
 `check_lab_data.py` rolls its fixture back, so `lab_test` is left as it was.
 
 The forms server ([forms.md](forms.md)) has its own end-to-end check. It
@@ -501,6 +527,31 @@ Windows share, any file written by the lab's software (its MAT fixtures are
 written by scipy, its `.rhd` headers are built by the tests), and the Task
 Scheduler definitions. It never drives a clock option of the tool: a sighting
 is made old by inserting a backdated run.
+
+The migration check and the schema drift check need only Python 3 and the
+PostgreSQL programs, and run as a superuser: they create and drop databases
+of their own (`--pg-exec CMD` as for the backup check).
+`tests/check_migrations.py` without options checks that the migrations
+reproduce a fresh install ([migrations/README.md](migrations/README.md));
+before launch, with no migration, it only checks that `schema.sql` and the
+client constants say version 1, and needs no server. `--self-test` proves the
+comparison on fixtures (and on the real schema launched as it is), in
+temporary folders with git:
+
+```powershell
+$env:PGUSER = "postgres"; python tests\check_migrations.py; python tests\check_migrations.py --self-test
+python tests\check_schema_drift.py
+```
+
+**Pass:** `check_migrations: OK (...)`, `check_migrations --self-test: OK
+(N cases)` and `check_schema_drift (end to end): OK`. The last sets up a
+database as the deployment guide sets up `lab` and runs
+`tools\check_schema_drift.py` against it unchanged, with grants made by name,
+and after a column, a function body and a grant are changed; it creates
+throw-away roles and drops everything again. Its run as the owner role (given
+`LOGIN` and `CREATEDB` with a random password) connects over TCP to `PGHOST`
+(default `localhost`), so `pg_hba.conf` must accept a password there; it is
+left out with `--pg-exec`.
 
 ### 1.6 Test the Python and R clients
 
@@ -666,6 +717,9 @@ batch and file registration. `ScanDirectoryTests` covers the methods for the
 list of NAS directories searched for new files (`getScanDirectories`,
 `addScanDirectory`, `updateScanDirectory`, `getScanRuns`, `getScanFiles`,
 `canEditScanDirectories`) and the database's refusals reaching the caller.
+`ProtocolTests` covers the breeding colony and protocol methods
+(`getBreederPairs`, `getLitters`, `getProtocols`, `assignProtocol`,
+`withdrawProtocolAssignment`, `getProtocolAssignments`, `getProtocolUsage`).
 `TagGuiTests` drives `CarasLabDBApp`'s browse filters, tag editor, variables
 editor and "Scan directories" dialog (read-only for a member; the owner adds
 and edits a directory) with `matlab.uitest`.
@@ -828,7 +882,10 @@ python web\forms\server.py --csv-root C:\temp\forms-csv --insecure-cookie
 # open http://127.0.0.1:8779/ and sign in as dev_member
 ```
 
-Work through it by hand. Nothing in CI drives the page in a browser.
+Work through it by hand. Nothing in CI drives the page in a browser. Open it
+at `127.0.0.1` or `localhost`: the copy that lets it open while the server is
+down (a service worker) needs HTTPS or one of those, and the page says on its
+*Unsent* tab when it cannot keep one.
 
 - [ ] Templates → New template: add a number field with units and a
       minimum, a choice and a required yes/no; add a subject variable to *Top
@@ -851,6 +908,29 @@ Work through it by hand. Nothing in CI drives the page in a browser.
       be reached and the *Unsent* tab counts 1. Start the server again, and
       within two minutes, or at once with *Send now*, the count drops to 0
       and the entry is in the CSV, once.
+- [ ] Offline (forms.md §7.1, §7.2): the *Unsent* tab says the page is kept
+      in this browser. Open a subject and its form, stop the server and
+      reload: the page opens, signed in, with the banner *Offline … as
+      dev_member, until …, Using templates and subjects as of …*, and the
+      form says it is the copy read at that time. Ctrl+K finds the subject
+      among those opened here. Save an entry: it is kept. Start the server
+      (its sessions are gone), wait at most a minute: the page asks you to
+      sign in; sign in, and the entry is sent.
+- [ ] The end of the sign-in: start the server with `--idle-minutes 1`,
+      sign in, open a form, stop the server. An entry saved within the
+      minute is kept; one saved after the time the banner gives is refused
+      with *Your sign-in ended at …*, and the form keeps what was typed.
+      Reload: the page opens on the sign-in, saying the sign-in ended.
+- [ ] Import (forms.md §7.3): with an entry waiting, *Download (JSON)*,
+      *Discard* it, then Ctrl+O and choose the file: *Added 1*, and the
+      entry is *imported*, held; *Send now* does not send it. Import the
+      same file again: *Unchanged 1*. Change a value in the file in an
+      editor and import it: *Refused 1*, *other content; it is not written
+      over*. *Check and send imported* shows the subject form as the
+      database has it, with the values; *Send 1* sends it.
+- [ ] Sign out, stop the server, reload: the page opens on the sign-in, not
+      signed in, and the browser's IndexedDB (developer tools, Application)
+      has nothing under `caraslab-forms-context`.
 - [ ] Correct an entry and change a note (Ctrl+E on the row): the CSV shows
       the current values, and *history* lists both notes.
 - [ ] Open the CSV in Excel and save an entry: the page says the file is

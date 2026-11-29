@@ -155,7 +155,8 @@ def _fingerprint(rows) -> list:
 
 
 def _entry(f, state: str, **more) -> dict:
-    out = {"path": f.path, "size": f.size, "mtime_ns": f.mtime_ns, "state": state}
+    # ids.shown: a held name that is not UTF-8 is told, not stored (it is itself for any other).
+    out = {"path": ids.shown(f.path), "size": f.size, "mtime_ns": f.mtime_ns, "state": state}
     out.update({k: v for k, v in more.items() if v is not None})
     return out
 
@@ -169,10 +170,10 @@ def group_basis(g: Group) -> dict:
     detail row, the import block (the override, if any) and the pairing.
     """
     files = sorted([[f.path, f.size, f.mtime_ns] for f in g.files]
-                   + [[h.path, h.size, h.mtime_ns] for h in g.held_files])
+                   + [[ids.shown(h.path), h.size, h.mtime_ns] for h in g.held_files])
     return {"signature": ids.signature(g), "files": files,
             "roles": sorted([f.path, f.role, f.format] for f in g.files),
-            "held_files": sorted([h.path, h.reason_code] for h in g.held_files),
+            "held_files": sorted([ids.shown(h.path), h.reason_code] for h in g.held_files),
             "status": g.status, "hold": g.hold.reason_code if g.hold is not None else None,
             "kind": g.kind, "subject_id": g.subject_id, "source_path": g.source_path,
             "session_path": g.session_path, "label": g.label, "rig": g.rig,
@@ -628,7 +629,7 @@ def scan_directory(db: Database, d: Directory, root_path: str, overrides, cache,
                     "listed": engine.us_text(listed_us)})
     for h in s.interp.held:
         if h.path in s.stat_of:
-            records.append({"type": "held", "directory": d.id, "path": h.path,
+            records.append({"type": "held", "directory": d.id, "path": ids.shown(h.path),
                             "code": h.reason_code, "sentence": h.sentence})
     conflicts = engine.case_conflicts(s.stat_of)
     by_key = {g.key: g for g in s.interp.groups}

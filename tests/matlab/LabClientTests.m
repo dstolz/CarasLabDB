@@ -757,6 +757,49 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyEqual(labclient.Bundles.encode(ok), before);
         end
 
+        function aNameTheDatabaseDoesNotTakeHoldsItsRecord(tc)
+            % printable ASCII only, none of < > : " | ? *, as lab's path CHECKs: judged where the
+            % record is made when its output is placed under a root, else when it is sent; such a
+            % record is kept held, never sent and never renamed
+            tc.verifyEqual(labclient.Roots.pathProblem("SUBJ-1/s1/a b-c_(1)[2]{3}~!#$%&'+,;=@^`.mat"), "");
+            tc.verifyEqual(labclient.Roots.pathProblem("SUBJ-1\s1\a.mat"), "", "a backslash is a separator");
+            tc.verifyEqual(labclient.Roots.pathProblem("SUBJ-1/a.mat" + char(9)), "", ...
+                "white space at an end: the database removes it");
+            for x = ["SUBJ-1/caf" + char(233) + ".mat", "SUBJ-1/cafe" + char(769) + ".mat", ...
+                     "SUBJ-1/a" + char(160) + "b.mat", "SUBJ-1/a" + char(9) + "b.mat", ...
+                     "SUBJ-1/a" + char(127) + "b.mat", "SUBJ-1/a?.mat", "SUBJ-1/a:b.mat", ...
+                     "SUBJ-1/a<b>.mat", "SUBJ-1/a|b.mat", "SUBJ-1/a*.mat", "SUBJ-1/a""b.mat"]
+                tc.verifyNotEqual(labclient.Roots.pathProblem(x), "", x);
+            end
+            tc.verifySubstring(labclient.Roots.pathProblem("SUBJ-1/caf" + char(233) + ".mat"), "U+00E9");
+            tc.verifySubstring(labclient.Roots.pathProblem("SUBJ-1/a?.mat"), "?");
+
+            % placed under a root when it is made: problems says so, and Outbox.put keeps it held
+            bad = tc.record(tc.file("rig/caf" + char(233) + ".mat", 1:10), Subject="SUBJ-1");
+            tc.verifySubstring(strjoin(labclient.Bundles.problems(bad), "; "), "U+00E9");
+            [status, why] = labclient.Outbox.put(bad);
+            tc.verifyEqual(status, "added", "it is kept");
+            tc.verifySubstring(strjoin(why, "; "), "printable ASCII");
+            tc.verifyEqual(labclient.Outbox.stateOf(bad.bundle_id), "held");
+            tc.verifyTrue(any(labclient.Outbox.note(bad.bundle_id, "held").flags == labclient.Outbox.NotSendable));
+
+            % placed under a root only when it is sent: the sender holds it
+            f = tc.file("rig/na" + char(239) + "ve.mat", 11:20);
+            it = labclient.Bundles.item(f, Role="raw", Kind="session", ArtifactId=labclient.Bundles.newId(), ...
+                Sha256=labclient.fileSha256(f));
+            later = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 12), Outputs=it, SubjectId="SUBJ-1"));
+            tc.verifyEmpty(labclient.Bundles.problems(later), "not under a root yet: judged when it is sent");
+            tc.verifyEqual(labclient.Outbox.put(later), "added");
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(later.bundle_id), "held");
+            tc.verifySubstring(labclient.Outbox.note(later.bundle_id, "held").reason, "U+00EF");
+            tc.verifyEmpty(tc.Fake.Events, "neither was sent");
+            tc.verifyEqual(labclient.Outbox.read(bad.bundle_id).record.outputs.rel, ...
+                "rig/caf" + char(233) + ".mat", "the record is as it was made");
+        end
+
         function theDetailColumnsAreTheOnesRecordEventTakes(tc)
             % labclient keeps a copy of the list (a record is made with no database at hand):
             % it must be CarasLabDB's own, name for name

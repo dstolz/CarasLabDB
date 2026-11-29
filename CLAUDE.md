@@ -19,9 +19,11 @@ data. It has nine parts:
   the tag tables (`tag_namespace`, `tag`, `tag_assignment`), the variable
   tables (`variable`, `variable_value`), the form tables (`form`,
   `form_version`, `subject_form`, `observation_event`), `retraction`,
-  `artifact_disposition` and the NAS-search tables (`scan_layout`,
-  `scan_directory`, `scan_run`, `scan_run_result`, `scan_file`);
-  `design_docs/tagging.md`, `design_docs/variables.md`,
+  `artifact_disposition`, the NAS-search tables (`scan_layout`,
+  `scan_directory`, `scan_run`, `scan_run_result`, `scan_file`) and the
+  colony and protocol tables (`breeder_pair`, `litter`, `protocol`,
+  `protocol_species_limit`, `protocol_assignment`,
+  `protocol_assignment_withdrawal`); `design_docs/tagging.md`, `design_docs/variables.md`,
   `design_docs/forms.md` and `design_docs/nas-import.md` are the user-facing
   guides.
 - **`@CarasLabDB/`** — a MATLAB class-folder wrapper (`CarasLabDB` class) that
@@ -41,6 +43,18 @@ data. It has nine parts:
   notice in place of the charts and everything else works. Keep it that way:
   no backend, no other external resources. Timestamps are shown in the
   viewer's time zone (`fmtDate` / `fmtDateTime` / `localDay`).
+  **The Overview** leads with what a person acts on: *Needs attention* (`a`;
+  lab-wide), the projects, *Lab web tools*, *Recently active*, *System
+  status*; the KPIs and charts come last in *Summary figures* (`s`), folded
+  by default (the choice in `localStorage`, charts built only when it
+  opens). **Weight alert**: one implementation, `weightStatus()`, the forms
+  page's rule (latest of the husbandry weights and the `bodyWeightFields`
+  field by session time -- not `lab.subject_current`'s; exact, BigInt; only
+  g, a unitless baseline taken as g and said, kg never converted); live
+  subjects at or below 80% are alerted, below 85% folded. **System
+  status** is judged in the page only: a task failed when `exit_code` is not
+  0, overdue when `read_at - finished_at` exceeds `stale_after_hours`
+  (exactly), not reporting when the server names a problem with its file.
   **Project and subject pages** (`#page=project:<id>` / `#page=subject:<id>`,
   the "project & subject pages" section of the app script): all the data of
   one project or subject in sections, reached from the Overview's project
@@ -87,13 +101,21 @@ data. It has nine parts:
   variable definitions as `variables` and the whole value log as
   `variableValues` (values as text, exactly as stored), `retractions`,
   `dispositions` and `subjectForms` (`lab.subject_form` with the template's
-  label: a subject's association with a project other than its own).
+  label: a subject's association with a project other than its own), and
+  `bodyWeightFields` (each template version's `"body_weight": true` field).
   Current tags, current variable values and "active" are derived in the
   browser, in the same way as `tag_current`, `variable_current` and the
   `*_active` views. The `integrity` summary is not in `lab_data.sql`: it comes
   from `web/live/lab_integrity.sql`, which `server.py` runs on its own
   5-minute cache and splices into the payload (`server.py --dump` prints the
-  full payload). `web/live/lab-dashboard-live.html`
+  full payload). So is `status`: `database` from `web/live/lab_status.sql`
+  (`archive_mode` + `pg_stat_archiver`, `lab.scan_directory_status`; 1-minute
+  cache) and `tasks`, the scheduled tools' status files in `--status-dir`
+  (`<task>.json`, format `caraslabdb-task-status/1`, a contract shared with
+  `tools/`: do not change it; read on a 5-minute cache, every expected task
+  listed, a bad file reported with its problem, never dropped); and `links`
+  (`--forms-url`, default `forms/`, and `--link LABEL=URL`; relative or
+  http(s) only). `web/live/lab-dashboard-live.html`
   is *generated* from the offline demo (swap the synthetic `<script>` for the
   loader, wrap the app IIFE as `window.__initDashboard`); regenerate it if the
   offline demo's app logic changes, rather than editing it by hand. The
@@ -121,10 +143,14 @@ data. It has nine parts:
   signs a member out; a timeout or deadlock is a retryable 503. JSON bodies
   refuse fractional numbers, since every
   value travels as the text typed. After each change `csv_export.py`
-  regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`)
+  regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`,
+  each name made printable ASCII without what Windows forbids by
+  `sanitize_component`, `~` and a hash added when it had to change)
   from the database: atomic replace, `_manifest.json` of the hashes it wrote,
   hand-edited files renamed aside, locked files retried every minute as the
-  `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all;
+  `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all (with
+  `--status-dir`, its `caraslabdb-task-status/1` file, written by
+  `tools/task_status.py`, loaded by path);
   `csv_export.root_lock` (a thread lock and a file lock on
   `_manifest.lock`, shared with `--rebuild-csv`) is held from reading a
   subject's entries to writing its file. Times are in `--csv-time-zone`, else
@@ -134,7 +160,18 @@ data. It has nine parts:
   user-typed text in with `textContent`, uses relative URLs (it is served
   under `/forms/` by the proxy), and keeps every entry in an IndexedDB outbox
   until the server confirms it; replays are idempotent by the client-minted
-  event id. Shortcuts: Ctrl+S, Ctrl+K, Ctrl+E, Alt+P, Alt+1..3, Ctrl+?.
+  event id. Shortcuts: Ctrl+S, Ctrl+K, Ctrl+E, Alt+P, Alt+1..3, Ctrl+O,
+  Ctrl+?. **Offline** (`forms.md` §7, §8): `forms-sw.js`, a service worker,
+  keeps only `forms.html` / `forms.js` / `forms.css` (hashes written into it
+  by the server, a cache per version), never an `api/` answer; every JSON
+  answer states the cookie's session (`X-CarasLab-Session-Login` /
+  `-Expires-In`), and while the server cannot be reached the page lets new
+  entries into the outbox only for that login and only until that stated
+  end, using what it read (IndexedDB `caraslab-forms-context`, cleared by an
+  explicit sign-out; never a password). An entry sends `form_version`; one
+  whose subject form has moved since is 409, not stored. *Import (JSON)*
+  checks every item's shape, never writes over an id with other content, and
+  holds what it adds until its author, signed in, checks and sends it.
   **Plot over sessions** (`forms.md` §2.1; `GET api/series`, the "plot"
   section of `forms.js`): one field of the form over the subject's sessions,
   and for a number field every other subject on the template and the mean
@@ -197,7 +234,9 @@ data. It has nine parts:
   filters on the entity tools, and the NAS-search tools `get_scan_directories`,
   `get_scan_runs`, `get_scan_files` in `tools/scans.py`, over
   `lab.scan_directory_status`, `scan_run` + `scan_run_result`, `scan_file` and
-  `scan_file_latest`). Its one hard invariant is that it cannot write: no write
+  `scan_file_latest`, and `get_breeder_pairs`, `get_litters` (`tools/breeding.py`),
+  `get_protocols`, `get_protocol_assignments`, `get_protocol_usage`
+  (`tools/protocols.py`)). Its one hard invariant is that it cannot write: no write
   tools, every query inside a rolled-back `SET TRANSACTION READ ONLY`
   transaction, and a `SELECT`-only role. No tool accepts a table/column name or
   raw SQL, and every list tool is bounded by `limit` (default 200, max 1000).
@@ -216,9 +255,17 @@ data. It has nine parts:
   end, never `pg_restore --list` alone;
   prunes only after success, `--check HOURS` for monitoring, which reads
   the newest dump to its end too, `--copy-to` for an off-machine copy;
-  `--pg-exec` keeps working: every program goes through the prefix),
+  `--pg-exec` keeps working: every program goes through the prefix, and
+  a dump made through it is written through a pipe, never given the file),
   `restore_lab.py` (roles +
   database into a NEW database, checked against the manifest),
+  `check_schema_drift.py` (the deployed database's `pg_dump --schema-only`,
+  privileges included, against `schema.sql` + `grants.sql` installed in a
+  scratch database it creates and drops, never one that existed; a grant to
+  a role the repository's grants do not name is deployment-specific and must
+  be listed in `--expected-grants`; exit 0 / 1 differs, report in
+  `--report-dir` / 2; `--status-dir` writes `schema_drift.json`,
+  `caraslabdb-task-status/1`, with a private writer until the shared one),
   `verify_artifacts.py` (hashes the files under mounted storage roots and
   appends `artifact_verification` rows; needs a login inheriting `lab_rw`;
   `missing` only for a path not found while its root still looks mounted --
@@ -226,6 +273,24 @@ data. It has nine parts:
   error skips the file, a root that drops skips its remaining files; exit 0
   / 1 missing or mismatch / 3 a file not checked / 2 usage, connection or a
   database error),
+  `pitr_lab.py` (point-in-time recovery, a tool of its own: `init-archive`
+  marks the WAL archive folder with the server's system identifier, which
+  the helpers require; `archive-wal` / `restore-wal` are the server's
+  `archive_command` / `restore_command` -- a temporary file, fsync, placed
+  without ever replacing a file, the same bytes again is success, a segment
+  whose header is not its name's or the archive's system is refused;
+  `restore-wal` exits 1 only for a file not archived and 126, which stops
+  recovery, for anything else; `base-backup` is `pg_basebackup` plain with
+  a SHA-256 manifest, `pg_verifybackup`, and prunes base backups and older
+  WAL only once the archive holds the new backup's last segment; `check`
+  for monitoring; `prepare-restore` builds a NEW data directory recovered
+  to a zoned time or the end of the archive, pausing at the target, never in
+  a non-empty folder; no `--pg-exec`: it runs where the cluster's files
+  are), `task_status.py` (the status files of the scheduled tasks,
+  `--status-dir DIR` writes `DIR/<task>.json`, format
+  `caraslabdb-task-status/1`, atomically, whatever the outcome; a failure to
+  write one never changes the exit code; `run_task(task, body, argv)` and
+  `write_status(...)` are its API, `DEFAULT_STALE_HOURS` the task names),
   `import_nas_files.py` with its package `tools/nas_import/` (searches the
   directories listed in `lab.scan_directory` for files not yet registered and
   registers a session, an event and `artifact` rows with `ok` verifications:
@@ -281,8 +346,9 @@ records:
   (`fn_forbid_mutation()`) on `event`, every `*_event` detail table,
   `artifact`, `event_input`, and the logs `artifact_verification`,
   `maintenance_log`, `row_history`, `schema_version`, `tag_assignment`,
-  `variable_value`, `retraction`, `artifact_disposition`, `form_version` and
-  the NAS-search logs `scan_run`, `scan_run_result` and `scan_file`.
+  `variable_value`, `retraction`, `artifact_disposition`, `form_version`,
+  the NAS-search logs `scan_run`, `scan_run_result` and `scan_file`, and the
+  protocol log `protocol_assignment` with `protocol_assignment_withdrawal`.
   Corrections are made
   by inserting a new row whose `supersedes` column points at the row it
   replaces. `event_active` / `artifact_active` views filter to current rows
@@ -312,10 +378,13 @@ records:
 - Two timestamps per event: `occurred_at` (when it happened) vs. `recorded_at`
   (when the row was inserted) — they routinely differ.
 - **Who wrote a row.** `recorded_by` / `created_by` / `verified_by` /
-  `applied_by` / `retracted_by` / `set_by` name a person. The database also
+  `applied_by` / `retracted_by` / `set_by` / `assigned_by` / `withdrawn_by`
+  name a person. The database also
   stamps the login: `event.recorded_login`, `artifact.created_login`,
   `artifact_verification.verified_login`, `tag_assignment.applied_login`,
-  `retraction.retracted_login`, `variable_value.set_login` and, for the NAS
+  `retraction.retracted_login`, `variable_value.set_login`,
+  `protocol_assignment.assigned_login`,
+  `protocol_assignment_withdrawal.withdrawn_login` and, for the NAS
   search, `scan_directory.created_login` and `scan_run.run_login` are set to
   `session_user` by the `trg_*_stamp_login` triggers whatever the client
   sends (NULL only on rows older than pre-launch schema version 4). Clients never send them
@@ -345,6 +414,20 @@ records:
   made), and `trg_verification_not_future` refuses a `verified_at` more than
   five minutes ahead of the database's clock. `trg_artifact_matches_event` requires an
   artifact's subject/session to agree with its producing event's.
+- **File and folder names are printable ASCII.** The five path CHECKs
+  (`session`, `artifact`, `project_artifact`, `scan_directory`,
+  `scan_file`) refuse a character outside space..`~` and the characters
+  Windows does not allow in a name (`< > : " | ? *`), never rewriting it:
+  outside ASCII one name has several spellings (NFC / NFD, case folding by
+  collation), so one file could be two rows. Variable and form names are
+  ASCII too: `lab.fn_canonical_variable` folds only `A`-`Z` and ASCII white
+  space (never `lower()` or `\s`, which follow the collation:
+  `lower('İ')` is `i` under one, two characters under another) and the
+  name CHECKs refuse the rest; the three clients' `normalizeVariableName` /
+  `normalize_variable_name` and the forms page's `canonicalName` fold
+  exactly that and refuse a no-break space or an accented letter. The
+  clients' judgment of a path is `labclient.Roots.pathProblem`; the NAS
+  importer's `layouts._common.unstorable_reason` (`path_not_storable`).
 - **Every function pins `search_path`** (`SET search_path = pg_catalog,
   pg_temp`), trigger or not, and refers to `lab` objects by qualified name.
   This is a security boundary: a subject rename cascades into the
@@ -482,6 +565,12 @@ records:
     `path_case_conflict`, `registered_but_withdrawn`, `copy_partial`, ...) and
     left to `scan` / `apply` (which resolve only some of them and hold the
     rest as well). Anything uncertain is held and reported, never guessed.
+    A listed path the database cannot store (`unstorable_reason`: outside
+    printable ASCII, `< > : " | ? *`, not UTF-8, ...) gets **no memory row**,
+    since none could name it: its group is held `path_not_storable`, and the
+    file is told in the report (`not_storable`) and in the run's
+    `details.not_storable`, by `ids.shown` (bytes that are not UTF-8 as
+    `\xNN`), never stored under another spelling.
   - **The stability rule** (`engine.stability`). A group is registered by a
     run only when every file listed in it has a latest memory row written by
     an earlier run that equals what this run would write (so this run appends
@@ -552,7 +641,22 @@ records:
     reports. A layout is one module of `layouts/` plus a `scan_layout` row,
     inserted by the owner. The header cache is an optimisation only: nothing
     may depend on it for correctness.
-- `lab.fn_check_integrity()` has 16 checks (see `database-design.md` §4.2);
+- **The breeding colony and IACUC protocols** (`database-design.md` §3.11).
+  `breeder_pair`, `litter`, `protocol` and `protocol_species_limit` are
+  mutable records in `row_history`; `birth_event.litter_id` refers to
+  `litter`. Which protocol a subject is on is the append-only
+  `protocol_assignment` (never a subject column or variable); its current
+  row is the latest by id that is not withdrawn
+  (`protocol_assignment_current`). **`lab.fn_assign_protocol` and
+  `fn_withdraw_protocol_assignment` are the write path**; the policy
+  triggers (lock per subject, ids and times the database's) refuse the
+  protocol the subject is on now and a date earlier than the current one's.
+  `assigned_on` NULL means "not recorded"; never make one up. A withdrawal
+  is a row of `protocol_assignment_withdrawal` (the shape of `retraction`),
+  never an update. Expired is `lab.fn_protocol_expired` (in force through
+  `expires_on`, by the date in America/New_York, never `current_date`).
+  `protocol_usage` counts per protocol and species.
+- `lab.fn_check_integrity()` has 19 checks (see `database-design.md` §4.2);
   a new invariant that a constraint cannot enforce gets a check there.
 
 Any schema change must preserve this pattern: never add a mutable column
@@ -570,11 +674,13 @@ upgraded database must give identical `pg_dump --schema-only` output — so a
 column added to an existing table goes last in its `CREATE TABLE`, where
 `ALTER TABLE ADD COLUMN` puts it, and a `SELECT *` view over that table is
 re-created in the migration); `CarasLabDB.SchemaVersionExpected`, the MCP
-server's `db.SCHEMA_VERSION` and the Python and R clients'
-`SCHEMA_VERSION_EXPECTED` / `schema_version_expected` bumped; and a CI check
-that the migrations
-reproduce a fresh install. Function and view bodies in a migration must be
-byte-identical to `schema.sql`.
+server's `db.SCHEMA_VERSION`, the Python and R clients'
+`SCHEMA_VERSION_EXPECTED` / `schema_version_expected` and the forms server's
+`SCHEMA_VERSION` bumped; and `tests/check_migrations.py` passing (CI runs it:
+the schema as launched, frozen in `design_docs/migrations/launch/` with
+`--freeze-launch`, plus every migration must give what a fresh install gives;
+`design_docs/migrations/README.md`). Function and view bodies in a migration
+must be byte-identical to `schema.sql`.
 
 ## The MATLAB interface (`@CarasLabDB`)
 
@@ -655,9 +761,9 @@ Key behaviors baked into the class:
   Kind=)`, `getVariableDefinitions`, `updateVariableDefinition`,
   `retireVariable` (inline). Writes go through `lab.fn_set_variable` /
   `fn_unset_variable` / `fn_define_variable`; static `normalizeVariableName`
-  mirrors `fn_canonical_variable` (white space is the Unicode White_Space
-  set in all three clients: the database's `\s` follows its locale, so the
-  clients fold every character it may fold and send the canonical name).
+  mirrors `fn_canonical_variable` (in all three clients: `A`-`Z` to lower
+  case and ASCII white space folded, nothing outside ASCII, which is
+  refused; the name sent is the canonical one).
 - Retraction and housekeeping: `retractEvent(id, reason)` /
   `retractArtifact(id, reason)` (through `lab.fn_retract`), `checkIntegrity()`
   (`lab.fn_check_integrity()`), `addHusbandryBatch(T, OccurredAt=)` (one
@@ -712,6 +818,11 @@ Key behaviors baked into the class:
   not a correction, no tags or variables), the caller's `ok` check of it,
   and the `moved` disposition. `getArtifactVerifications(ByFile=true)` lists
   the checks of the file across every row describing it.
+- Colony and protocols (inline): `getBreederPairs`, `getLitters`,
+  `getProtocols` (with `is_expired`), `assignProtocol(subjectId,
+  protocolCode, AssignedOn=, Note=, Attributes=, AssignedBy=)`,
+  `withdrawProtocolAssignment(id, reason)`, `getProtocolAssignments(SubjectId=,
+  ProtocolCode=, CurrentOnly=true)`, `getProtocolUsage`.
 - NAS directory searches: `getScanLayouts`, `getScanDirectories` (reads
   `lab.scan_directory_status`, so the schedule is the database's),
   `getScanRuns`, `getScanFiles(Status=, StorageRootId=, PathPrefix=,
@@ -802,9 +913,14 @@ Rules a change must keep:
   `Detail` field that is not a column of the event's type, a bad analysis
   `status` -- any value given, a number too, as `CarasLabDB.recordEvent`
   judges it -- a husbandry event with no measure, a dataset's
-  `recording_start` that is not time text); `Outbox.put` writes such a
+  `recording_start` that is not time text, an output placed under a root
+  whose path breaks `Roots.pathProblem`); `Outbox.put` writes such a
   record in `held` with the sentences as the reason and the flag
-  `Outbox.NotSendable`, and returns them as its second output. A toolbox's
+  `Outbox.NotSendable`, and returns them as its second output. A path the
+  record cannot be judged on when it is made (an output not placed under a
+  root yet, a files record's outputs, a dataset's folder) is judged by the
+  sender with the same `Roots.pathProblem` and the record held, before
+  anything of it is sent. A toolbox's
   capture must not fail and its record must not be lost, so `Bundles.event`
   stays permissive and `problems` never throws. Two rules: `problems` judges
   exactly what the send path judges (a husbandry field that
@@ -1032,13 +1148,17 @@ applies the schema, runs `tests/schema_test.sql` and, on a database of its
 own, `tests/check_schema_concurrency.py` (two writers at once: the policy
 triggers' locks), applies `grants.sql` twice
 and runs `tests/roles_test.sql` (as members of `lab_rw` / `lab_ro`), runs the
+migration check and its self-test (`tests/check_migrations.py`; the checkout
+has the full history) and the drift check end to end
+(`tests/check_schema_drift.py`), runs the
 artifact verifier end to end
 (`tests/check_verify_artifacts.py`), backs up `lab_test`, checks the set,
 checks that a dump cut short fails `--check` and restores it with
 `--no-roles` (`tests/check_backup_restore.py`, through the service
 container's own programs with `--pg-exec`, and with the runner's where they
-are the server's version), runs the NAS importer's parsing check
-(`tests/check_nas_import_parsing.py`, no database) and its `run`, `check`,
+are the server's version), runs the point-in-time recovery drill once, with
+the runner's own PostgreSQL programs (`tests/check_pitr.py`), runs the NAS
+importer's parsing check (`tests/check_nas_import_parsing.py`, no database) and its `run`, `check`,
 `scan` and `apply` end to end against its own database
 (`tests/check_import_nas_files.py`, as the superuser: it creates throw-away
 roles and backdates its own run rows), runs `lab_data.sql` and checks the JSON
@@ -1090,6 +1210,21 @@ to exercise the code:
   schema.sql and grants.sql> python tests/check_backup_restore.py
   [--pg-exec CMD]` as a superuser (needs psycopg; commits two `lab.project`
   rows; prints `check_backup_restore: OK`).
+- **Point-in-time recovery**: `python tests/check_pitr.py [--pg-bin DIR]`
+  as an account that is not root, with the PostgreSQL server programs
+  installed (`initdb`, `pg_ctl`, `pg_basebackup`, `pg_verifybackup`, ...);
+  it builds its own clusters on free ports and uses no `PG*` variable
+  (prints `check_pitr: OK`). The tool: `python tools/pitr_lab.py
+  init-archive | archive-wal | restore-wal | base-backup | check |
+  prepare-restore` (its docstring; deployment-windows.md §4.5, §5.1).
+- **Migrations and drift**: as a superuser, `python tests/check_migrations.py`
+  (prints `check_migrations: OK (...)`; before launch it reads files only),
+  `python tests/check_migrations.py --self-test` and `python
+  tests/check_schema_drift.py [--pg-exec CMD]` (they create and drop their
+  own databases; the last also throw-away roles). The tool: `python
+  tools/check_schema_drift.py -d lab [--expected-grants F] [--report-dir D]
+  [--status-dir D]` as `postgres`, or the schema owner given `CREATEDB` (not
+  on PostgreSQL 14).
 - **NAS importer**: `python tests/check_nas_import_parsing.py` (standard
   library only; prints `check_nas_import_parsing: OK`). End to end:
   `createdb lab_nas && psql -X -q -v ON_ERROR_STOP=1 -d lab_nas -f
@@ -1136,7 +1271,8 @@ to exercise the code:
 - **MATLAB tests**: `runtests("tests/matlab")` — `TagTests` (tags,
   corrections, transactions, the demo script), `VariableTests` (variables,
   retraction, husbandry batch, file registration), `ScanDirectoryTests` (the
-  scan-directory methods and the database's refusals) and `TagGuiTests` (the
+  scan-directory methods and the database's refusals), `ProtocolTests` (the
+  colony and protocol methods) and `TagGuiTests` (the
   app's browse filters, tag editor, variables editor and scan-directories
   dialog, driven with `matlab.uitest`). The shared fixture `tests/matlab/LabScratchDb.m`
   creates and drops a scratch `lab_mtest` database; it is opt-in through

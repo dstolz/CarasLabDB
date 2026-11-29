@@ -14,10 +14,17 @@ row has been corrected, and one recorded as deleted (lab.artifact_disposition)
 what lab.fn_check_integrity() then reports. Then that a database error
 during the run stops it with exit 2, and that a share that drops during the
 run and a file behind a folder it may not read are skipped, not recorded as
-missing, with exit 3. Exits non-zero on the first problem.
+missing, with exit 3. Each of those runs also writes its status file
+(--status-dir, tools/task_status.py) with the exit code it exits with and
+the counts or the error as its summary. Exits non-zero on the first problem.
 """
+import atexit
 import hashlib
+import json
 import os
+import re
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -66,6 +73,36 @@ def run_patched(setup, *args):
 
 def digest(algo, data):
     return hashlib.new(algo, data).hexdigest()
+
+
+STATUS_KEYS = ["format", "task", "host", "started_at", "finished_at", "exit_code", "ok",
+               "summary", "stale_after_hours"]
+states = tempfile.mkdtemp(prefix="check_verify_status.")
+atexit.register(shutil.rmtree, states, True)
+
+
+def status_file(code, *texts, stale=192):
+    """The verifier's status file, checked against the contract, and removed."""
+    path = os.path.join(states, "verify_artifacts.json")
+    with open(path, encoding="utf-8") as src:
+        doc = json.load(src)
+    os.remove(path)
+    if list(doc) != STATUS_KEYS:
+        fail("verify_artifacts.json has the keys %s" % list(doc))
+    for key in ("started_at", "finished_at"):
+        if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\+00:00", doc[key]):
+            fail("verify_artifacts.json %s is %r" % (key, doc[key]))
+    want = {"format": "caraslabdb-task-status/1", "task": "verify_artifacts",
+            "host": socket.gethostname(), "exit_code": code, "ok": code == 0,
+            "stale_after_hours": stale}
+    for key, value in want.items():
+        if doc[key] != value:
+            fail("verify_artifacts.json %s is %r, not %r" % (key, doc[key], value))
+    if doc["finished_at"] < doc["started_at"] or "\n" in doc["summary"]:
+        fail("verify_artifacts.json is out of shape: %s" % doc)
+    for text in texts:
+        if text not in doc["summary"]:
+            fail("verify_artifacts.json summary lacks %r: %s" % (text, doc["summary"]))
 
 
 conn = connect()
@@ -123,27 +160,31 @@ with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as empt
     root_arg = "%s=%s" % (mounted, tmp)
 
     # An empty directory is what an unmounted share looks like: refused.
-    code, out = run("--root", "%s=%s" % (mounted, empty))
+    code, out = run("--root", "%s=%s" % (mounted, empty), "--status-dir", states)
     if code != 2 or "is empty" not in out:
         fail("an empty root was not refused (exit %d): %s" % (code, out))
+    status_file(2, "is empty (is the share mounted?)")
     code, out = run("--root", "no-such-root-%s=%s" % (tag, tmp))
     if code != 2 or "no such storage root" not in out:
         fail("an unknown storage root was not refused (exit %d): %s" % (code, out))
 
     # A dry run reports and records nothing.
-    code, out = run("--root", root_arg, "--dry-run")
+    code, out = run("--root", root_arg, "--dry-run", "--status-dir", states,
+                    "--status-stale-hours", "170")
     if code != 1 or "1 mismatch, 1 missing" not in out:
         fail("dry run: exit %d, output: %s" % (code, out))
+    status_file(1, "1 mismatch, 1 missing", "dry run", stale=170)
     cur.execute("SELECT count(*) FROM lab.artifact_verification v JOIN lab.artifact a "
                 "USING (artifact_id) WHERE a.produced_by_event_id = %s", (event_id,))
     if cur.fetchone()[0] != 0:
         fail("the dry run wrote verification rows")
 
-    code, out = run("--root", root_arg)
+    code, out = run("--root", root_arg, "--status-dir", states)
     if code != 1:
         fail("expected exit status 1 (a mismatch and a missing file), got %d: %s" % (code, out))
     if "checked 4 file(s): 2 ok, 1 mismatch, 1 missing" not in out:
         fail("unexpected summary: %s" % out)
+    status_file(1, "checked 4 file(s): 2 ok, 1 mismatch, 1 missing")
 
     cur.execute("SELECT v.artifact_id::text, v.status, v.observed_checksum, v.verified_login "
                 "FROM lab.artifact_verification v JOIN lab.artifact a USING (artifact_id) "
@@ -174,9 +215,10 @@ with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as empt
         fail("integrity report is %s, expected %s" % (report, want))
 
     # Everything on the mounted root was just checked: nothing is due.
-    code, out = run("--root", root_arg, "--older-than-days", "1")
+    code, out = run("--root", root_arg, "--older-than-days", "1", "--status-dir", states)
     if code != 0 or "checked 0 file(s)" not in out:
         fail("--older-than-days re-checked fresh files (exit %d): %s" % (code, out))
+    status_file(0, "checked 0 file(s): 0 ok, 0 mismatch, 0 missing")
 
     # Repair the bad file's content to what was registered: the next run clears it.
     with open(os.path.join(tmp, subject, "bad.dat"), "wb") as fh:
@@ -189,10 +231,11 @@ with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as empt
 
     # A database error after the start stops the run with exit 2 and a message,
     # not a traceback (exit 1 would read as "a file is missing or mismatched").
-    code, out = run("--root", root_arg,
+    code, out = run("--root", root_arg, "--status-dir", states,
                     env=dict(os.environ, PGOPTIONS="-c default_transaction_read_only=on"))
     if code != 2 or "Traceback" in out or "read-only" not in out:
         fail("a database error during the run gave exit %d: %s" % (code, out))
+    status_file(2, "checked 0 file(s)", "stopped by an error", "read-only")
 
 
 def verifications(artifact_ids):
@@ -227,12 +270,14 @@ with tempfile.TemporaryDirectory() as tmp:
         "    if not os.path.isdir(%r):" % os.path.join(aside, subject),
         "        os.rename(%r, %r)" % (os.path.join(share, subject), os.path.join(aside, subject)),
         "    return out",
-        "va.checksum_of = checksum_of"]), "--root", "%s=%s" % (dropping, share))
+        "va.checksum_of = checksum_of"]), "--root", "%s=%s" % (dropping, share),
+        "--status-dir", states)
     rows = verifications(on_share)
-    if [status for _id, status in rows] != ["ok"]:
+    if [kind for _id, kind in rows] != ["ok"]:
         fail("a share that dropped during the run recorded %s: %s" % (rows, out))
     if code != 3 or "no longer looks mounted" not in out:
         fail("a share that dropped during the run gave exit %d: %s" % (code, out))
+    status_file(3, "checked 1 file(s): 1 ok", "stopped looking mounted")
 
     # A file this account cannot reach (permission denied on its folder) is
     # reported and skipped, not recorded as missing; the run exits 3, since
@@ -276,6 +321,16 @@ for given, wanted in [("C:\\Lab\\raw.dat", "C:\\Lab\\raw.dat"),
              % (va.fs_path(given, nt=True)[:40], wanted[:40]))
 if va.fs_path("/" + "z" * 300, nt=False) != "/" + "z" * 300:
     fail("a long path is rewritten off Windows")
+
+# An exception the verifier does not handle still writes the status file,
+# with exit code 1, the code Python then exits with.
+code, out = run_patched("\n".join([
+    "def boom(*args):",
+    "    raise RuntimeError('a fault no one foresaw')",
+    "va.parse_roots = boom"]), "--root", "x=/", "--status-dir", states)
+if code != 1 or "RuntimeError" not in out:
+    fail("an unexpected exception gave exit %d: %s" % (code, out))
+status_file(1, "unexpected error: RuntimeError: a fault no one foresaw")
 
 conn.close()
 print("check_verify_artifacts: OK")

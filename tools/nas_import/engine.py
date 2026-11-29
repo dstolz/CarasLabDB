@@ -94,6 +94,7 @@ from .cache import HeaderCache
 from .database import (RESULT_COUNTERS, ArtifactFact, Database, Directory, EventFact, MemoryRow,
                        MemoryWrite)
 from .interpret import interpret
+from .layouts._common import unstorable_reason
 from .model import TOOL_NAME, DirectorySpec, Group, GroupFile, Interpretation, Listing
 
 VERSION = "1.0"
@@ -383,6 +384,11 @@ class Plan:
     groups: list[GroupPlan]
     missing: list[str]                         # registered files not in the listing
     reported: int                              # listed files with nothing to remember
+    # Listed entries due a memory row whose path the database cannot store
+    # (path_not_storable): no row can name them, so none is written; each is told in the
+    # report, and the group it belongs to is held by the interpretation. A file reported by
+    # rule (no row is due) stays reported. (path, size, mtime_ns, sentence)
+    not_storable: list[tuple[str, int, int, str]] = field(default_factory=list)
 
     def queue(self) -> list[GroupPlan]:
         return [g for g in self.groups if g.state == "register"]
@@ -786,10 +792,18 @@ def plan(db: Database, s: Sighting, now_us: int) -> Plan:
                                         artifact_id=a.current_id)
 
     reported = 0
+    not_storable: list[tuple[str, int, int, str]] = []
     for path in sorted(s.stat_of):
         if path not in targets:
-            raise RuntimeError("no decision for the listed file %s" % path)
+            raise RuntimeError("no decision for the listed file %s" % ids.shown(path))
         t, m = targets[path], s.memory.get(path)
+        why = unstorable_reason(path) if t is not None else None
+        if why is not None:
+            # A row is due, but none can name it (lab's path CHECKs refuse it, or would
+            # store another spelling): its group is held, and it is told in the report.
+            not_storable.append((path, s.stat_of[path][0], s.stat_of[path][1],
+                                 "the path cannot be stored: " + why))
+            continue
         if t is None:
             reported += 1
             if m is not None and m.status in ("pending", "held"):
@@ -803,7 +817,8 @@ def plan(db: Database, s: Sighting, now_us: int) -> Plan:
     ignored_dirs = tuple(i.path + "/" for i in s.listing.ignored if i.is_dir)
     missing = [p for p in db.present_under(root_id, d.path)
                if p not in listed and not p.startswith(ignored_dirs)]
-    return Plan(targets, writes, sorted(plans, key=lambda p: p.group.key), missing, reported)
+    return Plan(targets, writes, sorted(plans, key=lambda p: p.group.key), missing, reported,
+                not_storable)
 
 
 # The raw files that carry a session's data, by layout: a match of one of these
@@ -1395,7 +1410,11 @@ def _run_planned(db: Database, s: Sighting, p: Plan, res: DirectoryResult, optio
                  counters: dict, errors: list[str]) -> None:
     d = s.directory
     final: dict[str, str] = {}
+    unstorable = {n[0] for n in p.not_storable}
     for path in s.stat_of:
+        if path in unstorable:
+            final[path] = "not_storable"
+            continue
         t, m = p.targets[path], s.memory.get(path)
         final[path] = "reported" if t is None else t.status
         if t is not None and not differs(m, t):
@@ -1406,6 +1425,9 @@ def _run_planned(db: Database, s: Sighting, p: Plan, res: DirectoryResult, optio
         with db.transaction():
             db.write_memory(res.run_id, d.root_id, p.writes)
     res.lines += [_row_line(w) for w in p.writes]
+    res.lines += [_line("file", "not_storable", ids.shown(path), code="path_not_storable",
+                        detail=sentence, size=size, mtime_ns=mtime_ns)
+                  for path, size, mtime_ns, sentence in p.not_storable]
 
     registered_groups = 0
     stopped = False
@@ -1504,16 +1526,18 @@ def _run_planned(db: Database, s: Sighting, p: Plan, res: DirectoryResult, optio
     counters["files_known"] = _count(group_rows, "known")
     res.details["files_repointed"] = _count(p.writes, "registered") + _count(p.writes, "known")
     touched = {w.path for w in written}
-    counters["files_unchanged"] = sum(1 for path in s.stat_of
-                                      if path not in touched and final[path] != "reported")
+    counters["files_unchanged"] = sum(1 for path in s.stat_of if path not in touched
+                                      and final[path] not in ("reported", "not_storable"))
     counters["groups_registered"] = registered_groups
-    totals = dict.fromkeys(("registered", "known", "pending", "held", "reported"), 0)
+    totals = dict.fromkeys(("registered", "known", "pending", "held", "reported",
+                            "not_storable"), 0)
     for status in final.values():
         totals[status] += 1
     totals["ignored"] = counters["files_ignored"]
     res.details.update({
         "totals": totals,
         "missing": _summary_list(p.missing),
+        "not_storable": _summary_list([ids.shown(n[0]) for n in p.not_storable]),
         "would_correct": _summary_list([gp.group.key for gp in p.groups if gp.would_correct]),
         "would_register": _summary_list([gp.group.key for gp in p.groups
                                          if gp.state == "register" and not stopped]),
@@ -1559,7 +1583,8 @@ def _finish(db: Database, res: DirectoryResult, options: RunOptions) -> None:
         res.happened = previous is None or (previous[0], previous[1]) != (res.outcome, res.message)
     elif not res.happened:
         before = previous[2] if previous is not None else {}
-        for name in ("missing", "would_correct", "would_register", "held_groups"):
+        for name in ("missing", "not_storable", "would_correct", "would_register",
+                     "held_groups"):
             now = res.details.get(name, {})
             then = before.get(name, {"count": 0, "digest": ids.sha256_text("")})
             if (now.get("count"), now.get("digest")) != (then.get("count"), then.get("digest")):

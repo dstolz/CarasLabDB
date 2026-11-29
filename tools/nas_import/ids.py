@@ -87,6 +87,25 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text_bytes(text)).hexdigest()
 
 
+def shown(text: str) -> str:
+    """TEXT as it may be written to a report, a plan or the database.
+
+    Itself when it is valid text. A name that is not valid UTF-8 on disk
+    (lone surrogates from the walker) cannot be written as text: its bytes
+    that are not UTF-8 are written as ``\\xNN``. Used only where a path is
+    told, never where one is stored or compared with the disk.
+    """
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        pass
+    try:
+        return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _uuid5(name: str) -> str:
     """uuid.uuid5(NAMESPACE, name), with the name's bytes from :func:`text_bytes`
     (identical to uuid.uuid5 for valid text; it cannot fail on any other)."""

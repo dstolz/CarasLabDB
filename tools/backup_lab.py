@@ -39,6 +39,10 @@ files still land on the host:
         --pg-exec "docker exec -i -e PGUSER=postgres caraslabdb-postgres-1" \\
         /volume1/docker/caraslabdb/backups
 
+--status-dir DIR writes DIR/backup.json (DIR/backup_check.json for --check)
+when the run ends, whatever the outcome, for the dashboard: see
+tools/task_status.py.
+
 Exit status: 0 success; 1 failure; 2 usage error.
 """
 
@@ -52,7 +56,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+
+import task_status
 
 PROG = "backup_lab"
 # The .dump is moved into place last: its presence marks a complete set.
@@ -127,11 +134,39 @@ class Pg:
                                 stderr=subprocess.PIPE)
 
     def write_archive(self, name, args, path):
-        """Run a dump program, with its output in `path`."""
-        if self.prefix:           # the container cannot see host paths
+        """Run a dump program, with its output in `path`.
+
+        Under --pg-exec (the container cannot see host paths) the program
+        writes to its standard output, which is always a pipe that is copied
+        here into `path`, never the file itself. Given the file as its
+        standard output, pg_dump 16 (custom format) was seen to write its
+        table of contents a second time after the data, which pg_restore
+        never reads: the file was twice as large, and a copy cut short inside
+        that second copy still read as whole. Through a pipe the archive is
+        written once, front to back, as `docker exec` gives it, so a copy cut
+        short anywhere fails the read to its end."""
+        if not self.prefix:
+            return self.run(name, list(args) + ["--file=" + path], stdout=subprocess.PIPE)
+        command = self.prefix + [self.tool(name)] + list(args)
+        proc = subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        errors = []
+        reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()),
+                                  daemon=True)
+        reader.start()        # read stderr meanwhile, so that a full pipe never blocks it
+        try:
             with open(path, "wb") as out:
-                return self.run(name, args, stdout=out)
-        return self.run(name, list(args) + ["--file=" + path], stdout=subprocess.PIPE)
+                shutil.copyfileobj(proc.stdout, out, 1024 * 1024)
+        except BaseException:
+            proc.kill()
+            raise
+        finally:
+            proc.stdout.close()
+            returncode = proc.wait()
+            reader.join()
+            proc.stderr.close()
+        return subprocess.CompletedProcess(command, returncode, b"",
+                                           errors[0] if errors else b"")
 
     def read_archive(self, args, path, stdout=subprocess.PIPE):
         """Run pg_restore on the archive `path`; stdout is captured by default."""
@@ -190,7 +225,10 @@ def check(pg, args):
     globals_file = newest[:-len("dump")] + "globals.sql"
     if not os.path.isfile(globals_file) or os.path.getsize(globals_file) == 0:
         raise Fail("%s is missing or empty" % globals_file)
-    return "%s is recent and readable" % newest
+    summary = ("%s is %.1f h old (%d bytes), read to its end, with its .globals.sql"
+               % (newest, (time.time() - os.path.getmtime(newest)) / 3600,
+                  os.path.getsize(newest)))
+    return "%s is recent and readable" % newest, summary
 
 
 def prune(directory, db, keep_days):
@@ -260,6 +298,8 @@ def backup(pg, args):
             manifest = result.stdout.decode("utf-8").replace("\r\n", "\n")
             if not re.match(r"schema_version\|\d+\n", manifest):
                 raise Fail("manifest for %s has no schema version" % db)
+            counted = re.findall(r"(?m)^rows\.[^|\n]+\|(\d+)$", manifest)
+            schema_version = manifest.split("\n", 1)[0].split("|", 1)[1]
             with open(staged["manifest"], "w", encoding="utf-8", newline="\n") as out:
                 out.write(manifest)
         finally:
@@ -319,11 +359,16 @@ def backup(pg, args):
         prune(args.copy_to, db, args.keep_days)
     message = "%s (%d bytes), with .globals.sql and .manifest" % (
         final["dump"], os.path.getsize(final["dump"]))
+    summary = ("%s, %d bytes, %d rows in %d lab tables, schema version %s, read back to "
+               "its end" % (final["dump"], os.path.getsize(final["dump"]),
+                            sum(int(n) for n in counted), len(counted), schema_version))
     if args.copy_to:
         message += "; copied to %s" % args.copy_to
+        summary += "; copied to %s and verified" % args.copy_to
     if removed:
         message += "; pruned %d old file(s)" % len(removed)
-    return message
+        summary += "; pruned %d old file(s)" % len(removed)
+    return message, summary
 
 
 def log_line(path, text):
@@ -335,6 +380,16 @@ def log_line(path, text):
 
 
 def main(argv=None):
+    """Run the tool; returns its exit code."""
+    given = sys.argv[1:] if argv is None else list(argv)
+    # The task is known for certain once the arguments are read; a usage
+    # error before that is recorded under the task the arguments name.
+    first = "backup_check" if any(a == "--check" or a.startswith("--check=")
+                                  for a in given) else "backup"
+    return task_status.run_task(first, _main, given)
+
+
+def _main(run, argv):
     parser = argparse.ArgumentParser(
         prog=PROG, description="Back up the CarasLabDB database and its roles.",
         epilog="See the module docstring (top of this file) for details.")
@@ -360,7 +415,9 @@ def main(argv=None):
     parser.add_argument("--port", help="database port (default: $PGPORT)")
     parser.add_argument("--log-file", metavar="FILE",
                         help="append one line per run (OK or ERROR) to FILE")
-    args = parser.parse_args(argv)
+    task_status.add_arguments(parser)
+    args = run.parse_args(parser, argv)
+    run.task = "backup_check" if args.check is not None else "backup"
 
     if args.keep_days < 1:
         parser.error("--keep-days must be at least 1")
@@ -374,9 +431,10 @@ def main(argv=None):
         if not os.path.isdir(args.backup_dir):
             raise Fail("backup directory %s does not exist" % args.backup_dir)
         pg = Pg(args)
-        message = check(pg, args) if args.check is not None else backup(pg, args)
+        message, run.summary = check(pg, args) if args.check is not None else backup(pg, args)
     except (Fail, OSError) as failure:
         print("%s: ERROR: %s" % (PROG, failure), file=sys.stderr)
+        run.summary = "ERROR: %s" % failure
         log_line(args.log_file, "ERROR %s" % failure)
         return 1
     print("%s: OK: %s" % (PROG, message))

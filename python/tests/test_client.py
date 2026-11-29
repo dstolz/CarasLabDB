@@ -231,8 +231,10 @@ def test_subjects_and_sessions(world):
 def test_every_event_type_writes_its_base_and_detail_row(world):
     db, common = world.db, dict(subject_id=world.subject, occurred_at=when())
     probe = db.add_probe(model="A1x32")
+    litter = unique("L-")      # a birth's litter is a row of lab.litter
+    db.run_command("INSERT INTO lab.litter (litter_id) VALUES (%s)", [litter])
     made = {
-        "birth": db.add_birth_event(litter_id="L-7", birth_weight_g=4.2, **common),
+        "birth": db.add_birth_event(litter_id=litter, birth_weight_g=4.2, **common),
         "surgery": db.add_surgery_event(procedure="craniotomy", hemisphere="R",
                                         stereotax_ap_mm=-4.2, surgeon_id=world.person,
                                         probe_id=probe, **common),
@@ -1499,6 +1501,116 @@ def test_scan_logs_are_read_as_stored(world):
     # Once searched, the directory's place is frozen by the database.
     with pytest.raises(psycopg.Error):
         db.update_scan_directory(directory, relative_path="rig3/elsewhere")
+
+
+# ---------------------------------------------------------------------------
+# The breeding colony and IACUC protocols
+# ---------------------------------------------------------------------------
+
+def test_breeder_pairs_litters_and_protocols_are_read(world):
+    db = world.db
+    dam, sire, pair = unique("BF-"), unique("BM-"), unique("P-")
+    litter, code = unique("L-"), unique("R-")
+    for subject in (dam, sire):
+        db.add_subject(subject_id=subject, project_id=world.project,
+                       species_code="meriones_unguiculatus")
+    db.run_command("INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, sire_subject_id, "
+                   "arrived_on) VALUES (%s, %s, %s, '2025-01-10')", [pair, dam, sire])
+    db.run_command("INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on, n_pups) "
+                   "VALUES (%s, %s, 1, '2025-05-01', 3)", [litter, pair])
+    db.run_command("INSERT INTO lab.protocol (code, title, approved_on, expires_on) "
+                   "VALUES (%s, 'Test protocol', '2019-06-26', '2022-06-25')", [code])
+
+    assert db.get_breeder_pairs(pair_code=pair).column("dam_subject_id") == [dam]
+    assert db.get_breeder_pairs(subject_id=sire).column("pair_code") == [pair]
+    assert db.get_breeder_pairs(subject_id=dam, pair_code=unique("P-")).column("pair_code") == []
+    rows = db.get_litters(pair_code=pair)
+    assert rows.column("litter_id") == [litter]
+    assert (rows[0]["n_pups"], rows[0]["born_on"]) == (3, datetime.date(2025, 5, 1))
+    assert db.get_litters(litter_id=litter).column("pair_code") == [pair]
+    protocol = db.get_protocols(code=code)
+    assert protocol.columns[-1] == "is_expired"
+    assert (protocol[0]["is_expired"], protocol[0]["expires_on"]) == (
+        True, datetime.date(2022, 6, 25))
+
+    # A birth names a litter that exists.
+    event = db.add_birth_event(subject_id=world.subject, occurred_at=when(), litter_id=litter,
+                               dam_subject_id=dam, sire_subject_id=sire)
+    assert db.get_event_detail(event_id=event)[0]["litter_id"] == litter
+    with pytest.raises(psycopg.errors.ForeignKeyViolation, match="litter"):
+        db.add_birth_event(subject_id=world.subject, occurred_at=when(), litter_id=unique("NO-"))
+
+
+def test_protocol_assignments_are_a_log_with_withdrawals(world):
+    db = world.db
+    old, new = unique("R-OLD-"), unique("R-NEW-")
+    db.run_command("INSERT INTO lab.protocol (code, expires_on) VALUES (%s, '2022-06-25'), "
+                   "(%s, '2099-06-25')", [old, new])
+    db.run_command("INSERT INTO lab.protocol_species_limit (protocol_code, species_code, "
+                   "approved_n, note) VALUES (%s, 'meriones_unguiculatus', 1, 'letter')", [new])
+
+    # The Master Log gives no date: the assignment says so, and where it came from.
+    first = db.assign_protocol(world.subject, old, attributes={"import": {"source_value": old}})
+    second = db.assign_protocol(world.subject, new, assigned_on=datetime.date(2025, 7, 1),
+                                note="moved")
+    assert isinstance(first, int) and second > first
+    now = db.get_protocol_assignments(subject_id=world.subject)
+    assert now.column("assignment_id") == [second]
+    assert (now[0]["protocol_code"], now[0]["assigned_on"], now[0]["assigned_by"]) == (
+        new, datetime.date(2025, 7, 1), world.person)
+    assert now[0]["assigned_login"]
+    assert db.get_protocol_assignments(protocol_code=new).column("subject_id") == [world.subject]
+    history = db.get_protocol_assignments(subject_id=world.subject, current_only=False)
+    assert history.column("assignment_id") == [first, second]
+    assert history.column("is_current") == [False, True]
+    assert history[0]["assigned_on"] is None
+    assert history[0]["attributes"] == {"import": {"source_value": old}}
+    assert world.text("SELECT assigned_on::text AS v FROM lab.protocol_assignment "
+                      "WHERE assignment_id = %s", [second]) == "2025-07-01"
+
+    # What the database refuses reaches the caller with its message.
+    with pytest.raises(psycopg.Error, match="is already on protocol"):
+        db.assign_protocol(world.subject, new)
+    with pytest.raises(psycopg.Error, match="which is earlier"):
+        db.assign_protocol(world.subject, old, assigned_on="2025-06-30")
+    with pytest.raises(psycopg.Error, match="is not registered"):
+        db.assign_protocol(world.subject, new.lower())
+    # What is refused here, before anything is sent.
+    with raises("invalidValue"):
+        db.assign_protocol(world.subject, new, attributes=["not", "an", "object"])
+    with raises("invalidValue"):
+        db.assign_protocol(world.subject, new, assigned_on="1 July 2025")
+    with raises("invalidValue"):
+        db.assign_protocol(world.subject, None)
+    with raises("reasonRequired"):
+        db.withdraw_protocol_assignment(second, "  ")
+    with raises("invalidValue"):
+        db.withdraw_protocol_assignment(1.5, "a fraction is no id")
+
+    # Withdrawn: it stays in the log, marked; the one before is current again
+    # and only that one is counted.
+    withdrawal = db.withdraw_protocol_assignment(second, "entered for the wrong animal")
+    assert db.get_protocol_assignments(subject_id=world.subject).column("assignment_id") == [first]
+    row = db.get_protocol_assignments(subject_id=world.subject, current_only=False)[1]
+    assert (row["assignment_id"], row["is_withdrawn"], row["is_current"], row["withdrawal_id"],
+            row["withdrawal_reason"], row["withdrawn_by"]) == (
+        second, True, False, withdrawal, "entered for the wrong animal", world.person)
+    with pytest.raises(psycopg.Error, match="already withdrawn"):
+        db.withdraw_protocol_assignment(second, "again")
+
+    usage = db.get_protocol_usage(protocol_code=new)
+    assert [(r["species_code"], r["approved_n"], r["n_ever_assigned"], r["n_current_alive"],
+             r["n_remaining"], r["limit_note"]) for r in usage] == [
+        ("meriones_unguiculatus", 1, 0, 0, 1, "letter")]
+    usage = db.get_protocol_usage(protocol_code=old, species_code="meriones_unguiculatus")
+    assert [(r["approved_n"], r["n_ever_assigned"], r["n_current_alive"]) for r in usage] == [
+        (None, 1, 1)]
+
+    # The subject is alive on a protocol that has expired.
+    found = [(r["severity"], r["detail"]) for r in db.check_integrity()
+             if r["check_name"] == "subject_protocol_expired" and r["subject"] == world.subject]
+    assert found == [("error", f"on protocol {old} (assignment {first}), "
+                               "whose approval ended on 2022-06-25")]
 
 
 # ---------------------------------------------------------------------------

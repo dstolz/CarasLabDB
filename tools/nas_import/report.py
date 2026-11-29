@@ -14,7 +14,10 @@ CSV columns (:data:`COLUMNS`), UTF-8 with a header row:
 ``action``       file: the memory row written (``pending``, ``held``,
                  ``cleared``, ``registered``, ``known``) or ``missing`` (a
                  registered file that is not in the listing; nothing is
-                 recorded). group: ``registered``, ``would_register`` (stable;
+                 recorded) or ``not_storable`` (a path the database cannot store:
+                 outside printable ASCII, one of < > : " | ? *, not UTF-8, ...;
+                 nothing is recorded, its group is held: rename it on the NAS).
+                 group: ``registered``, ``would_register`` (stable;
                  ``report`` mode or ``--dry-run``), ``waiting``, ``held``,
                  ``would_correct``, ``changed`` (a file changed while it was
                  read) or ``error``. directory: ``failed`` / ``unreachable``
@@ -86,7 +89,8 @@ def text_of(res) -> str:
     if totals:
         out.append("Files now: " + ", ".join("%d %s" % (totals[k], k) for k in
                                              ("registered", "known", "pending", "held",
-                                              "reported", "ignored")))
+                                              "reported", "not_storable", "ignored")
+                                             if k in totals))
         out.append("")
     groups = [x for x in res.lines if x["what"] == "group"]
     for action, title in _GROUP_TITLES:
@@ -104,7 +108,9 @@ def text_of(res) -> str:
                           ("cleared", "No longer there or no longer held"),
                           ("registered", "Registered files"),
                           ("known", "Registered already with the same bytes"),
-                          ("missing", "Registered files missing from the listing")):
+                          ("missing", "Registered files missing from the listing"),
+                          ("not_storable", "Names the database cannot store (rename them on "
+                           "the NAS; nothing was recorded)")):
         mine = [x for x in files if x["action"] == action]
         if not mine:
             continue

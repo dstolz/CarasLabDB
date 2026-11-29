@@ -695,23 +695,23 @@ applies_to_kinds <- function(kinds) {
   ENTITY_KINDS[ENTITY_KINDS %in% kinds]
 }
 
-# White space in a variable name: every character of the Unicode White_Space
-# property. PostgreSQL's \s in lab.fn_canonical_variable folds those of them
-# the database's locale counts as space (glibc's C.UTF-8: all but U+0085,
-# U+00A0, U+2007 and U+202F; C: the ASCII ones), so a name the database
-# accepts is never refused here, and the name sent is already canonical.
-VARIABLE_SPACE <- paste0(
-  "[ \t\n\r\f\v\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008",
-  "\u2009\u200a\u2028\u2029\u202f\u205f\u3000]+")
+# White space in a variable name: the ASCII white space only, as
+# lab.fn_canonical_variable folds it. Nothing outside ASCII is folded (the
+# database's lower() and \s would follow its collation, tolower() the R
+# session's locale), so a name with such a character is refused, never turned
+# into another.
+VARIABLE_SPACE <- "[ \t\n\r\f\v]+"
 
 #' Canonical spelling of one or more variable names, validated locally
 #'
-#' Mirrors `lab.fn_canonical_variable`: lower case, every run of white space
-#' (the Unicode White_Space characters, a no-break space too) reduced to one
+#' Mirrors `lab.fn_canonical_variable`: the ASCII letters A-Z in lower case,
+#' every run of ASCII white space (space, tab, LF, CR, FF, VT) reduced to one
 #' space, the spaces at either end removed, so `" Probe   Depth "` and
-#' `"probe depth"` are one variable. A name that then is not words of a-z,
-#' 0-9, _ and - separated by single spaces and starting with a letter, or is
-#' longer than 63 characters, is an error (`CarasLabDB_invalidVariableName`).
+#' `"probe depth"` are one variable. Nothing outside ASCII is folded: a
+#' no-break space or an accented letter is refused, never replaced. A name
+#' that then is not words of the ASCII letters a-z, 0-9, _ and - separated by
+#' single spaces and starting with a letter, or is longer than 63 characters,
+#' is an error (`CarasLabDB_invalidVariableName`).
 #'
 #' @param names A character vector of names.
 #' @return The canonical names.
@@ -726,11 +726,16 @@ normalize_variable_name <- function(names) {
     if (is.na(raw)) {
       caras_stop("invalidVariableName", "A variable name is required (got <missing>).")
     }
-    text <- trimws(gsub(VARIABLE_SPACE, " ", tolower(raw)), whitespace = " ")
-    if (nchar(text) > 63L || !grepl(VARIABLE_RE, text)) {
+    text <- enc2utf8(raw)
+    text <- trimws(gsub(VARIABLE_SPACE, " ",
+                        chartr("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", text)),
+                   whitespace = " ")
+    if (!isTRUE(all(utf8ToInt(text) <= 126L)) || nchar(text) > 63L ||
+        !grepl(VARIABLE_RE, text)) {
       caras_stop("invalidVariableName", "Invalid variable name '", raw,
-                 "': use words of a-z, 0-9, _ and -, separated by single spaces and ",
-                 "starting with a letter, at most 63 characters (for example 'probe depth').")
+                 "': use words of the ASCII letters a-z, 0-9, _ and -, separated by single ",
+                 "spaces and starting with a letter, at most 63 characters (for example ",
+                 "'probe depth').")
     }
     out[i] <- text
   }

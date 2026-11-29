@@ -165,6 +165,19 @@ REVOKE UPDATE ON lab.form, lab.subject_form FROM lab_rw;
 GRANT UPDATE (label, description, retired_at) ON lab.form TO lab_rw;
 GRANT UPDATE (form_version, notes, retired_at) ON lab.subject_form TO lab_rw;
 
+-- The breeding colony and the IACUC protocols (database-design.md §3.11).
+-- The breeder pairs, litters, protocols and the approved numbers of animals
+-- are records the lab keeps up to date, so a member adds and edits them;
+-- every change is in lab.row_history with the login that made it. Which
+-- protocol an animal is on is an append-only log: a member appends to
+-- lab.protocol_assignment and lab.protocol_assignment_withdrawal (the INSERT
+-- above, used through lab.fn_assign_protocol and
+-- lab.fn_withdraw_protocol_assignment, whose policy triggers hold a raw
+-- INSERT to the same rules) and changes neither. No DELETE is granted on any
+-- of them, as on nothing else.
+GRANT UPDATE ON lab.breeder_pair, lab.litter, lab.protocol, lab.protocol_species_limit
+    TO lab_rw;
+
 -- Tables and sequences the owner creates later get the same read/append
 -- defaults. A new table that should be editable, or must not be written by
 -- clients, still needs its own line above.
@@ -175,7 +188,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT USAGE, SELECT ON SEQUENCES TO lab_r
 -- Every function except lab.fn_rename_subject keeps PostgreSQL's default
 -- EXECUTE for PUBLIC. None is SECURITY DEFINER but the row_history trigger
 -- and lab.fn_rename_subject, so lab.fn_tag, lab.fn_register_tag,
--- lab.fn_set_variable, lab.fn_unset_variable and lab.fn_retract write with
+-- lab.fn_set_variable, lab.fn_unset_variable, lab.fn_retract,
+-- lab.fn_assign_protocol and lab.fn_withdraw_protocol_assignment write with
 -- the caller's privileges: lab_rw can use them, and lab_ro calling them is
 -- refused at the INSERT.
 --

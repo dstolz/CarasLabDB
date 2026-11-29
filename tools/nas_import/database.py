@@ -44,7 +44,8 @@ SCAN_LOGS = ("lab.scan_run", "lab.scan_run_result", "lab.scan_file")
 # result's details say how many as ``files_repointed``.
 RESULT_COUNTERS = {
     "files_listed": "files, links and special entries in the directory's own listing",
-    "files_unchanged": "listed files for which no memory row was written",
+    "files_unchanged": "listed files for which no memory row was written (not counting "
+                       "those not registered by rule and those whose path cannot be stored)",
     "files_pending": "pending rows written: files seen new or changed, or found changed by a "
                      "read",
     "files_registered": "files newly registered: one new artifact row each, with its ok "

@@ -76,10 +76,13 @@ def test_normalize_variable_name():
     assert normalize_variable_name(" Probe   Depth ") == "probe depth"
     assert normalize_variable_name("ISI_ms") == "isi_ms"
     assert normalize_variable_name("a\tb\n c") == "a b c"
-    # Unicode white space (a no-break space pasted from a spreadsheet) is white space.
-    assert normalize_variable_name("Probe\u00a0Depth") == "probe depth"
-    assert normalize_variable_name("\u3000probe\u2003 \u2028depth\x85") == "probe depth"
-    for bad in ["", "9lives", "probe.depth", "a" * 64, "naïve", None, "probe\u200bdepth"]:
+    assert normalize_variable_name(" A\vB\fC\r ") == "a b c"
+    # Nothing outside ASCII is folded (the database folds nothing outside it): a
+    # no-break space, other Unicode white space, a letter whose lower case is ASCII
+    # under some collations (U+0130, the Kelvin sign) and accented letters are refused.
+    for bad in ["", "9lives", "probe.depth", "a" * 64, "naïve", None, "probe\u200bdepth",
+                "Probe\u00a0Depth", "\u3000probe", "probe\u2003depth", "depth\x85",
+                "\u0130d", "\u212aelvin", "\u00c9TAT"]:
         with raises("invalidVariableName"):
             normalize_variable_name(bad)
 

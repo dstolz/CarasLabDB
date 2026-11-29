@@ -1,6 +1,7 @@
-# Schema, privilege, live-dashboard, verifier, backup and restore, MCP server
-# and Python client checks against every supported PostgreSQL major version
-# (job `tests`); the
+# Schema, privilege, migration, schema-drift, live-dashboard, verifier, backup
+# and restore, MCP server and Python client checks against every supported
+# PostgreSQL major version (job `tests`, which also runs the point-in-time
+# recovery drill once); the
 # R client with RPostgres (`r-client`); the MATLAB files parsed with Octave
 # (`matlab-syntax`); the toolboxes' calls into +labclient (`consumers`); and
 # the MATLAB tests of tests/matlab/ in MATLAB, against a PostgreSQL service
@@ -41,6 +42,10 @@ jobs:
       PGPASSWORD: postgres
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The whole history: from launch on, tests/check_migrations.py
+          # compares design_docs/migrations/launch/ with the commit it names.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -87,6 +92,33 @@ jobs:
       # lab_ro, which is the only way to see what the grants actually allow.
       - name: Role and privilege assertions
         run: psql -X -v ON_ERROR_STOP=1 -d lab_test -f tests/roles_test.sql
+
+      # From launch on, the launched schema (design_docs/migrations/launch/)
+      # and every migration must give what schema.sql gives: pg_dump
+      # --schema-only of both, privileges included, and the seeded rows.
+      # Before launch, with no migration, it checks the version constants
+      # only. The self-test first proves the comparison on fixtures, and on
+      # the real schema launched as it is. Through the service container's
+      # programs: pg_dump refuses a server newer than itself.
+      - name: Migrations reproduce a fresh install
+        run: |
+          python tests/check_migrations.py --self-test --pg-exec "docker exec -i -e PGUSER=postgres ${{ job.services.postgres.id }}"
+          python tests/check_migrations.py --pg-exec "docker exec -i -e PGUSER=postgres ${{ job.services.postgres.id }}"
+
+      # tools/check_schema_drift.py against a database set up as the
+      # deployment guide sets up lab: unchanged, with grants by name, drifted.
+      # Creates throw-away roles and databases, so as the superuser. Through
+      # the container's programs, and with the runner's where they are the
+      # server's version (that run also checks the tool as the owner role).
+      - name: Schema drift check, end to end
+        run: |
+          python tests/check_schema_drift.py --pg-exec "docker exec -i -e PGUSER=postgres ${{ job.services.postgres.id }}"
+          client=$(pg_dump --version | grep -oE '[0-9]+' | head -n 1)
+          if [ "$client" -eq "${{ matrix.postgres }}" ]; then
+            python tests/check_schema_drift.py
+          else
+            echo "The runner's pg_dump is version $client: checked through the container only."
+          fi
 
       - name: Artifact verifier, end to end
         run: |
@@ -167,9 +199,28 @@ jobs:
           client=$(pg_dump --version | grep -oE '[0-9]+' | head -n 1)
           if [ "$client" -eq "${{ matrix.postgres }}" ]; then
             python tests/check_backup_restore.py
+            # A prefix that runs the programs here (as sudo -u postgres
+            # would): the dump must still go through a pipe, never be given
+            # the file, or a copy cut short in its end passes --check.
+            python tests/check_backup_restore.py --pg-exec env
           else
             echo "The runner's pg_dump is version $client: checked through the container only."
           fi
+
+      # Point-in-time recovery (tools/pitr_lab.py): a cluster of its own,
+      # archiving through the helper, a base backup, a restore to a moment and
+      # to the end of the archive, and the check failing on broken archiving.
+      # It needs the server's own files, so it uses the runner's PostgreSQL
+      # programs (tests/check_pitr.py takes the newest complete
+      # /usr/lib/postgresql/<v>/bin), not the service: one version whatever
+      # the matrix says, so it runs in the first entry only.
+      - name: Point-in-time recovery drill
+        if: strategy.job-index == 0
+        run: |
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get install -y -q postgresql
+          fi
+          python tests/check_pitr.py
 
       - name: Live dashboard page is up to date with its generator
         run: |

@@ -103,7 +103,9 @@ classdef CarasLabDB < handle
 %   retireTag; unsetVariable, getVariableValues, getVariableDefinitions,
 %   updateVariableDefinition, retireVariable; retractEvent,
 %   retractArtifact, getRetractions; checkIntegrity; getScanLayouts,
-%   canEditScanDirectories; and the static helpers
+%   canEditScanDirectories; getBreederPairs, getLitters, getProtocols,
+%   assignProtocol, withdrawProtocolAssignment, getProtocolAssignments,
+%   getProtocolUsage; and the static helpers
 %   sqlLiteral, jsonText, recordEventColumns, normalizeTag, parseTag,
 %   displayTag, normalizeVariableName.
 %
@@ -176,6 +178,17 @@ classdef CarasLabDB < handle
 %       H  = db.getScanFiles(Status="held", StorageRootId=1, PathPrefix="rig1/epsych/");
 %       c  = db.canEditScanDirectories();     % c.Insert, c.Update
 %   Intervals travel as whole minutes and window times as "HH:mm" text.
+%
+%   The breeding colony and IACUC protocols. Breeder pairs, litters and
+%   protocols are read here (a birth's LitterId= must be a litter that
+%   exists); which protocol a subject is on is an append-only log:
+%       T  = db.getProtocols();                % with is_expired, the database's answer
+%       id = db.assignProtocol("G-0421", "R-JUN-22-31", AssignedOn=datetime(2026, 3, 2));
+%       db.withdrawProtocolAssignment(id, "entered for the wrong animal");
+%       A  = db.getProtocolAssignments(ProtocolCode="R-JUN-22-31");   % on it now
+%       U  = db.getProtocolUsage();            % approved and used, per species
+%   An assignment is never changed: one entered in error is withdrawn and
+%   the subject assigned again.
 %
 %   Requires MATLAB R2024b or later and the Database Toolbox.
 %
@@ -1647,6 +1660,249 @@ classdef CarasLabDB < handle
             c = struct("Insert", logical(R.can_insert(1)), ...
                 "Update", logical(R.can_update(1)), ...
                 "Login", CarasLabDB.pColText(R.login(1)));
+        end
+    end
+
+    % ==================================================================
+    % The breeding colony and IACUC protocols. Pairs, litters, protocols
+    % and their approved numbers are read here; which protocol a subject
+    % is on is an append-only log, written through lab.fn_assign_protocol
+    % and lab.fn_withdraw_protocol_assignment.
+    % ==================================================================
+    methods
+        function T = getBreederPairs(obj, opts)
+            %GETBREEDERPAIRS The breeder pairs (lab.breeder_pair), ordered by pair_code.
+            %   T = db.getBreederPairs()
+            %   T = db.getBreederPairs(PairCode="A")
+            %   T = db.getBreederPairs(SubjectId="BF-3")   % the pairs BF-3 is the dam or sire of
+            %
+            %   Columns: pair_code, dam_subject_id, sire_subject_id,
+            %   arrived_on, retired_on, notes, created_at, created_by. A
+            %   filter left out is not applied.
+            %
+            %   See also GETLITTERS.
+            arguments
+                obj (1,1) CarasLabDB
+                opts.PairCode (1,1) string = string(missing)
+                opts.SubjectId (1,1) string = string(missing)
+            end
+            f = obj.pSet(struct(), "pair_code", opts.PairCode);
+            extra = strings(1, 0);
+            if obj.pIsProvided(opts.SubjectId)
+                s = obj.sqlLiteral(opts.SubjectId);
+                extra = "(dam_subject_id = " + s + " OR sire_subject_id = " + s + ")";
+            end
+            T = obj.pSelectFrom(obj.pT("breeder_pair"), f, OrderBy="pair_code", Where=extra);
+        end
+
+        function T = getLitters(obj, opts)
+            %GETLITTERS The litters (lab.litter), ordered by pair_code, litter_number, litter_id.
+            %   T = db.getLitters()
+            %   T = db.getLitters(PairCode="A")
+            %   T = db.getLitters(LitterId="LITTER-ID-7")
+            %
+            %   Columns: litter_id, pair_code, litter_number, born_on,
+            %   n_pups, scheduled_wean_on, claimed_by, notes, created_at,
+            %   created_by. n_pups is the count the breeding record gives,
+            %   which can be fewer than the animals filed under the litter;
+            %   scheduled_wean_on is the date the record plans, not a wean
+            %   that happened. A birth event's litter (LitterId= of
+            %   ADDBIRTHEVENT) must be one of these rows.
+            %
+            %   See also GETBREEDERPAIRS, ADDBIRTHEVENT.
+            arguments
+                obj (1,1) CarasLabDB
+                opts.LitterId (1,1) string = string(missing)
+                opts.PairCode (1,1) string = string(missing)
+            end
+            f = struct();
+            f = obj.pSet(f, "litter_id", opts.LitterId);
+            f = obj.pSet(f, "pair_code", opts.PairCode);
+            T = obj.pSelectFrom(obj.pT("litter"), f, OrderBy="pair_code, litter_number, litter_id");
+        end
+
+        function T = getProtocols(obj, opts)
+            %GETPROTOCOLS The IACUC protocols (lab.protocol), ordered by code.
+            %   T = db.getProtocols()
+            %   T = db.getProtocols(Code="R-JUN-22-31")
+            %
+            %   Columns: code, title, description, approved_on, expires_on,
+            %   created_at, created_by, and is_expired: the database's
+            %   answer at its now() (lab.fn_protocol_expired -- a protocol
+            %   is in force through expires_on, by the calendar date in
+            %   America/New_York; NULL when expires_on is not recorded). The
+            %   approved numbers per species are in GETPROTOCOLUSAGE.
+            %
+            %   See also GETPROTOCOLASSIGNMENTS, GETPROTOCOLUSAGE.
+            arguments
+                obj (1,1) CarasLabDB
+                opts.Code (1,1) string = string(missing)
+            end
+            f = obj.pSet(struct(), "code", opts.Code);
+            T = obj.pSelect("SELECT p.*, " + obj.pT("fn_protocol_expired") + ...
+                "(p.expires_on) AS is_expired FROM " + obj.pT("protocol") + " p" + ...
+                obj.pWhere(f) + " ORDER BY p.code;");
+        end
+
+        function assignmentId = assignProtocol(obj, subjectId, protocolCode, opts)
+            %ASSIGNPROTOCOL Put a subject on an IACUC protocol; returns the assignment_id.
+            %   id = db.assignProtocol("G-0421", "R-JUN-22-31")
+            %   id = db.assignProtocol("G-0421", "R-JUN-22-31", AssignedOn=datetime(2026, 3, 2))
+            %
+            %   Appends a row to the protocol log through
+            %   lab.fn_assign_protocol. The subject's protocol now is its
+            %   latest assignment that has not been withdrawn; moving it to
+            %   another protocol is a new assignment, and the earlier ones
+            %   stay as its history (GETPROTOCOLASSIGNMENTS).
+            %
+            %   AssignedOn is the date the animal went onto the protocol, as
+            %   the record says (the date part of the datetime, in its own
+            %   zone). Leave it out when the record gives none: it is stored
+            %   as not recorded (NULL), never as a date made up. Attributes
+            %   (a struct, containers.Map, dictionary or CarasLabDB.jsonText,
+            %   a JSON object) says where the row came from. Note is free
+            %   text; AssignedBy is the person (default: the current person).
+            %
+            %   The database refuses an unknown subject or protocol, the
+            %   protocol the subject is on now (to correct that assignment,
+            %   withdraw it with WITHDRAWPROTOCOLASSIGNMENT and assign
+            %   again), and a date earlier than the current assignment's. It
+            %   does not refuse a protocol that has expired or that would go
+            %   over its approved number: CHECKINTEGRITY reports those
+            %   (subject_protocol_expired, protocol_limit_exceeded).
+            %
+            %   See also WITHDRAWPROTOCOLASSIGNMENT, GETPROTOCOLASSIGNMENTS.
+            arguments
+                obj (1,1) CarasLabDB
+                subjectId (1,1) string
+                protocolCode (1,1) string
+                opts.AssignedOn (1,1) datetime = NaT
+                opts.Note (1,1) string = string(missing)
+                opts.Attributes = []
+                opts.AssignedBy (1,1) string = string(missing)
+            end
+            if ismissing(subjectId) || ismissing(protocolCode)
+                error("CarasLabDB:invalidValue", "subjectId and protocolCode are required.");
+            end
+            attrs = opts.Attributes;
+            if ~isempty(attrs) && ~(isstruct(attrs) || isa(attrs, "containers.Map") || ...
+                    isa(attrs, "dictionary") || isa(attrs, "CarasLabDBJson"))
+                error("CarasLabDB:invalidValue", "Attributes must be a struct, containers.Map, " + ...
+                    "dictionary or CarasLabDB.jsonText(...): a JSON object.");
+            end
+            assignedOn = "NULL";
+            if obj.pIsProvided(opts.AssignedOn)
+                assignedOn = obj.sqlLiteral(string(opts.AssignedOn, "yyyy-MM-dd")) + "::date";
+            end
+            R = obj.pWrite("SELECT " + obj.pT("fn_assign_protocol") + "(" + ...
+                obj.sqlLiteral(subjectId) + ", " + obj.sqlLiteral(protocolCode) + ", " + ...
+                assignedOn + ", " + obj.sqlLiteral(opts.Note) + ", " + ...
+                obj.sqlLiteral(attrs) + ", " + ...
+                obj.sqlLiteral(obj.pCreatedBy(opts.AssignedBy)) + "::uuid) AS assignment_id;");
+            assignmentId = double(R.assignment_id(1));
+        end
+
+        function withdrawalId = withdrawProtocolAssignment(obj, assignmentId, reason, opts)
+            %WITHDRAWPROTOCOLASSIGNMENT Withdraw a protocol assignment entered in error.
+            %   id = db.withdrawProtocolAssignment(42, "entered for the wrong animal")
+            %
+            %   Writes a lab.protocol_assignment_withdrawal row through
+            %   lab.fn_withdraw_protocol_assignment; returns its
+            %   withdrawal_id. The assignment stays in the log
+            %   (GETPROTOCOLASSIGNMENTS with CurrentOnly=false shows it with
+            %   is_withdrawn), but it is no longer the subject's protocol
+            %   now and no longer counted against the protocol's approved
+            %   number; withdrawing a subject's latest assignment makes the
+            %   one before it current again. REASON is required and must not
+            %   be blank (CarasLabDB:reasonRequired). An assignment is
+            %   withdrawn once, for good: to put the subject back on the
+            %   protocol, assign it again.
+            %
+            %   Name=Value: WithdrawnBy (person_id; default: the current
+            %   person).
+            %
+            %   See also ASSIGNPROTOCOL, GETPROTOCOLASSIGNMENTS.
+            arguments
+                obj (1,1) CarasLabDB
+                assignmentId (1,1) double {mustBeInteger}
+                reason (1,1) string
+                opts.WithdrawnBy (1,1) string = string(missing)
+            end
+            if ismissing(reason) || strlength(strip(reason)) == 0
+                error("CarasLabDB:reasonRequired", "A reason is required to withdraw a " + ...
+                    "protocol assignment: say why it was entered in error.");
+            end
+            R = obj.pWrite("SELECT " + obj.pT("fn_withdraw_protocol_assignment") + "(" + ...
+                obj.sqlLiteral(assignmentId) + "::bigint, " + obj.sqlLiteral(reason) + ", " + ...
+                obj.sqlLiteral(obj.pCreatedBy(opts.WithdrawnBy)) + "::uuid) AS withdrawal_id;");
+            withdrawalId = double(R.withdrawal_id(1));
+        end
+
+        function T = getProtocolAssignments(obj, opts)
+            %GETPROTOCOLASSIGNMENTS Which protocol each subject is on, or the whole protocol log.
+            %   T = db.getProtocolAssignments()                        % every subject's protocol now
+            %   T = db.getProtocolAssignments(ProtocolCode="R-JUN-22-31")   % the subjects on it now
+            %   T = db.getProtocolAssignments(SubjectId="G-0421", CurrentOnly=false)   % its history
+            %
+            %   With CurrentOnly=true (the default) reads
+            %   lab.protocol_assignment_current: one row per subject, its
+            %   protocol now (its latest assignment, in the order the
+            %   database took them, that has not been withdrawn). With
+            %   CurrentOnly=false reads lab.protocol_assignment_history:
+            %   every assignment, withdrawn ones included, with is_withdrawn,
+            %   is_current and the withdrawal (withdrawal_id,
+            %   withdrawal_reason, withdrawn_at, withdrawn_by,
+            %   withdrawn_login). Both have assignment_id, subject_id,
+            %   protocol_code, assigned_on (NULL where the record gives no
+            %   date), note, attributes, assigned_at, assigned_by and
+            %   assigned_login. Ordered by subject_id, assignment_id.
+            %
+            %   See also ASSIGNPROTOCOL, WITHDRAWPROTOCOLASSIGNMENT, GETPROTOCOLUSAGE.
+            arguments
+                obj (1,1) CarasLabDB
+                opts.SubjectId (1,1) string = string(missing)
+                opts.ProtocolCode (1,1) string = string(missing)
+                opts.CurrentOnly (1,1) logical = true
+            end
+            f = struct();
+            f = obj.pSet(f, "subject_id", opts.SubjectId);
+            f = obj.pSet(f, "protocol_code", opts.ProtocolCode);
+            if opts.CurrentOnly
+                tbl = "protocol_assignment_current";
+            else
+                tbl = "protocol_assignment_history";
+            end
+            T = obj.pSelectFrom(obj.pT(tbl), f, OrderBy="subject_id, assignment_id");
+        end
+
+        function T = getProtocolUsage(obj, opts)
+            %GETPROTOCOLUSAGE How each protocol is used, per species (lab.protocol_usage).
+            %   T = db.getProtocolUsage()
+            %   T = db.getProtocolUsage(ProtocolCode="R-JUN-22-31")
+            %
+            %   One row per (protocol, species) that has an approved number
+            %   or an animal assigned: protocol_code, species_code,
+            %   approved_n (NULL when none is recorded for the species),
+            %   n_ever_assigned (distinct subjects ever assigned and not
+            %   withdrawn: what the approved number counts),
+            %   n_current_alive (on it now and not endpointed),
+            %   n_remaining (approved_n - n_ever_assigned, below 0 when the
+            %   protocol has more animals than approved) and limit_note.
+            %   Subjects with no species recorded are a row of their own with
+            %   species_code NULL, which SpeciesCode= does not match.
+            %   Ordered by protocol_code, species_code (NULL last).
+            %
+            %   See also GETPROTOCOLS, GETPROTOCOLASSIGNMENTS, CHECKINTEGRITY.
+            arguments
+                obj (1,1) CarasLabDB
+                opts.ProtocolCode (1,1) string = string(missing)
+                opts.SpeciesCode (1,1) string = string(missing)
+            end
+            f = struct();
+            f = obj.pSet(f, "protocol_code", opts.ProtocolCode);
+            f = obj.pSet(f, "species_code", opts.SpeciesCode);
+            T = obj.pSelectFrom(obj.pT("protocol_usage"), f, ...
+                OrderBy="protocol_code, species_code");
         end
     end
 
@@ -3286,21 +3542,20 @@ classdef CarasLabDB < handle
             %   n = CarasLabDB.normalizeVariableName(" Probe   Depth ")   % -> "probe depth"
             %   n = CarasLabDB.normalizeVariableName(["Housing", "ISI_ms"])
             %
-            %   Mirrors lab.fn_canonical_variable: lower case, every run of
-            %   whitespace reduced to one space, and the spaces at either
+            %   Mirrors lab.fn_canonical_variable: the ASCII letters A-Z in
+            %   lower case, every run of ASCII white space (space, tab, LF,
+            %   CR, FF, VT) reduced to one space, and the spaces at either
             %   end removed, so "Probe  Depth " and "probe depth" are one
-            %   variable everywhere. White space is every character of the
-            %   Unicode White_Space property (a no-break space pasted from a
-            %   spreadsheet too): the database's \s folds those of them its
-            %   locale counts as space (under glibc's C.UTF-8 all but U+0085,
-            %   U+00A0, U+2007 and U+202F; under C the ASCII ones only), so a
-            %   name the database accepts is never refused here, and the name
-            %   sent is already the canonical one. Nothing else is rewritten:
-            %   a name that then is not words of a-z, 0-9, _ and - separated by single
-            %   spaces and starting with a letter
-            %   (^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$), or is longer than 63
-            %   characters, raises CarasLabDB:invalidVariableName here,
-            %   before the database would reject it.
+            %   variable everywhere, and the name sent is already the
+            %   canonical one. Nothing outside ASCII is folded, as the
+            %   database folds nothing outside it (lower() and \s would
+            %   follow its collation), and nothing else is rewritten: a
+            %   name that then is not words of the ASCII letters a-z, 0-9,
+            %   _ and - separated by single spaces and starting with a
+            %   letter (^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$), or is longer
+            %   than 63 characters, raises CarasLabDB:invalidVariableName
+            %   here, before the database would reject it. A no-break
+            %   space or an accented letter is refused, never replaced.
             arguments
                 names string
             end
@@ -3310,16 +3565,16 @@ classdef CarasLabDB < handle
                     error("CarasLabDB:invalidVariableName", ...
                         "A variable name is required (got <missing>).");
                 end
-                % \s is [ \f\n\r\t\v]; then U+0085, U+00A0, U+1680,
-                % U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000.
-                space = ['[\s' char([133 160 5760 8192:8202 8232 8233 8239 8287 12288]) ']+'];
-                n = strip(regexprep(lower(raw), space, ' '), "both", " ");
-                if strlength(n) > 63 || ...
+                c = char(raw);
+                isUpper = c >= 'A' & c <= 'Z';
+                c(isUpper) = char(c(isUpper) + 32);
+                n = strip(string(regexprep(c, '[ \f\n\r\t\v]+', ' ')), "both", " ");
+                if strlength(n) > 63 || any(char(n) > 126) || ...
                         isempty(regexp(char(n), '^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$', 'once'))
                     error("CarasLabDB:invalidVariableName", ...
-                        "Invalid variable name '%s': use words of a-z, 0-9, _ and -, " + ...
-                        "separated by single spaces and starting with a letter, at most " + ...
-                        "63 characters (for example 'probe depth').", raw);
+                        "Invalid variable name '%s': use words of the ASCII letters a-z, " + ...
+                        "0-9, _ and -, separated by single spaces and starting with a " + ...
+                        "letter, at most 63 characters (for example 'probe depth').", raw);
                 end
                 names(i) = n;
             end

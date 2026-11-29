@@ -59,13 +59,12 @@ _UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f
 _TAG_NAMESPACE_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _TAG_VALUE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 _VARIABLE_RE = re.compile(r"^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$")
-# White space in a variable name: every character of the Unicode White_Space
-# property. PostgreSQL's \s in lab.fn_canonical_variable folds those of them
-# the database's locale counts as space (glibc's C.UTF-8: all but U+0085,
-# U+00A0, U+2007 and U+202F; C: the ASCII ones), so a name the database
-# accepts is never refused here, and the name sent is already canonical.
-_WHITESPACE_RE = re.compile(
-    "[ \t\n\r\f\v\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+")
+# White space in a variable name: the ASCII white space only, as
+# lab.fn_canonical_variable folds it. Nothing outside ASCII is folded (the
+# database's lower() and \s would follow its collation), so a name with such
+# a character is refused, never turned into another.
+_WHITESPACE_RE = re.compile("[ \t\n\r\f\v]+")
+_ASCII_UPPER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _JSON_NUMBER_RE = re.compile(r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$")
 
 
@@ -617,22 +616,23 @@ def normalize_variable_name(name: str) -> str:
 
         normalize_variable_name(" Probe   Depth ")  -> "probe depth"
 
-    Mirrors lab.fn_canonical_variable: lower case, every run of white space
-    (the Unicode White_Space characters, a no-break space too) reduced to one
-    space, the spaces at either end removed. A name that then
-    is not words of a-z, 0-9, _ and - separated by single spaces and starting
-    with a letter, or is longer than 63 characters, raises CarasLabDBError
-    "invalidVariableName".
+    Mirrors lab.fn_canonical_variable: the ASCII letters A-Z in lower case,
+    every run of ASCII white space (space, tab, LF, CR, FF, VT) reduced to one
+    space, the spaces at either end removed. Nothing outside ASCII is folded:
+    a no-break space or an accented letter is refused, never replaced. A
+    name that then is not words of the ASCII letters a-z, 0-9, _ and -
+    separated by single spaces and starting with a letter, or is longer than
+    63 characters, raises CarasLabDBError "invalidVariableName".
     """
     if not isinstance(name, str):
         raise CarasLabDBError(
             "invalidVariableName", "A variable name is required (got <missing>).")
-    text = _WHITESPACE_RE.sub(" ", name.lower()).strip(" ")
-    if len(text) > 63 or not _VARIABLE_RE.fullmatch(text):
+    text = _WHITESPACE_RE.sub(" ", name.translate(_ASCII_UPPER)).strip(" ")
+    if len(text) > 63 or not text.isascii() or not _VARIABLE_RE.fullmatch(text):
         raise CarasLabDBError(
             "invalidVariableName",
-            f"Invalid variable name '{name}': use words of a-z, 0-9, _ and -, separated by "
-            "single spaces and starting with a letter, at most 63 characters "
+            f"Invalid variable name '{name}': use words of the ASCII letters a-z, 0-9, _ and "
+            "-, separated by single spaces and starting with a letter, at most 63 characters "
             "(for example 'probe depth').")
     return text
 

@@ -12,6 +12,16 @@
  * tags the person chooses from the existing ones. No tag is made while
  * filling in; see the "tags" section.
  *
+ * While the server cannot be reached ("offline" below): the page opens from
+ * the copy its service worker (forms-sw.js) keeps; it uses what it read
+ * while the server could be reached, kept in IndexedDB (the "context"
+ * section: subjects, forms with their template version, tags, and the
+ * browser's sign-in as the server last stated it); and it lets new entries
+ * into the outbox only for the login of that sign-in and only until it ends,
+ * as the server stated. Entries from a file made by Download (JSON) can be
+ * imported; they are held until their author, signed in, checks and sends
+ * them ("import").
+ *
  * Values are kept as the text typed and sent as JSON strings, never as JSON
  * numbers: the database stores that text. Everything typed by a person --
  * here or in a template -- is put on the page with textContent, never as
@@ -173,7 +183,19 @@
     builder: null,
     projects: null,
     typedWeight: null,   // {subject_id, read()}: the form's body-weight field, while it is open
+    shownLogin: null,    // the login whose subject and form the page shows
+    subjectAt: null,     // when S.subject was read (ms), and whether it is the kept copy
+    subjectKept: false,
+    ctxAt: null,         // the same for S.ctx
+    ctxKept: false,
+    offlineSince: null,  // when the server was found unreachable (ms)
+    known: undefined,    // the browser's sign-in as last stated: {login, expires_at, stated_at}, or null
+    statedSeq: 0,        // the request whose statement was applied last (api's counter)
+    unsavedForm: false,  // an entry typed whose save was refused offline: warn before closing
+    entriesFor: null,    // the subject form whose entries are listed
   };
+  // The service worker (forms-sw.js), and how it served this page.
+  const SW = { reg: null, fromCache: null, savedAt: null, controlled: false };
 
   // ---------------------------------------------------------------- toasts
   let toastTimer = null;
@@ -200,15 +222,24 @@
     const n = $("net");
     n.textContent = on ? "Server reachable" : "Server unreachable";
     n.className = "net " + (on ? "online" : "offline");
-    if (!on) banner("The forms server cannot be reached. Entries you save are kept in this browser and sent when it answers again.", "error");
-    else if ($("banner").classList.contains("error")) banner(null);
+    if (!on) { S.offlineSince = Date.now(); startProbe(); }
+    else {
+      S.offlineSince = null; stopProbe();
+      checkForNewerPage();
+      // a page opened offline has its sign-in from the kept statement:
+      // the server says now whether it still holds
+      if (S.session && S.session.offline) askSession();
+    }
+    paintOffline();
   }
   // A POST names the login it is made as: AS (an outbox item's author), else
   // the login this page shows. The browser's one cookie may by now be
   // another login's (a sign-in in another tab); the server then does nothing
   // and answers 401 signed_out, so nothing is recorded under a login the
-  // page does not show.
-  async function api(method, path, body, as) {
+  // page does not show. TIMEOUTMS (optional) gives up on an answer after
+  // that long, as if the server could not be reached; it is used only where
+  // asking again is harmless (the session, sign-out).
+  async function api(method, path, body, as, timeoutMs) {
     const opts = { method, credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } };
     if (method === "POST") {
       opts.headers["Content-Type"] = "application/json";
@@ -217,19 +248,67 @@
       if (login) opts.headers["X-CarasLab-Login"] = encodeURIComponent(login);
       opts.body = JSON.stringify(body || {});
     }
-    let resp;
-    try { resp = await fetch(path, opts); } catch (e) { setOnline(false); throw new NetError("unreachable"); }
-    let data = null;
-    try { data = await resp.json(); } catch (e) { data = null; }
+    const ctl = timeoutMs && window.AbortController ? new AbortController() : null;
+    let timer = null;
+    if (ctl) { opts.signal = ctl.signal; timer = setTimeout(() => ctl.abort(), timeoutMs); }
+    const sentAt = Date.now(), seq = ++apiSeq;
+    let resp, data = null;
+    try {
+      try { resp = await fetch(path, opts); } catch (e) { setOnline(false); throw new NetError("unreachable"); }
+      try { data = await resp.json(); } catch (e) { data = null; }
+    } finally { clearTimeout(timer); }
     if (data === null) { // a proxy's error page: the forms server is not answering
       setOnline(false);
       throw new NetError("no answer");
     }
+    noteSession(resp, sentAt, seq);
     setOnline(true);
     if ((resp.status === 401 || resp.status === 503) && data.signed_out) signedOut(data.error);
     if (!resp.ok) throw new ApiError(resp.status, data);
     return data;
   }
+
+  // Every answer of the server states the browser's sign-in as it stands:
+  // its login and the seconds left before the server ends it (the earlier
+  // of the idle limit and the maximum, server.py SESSION_*_HEADER), or
+  // nothing when the browser has none. The last statement is kept (memory,
+  // and the context store for the other tabs and for a page opened while
+  // the server cannot be reached), timed from when the request was sent, so
+  // that it never says more than the server did. The statement of a request
+  // sent before the one applied last is ignored (an answer that arrives
+  // late, after a sign-out's).
+  let apiSeq = 0;
+  function noteSession(resp, sentAt, seq) {
+    if (seq < S.statedSeq) return;
+    const login = resp.headers.get("X-CarasLab-Session-Login"), left = resp.headers.get("X-CarasLab-Session-Expires-In");
+    let rec = null;
+    if (login !== null && left !== null && /^[0-9]{1,9}$/.test(left)) {
+      try { rec = { key: "session", login: decodeURIComponent(login), expires_at: sentAt + Number(left) * 1000, stated_at: sentAt }; } catch (e) { return; }
+    }
+    S.statedSeq = seq;
+    S.known = rec;
+    (rec ? cxPut(rec) : cxDelete("session")).catch(() => { /* kept in memory only */ });
+  }
+  // The latest statement, from whichever tab of this browser had it.
+  async function knownSession() {
+    try { const rec = await cxGet("session"); return rec || null; } catch (e) { return S.known || null; }
+  }
+  // Why a new entry (or note change) may not be put in the outbox now, or
+  // null. Only while the server is known to be unreachable: then the page
+  // lets in entries only for the login of the browser's sign-in, as last
+  // stated, and only until that sign-in ends, so that offline use is no
+  // wider than a signed-in tab left open. While the server answers, it
+  // decides (a request after the sign-in ended is refused, and its entry
+  // waits for its author to sign in again).
+  async function offlineRefusal() {
+    if (S.online !== false || !S.session) return null;
+    const rec = await knownSession(), login = S.session.login;
+    if (!rec) return `While the server cannot be reached, entries can be made only within a sign-in that is still valid in this browser, and ${login}'s has ended. Keep this page open and sign in again when the server answers; the form keeps what you typed.`;
+    if (rec.login !== login) return `While the server cannot be reached, entries can be made only as the login this browser is signed in as, and that is now ${rec.login} (signed in in another tab or window), not ${login}. The form keeps what you typed.`;
+    if (Date.now() >= rec.expires_at) return `Your sign-in ended at ${fmtDateTime(new Date(rec.expires_at))}, as the server last stated it. While the server cannot be reached, nothing new can be entered after that: keep this page open and sign in again when the server answers; the form keeps what you typed.`;
+    return null;
+  }
+  class Refused extends Error {}
   const q = (params) => "?" + new URLSearchParams(params).toString();
 
   // ---------------------------------------------------------------- outbox
@@ -246,10 +325,10 @@
       req.onblocked = () => resolve(null);
     });
   }
-  function obTx(mode, fn) {
+  function idbTx(db, name, mode, fn) {
     return new Promise((resolve, reject) => {
-      const tx = OB.db.transaction("outbox", mode);
-      const store = tx.objectStore("outbox");
+      const tx = db.transaction(name, mode);
+      const store = tx.objectStore(name);
       let result;
       Promise.resolve(fn(store)).then((r) => { result = r; });
       tx.oncomplete = () => resolve(result);
@@ -257,6 +336,7 @@
       tx.onabort = () => reject(tx.error);
     });
   }
+  function obTx(mode, fn) { return idbTx(OB.db, "outbox", mode, fn); }
   async function obAll() {
     if (!OB.db) return [...OB.mem.values()].sort((a, b) => a.seq - b.seq);
     const items = await obTx("readonly", (st) => new Promise((res) => { const r = st.getAll(); r.onsuccess = () => res(r.result); }));
@@ -281,7 +361,11 @@
     }
   }
   let seqCounter = Date.now() * 1000;
+  // Throws Refused, with the reason, when nothing new may go into the
+  // outbox now (offlineRefusal): nothing is kept then.
   async function enqueue(kind, payload, summary) {
+    const refusal = await offlineRefusal();
+    if (refusal) throw new Refused(refusal);
     const item = {
       id: kind === "entry" ? payload.event_id : `${kind}:${payload.event_id}:${Date.now()}`,
       seq: ++seqCounter, kind, login: S.session.login, created_at: new Date().toISOString(),
@@ -302,7 +386,8 @@
     const run = async () => {
       let sent = 0, waiting = 0;
       for (const item of await obAll()) {
-        if (!S.session || item.login !== S.session.login || item.state === "attention") continue;
+        // "held": imported from a file, sent only once its author has checked it
+        if (!S.session || item.login !== S.session.login || item.state === "attention" || item.state === "held") continue;
         const path = item.kind === "entry" ? "api/entry/submit" : "api/entry/note";
         try {
           const out = await api("POST", path, item.payload, item.login);
@@ -358,6 +443,175 @@
     else if (csv.status === "conflict") toast("Saved. The CSV file could not be written: " + csv.message, "warn");
   }
 
+  // --------------------------------------------------------------- context
+  // What the page read while the server could be reached, kept in this
+  // browser (IndexedDB "caraslab-forms-context", records {key, ...}) so that
+  // it can be used while the server cannot be:
+  //   subject:<id>    api/subject (the subject, its forms, baseline, weight)
+  //   context:<sf>    api/context (a form: its template version, the top of
+  //                   the form, the previous entry)
+  //   tags            api/tags (the tags an entry can be given)
+  //   session         the browser's sign-in as the server last stated it
+  //                   (noteSession): login and until when
+  //   profile:<login> how that login is shown (name, person)
+  // Each data record has as_of, when it was read. A password is never
+  // kept: the page holds one only for the sign-in request. An explicit
+  // sign-out deletes every record. Falls back to memory where the browser
+  // refuses storage. CX.gen counts the clearings: a read that began before
+  // one is not kept after it.
+  const CX = { db: null, mem: null, gen: 0 };
+  function cxOpen() {
+    return new Promise((resolve) => {
+      let req;
+      try { req = indexedDB.open("caraslab-forms-context", 1); } catch (e) { resolve(null); return; }
+      req.onupgradeneeded = () => { req.result.createObjectStore("context", { keyPath: "key" }); };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    });
+  }
+  async function cxInit() { CX.db = await cxOpen(); if (!CX.db) CX.mem = new Map(); }
+  const cxStore = (mode, fn) => idbTx(CX.db, "context", mode, fn);
+  async function cxGet(key) {
+    if (!CX.db) return CX.mem ? CX.mem.get(key) : undefined;
+    return cxStore("readonly", (st) => new Promise((res) => { const r = st.get(key); r.onsuccess = () => res(r.result); }));
+  }
+  async function cxPut(rec) { if (!CX.db) { if (CX.mem) CX.mem.set(rec.key, rec); return; } await cxStore("readwrite", (st) => { st.put(rec); }); }
+  async function cxDelete(key) { if (!CX.db) { if (CX.mem) CX.mem.delete(key); return; } await cxStore("readwrite", (st) => { st.delete(key); }); }
+  async function cxAll() {
+    if (!CX.db) return CX.mem ? [...CX.mem.values()] : [];
+    return cxStore("readonly", (st) => new Promise((res) => { const r = st.getAll(); r.onsuccess = () => res(r.result); }));
+  }
+  async function cxClear() {
+    CX.gen++;
+    if (!CX.db) { if (CX.mem) CX.mem.clear(); return; }
+    await cxStore("readwrite", (st) => { st.clear(); });
+  }
+  // GET PATH from the server and keep the answer under KEY.
+  async function fetchAndKeep(path, key) {
+    const gen = CX.gen;
+    const data = await api("GET", path);
+    const at = Date.now();
+    if (gen === CX.gen && S.session) cxPut({ key, as_of: at, data }).catch(() => { /* not kept */ });
+    return { data, at, kept: false };
+  }
+  // The server's answer to GET PATH, kept under KEY; the copy kept when the
+  // server cannot be reached (at once while it is known not to answer).
+  // Returns {data, at, kept}.
+  async function readThrough(path, key) {
+    if (S.online === false) {
+      const rec = await cxGet(key).catch(() => null);
+      if (rec) return { data: rec.data, at: rec.as_of, kept: true };
+    }
+    try { return await fetchAndKeep(path, key); } catch (e) {
+      if (!(e instanceof NetError)) throw e;
+      const rec = await cxGet(key).catch(() => null);
+      if (rec) return { data: rec.data, at: rec.as_of, kept: true };
+      throw e;
+    }
+  }
+  // The subjects kept (opened in this browser while the server could be
+  // reached) whose id contains TEXT, as api/subjects lists them.
+  async function keptSubjects(text) {
+    const t = text.toLowerCase();
+    const rows = (await cxAll().catch(() => []))
+      .filter((r) => r.key.startsWith("subject:") && r.data && r.data.subject)
+      .map((r) => ({ subject_id: r.data.subject.subject_id, project: r.data.subject.project, species: r.data.subject.species, sex: r.data.subject.sex, is_endpointed: !!r.data.subject.is_endpointed }))
+      .filter((r) => r.subject_id.toLowerCase().includes(t));
+    rows.sort((a, b) => (a.is_endpointed - b.is_endpointed) || (a.subject_id < b.subject_id ? -1 : a.subject_id > b.subject_id ? 1 : 0));
+    return rows.slice(0, 50);
+  }
+  function keepProfile(sess) {
+    cxPut({ key: "profile:" + sess.login, login: sess.login, person_id: sess.person_id, person_name: sess.person_name, can_write: sess.can_write, csv: sess.csv }).catch(() => { /* not kept */ });
+  }
+
+  // ----------------------------------------------------------------- offline
+  // While the server cannot be reached: a probe asks for the session every
+  // 15 seconds to a minute (and when the browser says the network is back,
+  // or the page is shown again); the banner says what the page is using and
+  // until when entries can be made.
+  const PROBE_TIMEOUT_MS = 8000;
+  let probeTimer = null, probeDelay = 15000, asking = false;
+  function startProbe() { if (!probeTimer) probeTimer = setTimeout(probe, probeDelay); }
+  function stopProbe() { clearTimeout(probeTimer); probeTimer = null; probeDelay = 15000; }
+  async function probe() {
+    probeTimer = null;
+    if (S.online !== false) return;
+    if (!(await askSession())) { probeDelay = Math.min(probeDelay * 2, 60000); startProbe(); }
+  }
+  // Ask the server for the browser's session and act on it; false when it
+  // cannot be reached.
+  async function askSession() {
+    if (asking) return true;
+    asking = true;
+    let sess;
+    try { sess = await api("GET", "api/session", null, null, PROBE_TIMEOUT_MS); } catch (e) { asking = false; return !(e instanceof NetError); }
+    asking = false;
+    await completeLogout();
+    await sessionAnswered(sess);
+    return true;
+  }
+  // The server answered api/session while this page shows S.session.
+  async function sessionAnswered(sess) {
+    if (!S.session) return;
+    if (!sess.signed_in) { signedOut("Your sign-in has ended (the server no longer holds it). Sign in again; entries not yet sent are kept in this browser and are sent while their author is signed in."); return; }
+    if (sess.login !== S.session.login) { signedOut(`This browser has signed in as ${sess.login} since this page did (in another tab or window). Sign in again here; entries not yet sent are kept in this browser and are sent while their author is signed in.`); return; }
+    const wasOffline = S.session.offline;
+    S.session = Object.assign({}, sess, { offline: false });
+    keepProfile(sess);
+    paintOffline();
+    flush();
+    // what was read from the kept copy, or not at all, is read again; a form
+    // being filled in is never redrawn
+    if (wasOffline || S.subjectKept) reloadSubject();
+    if (S.sfId && S.entriesFor !== S.sfId) loadHistory();
+    if (S.sfId && P.error) loadPlot();
+    if (wasOffline) loadTemplatesIfShown();
+  }
+  // When the server is known to be unreachable, redraw the banner at the
+  // end of the sign-in as last stated.
+  let expiryTimer = null;
+  async function armExpiry() {
+    clearTimeout(expiryTimer);
+    if (S.online !== false || !S.session) return;
+    const rec = await knownSession();
+    if (rec && rec.login === S.session.login && rec.expires_at > Date.now()) expiryTimer = setTimeout(paintOffline, Math.min(rec.expires_at - Date.now() + 100, 2147483647));
+  }
+  // The oldest of the subject and form shown, as read (ms), or null.
+  function shownAsOf() {
+    const at = [];
+    if (S.subject && S.subjectAt) at.push(S.subjectAt);
+    if (S.ctx && S.ctxAt && !$("entry-panel").hidden) at.push(S.ctxAt);
+    return at.length ? Math.min(...at) : null;
+  }
+  let paintSeq = 0;
+  async function paintOffline() {
+    const box = $("offline"), my = ++paintSeq;
+    if (S.online !== false) { box.hidden = true; clearTimeout(expiryTimer); return; }
+    const rec = S.session ? await knownSession() : null;
+    if (my !== paintSeq || S.online !== false) return;
+    clear(box);
+    const say = (t) => box.appendChild(document.createTextNode(" " + t));
+    box.appendChild(el("strong", { text: "Offline:" }));
+    say(`the forms server cannot be reached${S.offlineSince ? " (since " + fmtDateTime(new Date(S.offlineSince)) + ")" : ""}.`);
+    if (!S.session) {
+      say("Signing in needs the server. Entries already in this browser are kept until they are sent.");
+    } else {
+      const login = S.session.login, until = rec && rec.login === login ? rec.expires_at : null;
+      if (until && Date.now() < until) {
+        say(`New entries are kept in this browser, as ${login}, until ${fmtDateTime(new Date(until))}: the end of this sign-in as the server last stated it. They are sent when the server answers and ${login} is signed in.`);
+      } else {
+        box.appendChild(el("strong", { text: ` The sign-in of ${login} ${until ? "ended at " + fmtDateTime(new Date(until)) : "is no longer valid in this browser"}` }));
+        say("(as the server last stated it), so nothing new can be entered until you sign in again, which needs the server. Entries already in this browser are kept.");
+      }
+      const at = shownAsOf();
+      say(at ? `Using templates and subjects as of ${fmtDateTime(new Date(at))}, as read in this browser.` : "Only the subjects and forms opened in this browser while the server could be reached can be used.");
+    }
+    if (SW.fromCache) say(`This page is the copy kept in this browser${SW.savedAt && parseTs(SW.savedAt) ? ", saved " + fmtDateTime(parseTs(SW.savedAt)) : ""}.`);
+    box.hidden = false;
+    armExpiry();
+  }
+
   // --------------------------------------------------------------- sign-in
   function signedOut(why) {
     if (!S.session) return;
@@ -372,37 +626,76 @@
     e.hidden = !msg; e.textContent = msg || "";
     $("login-name").value = lsGet("caraslab-forms-login", "");
     ($("login-name").value ? $("login-pass") : $("login-name")).focus();
+    paintOffline();
   }
-  async function signedIn(sess) {
-    S.session = sess;
-    lsSet("caraslab-forms-login", sess.login);
+  // The subject and form shown belong to the login that opened them: a
+  // sign-in as another login starts from an empty page.
+  function forgetShown() {
+    S.subject = null; S.ctx = null; S.sfId = null; S.edit = null; S.typedWeight = null; S.entries = []; S.entriesFor = null; S.unsavedForm = false;
+    for (const id of ["subject-panel", "entry-panel", "plot-panel", "history-panel"]) { clear($(id)).hidden = true; }
+    $("subject-search").value = "";
+  }
+  // OFFLINE: the sign-in is the browser's as last stated (restoreOffline);
+  // the server has not confirmed it since this page opened.
+  async function signedIn(sess, offline) {
+    if (S.shownLogin && S.shownLogin !== sess.login) forgetShown();
+    S.shownLogin = sess.login;
+    S.session = Object.assign({}, sess, { offline: !!offline });
+    if (!offline) { lsSet("caraslab-forms-login", sess.login); lsSet("caraslab-forms-logout-pending", ""); keepProfile(sess); }
     $("view-login").hidden = true; $("tabs").hidden = false; $("btn-logout").hidden = false;
     $("who").textContent = sess.person_name ? `${sess.person_name} (${sess.login})` : sess.login;
     if (sess.warning) banner(sess.warning);
-    if (!sess.csv) banner("This server writes no CSV files (started with --no-csv); entries go to the database only.");
+    if (sess.csv === false) banner("This server writes no CSV files (started with --no-csv); entries go to the database only.");
     showView(S.view || "enter");
+    paintOffline();
     const items = await refreshOutboxCount();
-    if (items.some((i) => i.login === sess.login)) flush();
+    if (!offline && items.some((i) => i.login === sess.login && i.state !== "held")) flush();
+    const held = items.filter((i) => i.login === sess.login && i.state === "held").length;
+    if (held && !offline) toast(`${held} imported entr${held === 1 ? "y waits" : "ies wait"} for you to check and send ${held === 1 ? "it" : "them"} (Unsent tab).`, "warn");
+  }
+  // A page opened while the server cannot be reached: the browser's sign-in
+  // as the server last stated it, while it has not ended. Returns whether
+  // the page is signed in so.
+  async function restoreOffline() {
+    if (lsGet("caraslab-forms-logout-pending", "")) return false;
+    const rec = await knownSession();
+    if (!rec || !(rec.expires_at > Date.now())) return false;
+    const prof = (await cxGet("profile:" + rec.login).catch(() => null)) || {};
+    await signedIn({ signed_in: true, login: rec.login, person_id: prof.person_id || null, person_name: prof.person_name || null, can_write: prof.can_write !== false, csv: prof.csv }, true);
+    return true;
   }
   async function doLogin(ev) {
     ev.preventDefault();
     const err = $("login-error");
     err.hidden = true;
+    await completeLogout();
     try {
       const sess = await api("POST", "api/login", { login: $("login-name").value.trim(), password: $("login-pass").value });
       $("login-pass").value = "";
       await signedIn(sess);
     } catch (e) {
-      err.textContent = e instanceof NetError ? "The forms server cannot be reached." : e.message;
+      err.textContent = e instanceof NetError ? "The forms server cannot be reached; signing in needs it." : e.message;
       err.hidden = false;
     }
   }
+  // An explicit sign-out ends the server's session and deletes what this
+  // browser kept for offline use (the context store). When the server
+  // cannot be reached, the sign-out is completed with it later: until then
+  // the page does not use the browser's sign-in (logout-pending).
   async function doLogout() {
     const mine = (await obAll()).filter((i) => S.session && i.login === S.session.login);
     if (mine.length && !(await confirmDialog("Sign out?", `${mine.length} entr${mine.length === 1 ? "y has" : "ies have"} not been sent yet. They stay in this browser and are sent the next time you sign in here.`, "Sign out"))) return;
-    try { await api("POST", "api/logout", {}); } catch (e) { /* signed out anyway */ }
-    S.session = null; S.subject = null; S.ctx = null; S.sfId = null;
+    lsSet("caraslab-forms-logout-pending", "1");
+    await completeLogout();
+    await cxClear().catch(() => { /* nothing kept to clear */ });
+    S.known = null;
+    forgetShown();
+    S.session = null; S.shownLogin = null;
     showSignedOut("");
+  }
+  async function completeLogout() {
+    if (!lsGet("caraslab-forms-logout-pending", "")) return;
+    try { await api("POST", "api/logout", {}, null, PROBE_TIMEOUT_MS); lsSet("caraslab-forms-logout-pending", ""); } catch (e) { /* completed when the server answers */ }
   }
 
   // ----------------------------------------------------------------- views
@@ -425,8 +718,14 @@
     const text = box.value.trim();
     const my = ++searchSeq;
     if (!text) { list.hidden = true; return; }
-    let rows;
-    try { rows = (await api("GET", "api/subjects" + q({ q: text }))).subjects; } catch (e) { return; }
+    let rows, kept = false;
+    try {
+      if (S.online === false) throw new NetError("offline");
+      rows = (await api("GET", "api/subjects" + q({ q: text }))).subjects;
+    } catch (e) {
+      if (!(e instanceof NetError)) return;
+      rows = await keptSubjects(text); kept = true;
+    }
     if (my !== searchSeq) return;
     clear(list);
     activeResult = rows.length ? 0 : -1;
@@ -436,7 +735,8 @@
         el("span", { class: "muted", text: [r.project, r.species, r.sex].filter(Boolean).join(" · ") }),
         r.is_endpointed ? el("span", { class: "chip warn", text: "endpoint" }) : null));
     });
-    if (!rows.length) list.appendChild(el("li", { class: "muted", text: "No subject matches." }));
+    if (!rows.length) list.appendChild(el("li", { class: "muted", text: kept ? "No subject opened in this browser matches." : "No subject matches." }));
+    if (kept) list.appendChild(el("li", { class: "muted small note", text: "Offline: only the subjects opened in this browser while the server could be reached are listed." }));
     list.hidden = false;
     list._rows = rows;
   }
@@ -459,23 +759,49 @@
   async function pickSubject(id) {
     $("subject-results").hidden = true;
     $("subject-search").value = id;
+    let r;
     try {
-      S.subject = await api("GET", "api/subject" + q({ subject: id }));
-    } catch (e) { toast(e.message, "error"); return; }
+      r = await readThrough("api/subject" + q({ subject: id }), "subject:" + id);
+    } catch (e) {
+      toast(e instanceof NetError ? `The server cannot be reached, and ${id} has not been opened in this browser while it could be, so it cannot be used offline.` : e.message, "error");
+      return;
+    }
+    S.subject = r.data; S.subjectAt = r.at; S.subjectKept = r.kept;
     lsSet("caraslab-forms-subject", id);
-    S.sfId = null; S.ctx = null; S.edit = null; S.typedWeight = null;
+    S.sfId = null; S.ctx = null; S.edit = null; S.typedWeight = null; S.unsavedForm = false;
     renderSubject();
     $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true;
+    paintOffline();
     // Open the form used last for this subject, or its only one.
     const open = S.subject.subject_forms.filter((f) => !f.retired_at);
     const last = lsGet("caraslab-forms-sf:" + id, "");
     const pick = open.find((f) => String(f.subject_form_id) === last) || (open.length === 1 ? open[0] : null);
     if (pick) selectSubjectForm(String(pick.subject_form_id));
+    if (!r.kept) keepForms(id, open.filter((f) => f !== pick));
   }
 
+  // Read and keep the subject's other forms, so that they can be filled in
+  // offline too; one at a time, after the page has what it shows.
+  async function keepForms(id, forms) {
+    await new Promise((res) => setTimeout(res, 1500));
+    for (const f of forms) {
+      if (!S.session || S.online === false || !S.subject || S.subject.subject.subject_id !== id) return;
+      const key = "context:" + f.subject_form_id;
+      const rec = await cxGet(key).catch(() => null);
+      if (rec && Date.now() - rec.as_of < 600000) continue;
+      try { await fetchAndKeep("api/context" + q({ subject_form: String(f.subject_form_id) }), key); } catch (e) { return; }
+    }
+  }
+
+  // Read the subject again from the server (never from the kept copy, which
+  // may be older than what is shown).
   async function reloadSubject() {
     if (!S.subject) return;
-    try { S.subject = await api("GET", "api/subject" + q({ subject: S.subject.subject.subject_id })); renderSubject(); } catch (e) { /* keep */ }
+    try {
+      const r = await fetchAndKeep("api/subject" + q({ subject: S.subject.subject.subject_id }), "subject:" + S.subject.subject.subject_id);
+      S.subject = r.data; S.subjectAt = r.at; S.subjectKept = false;
+      renderSubject(); paintOffline();
+    } catch (e) { /* keep */ }
   }
 
   function renderSubject() {
@@ -486,6 +812,7 @@
     card.appendChild(el("div", { class: "row between gap" },
       el("h2", { text: s.subject_id }),
       el("span", { class: "muted", text: [s.species, s.sex !== "U" ? (s.sex === "F" ? "female" : "male") : "sex unknown", "project " + s.project].filter(Boolean).join(" · ") })));
+    if (S.subjectKept) card.appendChild(el("div", { class: "small muted kept-note", text: `As read in this browser at ${fmtDateTime(new Date(S.subjectAt))}: the server cannot be reached.` }));
     if (s.is_endpointed) card.appendChild(el("div", { class: "alert error", text: `This subject has an endpoint event (${fmtDateTime(s.endpoint_at)}). Check that you have the right animal.` }));
     if (S.subject.baseline) card.appendChild(baselineLine());
     card.appendChild(el("div", { class: "row gap weight-line", id: "weight-line" }));
@@ -784,15 +1111,26 @@
     if (S.subject) lsSet("caraslab-forms-sf:" + S.subject.subject.subject_id, id);
     renderSubject();
     try {
-      S.ctx = await api("GET", "api/context" + q({ subject_form: id }));
-      if (S.subject && S.subject.subject.subject_id === S.ctx.subject.subject_id) S.subject.latest_weight = S.ctx.latest_weight;
+      const r = await readThrough("api/context" + q({ subject_form: id }), "context:" + id);
+      // a kept copy older than what is shown does not replace it
+      if (!(r.kept && S.ctx && String(S.ctx.subject_form.subject_form_id) === id && S.ctxAt > r.at)) { S.ctx = r.data; S.ctxAt = r.at; S.ctxKept = r.kept; }
+      if (!r.kept && S.subject && S.subject.subject.subject_id === S.ctx.subject.subject_id) S.subject.latest_weight = S.ctx.latest_weight;
     } catch (e) {
       if (!(e instanceof NetError)) toast(e.message, "error");
-      if (!S.ctx || String(S.ctx.subject_form.subject_form_id) !== id) return;
+      if (!S.ctx || String(S.ctx.subject_form.subject_form_id) !== id) {
+        if (e instanceof NetError) {
+          const p = clear($("entry-panel"));
+          p.hidden = false; $("plot-panel").hidden = true; $("history-panel").hidden = true;
+          p.appendChild(el("div", { class: "card" }, el("p", { class: "alert", text: "The server cannot be reached, and this form has not been opened in this browser while it could be, so it cannot be filled in offline." })));
+          paintOffline();
+        }
+        return;
+      }
     }
     S.edit = { mode: "new", entry: null, bundle: S.ctx.form };
     renderEntry();
     renderPlotPanel();
+    paintOffline();
     await loadHistory();
   }
 
@@ -966,12 +1304,14 @@
   function renderEntry() {
     const p = clear($("entry-panel"));
     p.hidden = false;
+    S.unsavedForm = false;
     const c = S.ctx, sf = c.subject_form, ed = S.edit, bundle = ed.bundle, def = bundle.definition;
     const card = el("div", { class: "card" });
     const title = ed.mode === "correct" ? `Correct the entry of ${ed.entry.session_label}` : `${sf.form_label}`;
     card.appendChild(el("div", { class: "row between gap" },
       el("h2", { text: title }),
       el("span", { class: "muted small", text: `${sf.form_name} · version ${bundle.version} · project ${sf.project}` })));
+    if (S.ctxKept) card.appendChild(el("div", { class: "alert", text: `Offline: this form is as read in this browser at ${fmtDateTime(new Date(S.ctxAt))}. Its version of the template, the top of the form and the previous entry are as they were then. The database checks the entry again when it is sent, and refuses it if the subject's form has moved to another version of the template since.` }));
     if (c.subject.is_endpointed) card.appendChild(el("div", { class: "alert error", text: "This subject has an endpoint event. Check the animal before entering data." }));
     if (sf.form_description) card.appendChild(el("p", { class: "muted", text: sf.form_description }));
     card.appendChild(renderHeaderCard(def));
@@ -1112,6 +1452,10 @@
       supersedes: ed.mode === "correct" ? String(ed.entry.event_id) : null,
       entered_at: new Date().toISOString(),
     };
+    // The version of the template the form showed: a new entry that arrives
+    // after the subject's form has moved to another version is refused, not
+    // stored on a version nobody filled in (a correction keeps its entry's).
+    if (ed.mode !== "correct") payload.form_version = bundle.version;
     // The tags chosen, when the picker was there to choose from. Without
     // the list the entry gets its form's own tags (a correction: its entry's).
     if (tagField.ctl) { tagField.ctl.say(""); payload.tags = tagField.ctl.get(); }
@@ -1120,14 +1464,26 @@
     status.textContent = "Saving…";
     try {
       const bwc = controls.find((x) => x.f.body_weight);
-      const weight = bwc && values[bwc.f.variable] != null ? { value: values[bwc.f.variable], units: bwc.ctl.units } : null;
+      const weight = bwc && values[bwc.f.variable] != null ? { value: values[bwc.f.variable], units: bwc.ctl.units || null } : null;
       await enqueue("entry", payload, { subject_id: S.ctx.subject.subject_id, form: sf.form_label, project: sf.project, session_label: lab, version: bundle.version, weight });
     } catch (e) {
-      saveBtn.disabled = false; status.textContent = "";
+      saveBtn.disabled = false;
+      if (e instanceof Refused) {
+        S.unsavedForm = true;
+        status.textContent = "Not saved: see the banner at the top. What you typed is kept in the form.";
+        paintOffline();
+        toast("Not saved. " + e.message, "error");
+        return;
+      }
+      status.textContent = "";
       toast("The entry could not be kept in this browser (" + e.message + "); it was not saved.", "error");
       return;
     }
-    const res = await flush(payload.event_id);
+    // While the server is known not to answer, the entry waits for it
+    // without this save waiting on the network.
+    const offline = S.online === false;
+    const res = offline ? { results: {} } : await flush(payload.event_id);
+    if (offline) scheduleRetry();
     saveBtn.disabled = false;
     const left = (await obAll()).find((i) => i.id === payload.event_id);
     if (!left) {
@@ -1152,7 +1508,7 @@
     } else {
       // Kept for later: clear the form for the next entry (a correction is
       // not offered twice), and say where the entry is.
-      toast("The server could not be reached. The entry is kept in this browser and will be sent automatically.", "warn");
+      toast(offline ? `Kept in this browser (offline). It is sent when the server answers and ${left.login} is signed in.` : "The server could not be reached. The entry is kept in this browser and will be sent automatically.", "warn");
       S.edit = { mode: "new", entry: null, bundle: S.ctx.form };
       renderEntry();
     }
@@ -1185,7 +1541,7 @@
   // vocabulary and adds nothing to it; a new tag is made where forms are
   // designed, as a tag of a template or in the tag list on the Templates tab.
   const TAG_NS_RE = /^[a-z][a-z0-9_]{0,31}$/, TAG_VALUE_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
-  const T = { tags: [], byTag: new Map(), namespaces: new Map(), at: 0, loading: null };
+  const T = { tags: [], byTag: new Map(), namespaces: new Map(), at: 0, kept: false, loading: null };
   const canonicalTag = (text) => { const t = (text || "").trim().toLowerCase(); return t.includes(":") ? t : "tag:" + t; };
   const displayTag = (tag) => (tag.startsWith("tag:") ? tag.slice(4) : tag);
   const tagNamespace = (tag) => tag.slice(0, tag.indexOf(":"));
@@ -1193,17 +1549,21 @@
 
   // The tags that can be put on an entry, and their namespaces (api/tags),
   // read again when older than a minute. What was read before is kept when
-  // the server cannot be reached.
+  // the server cannot be reached, and so is the list as last read in this
+  // browser (the context store): an entry made offline is chosen from it,
+  // and the database checks the choice again when the entry is sent.
   function loadTags(force) {
-    if (!force && T.at && Date.now() - T.at < 60000) return Promise.resolve(T);
+    if (!force && T.at && (Date.now() - T.at < 60000 || (S.online === false && T.kept))) return Promise.resolve(T);
     if (!T.loading) {
       T.loading = (async () => {
         try {
-          const out = await api("GET", "api/tags");
-          T.tags = out.tags;
-          T.byTag = new Map(out.tags.map((t) => [t.tag, t]));
-          T.namespaces = new Map(out.namespaces.map((n) => [n.namespace, n]));
-          T.at = Date.now();
+          const r = await readThrough("api/tags", "tags");
+          if (!r.kept || r.at > T.at) {
+            T.tags = r.data.tags;
+            T.byTag = new Map(r.data.tags.map((t) => [t.tag, t]));
+            T.namespaces = new Map(r.data.namespaces.map((n) => [n.namespace, n]));
+            T.at = r.at; T.kept = r.kept;
+          }
         } catch (e) { /* keep what is known */ }
         T.loading = null;
         return T;
@@ -1493,11 +1853,22 @@
   async function loadHistory() {
     const p = $("history-panel");
     if (!S.sfId) { p.hidden = true; return; }
+    const sfId = S.sfId;
     try {
-      const out = await api("GET", "api/entries" + q({ subject_form: S.sfId }));
+      if (S.online === false) throw new NetError("offline");
+      const out = await api("GET", "api/entries" + q({ subject_form: sfId }));
+      if (sfId !== S.sfId) return;
       S.entries = out.entries;
       S.entriesMore = !!out.more;
-    } catch (e) { return; }
+      S.entriesFor = sfId;
+    } catch (e) {
+      // the list shown stays; with none for this form, say why there is none
+      if (e instanceof NetError && S.entriesFor !== S.sfId) {
+        clear(p).hidden = false;
+        p.appendChild(el("div", { class: "card" }, el("h2", { text: "Entries on this form" }), el("p", { class: "muted", text: "The entries on this form are listed, and can be corrected or withdrawn, while the server can be reached." })));
+      }
+      return;
+    }
     renderHistory();
   }
 
@@ -1549,8 +1920,13 @@
     if (text === null) return;
     const problem = formulaProblem(text);
     if (problem) { toast(`The note ${problem}.`, "error"); return; }
-    await enqueue("note", { event_id: String(entry.event_id), note: text.trim() ? text : null }, { subject_id: S.ctx.subject.subject_id, form: S.ctx.subject_form.form_label, session_label: entry.session_label, what: "note" });
-    await flush();
+    try {
+      await enqueue("note", { event_id: String(entry.event_id), note: text.trim() ? text : null }, { subject_id: S.ctx.subject.subject_id, form: S.ctx.subject_form.form_label, session_label: entry.session_label, what: "note" });
+    } catch (e) {
+      toast(e instanceof Refused ? "The note was not changed. " + e.message.replace(/; the form keeps what you typed\.$/, ".") : "The note change could not be kept in this browser (" + e.message + ").", "error");
+      return;
+    }
+    if (S.online === false) scheduleRetry(); else await flush();
     const left = (await obAll()).filter((i) => i.kind === "note" && i.payload.event_id === String(entry.event_id));
     if (left.some((i) => i.state === "attention")) {
       const bad = left.find((i) => i.state === "attention");
@@ -1702,6 +2078,7 @@
     P.pending = key;
     area.classList.add("loading"); // the last drawing stays, dimmed, until the answer is here
     try {
+      if (S.online === false) throw new NetError("offline");
       const data = await api("GET", "api/series" + q({ subject_form: S.sfId, variable: f.variable, compare }));
       if (my !== P.seq) return;
       P.key = key; P.data = data; P.error = null;
@@ -1990,17 +2367,28 @@
   // ------------------------------------------------------------- outbox UI
   function renderOutbox(items) {
     const list = clear($("outbox-list"));
+    const heldMine = items.filter((i) => i.state === "held" && S.session && i.login === S.session.login);
+    const send = $("btn-send-imported");
+    send.hidden = !heldMine.length;
+    send.textContent = `Check and send imported (${heldMine.length})…`;
     if (!items.length) { list.appendChild(el("p", { class: "ok", text: "Nothing is waiting: every entry made in this browser has been saved." })); return; }
     const tbody = el("tbody");
     for (const it of items) {
       const p = it.payload;
       const mine = S.session && it.login === S.session.login;
+      let state;
+      if (it.state === "attention") state = el("td", { class: "error small", text: "refused: " + (it.last_error || "") });
+      else if (it.state === "held") {
+        state = el("td", { class: "small" }, el("span", { class: "chip warn", text: "imported" }),
+          ` ${it.imported_at ? fmtDateTime(it.imported_at) : ""}${it.imported_from ? " from " + it.imported_from : ""}; held until ${it.login} has checked it and sends it`,
+          mine ? el("div", null, el("button", { type: "button", class: "link", text: "Check and send…", onclick: () => reviewImported([it.id]) })) : null);
+      } else state = el("td", { class: "small", text: it.attempts ? "waiting (" + (it.last_error || "") + ")" : "waiting" });
       tbody.appendChild(el("tr", null,
         el("td", { class: "small", text: fmtDateTime(it.created_at) }),
         el("td", { text: it.kind === "entry" ? (p.supersedes ? "correction" : "entry") : "note" }),
         el("td", { text: [it.summary.subject_id, it.summary.form, it.summary.session_label].filter(Boolean).join(" · ") }),
         el("td", { class: "small", text: it.login + (mine ? "" : " (sent when this login signs in)") }),
-        el("td", { class: it.state === "attention" ? "error small" : "small", text: it.state === "attention" ? "refused: " + (it.last_error || "") : (it.attempts ? "waiting (" + (it.last_error || "") + ")" : "waiting") }),
+        state,
         el("td", null, el("button", { type: "button", class: "danger", onclick: async () => { if (await confirmDialog("Discard this unsent item?", "It has not reached the database. Download a copy first if you may need it.", "Discard")) { await obDelete(it.id); refreshOutboxCount(); } }, text: "Discard" }))));
     }
     list.appendChild(el("div", { class: "table-wrap" }, el("table", null,
@@ -2020,12 +2408,263 @@
     download(`unsent-entries-${stamp}.csv`, "text/csv", "﻿" + lines.join("\r\n") + "\r\n");
   }
 
+  // ---------------------------------------------------------------- import
+  // A file made by Download (JSON) (caraslab-forms-outbox/1) can be put back
+  // in an outbox, this browser's or another's. Anyone can make such a file,
+  // so: every item is checked to have exactly the shape an outbox item has
+  // (or it is refused, with the reason); an item whose id is in the outbox
+  // already is unchanged when its content is the same and refused when it
+  // differs, never written over; and what is added is held ("held"), never
+  // sent, until its author, signed in, has looked at it in "Check and send"
+  // (the subject form as the database describes it, beside what the file
+  // says) and sends it.
+  const OUTBOX_FORMAT = "caraslab-forms-outbox/1";
+  const IMPORT_MAX_BYTES = 32 * 1024 * 1024;
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const STAMP_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/;
+  const isPlain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const uuidOk = (v) => typeof v === "string" && UUID_RE.test(v);
+  // a time as this page writes one (Date.toISOString), and a real one
+  const stampOk = (v) => typeof v === "string" && STAMP_RE.test(v) && !isNaN(Date.parse(v)) && new Date(v).toISOString() === v;
+  const textOrNull = (v) => v === null || typeof v === "string";
+  const wholeFrom = (v, n) => Number.isSafeInteger(v) && v >= n;
+  const loginOk = (v) => typeof v === "string" && v.length > 0 && new TextEncoder().encode(v).length <= 63 && !/[\u0000-\u001f\u007f]/.test(v);
+  function keysProblems(obj, what, required, optional) {
+    if (!isPlain(obj)) return [`${what} is not a JSON object`];
+    const out = [];
+    for (const k of required) if (!Object.prototype.hasOwnProperty.call(obj, k)) out.push(`${what} has no ${k}`);
+    for (const k of Object.keys(obj)) if (!required.includes(k) && !optional.includes(k)) out.push(`${what} has ${JSON.stringify(k)}, which an outbox item does not have`);
+    return out;
+  }
+  // What is wrong with IT as an outbox item, as a list of reasons ([] for nothing).
+  function itemProblems(it) {
+    let p = keysProblems(it, "the item", ["id", "seq", "kind", "login", "created_at", "state", "attempts", "last_error", "problems", "payload", "summary"], ["imported_at", "imported_from"]);
+    if (p.length) return p;
+    if (it.kind !== "entry" && it.kind !== "note") return [`its kind is ${JSON.stringify(it.kind)}, not entry or note`];
+    if (!wholeFrom(it.seq, 1)) p.push("its seq is not a whole number more than 0");
+    if (!loginOk(it.login)) p.push("its login is not a login");
+    if (!stampOk(it.created_at)) p.push("created_at is not a time written as this page writes one");
+    if (!["waiting", "attention", "held"].includes(it.state)) p.push(`its state is ${JSON.stringify(it.state)}, not waiting, attention or held`);
+    if (!wholeFrom(it.attempts, 0)) p.push("attempts is not a whole number");
+    if (!textOrNull(it.last_error)) p.push("last_error is not text");
+    if (it.problems !== null && !(Array.isArray(it.problems) && it.problems.every((x) => !keysProblems(x, "", ["field", "problem"], []).length && typeof x.field === "string" && typeof x.problem === "string"))) p.push("problems is not a list of {field, problem}");
+    if ("imported_at" in it && !stampOk(it.imported_at)) p.push("imported_at is not a time written as this page writes one");
+    if ("imported_from" in it && !(typeof it.imported_from === "string" && it.imported_from.length <= 255)) p.push("imported_from is not a file name");
+    const pl = it.payload, sm = it.summary;
+    if (it.kind === "entry") {
+      p = p.concat(keysProblems(pl, "its payload", ["event_id", "subject_form_id", "occurred_at", "session_label", "values", "note", "supersedes", "entered_at"], ["tags", "form_version"]),
+        keysProblems(sm, "its summary", ["subject_id", "form", "project", "session_label", "version", "weight"], []));
+      if (p.length) return p;
+      if (!uuidOk(pl.event_id)) p.push("event_id is not an id");
+      else if (it.id !== pl.event_id) p.push("its id is not the event_id of its payload");
+      if (!uuidOk(pl.subject_form_id)) p.push("subject_form_id is not an id");
+      if (!stampOk(pl.occurred_at)) p.push("occurred_at is not a time written as this page writes one");
+      if (typeof pl.session_label !== "string" || !pl.session_label) p.push("session_label is not text");
+      if (!isPlain(pl.values)) p.push("values is not a JSON object");
+      else for (const [k, v] of Object.entries(pl.values)) {
+        if (!k) p.push("a value has no variable name");
+        if (typeof v !== "string") p.push(`the value of ${JSON.stringify(k)} is not text (a value travels as the text typed)`);
+      }
+      if (!textOrNull(pl.note)) p.push("note is not text");
+      if (pl.supersedes !== null && !uuidOk(pl.supersedes)) p.push("supersedes is not an id");
+      if (!stampOk(pl.entered_at)) p.push("entered_at is not a time written as this page writes one");
+      if ("tags" in pl && !(Array.isArray(pl.tags) && pl.tags.every((t) => typeof t === "string" && t))) p.push("tags is not a list of tags");
+      if ("form_version" in pl && !wholeFrom(pl.form_version, 1)) p.push("form_version is not a version number");
+      for (const k of ["subject_id", "form", "project", "session_label"]) if (typeof sm[k] !== "string") p.push(`the summary's ${k} is not text`);
+      if (!wholeFrom(sm.version, 1)) p.push("the summary's version is not a version number");
+      else if ("form_version" in pl && pl.form_version !== sm.version) p.push("the summary's version is not the payload's form_version");
+      if (typeof sm.session_label === "string" && sm.session_label !== pl.session_label) p.push("the summary's session label is not the payload's");
+      if (sm.weight !== null && !(keysProblems(sm.weight, "", ["value"], ["units"]).length === 0 && typeof sm.weight.value === "string" && (sm.weight.units === undefined || textOrNull(sm.weight.units)))) p.push("the summary's weight is not {value, units}");
+    } else {
+      p = p.concat(keysProblems(pl, "its payload", ["event_id", "note"], []), keysProblems(sm, "its summary", ["subject_id", "form", "session_label", "what"], []));
+      if (p.length) return p;
+      if (!uuidOk(pl.event_id)) p.push("event_id is not an id");
+      else if (!(typeof it.id === "string" && new RegExp(`^note:${pl.event_id}:[0-9]{1,16}$`).test(it.id))) p.push("its id is not note:<the payload's event_id>:<time>");
+      if (!textOrNull(pl.note)) p.push("note is not text");
+      for (const k of ["subject_id", "form", "session_label"]) if (typeof sm[k] !== "string") p.push(`the summary's ${k} is not text`);
+      if (sm.what !== "note") p.push("the summary does not say it is a note");
+    }
+    return p;
+  }
+  // An item's content, as compared on import: what it sends and says, not
+  // where it stands in this outbox (seq, state, attempts, ...).
+  function sortedKeys(v) {
+    if (Array.isArray(v)) return v.map(sortedKeys);
+    if (isPlain(v)) { const o = {}; for (const k of Object.keys(v).sort()) o[k] = sortedKeys(v[k]); return o; }
+    return v;
+  }
+  const contentOf = (it) => JSON.stringify(sortedKeys({ id: it.id, kind: it.kind, login: it.login, created_at: it.created_at, payload: it.payload, summary: it.summary }));
+
+  // Add the items CANDS ({item, content}, in order) to the outbox in one
+  // transaction: each is "added", "unchanged" (that id is there with the same
+  // content) or "differs" (that id is there with another content: nothing is
+  // written over).
+  function obImport(cands) {
+    const decide = (have, add) => cands.map((c) => {
+      const old = have.get(c.item.id);
+      if (!old) { add(c.item); have.set(c.item.id, c.item); return "added"; }
+      return contentOf(old) === c.content ? "unchanged" : "differs";
+    });
+    if (!OB.db) return Promise.resolve(decide(OB.mem, (it) => OB.mem.set(it.id, it)));
+    return obTx("readwrite", (st) => new Promise((res) => {
+      const r = st.getAll();
+      r.onsuccess = () => res(decide(new Map(r.result.map((x) => [x.id, x])), (it) => st.add(it)));
+    }));
+  }
+
+  async function importOutbox(file) {
+    if (!file) return;
+    const report = { added: [], unchanged: [], refused: [], file: null };
+    let doc = null;
+    if (file.size > IMPORT_MAX_BYTES) report.file = "the file is larger than 32 MB, so it is not a file this page made";
+    else {
+      try { doc = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer())); } catch (e) { report.file = "it is not a JSON file in UTF-8 (" + e.message + ")"; }
+    }
+    if (!report.file) {
+      if (!isPlain(doc)) report.file = "it is not an outbox file: its top level is not a JSON object";
+      else if (doc.format !== OUTBOX_FORMAT) report.file = `its format is ${JSON.stringify(doc.format === undefined ? null : doc.format)}, not ${OUTBOX_FORMAT}`;
+      else if (Object.keys(doc).some((k) => k !== "format" && k !== "items")) report.file = "it has more than the format and the items of an outbox file";
+      else if (!Array.isArray(doc.items)) report.file = "its items are not a list";
+    }
+    if (!report.file) {
+      const now = new Date().toISOString(), cands = [];
+      doc.items.forEach((it, i) => {
+        const problems = itemProblems(it);
+        const id = isPlain(it) && typeof it.id === "string" ? it.id : null;
+        if (problems.length) { report.refused.push({ n: i + 1, id, why: problems.join("; ") }); return; }
+        const item = { id: it.id, seq: 0, kind: it.kind, login: it.login, created_at: it.created_at, state: "held", attempts: 0, last_error: null, problems: null,
+          payload: it.payload, summary: it.summary, imported_at: now, imported_from: (file.name || "").slice(0, 255) };
+        cands.push({ n: i + 1, fileSeq: it.seq, item, content: contentOf(item) });
+      });
+      // in the order they were made, after everything in the outbox now
+      cands.sort((a, b) => a.fileSeq - b.fileSeq || a.n - b.n);
+      for (const c of cands) c.item.seq = ++seqCounter;
+      let outcome;
+      try { outcome = await obImport(cands); } catch (e) { report.file = "the browser did not keep the items (" + e.message + "); nothing was added"; }
+      if (outcome) cands.forEach((c, i) => {
+        if (outcome[i] === "added") report.added.push(c.item);
+        else if (outcome[i] === "unchanged") report.unchanged.push(c.item);
+        else report.refused.push({ n: c.n, id: c.item.id, why: "an item with this id is in this browser's outbox already, with other content; it is not written over" });
+      });
+      report.refused.sort((a, b) => a.n - b.n);
+    }
+    await refreshOutboxCount();
+    showImportReport(file.name || "the file", report);
+  }
+
+  function showImportReport(name, r) {
+    const mine = r.added.filter((i) => S.session && i.login === S.session.login);
+    const others = [...new Set(r.added.filter((i) => !S.session || i.login !== S.session.login).map((i) => i.login))];
+    openDialog((d, done) => {
+      d.appendChild(el("h2", { text: `Import from ${name}` }));
+      if (r.file) d.appendChild(el("p", { class: "alert error", text: "Nothing was imported: " + r.file + "." }));
+      else {
+        d.appendChild(el("table", { class: "import-counts" }, el("tbody", null,
+          el("tr", null, el("th", { text: "Added" }), el("td", { text: `${r.added.length}${r.added.length ? ", held until their author has checked them and sends them" : ""}` })),
+          el("tr", null, el("th", { text: "Unchanged" }), el("td", { text: `${r.unchanged.length}${r.unchanged.length ? ", in this browser already as they are in the file" : ""}` })),
+          el("tr", null, el("th", { text: "Refused" }), el("td", { text: String(r.refused.length) })))));
+        if (r.refused.length) {
+          d.appendChild(el("h3", { text: "Refused" }));
+          d.appendChild(el("ul", { class: "import-refused" }, r.refused.slice(0, 200).map((x) => el("li", null, el("strong", { text: `Item ${x.n}` }), x.id ? el("span", { class: "mono", text: ` ${x.id}` }) : null, `: ${x.why}.`)),
+            r.refused.length > 200 ? el("li", { class: "muted", text: `and ${r.refused.length - 200} more` }) : null));
+        }
+        if (others.length) d.appendChild(el("p", { class: "muted", text: `Imported entries of ${others.join(", ")} wait for ${others.length === 1 ? "that login" : "those logins"} to sign in here, check them and send them.` }));
+      }
+      const actions = el("div", { class: "actions" });
+      if (mine.length) actions.appendChild(el("button", { type: "button", class: "primary", text: `Check and send yours (${mine.length})…`, onclick: () => { done(true); reviewImported(mine.map((i) => i.id)); } }));
+      const close = el("button", { type: "button", class: mine.length ? null : "primary", text: "Close", onclick: () => done(false) });
+      actions.appendChild(close);
+      d.appendChild(actions);
+      setTimeout(() => close.focus(), 0);
+    });
+  }
+
+  // Check and send imported items of the signed-in login (IDS, or all of
+  // them): each entry is shown with its subject form as the database
+  // describes it now, beside what the file says. One that does not match --
+  // another subject, a subject form that does not exist, another version of
+  // the template -- stays held. What the author sends goes the usual way.
+  async function reviewImported(ids) {
+    if (!S.session || S.session.offline || S.online === false) { toast("Checking and sending imported entries needs the server, and your sign-in.", "error"); return; }
+    const login = S.session.login;
+    const items = (await obAll()).filter((i) => i.state === "held" && i.login === login && (!ids || ids.includes(i.id)));
+    if (!items.length) { toast("No imported entry of yours is waiting.", "warn"); return; }
+    const forms = new Map();
+    for (const sf of new Set(items.filter((i) => i.kind === "entry").map((i) => i.payload.subject_form_id))) {
+      try { forms.set(sf, await api("GET", "api/context" + q({ subject_form: sf }))); } catch (e) {
+        if (e instanceof NetError) { toast("The server cannot be reached; check and send the imported entries when it answers.", "error"); return; }
+        if (e instanceof ApiError && e.status === 404) forms.set(sf, null); else { toast(e.message, "error"); return; }
+      }
+    }
+    const rows = items.map((it) => {
+      const holds = [], shown = [];
+      if (it.kind === "entry") {
+        const c = forms.get(it.payload.subject_form_id), p = it.payload, sm = it.summary;
+        if (!c) holds.push("its subject form does not exist in the database");
+        else {
+          const sf = c.subject_form;
+          if (sm.subject_id !== sf.subject_id) holds.push(`the file says subject ${sm.subject_id}; the database says this subject form is ${sf.subject_id}'s`);
+          if ("form_version" in p && p.form_version !== sf.form_version) holds.push(`it was made on version ${p.form_version} of the template, and the subject's form now uses version ${sf.form_version}`);
+          shown.push(`Subject ${sf.subject_id} · ${sf.form_label} (${sf.form_name}) · project ${sf.project}` + (sm.form !== sf.form_label || sm.project !== sf.project ? ` (the file says: ${sm.form} · project ${sm.project})` : ""));
+        }
+        const labels = c && (!("form_version" in p) || p.form_version === c.form.version) ? Object.fromEntries(fieldsOf(c.form.definition).map((f) => [f.variable, f.label || (c.form.variables[f.variable] || {}).label || f.variable])) : {};
+        shown.push(`${p.supersedes ? "Correction of entry " + p.supersedes : "New entry"} · session ${fmtDateTime(p.occurred_at)} (${p.occurred_at}) · label ${p.session_label}`);
+        const vals = Object.entries(p.values);
+        shown.push(vals.length ? vals.map(([k, v]) => `${labels[k] || k}: ${v}`).join("; ") : "no values");
+        if (p.note) shown.push("Note: " + p.note);
+        if (p.tags) shown.push("Tags: " + (p.tags.map(displayTag).join(", ") || "none chosen"));
+      } else {
+        shown.push(`Note of entry ${it.payload.event_id} (the file says: ${it.summary.subject_id} · ${it.summary.form} · ${it.summary.session_label}; the entry is named by its id only)`);
+        shown.push(it.payload.note ? "New note: " + it.payload.note : "Clears the note");
+      }
+      shown.push(`Made ${fmtDateTime(it.created_at)}, as ${it.login}; imported ${it.imported_at ? fmtDateTime(it.imported_at) : ""}${it.imported_from ? " from " + it.imported_from : ""}`);
+      return { it, holds, shown };
+    });
+    const ok = rows.filter((r) => !r.holds.length);
+    const sent = await openDialog((d, done) => {
+      d.appendChild(el("h2", { text: "Check and send imported entries" }));
+      d.appendChild(el("p", { class: "muted", text: `These came from a file, and are sent as ${login} only when you send them here. Check each one: the subject form is as the database describes it now. Anything that does not match stays held; discard it on the Unsent tab, or enter it again by hand.` }));
+      d.appendChild(el("div", { class: "review-list" }, rows.map((r) => el("div", { class: "review-item" + (r.holds.length ? " held" : "") },
+        r.shown.map((t, i) => el("div", { class: i === 0 ? "title" : "small", text: t })),
+        r.holds.map((h) => el("div", { class: "alert error", text: "Stays held: " + h + "." }))))));
+      const go = el("button", { type: "button", class: "primary", text: ok.length ? `Send ${ok.length}` : "Nothing can be sent", disabled: !ok.length, onclick: () => done(true) });
+      d.appendChild(el("div", { class: "actions" }, go, el("button", { type: "button", text: "Cancel", onclick: () => done(false) })));
+      setTimeout(() => (ok.length ? go : d.querySelector("button:not([disabled])")).focus(), 0);
+    });
+    if (sent !== true) return;
+    if (!S.session || S.session.login !== login) { toast("Not sent: this page is no longer signed in as " + login + ".", "error"); return; }
+    // only what was checked, as it was checked
+    const now = new Map((await obAll()).map((i) => [i.id, i]));
+    const released = new Set();
+    for (const r of ok) {
+      const cur = now.get(r.it.id);
+      if (!cur || cur.state !== "held" || cur.login !== login || contentOf(cur) !== contentOf(r.it)) continue;
+      cur.state = "waiting";
+      await obPut(cur);
+      released.add(cur.id);
+    }
+    await flush();
+    const left = (await obAll()).filter((i) => released.has(i.id));
+    const refused = left.filter((i) => i.state === "attention").length, waiting = left.filter((i) => i.state === "waiting").length;
+    const sentNow = released.size - left.length;
+    toast(`${sentNow} of ${released.size} sent${refused ? `, ${refused} refused by the database (see the Unsent tab)` : ""}${waiting ? `, ${waiting} waiting for the server` : ""}.`, refused ? "error" : waiting ? "warn" : null);
+    if (sentNow) reloadSubject();
+  }
+
+  function chooseImport() {
+    if (!S.session) return;
+    if (S.view !== "outbox") showView("outbox");
+    const input = $("import-file");
+    input.value = "";
+    input.click();
+  }
+
   // ------------------------------------------------------------- templates
   async function loadTemplates() {
     const p = clear($("template-list"));
     if (S.builder) return;
     let forms;
-    try { forms = (await api("GET", "api/forms")).forms; } catch (e) { p.appendChild(el("div", { class: "card", text: e.message })); return; }
+    try { forms = (await api("GET", "api/forms")).forms; } catch (e) { p.appendChild(el("div", { class: "card", text: e instanceof NetError ? "The templates are listed, built and published while the server can be reached." : e.message })); return; }
     S.templates = forms;
     const card = el("div", { class: "card" });
     card.appendChild(el("div", { class: "row between gap" }, el("h2", { text: "Form templates" }), el("button", { type: "button", class: "primary", onclick: () => openBuilder(null), text: "New template" })));
@@ -2047,6 +2686,7 @@
     p.appendChild(card);
     p.appendChild(tagListCard());
   }
+  function loadTemplatesIfShown() { if (S.view === "templates" && !S.builder) loadTemplates(); }
   async function retireTemplate(f) {
     try { await api("POST", "api/form/retire", { name: f.name, retired: !f.retired_at }); loadTemplates(); } catch (e) { toast(e.message, "error"); }
   }
@@ -2084,12 +2724,18 @@
     const pub = document.getElementById("btn-publish");
     if (pub) pub.disabled = problems.length > 0;
   }
-  function canonicalName(s) { return (s || "").toLowerCase().replace(/\s+/g, " ").trim(); }
+  // lab.fn_canonical_variable's spelling: A-Z to lower case, runs of ASCII white space to one
+  // space, ends trimmed. Nothing outside ASCII is folded (toLowerCase and \s would turn a
+  // pasted no-break space or U+0130 into ASCII): the database refuses such a name.
+  function canonicalName(s) {
+    return (s || "").replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(/[ \t\n\r\f\v]+/g, " ")
+      .replace(/^ | $/g, "");
+  }
   function localBuilderProblems(b) {
     const out = [];
     if (b.isNew) {
       const n = canonicalName(b.name);
-      if (!/^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$/.test(n) || n.length > 63) out.push("Name: words of letters, digits, _ or -, separated by single spaces, starting with a letter (e.g. daily check)");
+      if (!/^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$/.test(n) || n.length > 63) out.push("Name: words of the ASCII letters a-z, digits, _ or -, separated by single spaces, starting with a letter (e.g. daily check)");
       if (S.templates.some((t) => t.name === n)) out.push(`Name: a template named "${n}" already exists; edit it instead`);
     }
     return out;
@@ -2404,7 +3050,8 @@
   function showHelp() {
     const rows = [["Ctrl+S", "Save the entry, or publish the template being edited"], ["Ctrl+K", "Go to the subject search"], ["Ctrl+E", "Change the note of the entry row that has focus (Tab to a row)"],
       ["Alt+P", "Go to the plot of a field over the subject's sessions"], ["← → Home End", "In the plot: read the values session by session"],
-      ["Alt+1 / Alt+2 / Alt+3", "Enter data / Templates / Unsent"], ["↑ ↓ Enter", "Choose a subject in the search results"], ["Esc", "Close a dialog or the search results"], ["Ctrl+?", "This list"]];
+      ["Alt+1 / Alt+2 / Alt+3", "Enter data / Templates / Unsent"], ["Ctrl+O", "Import entries from a file made by Download (JSON), on the Unsent tab"],
+      ["↑ ↓ Enter", "Choose a subject in the search results"], ["Esc", "Close a dialog or the search results"], ["Ctrl+?", "This list"]];
     infoDialog("Keyboard shortcuts", el("table", null, el("tbody", null, rows.map(([k, v]) => el("tr", null, el("td", null, el("kbd", { text: k })), el("td", { text: v }))))));
   }
 
@@ -2421,6 +3068,7 @@
       return;
     }
     if (ctrl && (e.key === "k" || e.key === "K")) { e.preventDefault(); showView("enter"); $("subject-search").focus(); $("subject-search").select(); return; }
+    if (ctrl && !e.altKey && (e.key === "o" || e.key === "O")) { e.preventDefault(); if (!$("dialog").open) chooseImport(); return; }
     if (ctrl && (e.key === "e" || e.key === "E")) {
       const tr = document.activeElement && document.activeElement.closest && document.activeElement.closest("tr.focusable");
       if (tr && tr._entry) { e.preventDefault(); editNote(tr._entry); }
@@ -2430,6 +3078,38 @@
     // e.code as well: with Alt (Option) held, a Mac keyboard gives another character for the key
     if (e.altKey && !ctrl && (e.code === "KeyP" || e.key === "p" || e.key === "P")) { e.preventDefault(); if (!$("dialog").open) goToPlot(); }
   }
+
+  // ------------------------------------------------------- service worker
+  // forms-sw.js keeps a copy of the page, so that it opens while the server
+  // cannot be reached (it needs HTTPS, or localhost). It is asked how it
+  // served this page; once a newer copy takes over, a page opened from the
+  // older copy offers a reload.
+  function startWorker() {
+    const note = $("worker-note");
+    const say = (t) => { note.textContent = t; note.hidden = false; };
+    if (!("serviceWorker" in navigator)) { say("This page cannot be opened while the server is down: this browser does not keep pages for that (no service workers)."); return; }
+    if (!window.isSecureContext) { say("This page cannot be opened while the server is down: that needs the page served over HTTPS (or from this computer, localhost)."); return; }
+    const sw = navigator.serviceWorker;
+    SW.controlled = !!sw.controller;
+    sw.addEventListener("message", (e) => {
+      if (!e.data || e.data.type !== "caraslab-forms-status") return;
+      SW.fromCache = e.data.fromCache === true;
+      SW.savedAt = typeof e.data.savedAt === "string" ? e.data.savedAt : null;
+      paintOffline();
+    });
+    sw.addEventListener("controllerchange", () => {
+      if (SW.controlled && SW.fromCache) banner("A newer version of this page has been kept from the server. Reload the page when you are not in the middle of an entry; entries not yet sent are kept.");
+      SW.controlled = true;
+    });
+    if (sw.startMessages) sw.startMessages();
+    if (sw.controller) sw.controller.postMessage({ type: "caraslab-forms-status?" });
+    sw.register("forms-sw.js", { scope: "./", updateViaCache: "none" })
+      .then((reg) => { SW.reg = reg; say("This page is kept in this browser, so it opens while the server is down."); })
+      .catch((e) => { say(`This page could not be kept for opening while the server is down (${e.message}).`); });
+  }
+  // The server answers again: a changed page is kept (the browser fetches
+  // forms-sw.js, and installs it when it differs).
+  function checkForNewerPage() { if (SW.reg) SW.reg.update().catch(() => { /* next time */ }); }
 
   // ------------------------------------------------------------------ boot
   function applyTheme(t) {
@@ -2451,24 +3131,39 @@
     search.addEventListener("input", debounce(searchSubjects, 200));
     search.addEventListener("keydown", searchKeys);
     search.addEventListener("blur", () => setTimeout(() => { $("subject-results").hidden = true; }, 150));
-    $("btn-send-now").addEventListener("click", async () => { const r = await flush(); toast(r && r.sent ? `${r.sent} sent.` : "Nothing could be sent now."); });
+    $("btn-send-now").addEventListener("click", async () => {
+      if (S.online === false) await askSession();
+      const r = await flush(); toast(r && r.sent ? `${r.sent} sent.` : "Nothing could be sent now.");
+    });
     $("btn-download-json").addEventListener("click", () => downloadOutbox("json"));
     $("btn-download-csv").addEventListener("click", () => downloadOutbox("csv"));
+    $("btn-import").addEventListener("click", chooseImport);
+    $("import-file").addEventListener("change", (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ""; if (f) importOutbox(f); });
+    $("btn-send-imported").addEventListener("click", () => reviewImported(null));
     document.addEventListener("keydown", onKey);
-    window.addEventListener("online", () => flush());
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) flush(); });
+    const again = () => { if (S.online === false) { stopProbe(); probe(); } flush(); };
+    window.addEventListener("online", again);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) again(); });
     window.addEventListener("beforeunload", (e) => {
-      if (OB.pendingCount) { e.preventDefault(); e.returnValue = ""; }
+      if (OB.pendingCount || S.unsavedForm) { e.preventDefault(); e.returnValue = ""; }
     });
     await obInit();
+    await cxInit();
+    startWorker();
     await refreshOutboxCount();
+    await completeLogout();
     let sess = null;
-    try { sess = await api("GET", "api/session"); } catch (e) { sess = null; }
+    try { sess = await api("GET", "api/session", null, null, PROBE_TIMEOUT_MS); } catch (e) { sess = null; }
+    const last = lsGet("caraslab-forms-subject", "");
     if (sess && sess.signed_in) {
       await signedIn(sess);
-      const last = lsGet("caraslab-forms-subject", "");
       if (last) pickSubject(last);
-    } else showSignedOut(S.online === false ? "The forms server cannot be reached. Entries already in this browser are kept." : "");
+    } else if (!sess && S.online === false && await restoreOffline()) {
+      if (last) pickSubject(last);
+    } else if (S.online === false) {
+      const rec = await knownSession();
+      showSignedOut("The forms server cannot be reached, and signing in needs it." + (rec ? ` The last sign-in in this browser, ${rec.login}'s, ended at ${fmtDateTime(new Date(rec.expires_at))} as the server last stated it, so no entry can be made until it answers.` : "") + " Entries already in this browser are kept.");
+    } else showSignedOut("");
   }
 
   document.addEventListener("DOMContentLoaded", boot);

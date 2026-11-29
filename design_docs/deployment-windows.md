@@ -18,9 +18,10 @@ The guide covers, end to end:
    reverse proxy that provides HTTPS and login (§3), and the static demo
    dashboard (§3.5).
 4. **Scheduled jobs**: backups, backup monitoring, file verification and the
-   integrity report (§4).
-5. **Runbooks**: restore (§5), upgrade (§6), onboarding and offboarding
-   (§1.4), renaming a subject (§7).
+   integrity report (§4), continuous WAL archiving with base backups (§4.5)
+   and the status files the dashboard reads (§4.6).
+5. **Runbooks**: restore (§5), point-in-time recovery (§5.1), upgrade (§6),
+   onboarding and offboarding (§1.4), renaming a subject (§7).
 6. **For IT**: what a MECM-managed machine means for all of the above (§9).
 
 Commands are for **PowerShell**. Run an elevated (Administrator) PowerShell
@@ -29,11 +30,12 @@ only where noted.
 > **What has been tested.** The SQL in this guide (roles, grants, onboarding,
 > offboarding, the maintenance lock-out, the upgrade and the integrity
 > report) and the Python tools (`tools\backup_lab.py`, `tools\restore_lab.py`,
-> `tools\verify_artifacts.py`, `web\live\server.py`) were run on Linux against
-> PostgreSQL 16. Steps that only exist on Windows (the installer, services,
-> Task Scheduler, Windows Firewall, file ACLs, IIS) and anything MECM does
-> are marked *(not verified in this repository's testing)*. Check those on
-> the machine, and where this guide says **confirm with IT**, do.
+> `tools\verify_artifacts.py`, `tools\pitr_lab.py`, `web\live\server.py`) were
+> run on Linux against PostgreSQL 16. Steps that only exist on Windows (the
+> installer, services, Task Scheduler, Windows Firewall, file ACLs, IIS) and
+> anything MECM does are marked *(not verified in this repository's
+> testing)*. Check those on the machine, and where this guide says **confirm
+> with IT**, do.
 
 ---
 
@@ -56,7 +58,7 @@ whatever you choose consistent.
 
 | Login | Kind | Used by | Privileges |
 |---|---|---|---|
-| `postgres` | superuser, created by the installer | the backup job and the restore runbook only | everything |
+| `postgres` | superuser, created by the installer | the backup jobs (§4.1, §4.5), the schema drift check (§4.7) and the restore runbooks only | everything |
 | `lab_admin` | login, **not** a superuser, `CREATEROLE` | the lab's database administrator: owns the database and schema, applies migrations, creates and disables logins, renames subjects | owner of `lab` |
 | `lab_rw` | group role, never a login | inherited by every lab member, by the verifier and by the NAS search | read, append, edit the descriptive tables ([`grants.sql`](grants.sql)) |
 | `lab_ro` | group role, never a login | inherited by the dashboard and the MCP server | read only |
@@ -103,8 +105,8 @@ If you install it yourself, use the EDB Windows installer from
 <https://www.postgresql.org/download/windows/>:
 
 - Set and record a password for the `postgres` superuser. Keep it where the
-  lab keeps admin credentials; after setup it is used only by the backup job
-  and for restores.
+  lab keeps admin credentials; after setup it is used only by the backup
+  jobs and for restores.
 - Keep the default port **5432** unless it is in use.
 - Skip Stack Builder.
 
@@ -463,7 +465,8 @@ localhost:5432:lab:lab_scanner:CHANGE_ME_SCAN
 localhost:5432:*:postgres:POSTGRES_PASSWORD
 ```
 
-The `postgres` line is for the backup job only (§4.1). Create the file in
+The `postgres` line is for the backup jobs (§4.1, §4.5) and the schema drift
+check (§4.7) only. Create the file in
 that account's profile (`C:\Users\svc-caraslabdb\AppData\Roaming\postgresql\pgpass.conf`;
 the profile exists once the account has signed in or run a task) and
 restrict it, because libpq on Windows does not check the file's
@@ -497,8 +500,20 @@ set PGPORT=5432
 set PGDATABASE=lab
 set PGUSER=lab_dashboard
 rem set PGPASSFILE=C:\Users\svc-caraslabdb\AppData\Roaming\postgresql\pgpass.conf
-"C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\web\live\server.py --host 127.0.0.1 --port 8778 >> C:\ProgramData\CarasLabDB\dashboard.log 2>&1
+"C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\web\live\server.py --host 127.0.0.1 --port 8778 --status-dir C:\ProgramData\CarasLabDB\status >> C:\ProgramData\CarasLabDB\dashboard.log 2>&1
 ```
+
+`--status-dir` is the folder the scheduled jobs of §4 write their status
+files to (one `<task>.json` each); the Overview's *System status* panel
+reads it every 5 minutes and lists every expected task, its file there or
+not, and *Needs attention* the ones that failed, are overdue or do not
+report. The service account needs read access to it. Without the option
+the panel says the folder is not configured. The panel also shows WAL
+archiving (`pg_stat_archiver`, which `lab_dashboard` may read) and the NAS
+search. The Overview links the forms page (§3.6) as `forms/`, relative to
+the dashboard, which is where the proxy below serves it; give
+`--forms-url URL` if it is elsewhere (`--forms-url ""` leaves the link out),
+and `--link LABEL=URL` for another page.
 
 Register it (elevated; the account needs the "Log on as a batch job" right,
 §9):
@@ -653,6 +668,17 @@ server listens on 127.0.0.1 anyway).
 - **Browsers keep unsent entries** (when the server cannot be reached) in the
   page's storage until they are sent. Ask IT not to clear site data for this
   address when the browser closes (§9).
+- **The page opens while the server is down** ([forms.md](forms.md) §7): the
+  browser keeps a copy of it through a service worker (`forms-sw.js`), which
+  browsers allow only over HTTPS (or on `localhost`), so through IIS as
+  above, never over plain `http://<server>`. It is served from the page's
+  folder (`/forms/forms-sw.js`) and needs nothing else of IIS: the same
+  rewrite rule carries it, and the browser fetches it with the member's own
+  Windows Authentication. While the server cannot be reached, a member can
+  make entries for as long as their sign-in had left when the server last
+  answered (`--idle-minutes`, `--max-hours`); raise `--idle-minutes` only if
+  that is too short, knowing that it is also how long an unattended
+  signed-in browser stays signed in.
 - **A CSV file open in Excel is locked** on Windows. The entry is still saved
   in the database; the server rewrites the file once it is closed (it tries
   every minute, as `lab_forms`). A file someone edited by hand is renamed
@@ -664,8 +690,17 @@ server listens on 127.0.0.1 anyway).
 
   ```powershell
   $env:PGUSER = "lab_forms"
-  python web\forms\server.py --csv-root \\nas\data\forms --csv-time-zone America/New_York --rebuild-csv
+  python web\forms\server.py --csv-root \\nas\data\forms --csv-time-zone America/New_York --rebuild-csv --status-dir C:\ProgramData\CarasLabDB\status
   ```
+
+  With `--status-dir` the rebuild leaves `forms_csv_rebuild.json` in that
+  folder when it finishes, whatever the outcome (format
+  `caraslabdb-task-status/1`: exit code, `ok`, a one-line summary, and
+  `stale_after_hours`, 26 by default, `--status-stale-hours` to change it),
+  for monitoring to alert on a failed or a missing run. The folder must
+  exist and the service account must be able to write in it; a file that
+  cannot be written is a warning in the log and does not change the exit
+  code.
 
 ---
 
@@ -685,11 +720,14 @@ redirected to one, and each exits non-zero on failure: have Task Scheduler
 |---|---|---|
 | Backup | daily 02:30 | `tools\backup_lab.py` (§4.1) |
 | Backup check | daily 08:00 | `tools\backup_lab.py --check 26` (§4.1) |
+| Base backup | weekly, Sunday 04:15 | `tools\pitr_lab.py base-backup` as `postgres` (§4.5) |
+| WAL archive check | daily 08:05 | `tools\pitr_lab.py check` as `postgres` (§4.5) |
 | File verification | weekly | `tools\verify_artifacts.py` (§4.2) |
 | Integrity report | daily | `lab.fn_check_integrity()` (§4.3) |
 | NAS search | every 15 minutes, do not start a new instance | `tools\import_nas_files.py run` as `lab_scanner` (§4.4) |
 | NAS search check | daily | `tools\import_nas_files.py check` (§4.4) |
-| Forms CSV rebuild | daily 03:30 | `web\forms\server.py --rebuild-csv` as `lab_forms` (§3.6): picks up corrections and withdrawals of form entries made from MATLAB |
+| Forms CSV rebuild | daily 03:30 | `web\forms\server.py --rebuild-csv --status-dir C:\ProgramData\CarasLabDB\status` as `lab_forms` (§3.6): picks up corrections and withdrawals of form entries made from MATLAB, and leaves its status file |
+| Schema drift check | daily 07:30 | `tools\check_schema_drift.py` as `postgres` (§4.7): `lab` still has the repository's schema and privileges |
 
 ### 4.1 Backups
 
@@ -709,6 +747,7 @@ hashes. Standard library only.
     --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost -d lab `
     --copy-to \\fileserver\labshare\caraslabdb-backups `
     --log-file C:\ProgramData\CarasLabDB\backup.log `
+    --status-dir C:\ProgramData\CarasLabDB\status `
     D:\CarasLabDB\backups
 ```
 
@@ -727,7 +766,8 @@ as the backup does, so a file cut short or damaged since fails it:
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\backup_lab.py `
-    --pg-bin "C:\Program Files\PostgreSQL\16\bin" --check 26 -d lab D:\CarasLabDB\backups
+    --pg-bin "C:\Program Files\PostgreSQL\16\bin" --check 26 -d lab `
+    --status-dir C:\ProgramData\CarasLabDB\status D:\CarasLabDB\backups
 ```
 
 Run a second check against the `--copy-to` directory if you want the
@@ -746,7 +786,7 @@ name to where it is mounted on this machine:
 set PGHOST=localhost
 set PGDATABASE=lab
 set PGUSER=lab_verifier
-"C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\verify_artifacts.py --root nas-main=\\nas\data
+"C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\verify_artifacts.py --root nas-main=\\nas\data --status-dir C:\ProgramData\CarasLabDB\status
 ```
 
 The service account needs read access to the share; a mapped drive letter
@@ -768,7 +808,7 @@ recorded before a database error stay recorded).
 
 ### 4.3 Integrity report
 
-`lab.fn_check_integrity()` returns one row per problem (16 checks; see
+`lab.fn_check_integrity()` returns one row per problem (19 checks; see
 [database-design.md](database-design.md) §4.2); an empty result is healthy.
 Any login can run it; use `lab_dashboard`. Save this as
 `C:\src\CarasLabDB\deploy\integrity.sql` (a file of your own). It prints every
@@ -914,6 +954,258 @@ Register-ScheduledTask -TaskName "CarasLabDB NAS search check" -Action $action -
 - `--now --directory ID` searches one directory at once, by hand, whether or
   not it is due; it does not move the schedule. `--dry-run` writes nothing.
 
+### 4.5 Continuous archiving and base backups (point-in-time recovery)
+
+*(The `postgresql.conf` lines, the folder permissions and the tasks are not
+verified on Windows in this repository's testing. `tools\pitr_lab.py` and the
+restore drill run on Linux in CI (`tests/check_pitr.py`), which also checks
+the Windows quoting of the `archive_command` line below, as text.)*
+
+The daily dump (§4.1) holds the database as it was at 02:30. What is written
+after it is only in the server's write-ahead log (WAL) until the next dump: a
+disk lost at 17:00 takes that day's entries with it, and the forms page
+deletes an entry from the browser once the server has confirmed it (§3.6), so
+those entries are nowhere else. With continuous archiving the server hands
+every completed WAL segment to `tools\pitr_lab.py archive-wal`, which copies
+it into an archive folder; with `archive_timeout = 300` a segment is
+completed, and archived, at least every 5 minutes while anything is written.
+A weekly **base backup** (a copy of the whole cluster) and the archived WAL
+after it can be replayed to any moment since that base backup (§5.1). Losing
+the server's disk then costs at most the last 5 minutes.
+
+**The two folders.** The archive folder (WAL segments) and the base-backup
+folder must survive the loss of the server's disk: a share on another machine
+(`\\fileserver\labshare\caraslabdb-wal` and `\\fileserver\labshare\caraslabdb-base`
+below), or at least another physical disk of the server. Each holds a complete
+copy of the database, the password hashes of every login included: restrict
+them like the backup folders.
+
+- The archive folder is written by **the account the PostgreSQL service runs
+  as**, since the server runs `archive_command` itself. `Get-CimInstance
+  Win32_Service -Filter "Name='postgresql-x64-16'" | Select-Object StartName`
+  shows it; the EDB installer uses `NT AUTHORITY\NetworkService`, which
+  reaches a share on another machine as the server's computer account
+  (`LAB\<server>$`): **confirm with IT**. That account needs Modify on the
+  folder, and read access to `C:\src\CarasLabDB` and to Python (an all-users
+  install). `LAB\svc-caraslabdb` needs Modify too: the base-backup task
+  removes old segments.
+- The base-backup folder is written by `LAB\svc-caraslabdb` only.
+
+For folders on a local disk (elevated; on a share IT grants the same, with
+the computer account in place of `NetworkService`):
+
+```powershell
+New-Item -ItemType Directory -Force E:\CarasLabDB\wal-archive, E:\CarasLabDB\base-backups | Out-Null
+icacls E:\CarasLabDB\wal-archive /inheritance:r /grant:r "NT AUTHORITY\NetworkService:(OI)(CI)M" `
+    "LAB\svc-caraslabdb:(OI)(CI)M" "BUILTIN\Administrators:(OI)(CI)F"
+icacls E:\CarasLabDB\base-backups /inheritance:r /grant:r "LAB\svc-caraslabdb:(OI)(CI)M" `
+    "BUILTIN\Administrators:(OI)(CI)F"
+```
+
+**Once, as an administrator**, mark the archive folder as this server's:
+
+```powershell
+& "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\pitr_lab.py init-archive `
+    --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost `
+    \\fileserver\labshare\caraslabdb-wal
+```
+
+It refuses a folder that is not empty, writes `.caraslabdb-wal-archive.json`
+with the server's system identifier, and prints the lines for
+`postgresql.conf`, quoted for this machine. The helper refuses a folder
+without that file (which is what an unmounted share looks like) or with
+another server's identifier, so a segment never lands on the wrong disk or in
+another server's archive. Add the lines at the end of `postgresql.conf` in
+the data directory:
+
+```
+archive_mode = on
+archive_timeout = 300
+archive_command = '"C:\\Program Files\\Python312\\python.exe" "C:\\src\\CarasLabDB\\tools\\pitr_lab.py" archive-wal "\\\\fileserver\\labshare\\caraslabdb-wal" "%p" "%f"'
+```
+
+- In `postgresql.conf` a string is in single quotes and **every backslash is
+  written twice** (so the UNC path starts with four); the double quotes are
+  for `cmd.exe`, which runs the command. PostgreSQL fills in `%p` (the
+  segment's path, relative to the data directory) and `%f` (its name). A
+  path that holds `%` or `"` cannot be used. `wal_level` stays at its
+  default, `replica`.
+- `archive_mode` takes effect at a restart of the service (elevated:
+  `Restart-Service postgresql-x64-16`). Then force a segment and see it
+  arrive in the folder:
+
+  ```powershell
+  psql -X -U postgres -h localhost -d postgres -c "SELECT pg_switch_wal();"
+  psql -X -U postgres -h localhost -d postgres -c "SELECT last_archived_wal, last_archived_time, failed_count, last_failed_wal FROM pg_stat_archiver;"
+  ```
+
+  A failure is in the server log (`C:\Program Files\PostgreSQL\16\data\log`)
+  as a `pitr_lab: ERROR: ...` line.
+- A segment that cannot be archived stays in the data directory's `pg_wal`
+  folder and the server tries again every minute: nothing is lost, but
+  `pg_wal` grows until archiving works again (the check below alerts on it).
+  A segment already in the archive with the same bytes counts as archived;
+  one with other bytes is never overwritten (archiving stops and the check
+  fails).
+- Space: a forced switch writes a full 16 MB segment, so a day with
+  something written in every 5-minute window archives up to 288 segments
+  (4.5 GB); a quiet hour archives nothing. Segments are kept from the
+  oldest kept base backup on.
+
+**The base-backup task**, weekly, as `postgres` (the password file of §3.2).
+`pg_basebackup` makes a replication connection, which the installer's
+`pg_hba.conf` accepts from 127.0.0.1 (`host replication all 127.0.0.1/32
+scram-sha-256`; keep that line):
+
+```powershell
+& "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\pitr_lab.py base-backup `
+    --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost `
+    --archive-dir \\fileserver\labshare\caraslabdb-wal --keep 2 `
+    --log-file C:\ProgramData\CarasLabDB\base-backup.log `
+    --status-dir C:\ProgramData\CarasLabDB\status `
+    \\fileserver\labshare\caraslabdb-base
+```
+
+It writes `base_<stamp>`: the cluster in `pg_basebackup`'s plain format with
+its own WAL and a SHA-256 manifest, and `backup.json` (what was backed up,
+when by the server's clock, from which WAL segment). Every file is read back
+with `pg_verifybackup` before the folder is moved into place. It then waits
+(up to `--archive-wait`, 300 seconds) until the archive holds the backup's
+last WAL segment, and only then removes base backups beyond the newest
+`--keep` and the archived segments older than the oldest kept one; if the
+segment does not arrive it exits 1, keeping the new backup and removing
+nothing. With weekly backups and `--keep 2` the archive reaches back one to
+two weeks; the daily dumps reach back 30 days. Plain format and not tar,
+because `pg_verifybackup` of PostgreSQL 14 to 17 checks only a plain backup,
+and a restore uses the folder as it is.
+
+**The check task**, daily, also as `postgres` (it reads settings only a
+superuser reads):
+
+```powershell
+& "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\pitr_lab.py check `
+    --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost `
+    --archive-dir \\fileserver\labshare\caraslabdb-wal `
+    --log-file C:\ProgramData\CarasLabDB\wal-check.log `
+    --status-dir C:\ProgramData\CarasLabDB\status `
+    \\fileserver\labshare\caraslabdb-base
+```
+
+It exits 0 when all of this holds, and 1, listing every problem, when not:
+`archive_mode` on, `archive_command` set, `archive_timeout` on and not longer
+than `--max-wal-wait` (60 minutes); the folder is this server's archive; no
+archiving failure since the last success; no WAL waiting longer than 60
+minutes for the archive (an idle server archives nothing, which is fine: what
+counts is that everything written is archived, or that something was
+archived within the hour); the server's last archived file is in the folder;
+no segment missing after the oldest base backup; and the newest base backup
+no older than `--max-base-age` (192 hours) and passing `pg_verifybackup`
+again. Exit 2 is a usage error.
+
+Register both like the dashboard task (§3.3), the base backup with
+`New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 4:15am` and the check
+with `New-ScheduledTaskTrigger -Daily -At 8:05am`.
+
+### 4.6 Status files for the dashboard
+
+The backup, backup check, file verification, base-backup and WAL check tasks
+above are given `--status-dir C:\ProgramData\CarasLabDB\status`, and each
+writes one file there when it finishes, whatever the outcome:
+`backup.json`, `backup_check.json`, `verify_artifacts.json`,
+`base_backup.json` and `wal_check.json`. Each is a small JSON object (format
+`caraslabdb-task-status/1`: the task, the host, when it started and finished
+in UTC, the exit code, `ok`, a one-line summary, and after how many hours
+without a new file the task counts as stale, 26, or 192 for the weekly
+verification and base backup; `--status-stale-hours H` changes that). The
+live dashboard reads the folder; [`tools/task_status.py`](../tools/task_status.py)
+describes the format.
+
+- Create the folder once (`New-Item -ItemType Directory -Force
+  C:\ProgramData\CarasLabDB\status`); the tools do not create it.
+  `LAB\svc-caraslabdb` runs the tasks and the dashboard, so it needs Modify
+  there. Other tasks of the system write their own files to the same folder.
+- **The folder holds no secrets**: the summaries name files, sizes, counts and
+  errors, never a password. Only the service account and Administrators need
+  to write it.
+- A file is replaced in one step (written beside it, then renamed), so the
+  dashboard never reads half of one. A status file that cannot be written is
+  a warning in the task's output and never changes its exit code, so Task
+  Scheduler's result stays the alert.
+
+### 4.7 Schema drift check
+
+`tools\check_schema_drift.py` checks that `lab` still has the schema and the
+privileges that `design_docs\schema.sql` and `grants.sql` of the checkout
+(`C:\src\CarasLabDB`) give: that nobody changed a table, a function or a
+grant by hand, and that no upgrade was left half done. It creates a scratch
+database (`lab_drift_<UTC time>`; a database that already has the name is
+neither used nor dropped), sets it up as §1.2 and §1.3 set up `lab`, with
+the two scripts applied as the owner of `lab`'s schema (`lab_admin`),
+compares `pg_dump --schema-only` of the two, privileges included, and the
+privileges on the two databases, and drops the scratch database. It writes
+nothing to `lab`. Standard library only, with the PostgreSQL programs.
+
+It runs as `postgres`, like the backup: it creates a database, applies the
+scripts there as `lab_admin` (`SET ROLE`), and on PostgreSQL 14 only a
+superuser can set up the scratch database's schema `public` as §1.2 does.
+On 15 and later `lab_admin` given `CREATEDB` can run it instead, but then
+its password has to be in the service account's password file.
+
+**Grants by name.** §1.4 and §7 grant some privileges to logins by name,
+which `grants.sql` cannot know. The check lists every grant to a role other
+than `lab_rw`, `lab_ro`, `PUBLIC` and the owner as *deployment-specific*, and
+each must be in the file given with `--expected-grants`, one per line as the
+check prints it: one that is not, and a line of the file that is not
+granted, fail the check like any other difference. With the logins of §1.4,
+`C:\ProgramData\CarasLabDB\expected-grants.txt` is:
+
+```
+# Grants by name (deployment-windows.md §1.4, §7). Change this file when you grant or revoke one.
+GRANT INSERT ON TABLE lab.scan_file TO lab_scanner;
+GRANT INSERT ON TABLE lab.scan_run TO lab_scanner;
+GRANT INSERT ON TABLE lab.scan_run_result TO lab_scanner;
+```
+
+with a line more for a member who manages the directory list
+(`GRANT INSERT,UPDATE ON TABLE lab.scan_directory TO jdoe;`) or renames
+subjects (`GRANT ALL ON FUNCTION lab.fn_rename_subject(p_old text, p_new text) TO jdoe;`).
+The first run prints every such grant: check each, then put it in the file.
+
+A launcher, `C:\src\CarasLabDB\deploy\check-schema-drift.cmd` (a file of your
+own; `C:\ProgramData\CarasLabDB\status` must exist, `--report-dir` is
+created):
+
+```bat
+@echo off
+set PGHOST=localhost
+set PGPORT=5432
+set PGUSER=postgres
+"C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\check_schema_drift.py ^
+    --pg-bin "C:\Program Files\PostgreSQL\16\bin" -d lab ^
+    --expected-grants C:\ProgramData\CarasLabDB\expected-grants.txt ^
+    --report-dir C:\ProgramData\CarasLabDB\drift-reports ^
+    --status-dir C:\ProgramData\CarasLabDB\status ^
+    --log-file C:\ProgramData\CarasLabDB\schema-drift.log >> C:\ProgramData\CarasLabDB\schema-drift.out 2>&1
+exit /b %ERRORLEVEL%
+```
+
+Register it as `LAB\svc-caraslabdb` like the NAS search check (§4.4), with
+`New-ScheduledTaskTrigger -Daily -At 7:30am` and the name "CarasLabDB schema
+drift check".
+
+- **Exit codes.** 0 the same; 1 a difference: the output names each one and
+  the report in `--report-dir` (the list and a unified diff of the two
+  dumps); 2 a usage or connection error, a scratch name already taken, or a
+  scratch database that could not be dropped (the message names it: drop it
+  by hand).
+- **After an upgrade** (§6) `lab` is compared with the checkout: update the
+  checkout in the same window (step 6), or the next run reports the new
+  version as a difference.
+- **Any other difference** means `lab` was changed outside a migration. Read
+  the report, put `lab` (or the repository) right, and run the check by hand.
+- `--status-dir` writes `schema_drift.json` (format
+  `caraslabdb-task-status/1`) when each run ends, for monitoring.
+
 ---
 
 ## 5. Restore runbook
@@ -962,6 +1254,99 @@ psql -U postgres -d postgres -c "DROP DATABASE lab_restored;"
 On a new server, install the same PostgreSQL major version (or newer), then
 restore with the role step included: the `.globals.sql` brings back every
 login with its password.
+
+### 5.1 Point-in-time recovery
+
+*(Run on Linux in this repository's testing, by `tests/check_pitr.py`; the
+Windows commands below are not verified.)*
+
+A point-in-time recovery builds a **new cluster** from a base backup and the
+WAL archive (§4.5), stopped at a moment you choose, on another port; nothing
+of the running server is touched. A cluster holds every database and role, so
+the `lab` database is then taken out of it with `backup_lab.py` and put into
+production with `restore_lab.py`, as in §5. Use it
+
+- after the server's disk is lost: recover **to the end of the archive**
+  (everything up to the last archived segment, at most `archive_timeout`
+  before the loss);
+- after a mistake whose time is known (a wrong import, say): recover **to a
+  moment just before it**.
+
+1. Build the new data directory, as an administrator. The folder must not
+   exist, or be empty; nothing is ever written into one that holds anything:
+
+   ```powershell
+   & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\pitr_lab.py prepare-restore `
+       --pg-bin "C:\Program Files\PostgreSQL\16\bin" `
+       --archive-dir \\fileserver\labshare\caraslabdb-wal `
+       --target-time 2026-11-29T14:05:00-05:00 --new-port 5433 `
+       \\fileserver\labshare\caraslabdb-base D:\CarasLabDB\pitr\lab_1405
+   ```
+
+   The time needs its UTC offset (`-05:00`, `+01:00` or `Z`); one without is
+   refused, never guessed. `--end-of-archive` in place of `--target-time`
+   recovers everything archived (it refuses an archive with a segment
+   missing after the base backup, where replay would stop without an error).
+   It takes the newest base backup that ended before the target
+   (`--backup base_<stamp>` names one), copies it, checks the copy with
+   `pg_verifybackup`, and adds `recovery.signal` and, at the end of
+   `postgresql.auto.conf`, the recovery settings, port 5433, `localhost`
+   only and `archive_mode = off` (the copy never writes into the archive).
+   At the target it pauses (`--target-action pause`, the default).
+2. Start it (the account needs read access to the archive folder):
+
+   ```powershell
+   & "C:\Program Files\PostgreSQL\16\bin\pg_ctl.exe" -D D:\CarasLabDB\pitr\lab_1405 `
+       -l D:\CarasLabDB\pitr\lab_1405\restore.log start
+   ```
+
+   It replays the WAL to the target and pauses; its log says `recovery
+   stopping before commit of transaction ...` and `pausing at the end of
+   recovery`. A target later than anything archived ends with `recovery
+   ended before configured recovery target was reached`, and the server
+   stops: choose an earlier time, or `--end-of-archive`.
+3. Look before keeping it (`psql` needs a password-file line for port 5433,
+   `localhost:5433:*:postgres:...`, beside the one of §3.2):
+
+   ```powershell
+   psql -X -h localhost -p 5433 -U postgres -d lab -c "SELECT pg_is_in_recovery(), pg_get_wal_replay_pause_state(), pg_last_xact_replay_timestamp();"
+   psql -X -h localhost -p 5433 -U postgres -d lab -c "SELECT * FROM lab.fn_check_integrity();"
+   ```
+
+   The first gives `t`, `paused` and the time of the last commit replayed
+   (at or before the target). Check the rows you expect. To recover further
+   instead, stop it, set a later `recovery_target_time` at the end of its
+   `postgresql.auto.conf` and start it again (replay only goes forward; for
+   an earlier moment, build a new folder).
+4. Open it: `SELECT pg_wal_replay_resume();` as `postgres` on port 5433. It
+   leaves recovery and accepts writes, on a new timeline, still not
+   archiving.
+5. Take the database out, then follow §5 from step 1 (stop the clients),
+   with this set in step 2:
+
+   ```powershell
+   & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\backup_lab.py `
+       --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost --port 5433 `
+       -d lab D:\CarasLabDB\pitr\out
+   & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\restore_lab.py `
+       --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost --port 5432 `
+       D:\CarasLabDB\pitr\out\lab_<stamp>.dump lab_restored
+   ```
+
+   (`D:\CarasLabDB\pitr\out` must exist.) Entries made after the target are
+   not in it and must be entered again.
+6. Once the restored database is in service, stop the recovered cluster
+   (`pg_ctl.exe -D D:\CarasLabDB\pitr\lab_1405 stop`) and delete its folder.
+
+After a lost disk, on the repaired or new server, install PostgreSQL first
+(§1.1) and recover as above. The installer's new cluster has another system
+identifier: give it a new, empty archive folder (`init-archive` refuses the
+old one, which stays as it is until you are done) and take a base backup at
+once.
+
+**A restore drill** (after setup, then every few months): steps 1 to 4 to a
+moment of yesterday, a look at an entry you know, then step 6.
+`tests/check_pitr.py` runs the same drill end to end on throw-away clusters.
 
 ---
 
@@ -1091,9 +1476,18 @@ text) FROM jdoe;`.
       login; an entry saved there appears in `lab.observation_active` with
       `recorded_login` = that login, and in the subject's CSV under the CSV
       root. `http://<server>:8779/` is not reachable from another machine.
+      With the "CarasLabDB forms" task stopped, the page still opens there
+      (its *Unsent* tab says the page is kept in the browser), an entry made
+      is kept, and it is sent once the task runs again and the member signs
+      in.
 - [ ] The backup task has produced a set in the backup directory and in the
       `--copy-to` directory, and the check task succeeds.
 - [ ] A restore drill (§5) ended with `restore_lab: OK`.
+- [ ] `pg_stat_archiver` shows segments archived into the archive folder, the
+      WAL check task exits 0, and a point-in-time drill (§5.1) paused at its
+      target with the rows expected.
+- [ ] `C:\ProgramData\CarasLabDB\status` holds a status file of each task
+      given `--status-dir` (§4.6).
 - [ ] The verifier and integrity tasks ran and logged.
 - [ ] The NAS search task ran and logged, its runs ended `ok`
       (`lab.scan_directory_status.last_run_outcome`), and the check task
@@ -1147,9 +1541,14 @@ can be sure of it; where it says **confirm with IT**, the answer is yours.
   with the server's time and those timestamps are part of the lab's
   permanent record, so the clock must stay synchronised.
 - **Backups** go to a directory on the server and to an off-machine share
-  (`--copy-to`, §4.1); 30 days are kept by default. Where the off-machine copy
-  should live and whether it is itself backed up: **confirm with IT**.
-- **Credentials** on the machine: the `postgres` password (backup job), and
+  (`--copy-to`, §4.1); 30 days are kept by default. The WAL archive and the
+  base backups (§4.5) go to a share off the machine as well, which the
+  PostgreSQL service's account (with the EDB installer, `NetworkService`: the
+  computer account on the network) must be able to write. Where the
+  off-machine copies should live and whether they are themselves backed up:
+  **confirm with IT**.
+- **Credentials** on the machine: the `postgres` password (backup jobs and
+  the schema drift check), and
   the dashboard and verifier passwords, in the service account's password
   file with an ACL restricted to that account and Administrators (§3.2).
   The `lab_admin` password is held by the lab's administrator. Where IT
@@ -1157,9 +1556,12 @@ can be sure of it; where it says **confirm with IT**, the answer is yours.
 - **Certificates** for PostgreSQL TLS (§1.6) and for the dashboard's HTTPS
   binding (§3.4), for the server's DNS names, from the campus CA.
 - **Browser storage for the forms page.** The forms page (§3.6) keeps an
-  entry in the browser until the server confirms it. A browser policy that
-  clears site data when the browser closes would delete an entry not yet
-  sent; exempt the forms address from it. The page is served over HTTPS
+  entry in the browser until the server confirms it, and a copy of the page
+  and of what it read (a service worker's cache and IndexedDB) so that it
+  works while the server is down. A browser policy that clears site data
+  when the browser closes would delete an entry not yet sent, and the copy;
+  exempt the forms address from it, and do not block service workers for
+  it. The page is served over HTTPS
   with Windows Authentication, so the site should be in the browsers'
   intranet zone (or `AuthServerAllowlist`) for sign-on without a prompt.
   **Confirm with IT.**

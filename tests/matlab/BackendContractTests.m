@@ -550,6 +550,29 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", b.bundle_id))), 0);
         end
 
+        function aNameTheDatabaseDoesNotTakeIsRefusedAndItsRecordHeld(tc, Kind)
+            % printable ASCII only, none of < > : " | ? *: the backend refuses such a path (the
+            % database's CHECK, the fake's copy of it) and writes nothing; a record naming one is
+            % held where it is made, and never sent
+            tc.start(Kind);
+            names = ["caf" + char(233) + ".mat", "cafe" + char(769) + ".mat", "what?.mat", "a:b.mat"];
+            for name = names
+                req = tc.request("behavior", struct("task", "detect"));
+                req.Outputs = struct("artifact_id", labclient.Bundles.newId(), "storage_root_id", tc.RootId, ...
+                    "relative_path", tc.rel(name), "checksum", labclient.fileSha256(name, Text=true), ...
+                    "size_bytes", 1, "role", "raw", "format", "mat", "attributes_json", "{}", "replaces", "");
+                tc.verifyError(@() tc.Be.recordEvent(req), ?MException, name);
+                tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", req.EventId))), 0, "nothing written: " + name);
+            end
+            b = tc.behavior("na" + char(239) + "ve.mat", 1);
+            tc.send(b);
+            tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "held", tc.said(b.bundle_id));
+            n = labclient.Outbox.note(b.bundle_id, "held");
+            tc.verifyTrue(any(n.flags == labclient.Outbox.NotSendable));
+            tc.verifySubstring(n.reason, "U+00EF");
+            tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", b.bundle_id))), 0);
+        end
+
         function aDatasetsRecordingMakesItsSession(tc, Kind)
             % a record about a dataset folder, through its tool's hooks: the session is made, the event is in it
             tc.start(Kind);

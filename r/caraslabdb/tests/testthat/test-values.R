@@ -36,12 +36,15 @@ test_that("a wildcard is for filters only", {
 
 test_that("variable names are normalised like lab.fn_canonical_variable", {
   expect_equal(normalize_variable_name(" Probe   Depth "), "probe depth")
-  expect_equal(normalize_variable_name(c("ISI_ms", "a\tb\n c")), c("isi_ms", "a b c"))
-  # Unicode white space (a no-break space pasted from a spreadsheet) is white space.
-  expect_equal(normalize_variable_name(c("Probe\u00a0Depth", "\u3000probe\u2003 \u2028depth\u0085")),
-               c("probe depth", "probe depth"))
+  expect_equal(normalize_variable_name(c("ISI_ms", "a\tb\n c", " A\vB\fC\r ")),
+               c("isi_ms", "a b c", "a b c"))
+  # Nothing outside ASCII is folded (the database folds nothing outside it): a
+  # no-break space, other Unicode white space, a letter whose lower case is ASCII
+  # under some collations (U+0130, the Kelvin sign) and accented letters are refused.
   for (name in list("", "9lives", "probe.depth", strrep("a", 64), "naïve", NA_character_,
-                    "probe\u200bdepth")) {
+                    "probe\u200bdepth", "Probe\u00a0Depth", "\u3000probe",
+                    "probe\u2003depth", "depth\u0085", "\u0130d", "\u212aelvin",
+                    "\u00c9TAT")) {
     expect_caras(normalize_variable_name(name), "invalidVariableName")
   }
 })
