@@ -7,15 +7,19 @@ Writes three files to BACKUP_DIR, all named <db>_<YYYYmmdd_HHMMSS>:
     .globals.sql  pg_dumpall --globals-only: every role, its password hash and
                   its group memberships. Without it a restore on a new server
                   has data but no logins and no privileges.
-    .manifest     schema version and row count of every lab table, read just
-                  before the dump; restore_lab.py compares against it.
+    .manifest     schema version and row count of every lab table, read in the
+                  snapshot the dump is taken in (pg_dump --snapshot), so it
+                  counts exactly the rows the dump holds; restore_lab.py
+                  compares against it.
 
 The set is written to a hidden work directory first and moved into place only
-after the dump has been read back with `pg_restore --list` and is seen to hold
-the lab schema, so a failed run never leaves an empty or partial file that
-looks like a backup. Older sets are pruned only after a new one is in place
-(and copied, with --copy-to). Any failure exits non-zero with a message on
-stderr, and on the last line of --log-file if one is given.
+after the dump has been read back -- its table of contents holds the lab
+schema, and pg_restore reads it to its end, every data block present and
+intact -- so a failed run never leaves an empty or partial file that looks
+like a backup; --check reads the newest dump back the same way. Older sets
+are pruned only after a new one is in place (and copied, with --copy-to).
+Any failure exits non-zero with a message on stderr, and on the last line of
+--log-file if one is given.
 
     python tools/backup_lab.py [options] BACKUP_DIR
     python tools/backup_lab.py --check HOURS [options] BACKUP_DIR
@@ -55,17 +59,30 @@ PROG = "backup_lab"
 SET_EXTENSIONS = ("manifest", "globals.sql", "dump")
 
 # Schema version and exact row counts of every lab table, in one snapshot.
-# restore_lab.py runs the same statement against the restored database.
-MANIFEST_SQL = """\
-BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+# restore_lab.py runs the same statement (MANIFEST_SQL) against the restored
+# database.
+MANIFEST_QUERIES = """\
 SELECT 'schema_version|' || max(version) FROM lab.schema_version;
 SELECT format('SELECT %L || count(*) FROM %I.%I',
               'rows.' || c.relname || '|', n.nspname, c.relname)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'lab' AND c.relkind = 'r'
 ORDER BY c.relname \\gexec
-COMMIT;
 """
+MANIFEST_SQL = ("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n" + MANIFEST_QUERIES
+                + "COMMIT;\n")
+
+# The backup counts in the snapshot pg_dump dumps. A psql session exports a
+# snapshot (EXPORT_SNAPSHOT_SQL; it reads no table, so it holds no table lock
+# that a waiting ALTER could queue pg_dump behind) and stays in its
+# transaction while pg_dump runs with --snapshot and the manifest is then
+# counted in the same snapshot (SNAPSHOT_MANIFEST_SQL). The manifest thus
+# counts exactly the rows the dump holds, whatever is written meanwhile.
+EXPORT_SNAPSHOT_SQL = ("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+                       "SELECT pg_export_snapshot();\n")
+SNAPSHOT_MANIFEST_SQL = ("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+                         "SET TRANSACTION SNAPSHOT :'snapshot';\n" + MANIFEST_QUERIES
+                         + "COMMIT;\n")
 
 
 class Fail(Exception):
@@ -103,6 +120,12 @@ class Pg:
         return subprocess.run(self.prefix + [self.tool(name)] + list(args),
                               env=self.env, **kwargs)
 
+    def start(self, name, args):
+        """Start a program with pipes to its stdin, stdout and stderr."""
+        return subprocess.Popen(self.prefix + [self.tool(name)] + list(args), env=self.env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+
     def write_archive(self, name, args, path):
         """Run a dump program, with its output in `path`."""
         if self.prefix:           # the container cannot see host paths
@@ -110,23 +133,35 @@ class Pg:
                 return self.run(name, args, stdout=out)
         return self.run(name, list(args) + ["--file=" + path], stdout=subprocess.PIPE)
 
-    def read_archive(self, args, path):
-        """Run pg_restore on the archive `path`; stdout is captured."""
+    def read_archive(self, args, path, stdout=subprocess.PIPE):
+        """Run pg_restore on the archive `path`; stdout is captured by default."""
         if self.prefix:
             with open(path, "rb") as src:
-                return self.run("pg_restore", args, stdin=src, stdout=subprocess.PIPE)
-        return self.run("pg_restore", list(args) + [path], stdout=subprocess.PIPE)
+                return self.run("pg_restore", args, stdin=src, stdout=stdout)
+        return self.run("pg_restore", list(args) + [path], stdout=stdout)
 
 
 def stderr_of(result):
     return result.stderr.decode("utf-8", "replace").strip() if result.stderr else ""
 
 
-def dump_is_readable(pg, path):
-    """The archive lists the lab schema's event table: it is a CarasLabDB dump,
-    complete enough to be read, and not a dump of some other database."""
-    result = pg.read_archive(["--list"], path)
-    return result.returncode == 0 and b" TABLE DATA lab event " in result.stdout
+def dump_problem(pg, path):
+    """Why the archive is not a readable CarasLabDB dump, or None.
+
+    Its table of contents must list the lab schema's event table (a dump of
+    this database, not of some other one), and pg_restore must read it to its
+    end: `--list` reads only the table of contents, which a truncated dump
+    still has. The script it writes goes to stdout, sent to the null device
+    (a path would be one inside the container under --pg-exec)."""
+    listing = pg.read_archive(["--list"], path)
+    if listing.returncode != 0:
+        return "pg_restore cannot list it: %s" % stderr_of(listing)
+    if b" TABLE DATA lab event " not in listing.stdout:
+        return "it holds no lab.event table"
+    full = pg.read_archive(["--file=-"], path, stdout=subprocess.DEVNULL)
+    if full.returncode != 0:
+        return "pg_restore cannot read it to its end: %s" % stderr_of(full)
+    return None
 
 
 def set_files(directory, db):
@@ -149,8 +184,9 @@ def check(pg, args):
     if newest is None:
         raise Fail("no %s_*.dump newer than %d h in %s"
                    % (args.dbname, args.check, args.backup_dir))
-    if not dump_is_readable(pg, newest):
-        raise Fail("%s is not a readable CarasLabDB dump" % newest)
+    problem = dump_problem(pg, newest)
+    if problem:
+        raise Fail("%s is not a readable CarasLabDB dump: %s" % (newest, problem))
     globals_file = newest[:-len("dump")] + "globals.sql"
     if not os.path.isfile(globals_file) or os.path.getsize(globals_file) == 0:
         raise Fail("%s is missing or empty" % globals_file)
@@ -186,31 +222,61 @@ def backup(pg, args):
     try:
         staged = {ext: os.path.join(work, "%s.%s" % (base, ext)) for ext in SET_EXTENSIONS}
 
-        # 1. Manifest.
-        result = pg.run("psql", ["-X", "-At", "-q", "-w", "-v", "ON_ERROR_STOP=1", "-d", db],
-                        input=MANIFEST_SQL.encode("utf-8"), stdout=subprocess.PIPE)
-        if result.returncode != 0:
-            raise Fail("could not read database %s (is it a CarasLabDB database, and may "
-                       "this login read it?): %s" % (db, stderr_of(result)))
-        manifest = result.stdout.decode("utf-8").replace("\r\n", "\n")
-        if not re.match(r"schema_version\|\d+\n", manifest):
-            raise Fail("manifest for %s has no schema version" % db)
-        with open(staged["manifest"], "w", encoding="utf-8", newline="\n") as out:
-            out.write(manifest)
+        # 1. A snapshot, exported by a transaction that stays open until the
+        #    dump and the manifest have both been taken in it.
+        psql_args = ["-X", "-At", "-q", "-w", "-v", "ON_ERROR_STOP=1", "-d", db]
+        holder = pg.start("psql", psql_args)
+        try:
+            try:
+                holder.stdin.write(EXPORT_SNAPSHOT_SQL.encode("utf-8"))
+                holder.stdin.flush()
+            except OSError:
+                pass              # psql has stopped; its stderr says why
+            snapshot = holder.stdout.readline().decode("utf-8").rstrip("\r\n")
+            if not snapshot:
+                _out, err = holder.communicate()
+                raise Fail("could not open a transaction on database %s: %s"
+                           % (db, err.decode("utf-8", "replace").strip()))
+            if not re.fullmatch(r"[0-9A-Fa-f-]+", snapshot):
+                raise Fail("could not export a snapshot of %s (got %r)" % (db, snapshot))
 
-        # 2. The database, custom format.
-        result = pg.write_archive("pg_dump", ["--format=custom", "--no-password",
-                                              "--dbname=" + db], staged["dump"])
-        if result.returncode != 0:
-            raise Fail("pg_dump of %s failed: %s" % (db, stderr_of(result)))
-        if not os.path.isfile(staged["dump"]) or os.path.getsize(staged["dump"]) == 0:
-            raise Fail("pg_dump of %s produced an empty file" % db)
+            # 2. The database, custom format, in that snapshot.
+            result = pg.write_archive("pg_dump", ["--format=custom", "--no-password",
+                                                  "--snapshot=" + snapshot,
+                                                  "--dbname=" + db], staged["dump"])
+            if result.returncode != 0:
+                raise Fail("pg_dump of %s failed: %s" % (db, stderr_of(result)))
+            if not os.path.isfile(staged["dump"]) or os.path.getsize(staged["dump"]) == 0:
+                raise Fail("pg_dump of %s produced an empty file" % db)
 
-        # 3. Read it back.
-        if not dump_is_readable(pg, staged["dump"]):
-            raise Fail("the new dump cannot be listed by pg_restore, or holds no lab.event table")
+            # 3. Manifest, in the same snapshot: the rows the dump holds.
+            result = pg.run("psql", psql_args + ["-v", "snapshot=" + snapshot],
+                            input=SNAPSHOT_MANIFEST_SQL.encode("utf-8"),
+                            stdout=subprocess.PIPE)
+            if result.returncode != 0:
+                raise Fail("could not read database %s in the dump's snapshot (is it a "
+                           "CarasLabDB database, and may this login read it?): %s"
+                           % (db, stderr_of(result)))
+            manifest = result.stdout.decode("utf-8").replace("\r\n", "\n")
+            if not re.match(r"schema_version\|\d+\n", manifest):
+                raise Fail("manifest for %s has no schema version" % db)
+            with open(staged["manifest"], "w", encoding="utf-8", newline="\n") as out:
+                out.write(manifest)
+        finally:
+            # The snapshot is no longer needed.
+            if holder.returncode is None:
+                try:
+                    holder.communicate(b"COMMIT;\n", timeout=60)
+                except subprocess.TimeoutExpired:
+                    holder.kill()
+                    holder.communicate()
 
-        # 4. Roles, password hashes and memberships (cluster-wide, not in pg_dump).
+        # 4. Read it back, to its end.
+        problem = dump_problem(pg, staged["dump"])
+        if problem:
+            raise Fail("the new dump is not a readable CarasLabDB dump: %s" % problem)
+
+        # 5. Roles, password hashes and memberships (cluster-wide, not in pg_dump).
         globals_args = ["--globals-only", "--no-password"]
         if args.no_role_passwords:
             globals_args.append("--no-role-passwords")
@@ -225,12 +291,12 @@ def backup(pg, args):
         if b"database cluster dump complete" not in roles:
             raise Fail("the roles dump is incomplete")
 
-        # 5. In place.
+        # 6. In place.
         final = {ext: os.path.join(directory, "%s.%s" % (base, ext)) for ext in SET_EXTENSIONS}
         for ext in SET_EXTENSIONS:
             os.replace(staged[ext], final[ext])
 
-        # 6. Second copy on other storage, verified byte for byte.
+        # 7. Second copy on other storage, verified byte for byte.
         if args.copy_to:
             copy_work = tempfile.mkdtemp(prefix=".backup_lab.", dir=args.copy_to)
             for ext in SET_EXTENSIONS:
@@ -247,7 +313,7 @@ def backup(pg, args):
         if copy_work:
             shutil.rmtree(copy_work, ignore_errors=True)
 
-    # 7. Prune, only now that a verified new set exists.
+    # 8. Prune, only now that a verified new set exists.
     removed = prune(directory, db, args.keep_days)
     if args.copy_to:
         prune(args.copy_to, db, args.keep_days)
