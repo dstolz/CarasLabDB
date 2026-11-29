@@ -3053,6 +3053,88 @@ def apply_refuses_each_change_of_the_database_since_the_scan():
     w.off()
 
 
+def move_event(event_id, subject, root_id, label):
+    """Correct EVENT_ID (a recording) into a new session, as another client would; its id."""
+    session_id = q1("INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path) "
+                    "VALUES (%s, %s, %s, %s) RETURNING session_id::text",
+                    (subject, label, root_id, "elsewhere/" + label))
+    new = q1("INSERT INTO lab.event (event_type, subject_id, session_id, occurred_at, "
+             "supersedes) VALUES ('recording', %s, %s::uuid, now(), %s::uuid) "
+             "RETURNING event_id::text", (subject, session_id, event_id))
+    conn.execute("INSERT INTO lab.recording_event (event_id) VALUES (%s::uuid)", (new,))
+    return session_id
+
+
+@named
+def apply_refuses_a_paired_session_whose_recording_moved_since_the_scan():
+    w = World("pairmoved")
+    e, i = w.pair()
+    local = World("local")
+    sub = {k: w.subject(k) for k in range(1, 7)}
+    # Subjects 1 and 2: register (the recording is registered, the session is new). 3 and 4:
+    # correct (the session is registered with its recording; its file then says other
+    # trials). 5 and 6: move_session (the session is registered on its own; its recording
+    # arrives later). The recordings of 1, 3 and 5 move to another session after the scan.
+    recs, behs = {}, {}
+    for k in (1, 2, 3, 4):
+        recs[k] = recording(w, sub[k], "260307_101800")
+    for k in (3, 4, 5, 6):
+        behs[k] = session(w, sub[k], "260307T101500")
+    w.ok(i, times=2)
+    w.ok(e, times=2)
+    arts = w.artifacts()
+    old = {k: arts[next(iter(behs[k]))]["event"] for k in (3, 4, 5, 6)}
+    check(all(arts[next(iter(behs[k]))]["session"] == arts[next(iter(recs[k]))]["session"]
+              for k in (3, 4))
+          and all(arts[next(iter(behs[k]))]["session"] not in
+                  {a["session"] for p, a in arts.items() if p.startswith(I + "/")}
+                  for k in (5, 6)), "before the scan: %s" % {p: a["session"] for p, a in
+                                                              arts.items()})
+    for k in (1, 2):
+        behs[k] = session(w, sub[k], "260307T101500")
+    for k in (3, 4):
+        rel = next(iter(behs[k]))
+        behs[k] = {w.write(rel, mat(rel + " again", "epsych_n3_u.mat")): None}
+    for k in (5, 6):
+        recs[k] = recording(w, sub[k], "260307_101800")
+    code, out, plan = scan(w, e, i)
+    planned = {(g["subject_id"], g["kind"]): g for g in groups_of(plan).values()}
+    want = {1: "register", 2: "register", 3: "correct", 4: "correct", 5: "move_session",
+            6: "move_session"}
+    check(code == 0 and {k: planned[(sub[k], "behavior")]["action"] for k in want} == want
+          and [planned[(sub[k], "recording")]["action"] for k in (5, 6)] == ["register"] * 2,
+          "the scan: %s" % {k: (g["action"], g.get("reason_code")) for k, g in planned.items()})
+    rec_keys = [planned[(sub[k], "recording")]["key"] for k in (5, 6)]
+    code, out = apply(w, plan, "--only", rec_keys[0], "--only", rec_keys[1])
+    check(code == 0, "apply of the recordings of 5 and 6: %d %s" % (code, out))
+    arts = w.artifacts()
+    moved = {k: move_event(arts[next(iter(recs[k]))]["event"], sub[k], local.root_id,
+                           "moved-%d-%s" % (k, TAG)) for k in (1, 3, 5)}
+    keys = {k: planned[(sub[k], "behavior")]["key"] for k in want}
+    code, out = apply(w, plan, *[x for k in sorted(keys) for x in ("--only", keys[k])])
+    lines = {k: [line for line in out.splitlines() if keys[k] in line] for k in keys}
+    arts = w.artifacts()
+    for k in (1, 3, 5):
+        check(any(line.startswith("REFUSED  %s (%s): the recording it pairs with" % (keys[k],
+                                                                                    want[k]))
+                  and "in session %s" % moved[k] in line for line in lines[k]),
+              "subject %d (%s), its recording moved: %s" % (k, want[k], out))
+    check(next(iter(behs[1])) not in arts
+          and q1("SELECT count(*) FROM lab.event WHERE supersedes = ANY(%s::uuid[])",
+                 ([old[3], old[5]],)) == 0, "something was written for a refused group")
+    for k in (2, 4, 6):
+        check(("applied  %s (%s)" % (keys[k], want[k])) in lines[k],
+              "subject %d (%s), its recording in place: %s" % (k, want[k], out))
+        where = q1("SELECT session_id::text FROM lab.artifact_present WHERE storage_root_id = "
+                   "%s AND relative_path = %s", (w.root_id, next(iter(behs[k]))))
+        check(where == arts[next(iter(recs[k]))]["session"] and (k == 2 or q1(
+            "SELECT session_id::text FROM lab.event WHERE supersedes = %s::uuid", (old[k],))
+            == where), "subject %d: the session is not with its recording" % k)
+    check(code == 1, "apply exited %d: %s" % (code, out))
+    w.off()
+    local.off()
+
+
 @named
 def apply_only_carries_out_the_groups_named():
     w = World("only")

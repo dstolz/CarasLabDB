@@ -441,10 +441,9 @@ records:
     SHA-256); a clash with a session of another client does not hold it
     before the files are read. An ePsych session paired with a recording is
     added only to an event in the recording's session (else
-    `copy_session_mismatch`, by `run` and `scan`; `apply` checks the
-    recording again), never apart from it. Some but not all of its data
-    files in other events is `copy_partial` (in an event this tool wrote:
-    `duplicate_content`):
+    `copy_session_mismatch`, by `run` and `scan`), never apart from it.
+    Some but not all of its data files in other events is `copy_partial` (in
+    an event this tool wrote: `duplicate_content`):
     `run` never adds part of a recording to another event, and `scan` plans
     `attach_copy` with the rest only when every matching file is in one event
     of the same type and subject. A file another client registered with md5 is
@@ -459,11 +458,14 @@ records:
     unless its `reviewed.group_basis` equals the plan's (files with sizes and
     mtimes, subject, session, time, detail, pairing), the plan's listing is at
     least the directory's current `min_age_min` old, and the database is as
-    the scan found it (`expect`). It reads files to their end again only
-    with `--reread`; otherwise every SHA-256 comes from the plan. The plan's
-    digest line is a plain SHA-256 (accident, not tampering), its database
-    identity cannot tell a physical clone, and `reviewed.FORMAT` changes with
-    the plan's shape.
+    the scan found it (`expect`); a paired ePsych session (`register`,
+    `attach_copy`, `correct`, `move_session`) also needs its recording's
+    event still active and in the session the plan names, checked inside the
+    group's transaction (`reviewed.paired_recording`). It reads files to their
+    end again only with `--reread`; otherwise every SHA-256 comes from the
+    plan. The plan's digest line is a plain SHA-256 (accident, not
+    tampering), its database identity cannot tell a physical clone, and
+    `reviewed.FORMAT` changes with the plan's shape.
   - **One transaction per group** (session, event, artifacts, `ok`
     verifications, memory rows). Ids are `uuid5` of fixed text under a
     namespace that never changes, the event keeps its digest in

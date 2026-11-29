@@ -904,11 +904,17 @@ nothing is written (the first bullet).
   paths, each registered file still current and present, the active artifacts
   of an event being corrected, the sessions involved and their paths, a
   session about to be made not blocked, and the events that hold the raw
-  bytes of a copy. The copy of a paired session goes to an event in its
-  recording's session: the recording must be registered there still (in a
-  dry run, a recording the plan registers in it counts). A paired session is
-  applied after its recording (the plan lists the recordings first): its
-  session must exist by then, or the group is refused.
+  bytes of a copy. A paired session is applied after its recording (the plan
+  lists the recordings first): its session must exist by then, or the group
+  is refused.
+- A paired ePsych session (`register`, `attach_copy`, `correct`,
+  `move_session`) goes into its recording's session, the session the plan
+  names for its event: inside the group's transaction, the recording's event
+  must still be registered there (its current version, not retracted, in
+  that session; in a dry run, a recording the plan registers in it counts).
+  A recording corrected into another session, or retracted, since the scan
+  refuses the group, and nothing is written apart from it. (`add_files`
+  only adds files to the session's own event, wherever that is.)
 - With `--reread`: each file the action writes is read to its end again, a
   `.mat` of an ePsych session is checked structurally again, and the SHA-256
   is the plan's. Without it the files are **not read again**: `apply` takes

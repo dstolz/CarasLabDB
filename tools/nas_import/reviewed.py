@@ -736,19 +736,25 @@ def check_files(root_path: str, rec: dict) -> None:
                   "gone" if seen is None else "%d bytes, mtime_ns %d" % seen))
 
 
-def recording_of_copy(plan: PlanFile, s, now: dict, g: Group, rec: dict, dry_run: bool
-                      ) -> str | None:
-    """The event of the recording a paired ePsych session's copy goes with, else None.
+# The actions that put a paired ePsych session's event (its own, new or corrected, or the
+# event of another client its files are a copy of) into the session of its recording.
+PAIRED_ACTIONS = ("register", "attach_copy", "correct", "move_session")
 
-    ``attach_copy`` of an ePsych session paired with a recording adds its files
-    to an event in the recording's session (``scan`` holds the group
-    ``copy_session_mismatch`` otherwise). The recording must still be
-    registered, as the listing made again (S, NOW) finds it: :class:`Refused`
-    when it is not, except in a dry run in which this plan registers it in
-    that session. :func:`check_database` then compares its session inside the
-    group's transaction. None when there is nothing to compare.
+
+def paired_recording(plan: PlanFile, s, now: dict, g: Group, rec: dict, dry_run: bool
+                     ) -> str | None:
+    """The event of the recording a paired ePsych session goes with, else None.
+
+    A ``register``, ``attach_copy``, ``correct`` or ``move_session`` of an
+    ePsych session paired with a recording puts its event into the session of
+    that recording (``event.session_id`` of the plan). The recording must
+    still be registered, as the listing made again (S, NOW) finds it:
+    :class:`Refused` when it is not, except in a dry run in which this plan
+    registers it in that session. :func:`check_database` then compares its
+    session inside the group's transaction. None when there is nothing to
+    compare.
     """
-    if rec["action"] != "attach_copy" or not (
+    if rec["action"] not in PAIRED_ACTIONS or not (
             g.kind == "behavior" and g.pairing is not None and g.pairing.status == "paired"):
         return None
     partner = now.get(g.pairing.partner_key)
@@ -757,11 +763,11 @@ def recording_of_copy(plan: PlanFile, s, now: dict, g: Group, rec: dict, dry_run
         return found.asked_id
     planned = [x for x in plan.groups if x["key"] == g.pairing.partner_key
                and x["action"] in ACTIONS]
-    _check(dry_run and bool(planned)
-           and planned[0]["event"]["session_id"] == rec["event"]["session_id"],
-           "the recording it pairs with, %s, is not registered: its files are not added to "
-           "event %s apart from it" % (g.pairing.partner_key, rec["event"]["id"]))
-    return None
+    if dry_run and planned and planned[0]["event"]["session_id"] == rec["event"]["session_id"]:
+        return None
+    raise Refused("the recording it pairs with, %s, is not registered%s: nothing is written for "
+                  "this session apart from it" % (g.pairing.partner_key,
+                                                  "; apply its group first" if planned else ""))
 
 
 def check_database(db: Database, d: Directory, rec: dict, dry_sessions=frozenset(),
@@ -769,8 +775,9 @@ def check_database(db: Database, d: Directory, rec: dict, dry_sessions=frozenset
     """The database is as the scan found it for this group, else :class:`Refused`.
 
     DRY_SESSIONS: the sessions a dry run would have made by now. RECORDING: the
-    event of the recording a paired session's copy goes with
-    (:func:`recording_of_copy`), which must be in the copy's event's session.
+    event of the recording a paired session goes with (:func:`paired_recording`):
+    its current version must not be retracted and must be in the session the
+    plan puts the group's event in.
     """
     expect = rec["expect"]
     want = expect["event"]
@@ -793,8 +800,8 @@ def check_database(db: Database, d: Directory, rec: dict, dry_sessions=frozenset
                  else "in session %s" % fact.session_id)
         _check(fact is not None and not fact.retracted
                and fact.session_id == rec["event"]["session_id"],
-               "the recording it pairs with (event %s) is %s, not in session %s of event %s: "
-               "its files are not added there apart from it"
+               "the recording it pairs with (event %s) is %s, not in session %s, where the "
+               "plan puts event %s: nothing is written there apart from it"
                % (recording, where, rec["event"]["session_id"], rec["event"]["id"]))
     at = db.artifacts_at(d.root_id, list(expect["paths"]))
     for path, want_rows in expect["paths"].items():
@@ -1016,7 +1023,7 @@ def apply_directory(db: Database, plan: PlanFile, record: dict, root_path: str, 
                 if reread:
                     reread_files(root_path, record, rec)
                     read_us = db.now_us()
-                recording = recording_of_copy(plan, s, now, g, rec, dry_run)
+                recording = paired_recording(plan, s, now, g, rec, dry_run)
                 one: dict = {}
                 notes = apply_group(db, out["run_id"], d, rec, read_us, dry_run, dry_sessions,
                                     one, recording)
