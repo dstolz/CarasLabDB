@@ -42,6 +42,8 @@ classdef CarasLabDBApp < handle
         TabKeys string = strings(1,0)   % ordered browse-tab keys
         DisplaySel struct = struct()    % per tab: DisplaySelection of the last selection event
         Capped  struct = struct()       % per tab: true when the last query hit RowLimit
+        BadgeDir string = ""            % folder of this app's project badge files ("" until used)
+        BadgeFiles = []                 % containers.Map: project_id -> badge file ("" if unreadable)
     end
 
     properties (Constant, Access = private)
@@ -142,6 +144,7 @@ classdef CarasLabDBApp < handle
                 delete(findall(groot, "Type", "figure", "Tag", "CarasLabDBApp:integrity"));
             catch
             end
+            obj.pClearBadges();
             if obj.OwnsDb && ~isempty(obj.Db) && isvalid(obj.Db)
                 delete(obj.Db);
             end
@@ -219,6 +222,62 @@ classdef CarasLabDBApp < handle
             end
         end
 
+        function files = pProjectBadgeFiles(obj, projectIds)
+            %PPROJECTBADGEFILES Files holding the badges of PROJECTIDS.
+            %   FILES(i) is an SVG file with project PROJECTIDS(i)'s badge,
+            %   written byte for byte from the text lab.project_badge stores
+            %   (CarasLabDB.getProjectBadge, File=), or "" when it could not
+            %   be read. The database draws every badge; the app only shows
+            %   the file (uistyle Icon). Each badge is read once per app
+            %   session, into a folder of the app's own that is deleted when
+            %   the app closes; Refresh (Ctrl+R) reads them again.
+            projectIds = string(projectIds);
+            files = strings(size(projectIds));
+            if isempty(obj.Db) || ~isvalid(obj.Db)
+                return
+            end
+            if ~isa(obj.BadgeFiles, "containers.Map")
+                obj.BadgeFiles = containers.Map("KeyType", "char", "ValueType", "any");
+            end
+            for i = 1:numel(projectIds)
+                pid = projectIds(i);
+                if ismissing(pid) || strlength(pid) == 0
+                    continue
+                end
+                key = char(pid);
+                if isKey(obj.BadgeFiles, key)
+                    files(i) = obj.BadgeFiles(key);
+                    continue
+                end
+                f = "";
+                try
+                    if strlength(obj.BadgeDir) == 0 || ~isfolder(obj.BadgeDir)
+                        obj.BadgeDir = string(tempname);
+                        mkdir(obj.BadgeDir);
+                    end
+                    f = string(fullfile(obj.BadgeDir, key + ".svg"));
+                    obj.Db.getProjectBadge(pid, File=f);
+                catch
+                    f = "";     % no badge shown; a missing badge is not an error here
+                end
+                obj.BadgeFiles(key) = f;
+                files(i) = f;
+            end
+        end
+
+        function pClearBadges(obj)
+            %PCLEARBADGES Forget the badge files read so far and delete them.
+            obj.BadgeFiles = [];
+            d = obj.BadgeDir;
+            obj.BadgeDir = "";
+            if strlength(d) > 0 && isfolder(d)
+                try
+                    rmdir(d, "s");
+                catch
+                end
+            end
+        end
+
         function pStatus(obj, msg)
             %PSTATUS Update the status bar text.
             if isfield(obj.UI, "Status") && isvalid(obj.UI.Status)
@@ -242,6 +301,14 @@ classdef CarasLabDBApp < handle
     % ==================================================================
     methods (Access = ?CarasLabDBApp)
         function onRefresh(obj, ~, ~)
+            obj.refreshActiveTab();
+        end
+
+        function onReload(obj, ~, ~)
+            %ONRELOAD Refresh (Ctrl+R): read the tab again, project badges too.
+            %   A badge is read once per app session (pProjectBadgeFiles);
+            %   the owner may give a project another one, which this reads.
+            obj.pClearBadges();
             obj.refreshActiveTab();
         end
 
@@ -302,7 +369,7 @@ classdef CarasLabDBApp < handle
             elseif key == "i" && ctrl
                 obj.onIntegrity();
             elseif key == "r" && ctrl
-                obj.onRefresh();
+                obj.onReload();
             end
         end
 

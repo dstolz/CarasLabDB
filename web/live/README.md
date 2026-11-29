@@ -34,7 +34,9 @@ web/live/
    `lab.subject_form` with each template's label (how a subject is
    associated with a project other than its own); timestamps are UTC
    ISO-8601 strings and `NOW` is epoch milliseconds; `bodyWeightFields`
-   names, per form template version, the field marked `"body_weight": true`).
+   names, per form template version, the field marked `"body_weight": true`;
+   `projectBadges` is each project's badge, the SVG text `lab.project_badge`
+   stores, which the page shows as an image and never draws itself).
    The server adds three more keys: `integrity`, from `lab_integrity.sql`
    (see *The integrity summary* below); `status`, for the System status panel
    (see *System status* below); and `links`, the lab's other web tools.

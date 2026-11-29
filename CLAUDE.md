@@ -101,7 +101,8 @@ data. It has nine parts:
   variable definitions as `variables` and the whole value log as
   `variableValues` (values as text, exactly as stored), `retractions`,
   `dispositions` and `subjectForms` (`lab.subject_form` with the template's
-  label: a subject's association with a project other than its own), and
+  label: a subject's association with a project other than its own),
+  `projectBadges` (each project's stored badge SVG), and
   `bodyWeightFields` (each template version's `"body_weight": true` field).
   Current tags, current variable values and "active" are derived in the
   browser, in the same way as `tag_current`, `variable_current` and the
@@ -673,7 +674,13 @@ records:
   never change (`schema_test.sql` pins a digest of version 1); a change is a
   new version, and stored badges stay as drawn; a page shows the SVG as an
   image (`<img src="data:image/svg+xml,...">`), never as markup inserted into
-  the page.
+  the page. The dashboards show them beside project names (`projectBadge()`;
+  the live payload's `projectBadges`, `{project_id, svg}` as stored; the
+  offline demo embeds the texts the database stored for its four synthetic
+  project ids), and the MATLAB app on the Subjects tab's `project_id` cells
+  and in the subject editor's Project list (`pProjectBadgeFiles`: written
+  with `getProjectBadge(File=)` into a folder of the app's own, read once
+  per session, again on Refresh).
 - `lab.fn_check_integrity()` has 19 checks (see `database-design.md` §4.2);
   a new invariant that a constraint cannot enforce gets a check there.
 

@@ -31,6 +31,8 @@ function out = pFormDialog(titleText, specs, headerText, acceptFcn)
 %       Value    - initial value (string/double/logical/datetime; may be missing)
 %       Editable - optional logical (default true)
 %       Placeholder - optional hint shown in an empty "text" field
+%       ChoiceIcons - optional, for Type=="enum": an image file per choice
+%                  (in Choices' order; "" for none), shown beside it
 %
 %   Number fields take plain decimal notation with a period (71.9, 30000,
 %   1.5e3). Text with a comma is refused rather than parsed: str2double
@@ -196,6 +198,19 @@ function out = pFormDialog(titleText, specs, headerText, acceptFcn)
 end
 
 % =============================================================================
+function local_choiceIcons(w, icons)
+    %LOCAL_CHOICEICONS Show ICONS(i) beside choice i (item i+1: item 1 is blank).
+    try
+        for i = 1:numel(icons)
+            if strlength(icons(i)) > 0 && i + 1 <= numel(w.Items)
+                addStyle(w, uistyle("Icon", icons(i)), "item", i + 1);
+            end
+        end
+    catch
+        % An icon is a convenience; the choice's text is unchanged.
+    end
+end
+
 function w = local_makeWidget(parent, s)
     switch s.Type
         case "textarea"
@@ -207,6 +222,9 @@ function w = local_makeWidget(parent, s)
             items = [""; string(s.Choices(:))];
             w = uidropdown(parent, "Items", cellstr(items), ...
                 "Value", char(local_initEnum(s.Value, items)));
+            if isfield(s, "ChoiceIcons")
+                local_choiceIcons(w, string(s.ChoiceIcons));
+            end
         case "bool"
             w = uicheckbox(parent, "Text", "", "Value", local_initBool(s.Value));
         case "datetime"

@@ -1011,6 +1011,40 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             end
         end
 
+        function subjectsTabShowsProjectBadges(tc)
+            % Each project_id cell of the Subjects tab shows its project's
+            % badge: an icon file holding exactly the text lab.project_badge
+            % stores (the app never draws one).
+            w = tc.Fx.makeWorld("gui-badge", 0);
+            m = tc.mainParts();
+            tc.chooseTab("subjects");
+            tc.press(m.Clear);
+            tbl = m.Tables.subjects;
+            T = tbl.Data;
+            r = find(string(T.subject_id) == w.SubjectId, 1);
+            tc.assertNotEmpty(r, "this test's subject is listed");
+            col = find(string(T.Properties.VariableNames) == "project_id", 1);
+            sc = tbl.StyleConfigurations;
+            icon = "";
+            for i = 1:height(sc)
+                if string(sc.Target(i)) == "cell" && ismember([r col], sc.TargetIndex{i}, "rows")
+                    ic = sc.Style(i).Icon;
+                    if (ischar(ic) || isstring(ic)) && strlength(string(ic)) > 0
+                        icon = string(ic);
+                    end
+                end
+            end
+            tc.assertNotEqual(icon, "", "the subject's project cell has an icon");
+            stored = string(tc.Fx.scalar("SELECT svg FROM lab.project_badge WHERE project_id = " + ...
+                LabScratchDb.quote(w.ProjectId) + "::uuid"));
+            fid = fopen(icon, "r");
+            tc.assertGreaterThan(fid, 0, "the icon file can be read");
+            bytes = fread(fid, Inf, "uint8=>uint8")';
+            fclose(fid);
+            tc.verifyEqual(bytes, unicode2native(char(stored), "UTF-8"), ...
+                "the icon is the stored badge, byte for byte");
+        end
+
         function exactDateFilterCoversTheWholeDay(tc)
             % Exact on a timestamp column with a bare date (yyyy-MM-dd)
             % keeps the events of that day; it used to match midnight only.
