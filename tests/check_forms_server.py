@@ -415,6 +415,23 @@ check(ctx["subject"]["species"] == "Mongolian gerbil" and ctx["subject"]["sex"] 
       and ctx["previous_entry"] is None and ctx["form"]["version"] == 1,
       "the subject context is wrong: %r" % {k: ctx[k] for k in ("subject", "subject_variables")})
 
+# Each project's badge travels as the text the database stores, for the
+# subject's own project and for the project of every subject form.
+badges = dict(sql("SELECT project_id::text, svg FROM lab.project_badge "
+                  "WHERE project_id IN (%s, %s)", (p1, p2)))
+check(len(badges) == 2 and all(v.startswith("<svg ") for v in badges.values()),
+      "the two projects have no badges: %r" % badges)
+subject_json = ok("GET", "/api/subject?subject=" + subject)
+check(subject_json["subject"]["project_badge"] == badges[str(subject_json["subject"]["project_id"])]
+      and all(f["project_badge"] == badges[str(f["project_id"])] for f in subject_json["subject_forms"])
+      and {str(f["project_id"]) for f in subject_json["subject_forms"]} == {str(p1), str(p2)},
+      "api/subject does not give each project's badge as stored")
+check(ctx["subject_form"]["project_badge"] == badges[str(ctx["subject_form"]["project_id"])]
+      and ctx["subject"]["project_badge"] == badges[str(ctx["subject"]["project_id"])]
+      and ok("GET", "/api/context?subject_form=" + sf3)["subject_form"]["project_badge"]
+          == badges[str(p2)],
+      "api/context does not give the project's badge as stored")
+
 # --------------------------------------------------------------------------
 # Entries and the CSV.
 # --------------------------------------------------------------------------
