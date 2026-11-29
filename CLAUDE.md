@@ -677,18 +677,20 @@ records:
   each project's picture as SVG text, one row per project (mutable, in
   `row_history`). The database draws it: `trg_project_badge` (AFTER INSERT on
   `lab.project`) calls `lab.fn_assign_project_badge`, which under one
-  advisory lock takes the least-used of the 128 designs (`design_no`: 4
-  background colours x 8 motifs of flat, overlapping shapes x 4 colourings,
-  in a five-colour palette), of those the one whose background and motif
-  (`design_no / 4`) the fewest projects have (ties by SHA-256 of the project
-  id and the design), and stores
+  advisory lock takes the design of the first attempt
+  (`lab.fn_project_badge_attempt`: SHA-256 of the project id as text, then
+  `#n`, nine bytes each modulo its radix) that no other project has
+  (`design_no`, 0-276479, `UNIQUE`: 120 colour orders of the five-colour
+  palette x 4 backdrops x 8 turns x 6 emblems x 4 turns x 3 centres), and
+  stores
   `lab.fn_project_badge_svg`'s text. Rules a change must keep: clients only read the text
   (`getProjectBadge` / `get_project_badge`, `File=` writes it byte for byte)
   and never draw a badge; only the owner changes one (`fn_assign_project_badge`
   and the SECURITY DEFINER trigger function are REVOKEd from PUBLIC, `lab_rw`
-  has no INSERT or UPDATE on the table); a badge is not an identifier (designs
-  are shared past 128 projects); the drawing rules of a `generator_version`
-  never change (`schema_test.sql` pins a digest of version 1); a change is a
+  has no INSERT or UPDATE on the table); a badge is not an identifier (the
+  name is); the drawing rules of a `generator_version`
+  never change (`schema_test.sql` pins a digest of all version-1 designs,
+  the text of the lab's generator byte for byte); a change is a
   new version, and stored badges stay as drawn; a page shows the SVG as an
   image (`<img src="data:image/svg+xml,...">`), never as markup inserted into
   the page.

@@ -914,7 +914,7 @@ classdef CarasLabDB < handle
             %   created and stores it (lab.project_badge); this returns that
             %   text exactly as stored. File= also writes it to that file,
             %   byte for byte (an existing file is replaced). The badge is
-            %   not an identifier: two projects may share a design. Only the
+            %   not an identifier (the name is). Only the
             %   database's owner changes a badge (lab.fn_assign_project_badge).
             %
             %   Errors: CarasLabDB:projectNotFound (no project with that id),

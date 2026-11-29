@@ -270,12 +270,16 @@ def check_shape(data, source):
     badge_projects = [b["project_id"] for b in data["projectBadges"]]
     if len(set(badge_projects)) != len(badge_projects):
         bad("a project has more than one badge")
+    seen_designs = set()
     for b in data["projectBadges"]:
         if b["project_id"] not in project_ids:
             bad("badge of %r names a project not in the export" % b["project_id"])
         n = b["design_no"]
-        if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 127:
+        if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 276479:
             bad("badge of %s has design_no %r" % (b["project_id"], n))
+        if n in seen_designs:
+            bad("badge of %s has design_no %r, another project's" % (b["project_id"], n))
+        seen_designs.add(n)
         if not isinstance(b["svg"], str) or not b["svg"].startswith("<svg ") \
                 or not b["svg"].endswith("</svg>"):
             bad("badge of %s is not SVG text" % b["project_id"])

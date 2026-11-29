@@ -194,19 +194,18 @@ CREATE TABLE lab.project_artifact (
 -- apart at a glance in lists, the dashboard and the GUI. The database draws
 -- it once, when the project is created (trg_project_badge), and stores it,
 -- so every client downloads the same picture and none draws its own.
--- design_no (0-127) is the design: the background colour (design_no / 32),
--- the motif ((design_no / 4) % 8) and the colours of its parts
--- (design_no % 4); lab.fn_project_badge_svg draws it. A new project takes a
--- design no other project has while any is left, and the least-used one
--- after that, of the background and motif fewest projects have
--- (lab.fn_assign_project_badge). The badge is not an identifier (the name is): two projects may
--- share a design. Only the owner changes a badge, with
+-- design_no (0-276479) is the design: nine choices (the four colours, the
+-- backdrop and its turn, the emblem and its turn, the centre) as one number;
+-- lab.fn_project_badge_svg draws it. A new project takes the first design,
+-- drawn from SHA-256 of its id, that no other project has
+-- (lab.fn_assign_project_badge), so no two projects share one. The badge is
+-- not an identifier (the name is). Only the owner changes a badge, with
 -- lab.fn_assign_project_badge; the table is mutable and every change is in
 -- row_history. generator_version names the drawing rules svg was made with,
 -- so a later change to them leaves the badges already drawn as they are.
 CREATE TABLE lab.project_badge (
     project_id        uuid PRIMARY KEY REFERENCES lab.project(project_id),
-    design_no         integer NOT NULL CHECK (design_no BETWEEN 0 AND 127),
+    design_no         integer NOT NULL UNIQUE CHECK (design_no BETWEEN 0 AND 276479),
     generator_version integer NOT NULL CHECK (generator_version >= 1),
     svg               text NOT NULL CHECK (svg LIKE '<svg %</svg>'),
     assigned_at       timestamptz NOT NULL DEFAULT now()
@@ -3372,148 +3371,199 @@ REVOKE ALL ON FUNCTION lab.fn_rename_subject(text, text) FROM PUBLIC;
 -- Project badges
 -- ---------------------------------------------------------------------------
 -- The drawing rules, generator_version 1: the SVG text of badge design
--- p_design_no (0-127) for the project p_project_id. A 64 x 64 circle in a
--- five-colour palette (teal, coral, amber, navy, cream), with a composition of
--- flat, overlapping shapes on it:
---   * the background: teal, coral, amber or navy (design_no / 32);
---   * the motif ((design_no / 4) % 8): crown (a disc and three overlapping
---     triangles), quadrants (three quarters of a disc and a dot), faceted
---     hexagon, eye, target (concentric discs), arc (a half ring over a
---     triangle, with two dots), split diamond (two halves, a disc and a
---     dot), rings (two overlapping discs, their lens and a dot);
---   * its colours: each of its four parts (A to D, largest first) in one of
---     the four colours other than the background, the four taken in palette
---     order from the (design_no % 4)th, so every badge has all five colours
---     and no part has the background's;
---   * the quadrants, arc, split diamond and rings turned by a multiple of 90
---     degrees from SHA-256 of the project id, so two projects that share a
---     design usually still differ;
---   * a thin cream rim, which keeps the navy circle visible on a dark page.
--- The palette is the one of the reference design the lab chose. Every
--- coordinate is a constant, so the text is the same on every server. The picture has no id, script, style or text: it is
--- the same as a file, an <img> or markup put into a page.
+-- p_design_no for the project p_project_id. A 100 x 100 circle of radius 46
+-- with a dark outline, in a five-colour palette (muted teal, terracotta
+-- coral, warm ochre, deep slate navy, warm cream), with three layers on it,
+-- each outlined in #232B35 and clipped to the circle:
+--   * the background and the colours of the three layers: four different
+--     colours of the five (5 * 4 * 3 * 2 = 120 orders);
+--   * the backdrop: a half-disc, a quadrant wedge, an offset circle or a
+--     thick band, turned by a multiple of 45 degrees;
+--   * the emblem in the middle: a triangle, a square on its corner, a
+--     hexagon, a disc, a split disc (half of it in the background colour) or
+--     a lens, turned by 0, 30, 60 or 90 degrees;
+--   * the centre: a dot, a ring around a dark dot, or nothing.
+-- design_no holds the nine choices in this mixed radix, first to last:
+-- background (5), backdrop colour (4), emblem colour (3), centre colour (2),
+-- the colours as the position in the palette of those not taken yet;
+-- backdrop (4), its turn (8), emblem (6), its turn (4), centre (3).
+-- The text is that of the generator the lab chose, with the project id as
+-- its seed text: the clip path's id is 'clip-' and the first ten hex digits
+-- of MD5 of the id as text, and the polygons' points are its rounded
+-- coordinates written as constants, so the text is the same on every server.
+-- The picture has an id (the clip path's) and no script, style or text.
 CREATE OR REPLACE FUNCTION lab.fn_project_badge_svg(p_project_id uuid, p_design_no integer)
 RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    -- teal, coral, amber, navy, cream
-    palette constant text[] := ARRAY['#33A49D', '#F2775A', '#F7AA36', '#1D355B', '#F1E8C9'];
-    v_bg     integer;   -- index into palette
-    v_motif  integer;
-    v_others integer[];
-    v_turn   integer;
-    v_inner  text;
+    -- muted teal, terracotta coral, warm ochre, deep slate navy, warm cream
+    palette constant text[] := ARRAY['#5E9B95', '#E37A5B', '#E6A756', '#2E3D4F', '#EFE8D8'];
+    stroke  constant text := '#232B35';
+    v_n      integer := p_design_no;
+    v_pool   integer[] := ARRAY[1, 2, 3, 4, 5];
+    v_d      integer[] := ARRAY[]::integer[];
+    v_radix  constant integer[] := ARRAY[5, 4, 3, 2, 4, 8, 6, 4, 3];
+    v_colour text[] := ARRAY[]::text[];   -- background, backdrop, emblem, centre
+    v_l1_rot text;
+    v_l2_rot integer;
+    v_layer1 text;
+    v_layer2 text;
+    v_core   text;
+    v_clip   text;
+    v_k      integer;
 BEGIN
-    IF p_design_no NOT BETWEEN 0 AND 127 THEN
-        RAISE EXCEPTION 'badge design % is not one of 0 to 127', p_design_no;
+    IF p_design_no NOT BETWEEN 0 AND 276479 THEN
+        RAISE EXCEPTION 'badge design % is not one of 0 to 276479', p_design_no;
     END IF;
-    v_bg := p_design_no / 32 + 1;
-    v_motif := (p_design_no / 4) % 8;
-    v_others := array_remove(ARRAY[1, 2, 3, 4, 5], v_bg);
-    v_inner := CASE v_motif
-        WHEN 0 THEN    -- crown
-               '<circle cx="32" cy="32" r="22" fill="{A}"/>'
-            || '<polygon points="15,42 26,21 37,42" fill="{B}"/>'
-            || '<polygon points="27,42 38,19 49,42" fill="{C}"/>'
-            || '<polygon points="21,42 32,29 43,42" fill="{D}"/>'
-        WHEN 1 THEN    -- quadrants
-               '<path d="M32 32V9A23 23 0 0 1 55 32Z" fill="{A}"/>'
-            || '<path d="M32 32H55A23 23 0 0 1 32 55Z" fill="{B}"/>'
-            || '<path d="M32 32V55A23 23 0 0 1 9 32Z" fill="{C}"/>'
-            || '<circle cx="32" cy="32" r="5" fill="{D}"/>'
-        WHEN 2 THEN    -- faceted hexagon
-               '<polygon points="32,10 51.05,21 51.05,43 32,54 12.95,43 12.95,21" fill="{A}"/>'
-            || '<polygon points="12.95,21 32,32 12.95,43" fill="{B}"/>'
-            || '<polygon points="32,10 51.05,21 32,32" fill="{C}"/>'
-            || '<polygon points="32,32 51.05,43 32,54" fill="{D}"/>'
-        WHEN 3 THEN    -- eye
-               '<path d="M6 32Q32 6 58 32Q32 58 6 32Z" fill="{A}"/>'
-            || '<circle cx="32" cy="32" r="11" fill="{B}"/>'
-            || '<circle cx="32" cy="32" r="5.5" fill="{C}"/>'
-            || '<circle cx="35.5" cy="28.5" r="2" fill="{D}"/>'
-        WHEN 4 THEN    -- target
-               '<circle cx="32" cy="32" r="23" fill="{A}"/>'
-            || '<circle cx="32" cy="32" r="16" fill="{B}"/>'
-            || '<circle cx="32" cy="32" r="9" fill="{C}"/>'
-            || '<circle cx="32" cy="32" r="3.5" fill="{D}"/>'
-        WHEN 5 THEN    -- arc
-               '<path d="M9 34A23 23 0 0 1 55 34H45A13 13 0 0 0 19 34Z" fill="{A}"/>'
-            || '<polygon points="17,50 32,24 47,50" fill="{B}"/>'
-            || '<circle cx="32" cy="41" r="5" fill="{C}"/>'
-            || '<circle cx="32" cy="17" r="3" fill="{D}"/>'
-        WHEN 6 THEN    -- split diamond
-               '<polygon points="32,9 32,55 9,32" fill="{A}"/>'
-            || '<polygon points="32,9 55,32 32,55" fill="{B}"/>'
-            || '<circle cx="32" cy="32" r="8.5" fill="{C}"/>'
-            || '<circle cx="32" cy="32" r="3.5" fill="{D}"/>'
-        ELSE           -- rings
-               '<circle cx="25" cy="32" r="15" fill="{A}"/>'
-            || '<circle cx="39" cy="32" r="15" fill="{B}"/>'
-            || '<path d="M32 18.73A15 15 0 0 1 32 45.27A15 15 0 0 1 32 18.73Z" fill="{C}"/>'
-            || '<circle cx="32" cy="32" r="3" fill="{D}"/>'
+    -- The nine choices, last digit first.
+    FOR i IN REVERSE 9..1 LOOP
+        v_d := (v_n % v_radix[i]) || v_d;
+        v_n := v_n / v_radix[i];
+    END LOOP;
+    FOR i IN 1..4 LOOP
+        v_k := v_d[i] + 1;
+        v_colour := v_colour || palette[v_pool[v_k]];
+        v_pool := v_pool[1:v_k - 1] || v_pool[v_k + 1:];
+    END LOOP;
+    v_l1_rot := (v_d[6] * 45)::text;
+    v_l2_rot := v_d[8];
+    v_clip := 'clip-' || left(md5(p_project_id::text), 10);
+
+    v_layer1 := CASE v_d[5]
+        WHEN 0 THEN '<rect x="4" y="4" width="46" height="92" fill="{1}" '
+        WHEN 1 THEN '<path d="M 50 50 L 50 4 A 46 46 0 0 1 96 50 Z" fill="{1}" '
+        WHEN 2 THEN '<circle cx="64" cy="50" r="34" fill="{1}" '
+        ELSE        '<rect x="4" y="32" width="92" height="36" fill="{1}" '
+    END || 'stroke="{S}" stroke-width="2.0" transform="rotate(' || v_l1_rot || ' 50 50)" />';
+
+    v_layer2 := CASE v_d[7]
+        WHEN 0 THEN '<polygon points="' || (ARRAY[
+                '50.00,23.00 73.38,63.50 26.62,63.50',
+                '63.50,26.62 63.50,73.38 23.00,50.00',
+                '73.38,36.50 50.00,77.00 26.62,36.50',
+                '77.00,50.00 36.50,73.38 36.50,26.62'])[v_l2_rot + 1]
+            || '" fill="{2}" stroke="{S}" stroke-width="2.0" stroke-linejoin="round" />'
+        WHEN 1 THEN '<polygon points="' || (ARRAY[
+                '68.38,68.38 31.62,68.38 31.62,31.62 68.38,31.62',
+                '56.73,75.11 24.89,56.73 43.27,24.89 75.11,43.27',
+                '43.27,75.11 24.89,43.27 56.73,24.89 75.11,56.73',
+                '31.62,68.38 31.62,31.62 68.38,31.62 68.38,68.38'])[v_l2_rot + 1]
+            || '" fill="{2}" stroke="{S}" stroke-width="2.0" stroke-linejoin="round" />'
+        WHEN 2 THEN '<polygon points="' || (ARRAY[
+                '76.00,50.00 63.00,72.52 37.00,72.52 24.00,50.00 37.00,27.48 63.00,27.48',
+                '72.52,63.00 50.00,76.00 27.48,63.00 27.48,37.00 50.00,24.00 72.52,37.00',
+                '63.00,72.52 37.00,72.52 24.00,50.00 37.00,27.48 63.00,27.48 76.00,50.00',
+                '50.00,76.00 27.48,63.00 27.48,37.00 50.00,24.00 72.52,37.00 72.52,63.00'])[v_l2_rot + 1]
+            || '" fill="{2}" stroke="{S}" stroke-width="2.0" stroke-linejoin="round" />'
+        WHEN 3 THEN '<circle cx="50" cy="50" r="24" fill="{2}" stroke="{S}" stroke-width="2.0" />'
+        WHEN 4 THEN '<circle cx="50" cy="50" r="24" fill="{2}" stroke="{S}" stroke-width="2.0" />'
+            || '<path d="M 50 26 A 24 24 0 0 1 50 74 Z" fill="{0}" stroke="{S}" stroke-width="1.8" '
+            || 'transform="rotate(' || (v_l2_rot * 30)::text || ' 50 50)" />'
+        ELSE '<path d="M 24 50 Q 50 22 76 50 Q 50 78 24 50 Z" fill="{2}" '
+            || 'stroke="{S}" stroke-width="2.0" transform="rotate(' || (v_l2_rot * 30)::text || ' 50 50)" />'
     END;
-    v_inner := replace(replace(replace(replace(v_inner,
-        '{A}', palette[v_others[(p_design_no + 0) % 4 + 1]]),
-        '{B}', palette[v_others[(p_design_no + 1) % 4 + 1]]),
-        '{C}', palette[v_others[(p_design_no + 2) % 4 + 1]]),
-        '{D}', palette[v_others[(p_design_no + 3) % 4 + 1]]);
-    v_turn := get_byte(sha256('caraslabdb-badge-turn:'::bytea || uuid_send(p_project_id)), 0) % 4;
-    IF v_motif IN (1, 5, 6, 7) AND v_turn <> 0 THEN
-        v_inner := '<g transform="rotate(' || (v_turn * 90)::text || ' 32 32)">' || v_inner || '</g>';
+
+    v_core := CASE v_d[9]
+        WHEN 0 THEN '<circle cx="50" cy="50" r="8.5" fill="{3}" stroke="{S}" stroke-width="2.0" />'
+        WHEN 1 THEN '<circle cx="50" cy="50" r="10" fill="{3}" stroke="{S}" stroke-width="2.0" />'
+            || '<circle cx="50" cy="50" r="4" fill="{S}" />'
+        ELSE ''
+    END;
+
+    RETURN replace(replace(replace(replace(replace(
+           '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">' || E'\n'
+        || '  <defs>' || E'\n'
+        || '    <clipPath id="' || v_clip || '">' || E'\n'
+        || '      <circle cx="50" cy="50" r="46" />' || E'\n'
+        || '    </clipPath>' || E'\n'
+        || '  </defs>' || E'\n'
+        || '  <g clip-path="url(#' || v_clip || ')">' || E'\n'
+        || '    <circle cx="50" cy="50" r="46" fill="{0}" />' || E'\n'
+        || '    ' || v_layer1 || E'\n'
+        || '    ' || v_layer2 || E'\n'
+        || '    ' || v_core || E'\n'
+        || '  </g>' || E'\n'
+        || '  <circle cx="50" cy="50" r="46" fill="none" stroke="{S}" stroke-width="2.4" />' || E'\n'
+        || '</svg>',
+        '{0}', v_colour[1]), '{1}', v_colour[2]), '{2}', v_colour[3]), '{3}', v_colour[4]),
+        '{S}', stroke);
+END;
+$$;
+
+-- The design that attempt p_attempt draws for the project p_project_id: the
+-- nine choices of lab.fn_project_badge_svg taken from the first nine bytes of
+-- SHA-256 of the seed text (the id as text, then '#' and the attempt number
+-- after the first attempt), each byte modulo its radix, as the design number.
+CREATE OR REPLACE FUNCTION lab.fn_project_badge_attempt(p_project_id uuid, p_attempt integer)
+RETURNS integer LANGUAGE plpgsql IMMUTABLE STRICT
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_radix constant integer[] := ARRAY[5, 4, 3, 2, 4, 8, 6, 4, 3];
+    v_h     bytea;
+    v_n     integer := 0;
+BEGIN
+    IF p_attempt < 0 THEN
+        RAISE EXCEPTION 'badge attempt % is less than 0', p_attempt;
     END IF;
-    RETURN '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">'
-        || '<circle cx="32" cy="32" r="32" fill="' || palette[v_bg] || '"/>'
-        || v_inner
-        || '<circle cx="32" cy="32" r="31.25" fill="none" stroke="#F1E8C9" stroke-width="1.5"/>'
-        || '</svg>';
+    v_h := sha256(convert_to(p_project_id::text
+                             || CASE WHEN p_attempt = 0 THEN '' ELSE '#' || p_attempt::text END,
+                             'UTF8'));
+    FOR i IN 1..9 LOOP
+        v_n := v_n * v_radix[i] + get_byte(v_h, i - 1) % v_radix[i];
+    END LOOP;
+    RETURN v_n;
 END;
 $$;
 
 -- Gives the project p_project_id its badge, drawn by lab.fn_project_badge_svg:
--- design p_design_no, or, when that is NULL, the design the fewest other
--- projects have (one no other project has, while any of the 128 is left),
--- leaving out the design it has now, so that asking again gives a new one.
--- Among those, the one whose background and motif (design_no / 4: 32 pairs,
--- each in four colourings) the fewest other projects have, since at a small
--- size the pair is what tells two badges apart and the colouring hardly
--- does: the first 32 projects have 32 different pairs. Remaining ties go to
--- the order of SHA-256 of the project id and the design, the same on every
--- server. Returns the design.
+-- design p_design_no, or, when that is NULL, the design of the first attempt
+-- (lab.fn_project_badge_attempt, from 0) that no other project has and that is
+-- not the design it has now, so that asking again gives a new one. A design
+-- another project has is refused, also when named. Returns the design.
 --
 -- trg_project_badge calls it for every new project, whoever creates it;
 -- after that only the owner may: EXECUTE is revoked from PUBLIC below, as a
 -- badge that changed under members' hands would stop being the one they
 -- recognise. SECURITY DEFINER, since lab_rw may not write lab.project_badge
 -- (grants.sql). One lock for all badges, so that two projects created at once
--- do not take the same unused design: under READ COMMITTED each statement
--- below sees what the other transaction committed before it released the
--- lock. (In a REPEATABLE READ transaction that began before then, the count
--- cannot see it, and the two may share a design, which is allowed.)
+-- do not take the same design: under READ COMMITTED each statement below
+-- sees what the other transaction committed before it released the lock. (In
+-- a REPEATABLE READ transaction that began before then, it cannot see it, and
+-- the UNIQUE on design_no refuses the second project; created again, it
+-- takes another design.)
 CREATE OR REPLACE FUNCTION lab.fn_assign_project_badge(p_project_id uuid,
                                                        p_design_no integer DEFAULT NULL)
 RETURNS integer LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_design integer := p_design_no;
+    v_design  integer := p_design_no;
+    v_current integer;
+    v_attempt integer := 0;
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM lab.project WHERE project_id = p_project_id) THEN
         RAISE EXCEPTION 'project % does not exist', p_project_id;
     END IF;
-    IF v_design NOT BETWEEN 0 AND 127 THEN
-        RAISE EXCEPTION 'badge design % is not one of 0 to 127', v_design;
+    IF v_design NOT BETWEEN 0 AND 276479 THEN
+        RAISE EXCEPTION 'badge design % is not one of 0 to 276479', v_design;
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('lab.project_badge', 0));
+    SELECT b.design_no INTO v_current FROM lab.project_badge b WHERE b.project_id = p_project_id;
     IF v_design IS NULL THEN
-        SELECT d INTO v_design
-        FROM generate_series(0, 127) AS d
-        WHERE d IS DISTINCT FROM (SELECT b.design_no FROM lab.project_badge b
-                                  WHERE b.project_id = p_project_id)
-        ORDER BY (SELECT count(*) FROM lab.project_badge b
-                  WHERE b.design_no = d AND b.project_id <> p_project_id),
-                 (SELECT count(*) FROM lab.project_badge b
-                  WHERE b.design_no / 4 = d / 4 AND b.project_id <> p_project_id),
-                 sha256('caraslabdb-badge:'::bytea || uuid_send(p_project_id) || int4send(d))
-        LIMIT 1;
+        -- Every design but the one it has now taken by other projects.
+        IF (SELECT count(*) FROM lab.project_badge b WHERE b.project_id <> p_project_id)
+           + (v_current IS NOT NULL)::integer >= 276480 THEN
+            RAISE EXCEPTION 'every badge design is taken';
+        END IF;
+        LOOP
+            v_design := lab.fn_project_badge_attempt(p_project_id, v_attempt);
+            EXIT WHEN v_design IS DISTINCT FROM v_current
+                  AND NOT EXISTS (SELECT 1 FROM lab.project_badge b
+                                  WHERE b.design_no = v_design AND b.project_id <> p_project_id);
+            v_attempt := v_attempt + 1;
+        END LOOP;
+    ELSIF EXISTS (SELECT 1 FROM lab.project_badge b
+                  WHERE b.design_no = v_design AND b.project_id <> p_project_id) THEN
+        RAISE EXCEPTION 'badge design % is another project''s', v_design;
     END IF;
     INSERT INTO lab.project_badge (project_id, design_no, generator_version, svg)
     VALUES (p_project_id, v_design, 1, lab.fn_project_badge_svg(p_project_id, v_design))
