@@ -8,7 +8,7 @@ the database. For each subject in each project, a CSV file of all its
 entries is kept up to date automatically.
 
 - Server and page: `web/forms/` (`server.py`, `forms.html`, `forms.js`,
-  `forms.css`, `csv_export.py`)
+  `forms.css`, `forms-sw.js`, `csv_export.py`, `task_status.py`)
 - Data model: [database-design.md](database-design.md) §3.9
 - Deployment: [deployment-windows.md](deployment-windows.md) §3.6
 
@@ -95,7 +95,8 @@ Each has these actions:
 
 Keyboard: Ctrl+S save (or publish, in the builder), Ctrl+K subject search,
 Ctrl+E change the note of the focused entry, Alt+P the plot, Alt+1/2/3 the
-three tabs, Esc close, and Ctrl+? to list them all.
+three tabs, Ctrl+O import a downloaded file of unsent entries (§7.3), Esc
+close, and Ctrl+? to list them all.
 
 ### 2.1 Plotting a field over sessions
 
@@ -454,7 +455,12 @@ same folder and then moved into place, so a reader never sees half a file.
 - **Rebuild everything** (for example after corrections made from MATLAB):
   `python web/forms/server.py --csv-root <root> --rebuild-csv` regenerates
   every file and leaves an up-to-date file untouched. The deployment runs it
-  nightly. It may run while the server does: both take the lock on
+  nightly, with `--status-dir <folder>`: it then leaves
+  `forms_csv_rebuild.json` there when it finishes, whatever the outcome
+  (format `caraslabdb-task-status/1`: when it ran, its exit code, a one-line
+  summary of the files written, unchanged, renamed aside and locked, and
+  `stale_after_hours`, 26 unless `--status-stale-hours` says otherwise), for
+  monitoring to read. It may run while the server does: both take the lock on
   `_manifest.lock` in the CSV root from reading a subject's entries to
   writing its file, so neither writes an older reading over a newer one, nor
   the manifest from two readings of it.
@@ -482,7 +488,7 @@ the database:
   shows the sign-in again, and the entry waits in the outbox until its
   author signs in again.
 - The **Unsent** tab lists what is waiting. *Download (JSON)* and *Download
-  (CSV)* save a copy.
+  (CSV)* save a copy; a JSON copy can be imported again (§7.3).
 - The page warns before you close it while anything is unsent.
 - Note changes go through the outbox too. Withdrawing an entry and setting
   a baseline weight (§2.3) need the server.
@@ -491,9 +497,88 @@ The outbox lives in that browser on that computer. Clearing the browser's
 site data deletes it. In a private window, the page warns that nothing
 survives closing it.
 
-**Not yet:** while the server is down, the page cannot be *opened* (a
-service worker would allow that), and entries cannot be imported from a
-downloaded file. Both are planned.
+### 7.1 Opening the page while the server is down
+
+Once the page has been opened while the server could be reached, it opens
+at its usual address while the server cannot be. The browser keeps a copy
+of it (a *service worker*, `forms-sw.js`; it needs HTTPS, or `localhost`,
+which is how the page is served). The *Unsent* tab says whether this
+browser keeps the copy.
+
+- The copy is the page itself (`forms.html`, `forms.js`, `forms.css`) and
+  nothing else: never an answer of the server's API, so nothing that
+  carries data or a sign-in.
+- The page is taken from the server whenever it answers, and from the copy
+  only when it does not (within 5 seconds, or with the proxy's error).
+- The copy is refreshed when the server answers: the browser asks for the
+  page's worker at each visit, and when the page has changed it keeps a new
+  copy, complete and checked against the hashes the server gives, and
+  deletes the old one. A page opened from an older copy then offers a
+  reload.
+
+### 7.2 Entering data while the server cannot be reached
+
+The page keeps, in this browser, what it read while the server could be
+reached: the subjects and forms opened here (when a subject is opened, its
+other forms are read too), the tags, and the browser's sign-in as the
+server last stated it. While the server cannot be reached, a banner says
+so, and says what the page is using: *Offline … New entries are kept in
+this browser, as `<login>`, until `<time>` … Using templates and subjects as
+of `<time>`, as read in this browser.* The subject's card and the form say
+the same.
+
+- **Only the login that was signed in, and only until its sign-in ends.**
+  Every answer of the server states the browser's sign-in and how long it
+  has left. While the server cannot be reached, the page lets new entries
+  (and note changes) into the outbox only for that login, and only until
+  that sign-in ends as the server last stated it: 30 minutes after the last
+  request that reached the server, or 12 hours after signing in, whichever
+  comes first (the server's `--idle-minutes` and `--max-hours`). After that
+  the page refuses a new entry and keeps what was typed in the form; signing
+  in again needs the server. If another login has signed in in this browser
+  since (in another tab), the page refuses too.
+- Entries made then are sent the usual way: when the server answers and
+  their author is signed in (at once when the server still holds the
+  sign-in, as after a network outage; otherwise after signing in again).
+- The page checks for the server every 15 seconds to a minute, when the
+  network comes back, when the page is shown again, and on *Send now*.
+- **What needs the server:** signing in, listing the entries (and so
+  correcting, withdrawing, changing tags), the plot, the baseline weight,
+  adding a form to a subject, and the Templates tab. A subject or form never
+  opened in this browser cannot be used offline, and the subject search
+  lists only the subjects opened here.
+- **An entry names the version of the template it was made on.** When it
+  arrives after the subject's form has moved to another version, it is
+  refused (`409`), nothing is stored, and it stays in *Unsent* with the
+  reason: enter it again on the current version.
+- **Signing out** deletes what the page kept for offline use. When the
+  server cannot be reached, the sign-out is completed with it the next time
+  it answers, and until then the page does not use the browser's sign-in.
+
+### 7.3 Importing a downloaded file
+
+*Unsent → Import (JSON)…* (Ctrl+O) reads a file made by *Download (JSON)*
+(format `caraslab-forms-outbox/1`), in this browser or another, for example
+to move unsent entries from a computer whose browser cannot reach the server.
+
+- **Every item is checked** to have exactly the shape of an outbox item:
+  its keys, the ids, the times as the page writes them, values as text,
+  and a summary that agrees with what it sends. An item that does not is
+  refused, with the reason; a file of another format adds nothing.
+- An item whose id is in the outbox already is **unchanged** when its
+  content is the same, and **refused** when it differs: it is never written
+  over.
+- The page says how many were added, unchanged and refused, and why each
+  was refused.
+- **What is added is held, never sent automatically** (not even by *Send
+  now*), because anyone can make such a file. Its author, signed in with the
+  server, uses *Check and send*: each entry is shown with its subject form
+  as the database describes it now (subject, form, project) beside what the
+  file says, and with its values, note and tags. One whose subject is not
+  the file's, whose subject form does not exist, or whose template version
+  has changed stays held; discard it, or enter it again by hand. *Send*
+  then sends the others, the usual way. Imported items of another login
+  wait for that login to sign in here.
 
 ## 8. Security
 
@@ -522,6 +607,48 @@ downloaded file. Both are planned.
   template's labels, is put on the page as text, never as HTML.
 - Run the server on 127.0.0.1 behind the HTTPS proxy. The sign-in password
   crosses the network only inside HTTPS.
+
+**Offline use (§7.1, §7.2) is no wider than a signed-in tab left open.**
+
+- *The page's copy* (the service worker) is a script of the page's own
+  origin, under its own folder (`/forms/`), allowed by the page's
+  Content-Security-Policy (`worker-src 'self'`) and under it itself. It
+  keeps only the page's three files, each checked against the SHA-256 the
+  server gave, and of each only the headers that describe it (its type, its
+  Content-Security-Policy and the other security headers, its date): never a
+  header that could carry credentials, and never the page without its
+  Content-Security-Policy. It answers no other request, so no answer of
+  `api/` -- the data, the session -- is ever kept by it.
+- *What the page keeps for offline use* (IndexedDB) is what the member read
+  while signed in (subjects, forms, tags) and the server's last statement of
+  the browser's sign-in: its login and until when. Never the password: the
+  page holds it only for the sign-in request, and the server writes it
+  nowhere. An explicit sign-out deletes all of it.
+- *The window.* While the server cannot be reached, a new entry is let into
+  the outbox only for the login of the browser's sign-in as the server last
+  stated it, and only until that sign-in ends as stated (the idle limit from
+  the last request that reached the server, or the maximum from signing in).
+  A tab left open could do the same: until the server ends its session, its
+  next request would be accepted. The statement is shared by the browser's
+  tabs, so a sign-in as another login in another tab ends the window for the
+  first login. A page opened offline after the window has ended is not
+  signed in.
+- *Nothing reaches the database without the author's own session.* An
+  entry made offline is sent, like any other, only on a session of its
+  author's login, naming that login (`X-CarasLab-Login`), and the database
+  checks it again. Someone at the computer during the window can add
+  entries to the outbox under the login signed in there, as they could at a
+  signed-in tab; they are recorded only while that login is signed in, and
+  can be corrected or withdrawn like any other entry.
+- *The clock.* The window is measured on the computer's clock, from when
+  the request that got the statement was sent (never later than the
+  server's own end). Setting the computer's clock back would lengthen it;
+  it would still not let an entry reach the database without the author's
+  session.
+- *Imported files* (§7.3) are untrusted. Every item is checked; nothing is
+  written over; and what is added is never sent until its author, signed in
+  with the server, has looked at it beside the database's own description
+  of its subject form, and sends it.
 
 ## 9. Reference
 
@@ -629,9 +756,35 @@ lock timeout, a deadlock) is `503` with its SQLSTATE as `code` and without
 connection is `503` with `signed_out`. Any other failure is a fixed
 message, with the cause in the server's log.
 
+**The browser's session, in every answer.** Every JSON answer carries
+`X-CarasLab-Session-Login` (percent-encoded) and
+`X-CarasLab-Session-Expires-In` (whole seconds) when the browser's cookie
+names a live session (the one a sign-in has just begun included), and
+neither when it names none (after a sign-out, an expiry, a restart of the
+server). They state the cookie's session whatever login a request names, so
+a page whose login is not the one stated knows that another login has
+signed in since. *Expires-In* is how long until the server ends the session
+if nothing uses it: the earlier of `--idle-minutes` after its last request
+and `--max-hours` after its sign-in. A request that is not an API call does
+not count as a use. `api/session` and `api/login` also give `idle_minutes`,
+`max_hours` and `expires_in`. The page keeps the last statement, timed from
+when its request was sent (§7.2).
+
+The page's copy for offline use is `forms-sw.js`, served from the page's
+folder with `Cache-Control: no-cache` and the page's security headers; the
+server writes into it the SHA-256 of `forms.html`, `forms.js` and
+`forms.css` as it serves them, and a version derived from those and from the
+worker's own text.
+
 `api/entry/submit` takes `occurred_at` as a date and time with its UTC
 offset (`2026-11-14T14:30:00.000Z`, `2026-11-14T09:30-05:00`, at most six
 decimals of a second); anything else, a date alone included, is `400`.
+It takes `form_version` (optional, a whole number): the version of the
+template the page showed. A new entry (not a correction, and not yet in the
+database) whose subject form uses another version is `409` with `code`
+`form_version_changed` and the current `form_version`, and nothing is
+stored; the subject form's row is locked (`FOR SHARE`) from the check to the
+insert. A resend of an entry the database has is answered as always.
 `api/entries` lists the newest `limit` (500) active entries of a subject
 form, newest first, and `more` is `true` when there are older ones it does
 not list.

@@ -30,15 +30,23 @@ session's (two members at one browser), two exports of one subject at once
 and --rebuild-csv beside the server, the CSV's default time zone, a
 statement that times out (the member stays signed in) and a lost
 connection, and the list of entries when there are more than it shows.
-Last, text that a spreadsheet would run as a formula. Exits non-zero on the
+Last, text that a spreadsheet would run as a formula. Also what the page
+needs while the server cannot be reached: the service worker (forms-sw.js,
+its headers and the hashes the server writes into it) and the session every
+answer states (login, seconds left: the idle limit, the maximum); an entry
+made on another version of the template than its subject form's; and the
+status file --rebuild-csv --status-dir leaves (caraslabdb-task-status/1),
+on success, failure, an exception and a usage error. Exits non-zero on the
 first problem.
 """
 import csv
 import decimal
+import hashlib
 import http.cookiejar
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -206,6 +214,131 @@ with socket.create_connection(httpd.server_address[:2], timeout=30) as sock:
 check(reply.split(b"\r\n", 1)[0].split()[1:2] == [b"400"],
       "a negative Content-Length is not refused with 400: %r" % reply[:200])
 
+# --------------------------------------------------------------------------
+# What the page needs while the server cannot be reached: every answer
+# states the browser's session (login, seconds left), and the service worker
+# is served with the SHA-256 of each file it keeps.
+# --------------------------------------------------------------------------
+SLOGIN, SLEFT = server.SESSION_LOGIN_HEADER, server.SESSION_EXPIRES_HEADER
+check(hdrs.get(SLOGIN) == member and 1790 <= int(hdrs.get(SLEFT, "-1")) <= 1800,
+      "the sign-in does not state the session: %s %s" % (hdrs.get(SLOGIN), hdrs.get(SLEFT)))
+status, out, hdrs = call("GET", "/api/session")
+check(status == 200 and out["signed_in"] and out["idle_minutes"] == 30.0
+      and out["max_hours"] == 12.0 and 1790 <= out["expires_in"] <= 1800
+      and hdrs.get(SLOGIN) == member and 1790 <= int(hdrs[SLEFT]) <= 1800,
+      "api/session does not say how the session ends: %r %s" % (out, dict(hdrs)))
+anon = urllib.request.build_opener()
+status, out, hdrs = call("GET", "/api/session", client=anon)
+check(status == 200 and out == {"signed_in": False} and SLOGIN not in hdrs and SLEFT not in hdrs,
+      "an answer without a session states one: %r %s" % (out, dict(hdrs)))
+status, out, hdrs = call("GET", "/api/forms", client=anon)
+check(status == 401 and SLOGIN not in hdrs, "a 401 without a session states one")
+
+
+def body_of(path):
+    req = urllib.request.Request(base + path)
+    with opener.open(req, timeout=30) as resp:      # with the session's cookie
+        return resp.status, resp.read(), resp.headers
+
+
+for path in ("/", "/forms.js", "/forms.css", "/forms-sw.js"):
+    status, _, hdrs = body_of(path)
+    check(status == 200 and "Set-Cookie" not in hdrs and SLOGIN not in hdrs
+          and hdrs.get("Cache-Control") == "no-cache",
+          "%s carries a cookie or a session, or may be cached: %s" % (path, dict(hdrs)))
+status, sw, hdrs = body_of("/forms-sw.js")
+csp = hdrs.get("Content-Security-Policy", "")
+check(hdrs.get("Content-Type") == "text/javascript; charset=utf-8"
+      and hdrs.get("X-Content-Type-Options") == "nosniff"
+      and "worker-src 'self'" in csp and "script-src 'self'" in csp and "connect-src 'self'" in csp,
+      "the service worker lacks its headers: %s" % dict(hdrs))
+check("worker-src 'self'" in body_of("/")[2].get("Content-Security-Policy", ""),
+      "the page's CSP does not allow its worker")
+
+
+def worker_manifest(text):
+    head = b"const MANIFEST = "
+    check(text.count(head) == 1 and server.WORKER_MANIFEST_SLOT not in text,
+          "the worker is served without its manifest written in")
+    rest = text.split(head, 1)[1]
+    return json.loads(rest[:rest.index(b";\n")].decode("ascii"))
+
+
+manifest = worker_manifest(sw)
+check(set(manifest["files"]) == {"./", "forms.js", "forms.css"}
+      and all(manifest["files"][k] == hashlib.sha256(body_of(p)[1]).hexdigest()
+              for k, p in (("./", "/"), ("forms.js", "/forms.js"), ("forms.css", "/forms.css")))
+      and manifest["files"]["./"] == hashlib.sha256(body_of("/forms.html")[1]).hexdigest(),
+      "the worker's manifest is not the hashes of the files served: %r" % manifest)
+check(worker_manifest(body_of("/forms-sw.js")[1]) == manifest, "the worker's version is not stable")
+# A changed file changes the worker (so the browser installs it again).
+copy_dir = tempfile.mkdtemp(prefix="forms-check-sw-")
+for name in ("forms.html", "forms.js", "forms.css", "forms-sw.js"):
+    shutil.copy(os.path.join(FORMS, name), copy_dir)
+real_here, server.HERE = server.HERE, copy_dir
+try:
+    check(worker_manifest(body_of("/forms-sw.js")[1]) == manifest, "a copy of the files differs")
+    with open(os.path.join(copy_dir, "forms.css"), "ab") as fh:
+        fh.write(b"\n/* changed */\n")
+    changed = worker_manifest(body_of("/forms-sw.js")[1])
+    with open(os.path.join(copy_dir, "forms-sw.js"), "ab") as fh:
+        fh.write(b"\n// changed\n")
+    changed2 = worker_manifest(body_of("/forms-sw.js")[1])
+finally:
+    server.HERE = real_here
+    shutil.rmtree(copy_dir, ignore_errors=True)
+check(changed["version"] != manifest["version"]
+      and changed["files"]["forms.css"] != manifest["files"]["forms.css"]
+      and changed["files"]["forms.js"] == manifest["files"]["forms.js"]
+      and changed2["version"] != changed["version"],
+      "a changed file does not change the worker's version: %r %r" % (manifest, changed))
+
+# The session's end is the earlier of its idle limit and its maximum, and a
+# request that is not an API call does not count as a use.
+short_app = server.App(None, [], False, 0.05, 12.0)          # idle 3 s
+short_httpd = server.make_server(short_app, "127.0.0.1", 0)
+threading.Thread(target=short_httpd.serve_forever, daemon=True).start()
+short_base = "http://127.0.0.1:%d" % short_httpd.server_address[1]
+short = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+
+def short_call(method, path, body=None):
+    req = urllib.request.Request(short_base + path, method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"X-CarasLab-Forms": "1", "Origin": short_base,
+                                          "Content-Type": "application/json",
+                                          "X-CarasLab-Login": member})
+    try:
+        with short.open(req, timeout=30) as resp:
+            return resp.status, json.loads(resp.read()), resp.headers
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read()), exc.headers
+
+
+try:
+    status, out, hdrs = short_call("POST", "/api/login", {"login": member, "password": password})
+    check(status == 200 and out["expires_in"] <= 3 and int(hdrs[SLEFT]) <= 3,
+          "the idle limit is not the end stated: %r" % out)
+    time.sleep(1.5)
+    status, _, hdrs = short_call("GET", "/nothing-here")
+    check(status == 404 and hdrs.get(SLOGIN) == member and int(hdrs[SLEFT]) <= 1,
+          "a request that is no API call counted as a use: %s" % dict(hdrs))
+    status, out, hdrs = short_call("GET", "/api/session")
+    check(out["signed_in"] and out["expires_in"] >= 2, "a use did not restart the idle time: %r" % out)
+    time.sleep(3.5)
+    status, out, hdrs = short_call("GET", "/api/session")
+    check(out == {"signed_in": False} and SLOGIN not in hdrs,
+          "an idle session lives on, or is still stated: %r %s" % (out, dict(hdrs)))
+    max_app = server.App(None, [], False, 30.0, 0.005)          # at most 18 s
+    short_app.sessions = max_app.sessions
+    status, out, hdrs = short_call("POST", "/api/login", {"login": member, "password": password})
+    check(status == 200 and out["expires_in"] <= 18 and out["max_hours"] == 0.005
+          and int(hdrs[SLEFT]) <= 18, "the maximum age is not the end stated: %r" % out)
+finally:
+    short_httpd.shutdown()
+    for s in list(short_app.sessions._sessions.values()):
+        s.close()
+
 # The Secure variant, as deployed behind HTTPS.
 _, httpd2, base2 = start(True)
 req = urllib.request.Request(base2 + "/api/login", method="POST",
@@ -358,10 +491,14 @@ check(ok("GET", "/api/session")["login"] == member, "a refused write ended the s
 # refused, and nothing is recorded under B; B's own page works.
 status, out, _ = call("POST", "/api/login", {"login": member2, "password": password})
 check(status == 200 and out["login"] == member2, "the second member cannot sign in: %r" % out)
-status, out, _ = call("POST", "/api/entry/submit", lone, login=member)
+status, out, hdrs = call("POST", "/api/entry/submit", lone, login=member)
 check(status == 401 and out.get("signed_out") and "another login" in out["error"]
       and not stored(lone["event_id"]),
       "a write from the first member's page was made as the second: %s %r" % (status, out))
+# ...and the answer states the browser's session as it is: the second's, so
+# that the first member's page does not take it for its own.
+check(hdrs.get(SLOGIN) == member2, "the refusal does not state the browser's session: %s"
+      % dict(hdrs))
 status, out, _ = call("POST", "/api/entry/check", {"form_name": form1, "form_version": 1,
                                                    "values": {depth: "1", ok_var: "yes"}},
                       login=member2)
@@ -482,6 +619,79 @@ proc = subprocess.run([sys.executable, os.path.join(FORMS, "server.py"), "--csv-
                       capture_output=True, text=True, env=env)
 check(proc.returncode == 0 and "unchanged" in proc.stdout and "written" not in proc.stdout,
       "--rebuild-csv rewrote up-to-date files or failed: %s%s" % (proc.stdout, proc.stderr))
+
+# --status-dir: the rebuild leaves its status file (caraslabdb-task-status/1)
+# whatever the outcome, written atomically; one it cannot write is a warning
+# and changes no exit code.
+status_dir = tempfile.mkdtemp(prefix="forms-check-status-")
+status_file = os.path.join(status_dir, "forms_csv_rebuild.json")
+STAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}\+00:00"
+
+
+def rebuild(*extra, environ=None, root=csv_root):
+    args = [sys.executable, os.path.join(FORMS, "server.py")]
+    if root is not None:
+        args += ["--csv-root", root]
+    return subprocess.run(args + ["--csv-time-zone", TZ, "--rebuild-csv"] + list(extra),
+                          capture_output=True, text=True, env=environ or env, timeout=300)
+
+
+def task_status(proc, code, what):
+    check(proc.returncode == code, "%s: exit %s, not %s: %s%s"
+          % (what, proc.returncode, code, proc.stdout, proc.stderr))
+    with open(status_file, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    check(list(doc) == ["format", "task", "host", "started_at", "finished_at", "exit_code", "ok",
+                        "summary", "stale_after_hours"]
+          and doc["format"] == "caraslabdb-task-status/1" and doc["task"] == "forms_csv_rebuild"
+          and doc["host"] == socket.gethostname()
+          and re.fullmatch(STAMP, doc["started_at"]) and re.fullmatch(STAMP, doc["finished_at"])
+          and doc["started_at"] <= doc["finished_at"]
+          and type(doc["exit_code"]) is int and doc["exit_code"] == code
+          and doc["ok"] is (code == 0) and isinstance(doc["summary"], str)
+          and "\n" not in doc["summary"] and 0 < len(doc["summary"]) <= 500
+          and type(doc["stale_after_hours"]) is int,
+          "%s: the status file is not as the contract says: %r" % (what, doc))
+    check(os.listdir(status_dir) == ["forms_csv_rebuild.json"],
+          "%s: the status file was not written atomically: %r" % (what, os.listdir(status_dir)))
+    return doc
+
+
+doc = task_status(rebuild("--status-dir", status_dir), 0, "a rebuild")
+check(doc["stale_after_hours"] == 26 and "0 written" in doc["summary"]
+      and "unchanged" in doc["summary"] and "renamed aside" in doc["summary"]
+      and "locked" in doc["summary"], "the rebuild's summary or staleness: %r" % doc)
+doc = task_status(rebuild("--status-dir", status_dir, "--status-stale-hours", "5"), 0,
+                  "a rebuild with --status-stale-hours")
+check(doc["stale_after_hours"] == 5, "--status-stale-hours is not written: %r" % doc)
+os.remove(status_file)
+for bad in ("0", "-3", "2.5", "x"):
+    proc = rebuild("--status-dir", status_dir, "--status-stale-hours", bad)
+    check(proc.returncode == 2 and not os.path.exists(status_file),
+          "--status-stale-hours %s is accepted: %s%s" % (bad, proc.stdout, proc.stderr))
+no_db = dict(env, PGHOST=os.path.join(status_dir, "no-such-socket-dir"), PGPORT="1")
+doc = task_status(rebuild("--status-dir", status_dir, environ=no_db), 1, "no database")
+check("cannot connect" in doc["summary"], "the failed connection's summary: %r" % doc)
+a_file = os.path.join(status_dir, "..", os.path.basename(status_dir) + ".not-a-folder")
+with open(a_file, "w") as fh:
+    fh.write("x")
+try:
+    doc = task_status(rebuild("--status-dir", status_dir, root=a_file), 1, "an exception")
+finally:
+    os.remove(a_file)
+check(doc["summary"].startswith("failed: FileExistsError"), "the exception's summary: %r" % doc)
+doc = task_status(rebuild("--status-dir", status_dir, "--no-csv", root=None), 2, "a usage error")
+check("command line" in doc["summary"], "the usage error's summary: %r" % doc)
+proc = rebuild("--status-dir", os.path.join(status_dir, "missing"))
+check(proc.returncode == 0 and "warning: the status file" in proc.stderr
+      and os.listdir(status_dir) == ["forms_csv_rebuild.json"],
+      "a status file that cannot be written changed the outcome: %s %s" % (proc.returncode,
+                                                                          proc.stderr))
+proc = subprocess.run([sys.executable, os.path.join(FORMS, "server.py"), "--csv-root", csv_root,
+                       "--status-dir", status_dir], capture_output=True, text=True, timeout=60)
+check(proc.returncode == 2 and "--rebuild-csv" in proc.stderr,
+      "--status-dir without --rebuild-csv is accepted: %s" % proc.stderr)
+shutil.rmtree(status_dir, ignore_errors=True)
 
 # Two exports of one subject at once (two members saving): the first has
 # read the database, an entry is stored, and the second export starts. The
@@ -675,6 +885,32 @@ check([f["variable"] for f in plot["fields"]] == [depth, side, ok_var, remark, g
       and plot["fields"][4]["kind"] == "number",
       "the plot's fields do not cover every version: %r" % plot["fields"])
 ok("POST", "/api/subject-form/update", {"subject_form_id": sf1, "form_version": 2})
+
+# An entry names the version of the template its page showed. One made on
+# version 1 that arrives now (kept offline, or imported) is refused, and
+# nothing is stored; a resend of an entry the database has is answered as
+# always, whatever version it names.
+late = str(uuid.uuid4())
+status, out, _ = call("POST", "/api/entry/submit", {
+    "event_id": late, "subject_form_id": sf1, "occurred_at": "2026-11-16T22:00:00Z",
+    "session_label": "late " + tag, "values": {depth: "1", ok_var: "yes"}, "form_version": 1})
+check(status == 409 and out.get("code") == "form_version_changed" and out.get("form_version") == 2
+      and not stored(late),
+      "an entry made on another version than its subject form's is stored: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/entry/submit", dict(entry1, form_version=1))
+check(status == 200 and out["outcome"] == "existing",
+      "the resend of a stored entry is refused for its version: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/entry/submit", {
+    "event_id": late, "subject_form_id": sf1, "occurred_at": "2026-11-16T22:00:00Z",
+    "session_label": "late " + tag, "values": {depth: "1", ok_var: "yes"}, "form_version": "2"})
+check(status == 400 and not stored(late), "a form_version as text is accepted: %s %r" % (status, out))
+out = ok("POST", "/api/entry/submit", {
+    "event_id": late, "subject_form_id": sf1, "occurred_at": "2026-11-16T22:00:00Z",
+    "session_label": "late " + tag, "values": {depth: "1", ok_var: "yes"}, "form_version": 2})
+check(out["outcome"] == "inserted" and sql("SELECT form_version FROM lab.observation_event "
+                                           "WHERE event_id = %s", (late,))[0][0] == 2,
+      "an entry on the current version is not stored on it: %r" % out)
+ok("POST", "/api/entry/withdraw", {"event_id": late, "reason": "a check of the version guard"})
 
 # The subject's sessions: the corrected first entry (the withdrawn second
 # one is not counted), and two more, the last without the optional field.
@@ -1171,8 +1407,10 @@ out = ok("POST", "/api/entry/submit", dict(entry1, event_id=eid, session_label="
 check(out["outcome"] == "inserted", "a text that is a plain negative number is refused: %r" % out)
 check_csv(p1, "after the entries a spreadsheet would run")
 
-# Sign-out ends the session.
-ok("POST", "/api/logout", {})
+# Sign-out ends the session, and its answer states none.
+status, out, hdrs = call("POST", "/api/logout", {})
+check(status == 200 and SLOGIN not in hdrs and SLEFT not in hdrs,
+      "the sign-out still states a session: %s" % dict(hdrs))
 status, _, _ = call("GET", "/api/forms")
 check(status == 401, "the session survived sign-out")
 
@@ -1185,4 +1423,5 @@ sql("DROP ROLE %s" % member2)
 sql("DROP ROLE %s" % reader)
 print("check_forms_server: OK (sign-in, templates, subject forms, entries, corrections, notes, "
       "withdrawal, the CSV files, the plot's series, the tags, the baseline weight, the latest "
-      "weight and the formula rule)")
+      "weight, the formula rule, the service worker, the session's stated end, the template "
+      "version of an entry and the rebuild's status file)")

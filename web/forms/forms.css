@@ -79,6 +79,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 .banner { padding: 8px 16px; background: var(--warn-bg); color: var(--text); border-bottom: 1px solid var(--border); }
 .banner.error { background: var(--error-bg); }
+/* while the server cannot be reached (forms.js, "offline"): what the page
+   uses, and until when entries can be made; the top bar's "Server
+   unreachable" stays in view */
+.banner.offline strong { font-weight: 650; }
 
 main { max-width: 1180px; margin: 0 auto; padding: 16px; }
 .view { display: block; }
@@ -134,6 +138,8 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 }
 .results li { padding: 6px 8px; border-radius: 6px; cursor: pointer; }
 .results li.active, .results li:hover { background: var(--chip); }
+.results li.note { cursor: default; }
+.results li.note:hover { background: none; }
 
 /* chips and tables */
 .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--chip); font-size: 12.5px; margin: 0 4px 4px 0; }
@@ -161,6 +167,7 @@ td.note-cell { white-space: pre-wrap; max-width: 320px; }
 .chip.weight-low { background: var(--weight-low); color: var(--weight-low-text); font-weight: 600; margin: 0; }
 .chip.weight-critical { background: var(--negative); color: var(--weight-critical-text); font-weight: 600; margin: 0; }
 .baseline-history { max-height: 260px; overflow: auto; }
+.kept-note { margin: 0 0 6px; }
 
 /* the entry form */
 .header-card {
@@ -343,3 +350,15 @@ label > input[type="checkbox"], label > input[type="radio"] {
 label.row { display: flex; font-weight: 500; margin: 0; }
 .suggest input { width: 100%; }
 .suggest { min-width: 160px; }
+
+/* the Unsent tab's import (forms.js, "import"): the counts, the items
+   refused, and each imported item as it is checked before it is sent */
+.import-counts { width: auto; margin: 6px 0 10px; }
+.import-counts th { text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--text); }
+.import-refused { margin: 0; padding-left: 18px; max-height: 260px; overflow: auto; overflow-wrap: anywhere; }
+.import-refused li { margin-bottom: 4px; }
+.review-list { display: grid; gap: 8px; max-height: 55vh; overflow: auto; margin: 8px 0; }
+.review-item { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--bg); overflow-wrap: anywhere; }
+.review-item .title { font-weight: 600; }
+.review-item.held { border-color: var(--negative); }
+.review-item .alert { margin: 6px 0 0; }

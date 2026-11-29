@@ -25,6 +25,7 @@
 </header>
 
 <div id="banner" class="banner" hidden></div>
+<div id="offline" class="banner error offline" role="status" aria-live="polite" hidden></div>
 
 <main>
   <!-- Sign-in -->
@@ -63,12 +64,16 @@
   <section id="view-outbox" class="view" hidden>
     <div class="card">
       <h2>Unsent entries</h2>
-      <p class="muted">Entries are kept in this browser until the server confirms them, and sent again automatically when it can be reached. They are sent only while their author is signed in. A download is a copy to keep, not a way to send them.</p>
+      <p class="muted">Entries are kept in this browser until the server confirms them, and sent again automatically when it can be reached. They are sent only while their author is signed in. A download is a copy to keep, not a way to send them. A file downloaded with <em>Download (JSON)</em> can be imported here, in this browser or another: what it holds is held until its author, signed in, has checked it and sends it.</p>
       <p id="storage-note" class="warn" hidden></p>
+      <p id="worker-note" class="small muted" hidden></p>
       <div class="row gap">
         <button type="button" id="btn-send-now">Send now</button>
         <button type="button" id="btn-download-json">Download (JSON)</button>
         <button type="button" id="btn-download-csv">Download (CSV)</button>
+        <button type="button" id="btn-import" title="Import entries from a file made by Download (JSON) (Ctrl+O)">Import (JSON)…</button>
+        <input type="file" id="import-file" accept=".json,application/json" hidden>
+        <button type="button" id="btn-send-imported" class="primary" hidden>Check and send imported…</button>
       </div>
       <div id="outbox-list"></div>
     </div>

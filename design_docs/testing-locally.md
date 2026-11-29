@@ -828,7 +828,10 @@ python web\forms\server.py --csv-root C:\temp\forms-csv --insecure-cookie
 # open http://127.0.0.1:8779/ and sign in as dev_member
 ```
 
-Work through it by hand. Nothing in CI drives the page in a browser.
+Work through it by hand. Nothing in CI drives the page in a browser. Open it
+at `127.0.0.1` or `localhost`: the copy that lets it open while the server is
+down (a service worker) needs HTTPS or one of those, and the page says on its
+*Unsent* tab when it cannot keep one.
 
 - [ ] Templates → New template: add a number field with units and a
       minimum, a choice and a required yes/no; add a subject variable to *Top
@@ -851,6 +854,29 @@ Work through it by hand. Nothing in CI drives the page in a browser.
       be reached and the *Unsent* tab counts 1. Start the server again, and
       within two minutes, or at once with *Send now*, the count drops to 0
       and the entry is in the CSV, once.
+- [ ] Offline (forms.md §7.1, §7.2): the *Unsent* tab says the page is kept
+      in this browser. Open a subject and its form, stop the server and
+      reload: the page opens, signed in, with the banner *Offline … as
+      dev_member, until …, Using templates and subjects as of …*, and the
+      form says it is the copy read at that time. Ctrl+K finds the subject
+      among those opened here. Save an entry: it is kept. Start the server
+      (its sessions are gone), wait at most a minute: the page asks you to
+      sign in; sign in, and the entry is sent.
+- [ ] The end of the sign-in: start the server with `--idle-minutes 1`,
+      sign in, open a form, stop the server. An entry saved within the
+      minute is kept; one saved after the time the banner gives is refused
+      with *Your sign-in ended at …*, and the form keeps what was typed.
+      Reload: the page opens on the sign-in, saying the sign-in ended.
+- [ ] Import (forms.md §7.3): with an entry waiting, *Download (JSON)*,
+      *Discard* it, then Ctrl+O and choose the file: *Added 1*, and the
+      entry is *imported*, held; *Send now* does not send it. Import the
+      same file again: *Unchanged 1*. Change a value in the file in an
+      editor and import it: *Refused 1*, *other content; it is not written
+      over*. *Check and send imported* shows the subject form as the
+      database has it, with the values; *Send 1* sends it.
+- [ ] Sign out, stop the server, reload: the page opens on the sign-in, not
+      signed in, and the browser's IndexedDB (developer tools, Application)
+      has nothing under `caraslab-forms-context`.
 - [ ] Correct an entry and change a note (Ctrl+E on the row): the CSV shows
       the current values, and *history* lists both notes.
 - [ ] Open the CSV in Excel and save an entry: the page says the file is

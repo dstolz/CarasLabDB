@@ -146,7 +146,8 @@ data. It has nine parts:
   `sanitize_component`, `~` and a hash added when it had to change)
   from the database: atomic replace, `_manifest.json` of the hashes it wrote,
   hand-edited files renamed aside, locked files retried every minute as the
-  `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all;
+  `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all (with
+  `--status-dir`, its `caraslabdb-task-status/1` file, `task_status.py`);
   `csv_export.root_lock` (a thread lock and a file lock on
   `_manifest.lock`, shared with `--rebuild-csv`) is held from reading a
   subject's entries to writing its file. Times are in `--csv-time-zone`, else
@@ -156,7 +157,18 @@ data. It has nine parts:
   user-typed text in with `textContent`, uses relative URLs (it is served
   under `/forms/` by the proxy), and keeps every entry in an IndexedDB outbox
   until the server confirms it; replays are idempotent by the client-minted
-  event id. Shortcuts: Ctrl+S, Ctrl+K, Ctrl+E, Alt+P, Alt+1..3, Ctrl+?.
+  event id. Shortcuts: Ctrl+S, Ctrl+K, Ctrl+E, Alt+P, Alt+1..3, Ctrl+O,
+  Ctrl+?. **Offline** (`forms.md` §7, §8): `forms-sw.js`, a service worker,
+  keeps only `forms.html` / `forms.js` / `forms.css` (hashes written into it
+  by the server, a cache per version), never an `api/` answer; every JSON
+  answer states the cookie's session (`X-CarasLab-Session-Login` /
+  `-Expires-In`), and while the server cannot be reached the page lets new
+  entries into the outbox only for that login and only until that stated
+  end, using what it read (IndexedDB `caraslab-forms-context`, cleared by an
+  explicit sign-out; never a password). An entry sends `form_version`; one
+  whose subject form has moved since is 409, not stored. *Import (JSON)*
+  checks every item's shape, never writes over an id with other content, and
+  holds what it adds until its author, signed in, checks and sends it.
   **Plot over sessions** (`forms.md` §2.1; `GET api/series`, the "plot"
   section of `forms.js`): one field of the form over the subject's sessions,
   and for a number field every other subject on the template and the mean
