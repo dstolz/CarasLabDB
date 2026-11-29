@@ -1186,10 +1186,12 @@ CREATE TABLE lab.scan_file (
 -- row_history by the lab.fn_log_row_change triggers.
 
 -- Identity-maintenance operations (subject renames); see lab.fn_rename_subject.
+-- performed_by is the login that asked (session_user): the function that
+-- writes this table runs as its owner, so current_user would name the owner.
 CREATE TABLE lab.maintenance_log (
     maintenance_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     performed_at   timestamptz NOT NULL DEFAULT now(),
-    performed_by   text NOT NULL DEFAULT current_user,
+    performed_by   text NOT NULL DEFAULT session_user,
     operation      text NOT NULL,
     details        jsonb NOT NULL DEFAULT '{}'::jsonb
 );
@@ -1609,6 +1611,36 @@ CREATE TRIGGER trg_artifact_unique_active
     BEFORE INSERT ON lab.artifact
     FOR EACH ROW EXECUTE FUNCTION lab.fn_artifact_unique_active();
 
+-- A check of a file is dated when it was made, and the latest check of the
+-- file (lab.artifact_verification_latest) is the one with the latest
+-- verified_at -- not the row inserted last, because a check can be recorded
+-- after one made since (a client's outbox sent the next day, a reviewed plan
+-- applied later, a move found on a workstation). verified_at is the client's
+-- to give, so a row dated in the future would stay the latest check of its
+-- file until that date, and every check made meanwhile, a 'mismatch' from the
+-- verifier included, would change nothing. So a check may be dated at most
+-- five minutes ahead of the database's clock: the clock skew Kerberos allows
+-- a domain-joined Windows workstation. clock_timestamp(), not now(): a long
+-- transaction may record checks made after it began.
+CREATE OR REPLACE FUNCTION lab.fn_verification_not_future() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF NEW.verified_at > clock_timestamp() + interval '5 minutes' THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'check_violation',
+            MESSAGE = format('verified_at %s is in the future: the database''s clock reads %s',
+                             NEW.verified_at, clock_timestamp()),
+            HINT    = 'A check is dated when it was made. Check the clock of the computer '
+                      'that made it.';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_verification_not_future
+    BEFORE INSERT ON lab.artifact_verification
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_verification_not_future();
+
 -- The provenance graph must stay acyclic. An event that consumes an artifact
 -- derived from its own output (most simply, the artifact it produced) makes
 -- fn_artifact_lineage walk the loop to its depth cap and report a long,
@@ -1618,12 +1650,47 @@ CREATE TRIGGER trg_artifact_unique_active
 -- version, which is the one lineage queries walk by default: a correction can
 -- close a loop there that the recorded rows do not contain.
 --
--- Edge inserts are serialised by an advisory lock held to the end of the
--- transaction, so two concurrent transactions cannot each add one half of a
--- loop. Edges are written in short transactions (one event and its inputs).
+-- The other insert that adds an edge to that resolved graph is an artifact
+-- correction: the new row is its chain's current version, so the chain is
+-- now produced by the current version of the new row's produced_by_event_id
+-- (a correction of a file may re-point it at another event). Re-pointing a
+-- file at an event that consumes it, or consumes a file derived from it,
+-- closes a loop without any event_input insert, so lab.artifact rows with
+-- supersedes are checked too: the new producer must not consume any version
+-- of the file or of anything below it (lineage 'down', which walks every
+-- consumer, retracted or not). A new file without supersedes has no
+-- consumers, so it cannot close a loop and takes no lock. The as-recorded
+-- graph needs no check here: no edge names the new row yet.
+--
+-- Both kinds of insert are serialised by one advisory lock held to the end of
+-- the transaction, so two concurrent transactions cannot each add one half of
+-- a loop. Edges and corrections are written in short transactions (one event
+-- and its inputs, or one correction and its files).
 CREATE OR REPLACE FUNCTION lab.fn_forbid_provenance_cycle() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_producer uuid;
 BEGIN
+    IF TG_TABLE_NAME = 'artifact' THEN
+        IF NEW.supersedes IS NULL THEN
+            RETURN NEW;
+        END IF;
+        PERFORM pg_advisory_xact_lock(hashtextextended('lab.event_input', 0));
+        v_producer := lab.fn_event_current(NEW.produced_by_event_id);
+        IF EXISTS (SELECT 1
+                   FROM lab.fn_artifact_lineage(NEW.supersedes, 'down', true) l
+                   CROSS JOIN LATERAL lab.fn_artifact_versions(l.artifact_id) v(artifact_id)
+                   JOIN lab.event_input ei ON ei.artifact_id = v.artifact_id
+                   WHERE ei.event_id = v_producer) THEN
+            RAISE EXCEPTION
+              'artifact % cannot supersede % as a file of event %: that event '
+              'consumes the file or a file derived from it, so the correction would '
+              'make the provenance graph cyclic',
+              NEW.artifact_id, NEW.supersedes, NEW.produced_by_event_id;
+        END IF;
+        RETURN NEW;
+    END IF;
+
     PERFORM pg_advisory_xact_lock(hashtextextended('lab.event_input', 0));
     IF EXISTS (SELECT 1 FROM lab.fn_artifact_lineage(NEW.artifact_id, 'up', false) l
                WHERE l.event_id = NEW.event_id)
@@ -1640,6 +1707,10 @@ $$;
 
 CREATE TRIGGER trg_event_input_acyclic
     BEFORE INSERT ON lab.event_input
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_forbid_provenance_cycle();
+
+CREATE TRIGGER trg_artifact_acyclic
+    BEFORE INSERT ON lab.artifact
     FOR EACH ROW EXECUTE FUNCTION lab.fn_forbid_provenance_cycle();
 
 -- The one canonical spelling of a tag: lower case, no surrounding whitespace,
@@ -2010,7 +2081,8 @@ CREATE TRIGGER trg_scan_run_stamp_login
 -- by hand and rename an animal with a plain UPDATE -- no maintenance_log
 -- entry, and the cascade running as the table owner. design_docs/grants.sql
 -- also withholds UPDATE on the column from lab_rw; this holds even where the
--- grants were applied differently.
+-- grants were applied differently. lab.fn_rename_subject itself runs as its
+-- owner (SECURITY DEFINER), so its UPDATE passes here whoever was granted it.
 CREATE OR REPLACE FUNCTION lab.fn_subject_id_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -2680,8 +2752,17 @@ $$;
 -- lab.fn_rename_subject performs the rename behind transaction-local flags
 -- that fn_forbid_mutation honours for exactly this relabelling and nothing
 -- else. Every rename is recorded in lab.maintenance_log.
+--
+-- SECURITY DEFINER, so that EXECUTE on it is the whole permission to rename:
+-- it updates lab.subject's key and writes lab.maintenance_log with its
+-- owner's privileges, and the role that runs it needs neither UPDATE on
+-- subject_id (with which it could rename by a plain UPDATE under hand-set
+-- flags, leaving no maintenance_log row) nor INSERT on maintenance_log (with
+-- which it could forge entries). Inside, current_user is the owner, so the
+-- log names session_user, the login that asked. The search_path is pinned
+-- like every trigger function's, and every lab object is schema-qualified.
 CREATE OR REPLACE FUNCTION lab.fn_rename_subject(p_old text, p_new text)
-RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF p_old IS NULL OR p_new IS NULL OR btrim(p_new) = '' THEN
         RAISE EXCEPTION 'both the old and the new subject id are required';
@@ -2708,13 +2789,14 @@ BEGIN
     PERFORM set_config('lab.rename_from', '', true);
     PERFORM set_config('lab.rename_to', '', true);
 
-    INSERT INTO lab.maintenance_log (operation, details)
-    VALUES ('subject_rename',
+    INSERT INTO lab.maintenance_log (performed_by, operation, details)
+    VALUES (session_user, 'subject_rename',
             jsonb_build_object('from', p_old, 'to', p_new));
 END;
 $$;
 
--- Admin-only: this is the one function that can write to an append-only table.
+-- Admin-only: this is the one function that can write to an append-only
+-- table, and it runs as its owner, so EXECUTE on it is never PUBLIC's.
 REVOKE ALL ON FUNCTION lab.fn_rename_subject(text, text) FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
@@ -2765,7 +2847,11 @@ CREATE VIEW lab.artifact_version AS
 -- that describes the same file; verified_artifact_id is the row the check
 -- was recorded against. One row per artifact whose file has ever been
 -- checked. A correction that changes the path or the checksum describes a
--- different file and correctly starts unverified.
+-- different file and correctly starts unverified. "Latest" is the time the
+-- check was made (verified_at, then the row inserted last); no check is dated
+-- more than five minutes ahead of the database's clock
+-- (trg_verification_not_future), so none can hold the place against the
+-- checks made after it.
 CREATE VIEW lab.artifact_verification_latest AS
     SELECT a.artifact_id, v.verification_id, v.verified_artifact_id,
            v.verified_at, v.verified_by, v.status, v.observed_checksum
@@ -3033,22 +3119,35 @@ $$;
 -- graph, as (depth, event_id, artifact_id) rows.
 --
 -- With p_follow_corrections (the default) the walk is over *current* rows,
--- whichever version p_artifact_id names, and every id returned is a current
--- one. Provenance edges are immutable, so after a correction they still name
--- the superseded rows: an analysis that consumed raw file a1 keeps its edge
--- to a1 when a1 is corrected to a2. Walking the rows as recorded then says
--- nothing was derived from a2, and the ancestry of the analysis output ends
--- at a row artifact_active hides. So each node stands for its whole chain:
+-- whichever version p_artifact_id names, and every id returned is the end of
+-- its correction chain (fn_event_current / fn_artifact_current). Provenance
+-- edges are immutable, so after a correction they still name the superseded
+-- rows: an analysis that consumed raw file a1 keeps its edge to a1 when a1 is
+-- corrected to a2. Walking the rows as recorded then says nothing was derived
+-- from a2, and the ancestry of the analysis output ends at a row
+-- artifact_active hides. So each node stands for its whole chain:
 --   * an artifact is produced by the current version of its producing event;
 --   * an event's inputs are the inputs its current version declares (a
 --     correction re-declares them, so it is authoritative), each resolved to
 --     its current artifact;
 --   * an artifact's consumers are the current events with an edge to any of
---     its versions, and their outputs the active artifacts produced by any
+--     its versions, and their outputs the current artifacts produced by any
 --     version of the event.
+-- 'up' and 'down' walk this one graph, so (to the depth cap of 64) B is
+-- among the ancestors of A exactly when A is among the descendants of B.
+--
+-- A retracted row is part of that graph in both directions, walked through
+-- and returned: a retraction withdraws a row from the *_active views, but it
+-- does not change what a file was made from or what was made from it, and
+-- leaving it out would hide every still-active file beyond it. The rows
+-- returned do not say which nodes are retracted; event_version /
+-- artifact_version (is_retracted) do, and fn_check_integrity reports the
+-- active rows that rest on one (artifact_producer_retracted,
+-- input_retracted).
 --
 -- With p_follow_corrections false the walk is over the rows exactly as
--- recorded, superseded ones included -- the audit view of what was written.
+-- recorded, superseded and retracted ones included -- the audit view of what
+-- was written.
 CREATE OR REPLACE FUNCTION lab.fn_artifact_lineage(
     p_artifact_id        uuid,
     p_direction          text DEFAULT 'up',   -- 'up' = ancestors, 'down' = descendants
@@ -3099,14 +3198,17 @@ BEGIN
             FROM lab.artifact a
             WHERE a.artifact_id = lab.fn_artifact_current(p_artifact_id)
           UNION
-            SELECT l.depth + 1, c.event_id, prod.artifact_id
+            SELECT l.depth + 1, ei.event_id, prod.artifact_id
             FROM lin l
             CROSS JOIN LATERAL lab.fn_artifact_versions(l.artifact_id) av(artifact_id)
-            JOIN lab.event_input     ei   ON ei.artifact_id = av.artifact_id
-            JOIN lab.event_active    c    ON c.event_id = ei.event_id
-            CROSS JOIN LATERAL lab.fn_event_versions(c.event_id) cv(event_id)
-            JOIN lab.artifact_active prod ON prod.produced_by_event_id = cv.event_id
+            JOIN lab.event_input ei   ON ei.artifact_id = av.artifact_id
+            CROSS JOIN LATERAL lab.fn_event_versions(ei.event_id) cv(event_id)
+            JOIN lab.artifact    prod ON prod.produced_by_event_id = cv.event_id
             WHERE l.depth < 64
+              -- current rows, retracted or not: the consumer is the end of
+              -- its chain, and so is each of its files
+              AND NOT EXISTS (SELECT 1 FROM lab.event s WHERE s.supersedes = ei.event_id)
+              AND NOT EXISTS (SELECT 1 FROM lab.artifact s WHERE s.supersedes = prod.artifact_id)
         )
         SELECT lin.depth, lin.event_id, lin.artifact_id FROM lin ORDER BY lin.depth;
     ELSE

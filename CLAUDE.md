@@ -293,11 +293,18 @@ records:
   follow_corrections := true)` therefore resolves every node to its current
   version by default (`fn_event_current` / `fn_artifact_current`,
   `fn_event_versions` / `fn_artifact_versions`); pass `false` for the rows as
-  recorded. `event_version` / `artifact_version` are the full-history views
+  recorded. `'up'` and `'down'` walk one graph: a retracted row is walked
+  through and returned in both directions (never pruned, so nothing beyond
+  it is hidden), and the result does not mark it. The graph stays acyclic:
+  `trg_event_input_acyclic` checks each edge, `trg_artifact_acyclic` each
+  artifact correction (which may re-point a file at another event), under one
+  advisory lock. `event_version` / `artifact_version` are the full-history views
   with `superseded_by`, `is_current` and `is_retracted`. Verification belongs to the *file*:
   `artifact_verification_latest` gives each artifact row the latest check of
   its (root, path, checksum) across every row describing it, so a correction
-  does not lose a failed check. `trg_artifact_matches_event` requires an
+  does not lose a failed check; "latest" is `verified_at` (when the check was
+  made), and `trg_verification_not_future` refuses a `verified_at` more than
+  five minutes ahead of the database's clock. `trg_artifact_matches_event` requires an
   artifact's subject/session to agree with its producing event's.
 - **Trigger functions pin `search_path`** (`SET search_path = pg_catalog,
   pg_temp`) and refer to `lab` objects by qualified name. This is a security
@@ -310,7 +317,10 @@ records:
 - **Renaming a subject** is `lab.fn_rename_subject` only. `grants.sql` gives
   `lab_rw` column-level `UPDATE` on `lab.subject` without `subject_id`, and
   `trg_subject_id_guard` refuses the change for any role that may not execute
-  that function.
+  that function. The function is `SECURITY DEFINER` (pinned `search_path`),
+  so `EXECUTE` on it is the whole permission to rename: a delegate is granted
+  that alone, never `UPDATE` on `subject_id` or `INSERT` on
+  `maintenance_log`, whose `performed_by` is `session_user`.
 - **Tags** (`namespace:value`, e.g. `stage:raw`; a colon-less *bare* tag is
   stored as `tag:<x>` in the reserved `tag` namespace) follow the same pattern:
   `tag_assignment` is an append-only log of `add`/`remove` rows, and current

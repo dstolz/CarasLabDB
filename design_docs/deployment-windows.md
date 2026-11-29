@@ -1026,9 +1026,22 @@ may not execute `lab.fn_rename_subject`. The function is revoked from
 SELECT lab.fn_rename_subject('G-0422', 'G-0423');   -- as lab_admin
 ```
 
-Every rename is recorded in `lab.maintenance_log`. To delegate it to
-another administrator, grant `EXECUTE ON FUNCTION lab.fn_rename_subject(text,
-text)` to that person's login only, never to `lab_rw`.
+Every rename is recorded in `lab.maintenance_log`, with the login that ran
+it in `performed_by`. To delegate it to another administrator, grant
+`EXECUTE` on the function to that person's login only, never to `lab_rw`:
+
+```sql
+GRANT EXECUTE ON FUNCTION lab.fn_rename_subject(text, text) TO jdoe;   -- as lab_admin
+```
+
+That grant is the whole permission. The function is `SECURITY DEFINER`: it
+changes the subject id and writes `lab.maintenance_log` with the owner's
+privileges, so the delegate needs nothing else. Do not also grant them
+`UPDATE` on `lab.subject` or `INSERT` on `lab.maintenance_log`: with those
+they could rename an animal with a plain `UPDATE`, which leaves no
+`maintenance_log` row, or write `maintenance_log` rows of their own. To take
+the permission back: `REVOKE EXECUTE ON FUNCTION lab.fn_rename_subject(text,
+text) FROM jdoe;`.
 
 ---
 

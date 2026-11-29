@@ -61,8 +61,8 @@ GRANT SELECT ON ALL TABLES IN SCHEMA lab TO lab_rw, lab_ro;
 GRANT INSERT ON ALL TABLES IN SCHEMA lab TO lab_rw;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA lab TO lab_rw;
 
--- Except the logs only the database writes: maintenance_log (by
--- fn_rename_subject, run by the owner), row_history (by the SECURITY DEFINER
+-- Except the logs only the database writes: maintenance_log (by the
+-- SECURITY DEFINER fn_rename_subject), row_history (by the SECURITY DEFINER
 -- fn_log_row_change trigger) and schema_version (by migrations). A client
 -- that could insert into them could forge history.
 REVOKE INSERT ON lab.maintenance_log, lab.row_history, lab.schema_version FROM lab_rw;
@@ -118,8 +118,8 @@ GRANT UPDATE ON lab.session, lab.project, lab.project_member,
 
 -- lab.subject is editable column by column, and subject_id is not among the
 -- columns: it is the natural key every append-only table refers to, and
--- changing it is the administrator's lab.fn_rename_subject (the cascade into
--- those tables runs with the owner's privileges, and each rename is recorded
+-- changing it is the administrator's lab.fn_rename_subject (which runs as
+-- the owner, as does the cascade into those tables, and records each rename
 -- in lab.maintenance_log). The two REVOKEs undo the table-level grants made
 -- by earlier versions of this script.
 REVOKE UPDATE ON lab.subject, lab.person FROM lab_rw;
@@ -145,13 +145,20 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT INSERT ON TABLES TO lab_rw;
 ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT USAGE, SELECT ON SEQUENCES TO lab_rw;
 
 -- Every function except lab.fn_rename_subject keeps PostgreSQL's default
--- EXECUTE for PUBLIC. None is SECURITY DEFINER but the row_history trigger,
--- so lab.fn_tag, lab.fn_register_tag, lab.fn_set_variable, lab.fn_unset_variable
--- and lab.fn_retract write with the caller's privileges: lab_rw can use them,
--- and lab_ro calling them is refused at the INSERT.
+-- EXECUTE for PUBLIC. None is SECURITY DEFINER but the row_history trigger
+-- and lab.fn_rename_subject, so lab.fn_tag, lab.fn_register_tag,
+-- lab.fn_set_variable, lab.fn_unset_variable and lab.fn_retract write with
+-- the caller's privileges: lab_rw can use them, and lab_ro calling them is
+-- refused at the INSERT.
 --
 -- lab.fn_rename_subject is REVOKEd from PUBLIC in schema.sql. Grant EXECUTE
 -- on it only to the administrator who performs identity maintenance; it is
--- deliberately not granted here. trg_subject_id_guard lets only a role
--- holding that EXECUTE change a subject id, so the grant is the whole
--- permission.
+-- deliberately not granted here:
+--     GRANT EXECUTE ON FUNCTION lab.fn_rename_subject(text, text) TO jdoe;
+-- The grant is the whole permission. The function is SECURITY DEFINER: it
+-- changes the key and writes lab.maintenance_log (performed_by = the
+-- delegate's login) with the owner's privileges, so the delegate needs, and
+-- should get, neither UPDATE on lab.subject(subject_id) nor INSERT on
+-- lab.maintenance_log -- with those they could rename by a plain UPDATE that
+-- leaves no maintenance_log row, or forge one. trg_subject_id_guard lets
+-- only a role holding that EXECUTE change a subject id.
