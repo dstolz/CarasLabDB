@@ -89,6 +89,19 @@ def is_provided(value: Any) -> bool:
     return True
 
 
+def flag_or(value: Any, default: bool) -> bool:
+    """A True / False argument, or DEFAULT when it is not given (is_provided).
+
+    None (or NaN / pandas NA) for a flag whose default is True must not mean
+    False: carry_inputs=None would drop a correction's input edges and
+    latest_per_file=None read the whole scan log. The R client's flag_or is
+    the same rule for NULL and NA.
+    """
+    if not is_provided(value):
+        return default
+    return bool(plain(value))
+
+
 def plain(value: Any) -> Any:
     """A numpy or pandas scalar as the Python value it holds; anything else as it is."""
     if isinstance(value, (str, bytes, bool, int, float, decimal.Decimal,

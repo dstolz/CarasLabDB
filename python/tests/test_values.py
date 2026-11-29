@@ -376,3 +376,12 @@ def test_rows_to_frame_keeps_exact_values():
     assert both["f"][2] is None and both["f"][1] != both["f"][1] and both["f"][0] == 0.5
     empty = Rows([], ["a", "b"]).to_frame()
     assert list(empty.columns) == ["a", "b"] and len(empty) == 0
+
+
+def test_a_flag_that_is_not_given_takes_its_default():
+    # None or NaN for a flag whose default is True is "not given", never False
+    for missing in (None, float("nan")):
+        assert V.flag_or(missing, True) is True
+        assert V.flag_or(missing, False) is False
+    assert V.flag_or(False, True) is False and V.flag_or(True, False) is True
+    assert V.flag_or(0, True) is False and V.flag_or(1, False) is True

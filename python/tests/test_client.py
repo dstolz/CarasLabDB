@@ -979,6 +979,9 @@ def test_variable_definitions(world):
         db.set_variable("session", world.session, name, 5)
     db.retire_variable(name, retired=False)
     assert db.set_variable("session", world.session, name, 5) > 0
+    db.retire_variable(name, retired=None)     # not given: the default, True (never False)
+    assert db.get_variable_definitions(name=name) == []
+    db.retire_variable(name, retired=False)
     with raises("variableNotFound"):
         db.retire_variable(unique("nope "))
     with raises("invalidValue"):
@@ -1338,6 +1341,7 @@ def test_scan_directories(world):
                               status="held")
     assert files == [] and "mtime_ns" in files.columns
     assert db.get_scan_files(storage_root_id=world.root, latest_per_file=False) == []
+    assert db.get_scan_files(storage_root_id=world.root, latest_per_file=None) == []
     with raises("invalidValue"):
         db.get_scan_files(status="lost")
 

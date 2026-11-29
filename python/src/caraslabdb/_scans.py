@@ -239,7 +239,7 @@ class Scans:
         if V.is_provided(scan_run_id):
             clauses.append("f.scan_run_id = %s")
             params.append(V.as_integer(scan_run_id, "scan_run_id"))
-        source = self._t("scan_file_latest" if latest_per_file else "scan_file")
+        source = self._t("scan_file_latest" if V.flag_or(latest_per_file, True) else "scan_file")
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         return self._fetch(
             "SELECT f.scan_file_id, f.scan_run_id, f.storage_root_id, f.relative_path, "
