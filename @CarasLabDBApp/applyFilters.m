@@ -5,7 +5,8 @@ function applyFilters(obj)
 %   honoring the active-only toggle (events/artifacts read the *_active view,
 %   or the *_version view for full history), executes via CarasLabDB.runQuery,
 %   and shows the result. Event rows are color-coded by event_type,
-%   recorded_login is shown next to recorded_by, in full history the rows
+%   recorded_login is shown next to recorded_by, a project's protocol_ids
+%   and notes are shown before its created_* columns, and in full history the rows
 %   that are no longer in force (superseded or retracted: is_current false)
 %   are greyed, and on the Subjects tab each project_id cell shows its
 %   project's badge (the SVG the database stores, CarasLabDBApp.pProjectBadgeFiles). Errors (e.g. a bad regex) surface in the status bar and an
@@ -118,15 +119,20 @@ end
 
 % =============================================================================
 function T = local_placeColumns(d, T)
-    %LOCAL_PLACECOLUMNS Show recorded_login right after recorded_by on the Events tab.
-    %   The column is last in lab.event; next to recorded_by it reads as
-    %   "who recorded this: the person, and the database login".
-    if d.Key ~= "events" || ~istable(T)
+    %LOCAL_PLACECOLUMNS Put columns that are last in their table where they are read.
+    %   Events: recorded_login right after recorded_by, where it reads as
+    %   "who recorded this: the person, and the database login". Projects:
+    %   protocol_ids and notes before the created_* columns, so that what
+    %   describes a project is seen without scrolling.
+    if ~istable(T)
         return
     end
     vars = string(T.Properties.VariableNames);
-    if all(ismember(["recorded_by", "recorded_login"], vars))
+    if d.Key == "events" && all(ismember(["recorded_by", "recorded_login"], vars))
         T = movevars(T, "recorded_login", "After", "recorded_by");
+    elseif d.Key == "projects" && all(ismember(["description", "is_active", "protocol_ids", "notes"], vars))
+        T = movevars(T, "protocol_ids", "After", "description");
+        T = movevars(T, "notes", "After", "is_active");
     end
 end
 

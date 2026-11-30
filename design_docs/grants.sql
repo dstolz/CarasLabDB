@@ -151,6 +151,14 @@ GRANT UPDATE ON lab.session, lab.project, lab.project_member,
                 lab.project_artifact,
                 lab.tag_namespace, lab.tag, lab.variable TO lab_rw;
 
+-- Remove: only a project's membership and its documents. Who works on a
+-- project and which links it keeps are current-state facts that members
+-- maintain themselves (the MATLAB class's removeProjectMember and
+-- removeProjectArtifact, and the GUI's project editor); the removed row is
+-- kept in lab.row_history with the login that removed it. Nothing else can be
+-- deleted by a member: not a project, and no row of any log.
+GRANT DELETE ON lab.project_member, lab.project_artifact TO lab_rw;
+
 -- lab.subject is editable column by column, and subject_id is not among the
 -- columns: it is the natural key every append-only table refers to, and
 -- changing it is the administrator's lab.fn_rename_subject (which runs as

@@ -813,6 +813,10 @@ Log in against `localhost` / `lab_test` / `test_rw`, then verify each surface
       leaves the table while "Active only" is on.
 - [ ] Ctrl+H opens the daily husbandry grid and writes the day's weights in
       one go; Ctrl+I shows the integrity report.
+- [ ] Ctrl+Shift+P opens the project editor: Save details adds the project
+      (name, protocol IDs, start date, description, notes), then a person
+      with a role and a link can be added to it; the Projects tab lists it,
+      and Ctrl+D on its row opens the same editor.
 - [ ] In the integrity report, a missing file's finding (move a registered
       file to another folder of its storage root and run
       `tools/verify_artifacts.py` first): Find files… (Ctrl+F) with the

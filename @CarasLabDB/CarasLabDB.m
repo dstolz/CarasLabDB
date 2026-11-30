@@ -93,12 +93,14 @@ classdef CarasLabDB < handle
 %       addAnalysisEvent, addHusbandryBatch, addArtifact,
 %       addArtifactFromFile, fileChecksum (static), supersedeEvent,
 %       supersedeArtifact, artifactLineage, runReadOnlyQuery, updateSubject,
-%       updateSession, addTagNamespace, registerTag, addTag, removeTag,
+%       updateSession, updateProject, updateProjectArtifact,
+%       addTagNamespace, registerTag, addTag, removeTag,
 %       setTag, getEntityTags, findByTags, setVariable, getVariables,
 %       defineVariable, recordEvent, recordArtifactMove, getScanDirectories,
 %       addScanDirectory, updateScanDirectory, getScanRuns, getScanFiles.
 %   Defined in this file: the add/get methods of the reference, project,
-%   subject and session tables; getEvents, getEventDetail, getArtifacts and
+%   subject and session tables; updateProjectMember, removeProjectMember,
+%   removeProjectArtifact; getEvents, getEventDetail, getArtifacts and
 %   the other readers; getTagNamespaces, getTags, updateTagNamespace,
 %   retireTag; unsetVariable, getVariableValues, getVariableDefinitions,
 %   updateVariableDefinition, retireVariable; retractEvent,
@@ -235,6 +237,8 @@ classdef CarasLabDB < handle
         T           = runReadOnlyQuery(obj, sql)
         updateSubject(obj, subjectId, opts)
         updateSession(obj, sessionId, opts)
+        updateProject(obj, projectId, opts)
+        updateProjectArtifact(obj, projectArtifactId, opts)
         namespace   = addTagNamespace(obj, opts)
         tag         = registerTag(obj, tag, opts)
         assignmentIds = addTag(obj, kind, entityId, tags, opts)
@@ -533,6 +537,11 @@ classdef CarasLabDB < handle
     methods
         function projectId = addProject(obj, opts)
             %ADDPROJECT Insert a project (unique Name); returns the generated project_id.
+            %   ProtocolIds is the approvals the work is done under (the
+            %   animal-use protocol, a biosafety registration), as written on
+            %   them; several are separated by commas. Who works on the
+            %   project is ADDPROJECTMEMBER, its documents and logs
+            %   ADDPROJECTARTIFACT. A project is changed with UPDATEPROJECT.
             arguments
                 obj (1,1) CarasLabDB
                 opts.Name (1,1) string
@@ -540,6 +549,8 @@ classdef CarasLabDB < handle
                 opts.StartedOn (1,1) datetime = NaT
                 opts.IsActive (1,1) logical = true
                 opts.CreatedBy (1,1) string = string(missing)
+                opts.ProtocolIds (1,1) string = string(missing)
+                opts.Notes (1,1) string = string(missing)
             end
             s = struct("name", opts.Name);
             s = obj.pSet(s, "description", opts.Description);
@@ -548,11 +559,14 @@ classdef CarasLabDB < handle
             end
             s.is_active = opts.IsActive;
             s = obj.pSet(s, "created_by", obj.pCreatedBy(opts.CreatedBy));
+            s = obj.pSet(s, "protocol_ids", opts.ProtocolIds);
+            s = obj.pSet(s, "notes", opts.Notes);
             projectId = obj.pInsertReturning(obj.pT("project"), s, "project_id");
         end
 
         function addProjectMember(obj, opts)
             %ADDPROJECTMEMBER Associate a person with a project (project_member edge).
+            %   Role is free text: "PI", "lead", "experimenter", "analyst", ...
             arguments
                 obj (1,1) CarasLabDB
                 opts.ProjectId (1,1) string
@@ -562,6 +576,73 @@ classdef CarasLabDB < handle
             s = struct("project_id", opts.ProjectId, "person_id", opts.PersonId);
             s = obj.pSet(s, "role", opts.Role);
             obj.pInsert(obj.pT("project_member"), s);
+        end
+
+        function updateProjectMember(obj, opts)
+            %UPDATEPROJECTMEMBER Change the role of a person in a project.
+            %   updateProjectMember(db, ProjectId=p, PersonId=q, Role="lead")
+            %   sets the role; without Role= (or with a missing one) the role
+            %   is cleared. The role is the only thing a membership row holds
+            %   besides its key. The previous row is kept in lab.row_history.
+            %   Errors with CarasLabDB:projectMemberNotFound when the person
+            %   is not a member of the project.
+            arguments
+                obj (1,1) CarasLabDB
+                opts.ProjectId (1,1) string
+                opts.PersonId (1,1) string
+                opts.Role (1,1) string = string(missing)
+            end
+            role = opts.Role;
+            if ~ismissing(role) && strlength(strtrim(role)) == 0
+                role = string(missing);         % a blank role is no role
+            end
+            n = obj.pUpdate(obj.pT("project_member"), struct("role", role), ...
+                obj.pProjectMemberWhere(opts.ProjectId, opts.PersonId), "project_id");
+            if n == 0
+                error("CarasLabDB:projectMemberNotFound", ...
+                    "Person %s is not a member of project %s.", opts.PersonId, opts.ProjectId);
+            end
+        end
+
+        function removeProjectMember(obj, opts)
+            %REMOVEPROJECTMEMBER Take a person off a project.
+            %   removeProjectMember(db, ProjectId=p, PersonId=q) deletes the
+            %   membership row: membership is a current-state fact, not a log.
+            %   The removed row, and the login that removed it, are kept in
+            %   lab.row_history. Nothing the person recorded changes. Errors
+            %   with CarasLabDB:projectMemberNotFound when the person is not a
+            %   member of the project.
+            arguments
+                obj (1,1) CarasLabDB
+                opts.ProjectId (1,1) string
+                opts.PersonId (1,1) string
+            end
+            gone = obj.pWrite("DELETE FROM " + obj.pT("project_member") + " WHERE " + ...
+                obj.pProjectMemberWhere(opts.ProjectId, opts.PersonId) + " RETURNING project_id;");
+            if height(gone) == 0
+                error("CarasLabDB:projectMemberNotFound", ...
+                    "Person %s is not a member of project %s.", opts.PersonId, opts.ProjectId);
+            end
+        end
+
+        function removeProjectArtifact(obj, projectArtifactId)
+            %REMOVEPROJECTARTIFACT Take a document or link off its project.
+            %   removeProjectArtifact(db, projectArtifactId) deletes the
+            %   lab.project_artifact row; the file or page it points at is
+            %   not touched. The removed row, and the login that removed it,
+            %   are kept in lab.row_history. Errors with
+            %   CarasLabDB:projectArtifactNotFound when there is no such row.
+            arguments
+                obj (1,1) CarasLabDB
+                projectArtifactId (1,1) string
+            end
+            gone = obj.pWrite("DELETE FROM " + obj.pT("project_artifact") + ...
+                " WHERE project_artifact_id = " + obj.sqlLiteral(projectArtifactId) + ...
+                " RETURNING project_artifact_id;");
+            if height(gone) == 0
+                error("CarasLabDB:projectArtifactNotFound", ...
+                    "No project document with id %s.", projectArtifactId);
+            end
         end
 
         function projectArtifactId = addProjectArtifact(obj, opts)
@@ -1946,6 +2027,12 @@ classdef CarasLabDB < handle
     % Private helpers used by both inline and external methods
     % ==================================================================
     methods (Access = private)
+        function w = pProjectMemberWhere(obj, projectId, personId)
+            %PPROJECTMEMBERWHERE The WHERE clause naming one lab.project_member row.
+            w = "project_id = " + obj.sqlLiteral(projectId) + ...
+                " AND person_id = " + obj.sqlLiteral(personId);
+        end
+
         function ref = pT(obj, name)
             %PT Schema-qualified identifier, e.g. pT("event") -> "lab.event".
             ref = obj.Schema + "." + string(name);

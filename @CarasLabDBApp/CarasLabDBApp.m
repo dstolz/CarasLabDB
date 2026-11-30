@@ -2,9 +2,11 @@ classdef CarasLabDBApp < handle
 %CARASLABDBAPP Interactive GUI for browsing and editing the CarasLabDB database.
 %
 %   CarasLabDBApp is a uifigure-based front end over the CarasLabDB class. It
-%   lets you search and browse subjects, sessions, events and artifacts
-%   (including by tag: stage:raw -qc:fail topic:*); add and correct events;
-%   add/edit subjects and sessions; view and edit the tags (Ctrl+T) and the
+%   lets you search and browse projects, subjects, sessions, events and
+%   artifacts (including by tag: stage:raw -qc:fail topic:*); add and correct
+%   events; add/edit subjects and sessions; add a project and edit its
+%   details, its people and its links (Ctrl+Shift+P, or Edit on the Projects
+%   tab); view and edit the tags (Ctrl+T) and the
 %   user-defined variables (Ctrl+L) of any row; retract an event or artifact
 %   that should never have been recorded (Ctrl+Delete); enter the day's
 %   weights and water for all animals at once (Ctrl+H); show the database's
@@ -20,7 +22,7 @@ classdef CarasLabDBApp < handle
 %
 %   Because the lab schema is append-only, "editing" an event creates a
 %   *superseding correction* (the original is retained and hidden by the
-%   *_active views). Subjects and sessions are mutable dimensions and are
+%   *_active views). Projects, subjects and sessions are mutable and are
 %   edited in place. Every edit and correction first shows what will change
 %   (old value and new value) and writes nothing until that is confirmed.
 %
@@ -65,6 +67,7 @@ classdef CarasLabDBApp < handle
         showEventEditor(obj, mode, eventType, eventId)
         showSubjectEditor(obj, mode, subjectId)
         showSessionEditor(obj, mode, sessionId)
+        showProjectEditor(obj, mode, projectId)
         showTagEditor(obj, kind, entityId)
         showVariableEditor(obj, kind, entityId)
         showRetractDialog(obj, kind, entityId)
@@ -164,7 +167,7 @@ classdef CarasLabDBApp < handle
             %PTABDEFS Struct array describing each browse tab.
             %   Fields: Key, Title, Table (full history), ActiveTable ("" if
             %   none), Columns, DateCols, NumCols, HasSubject, OrderBy, Entity
-            %   (subject|session|event|artifact for editor dispatch).
+            %   (project|subject|session|event|artifact for editor dispatch).
             %
             %   Full history of events and artifacts is read from the
             %   event_version / artifact_version views, which add
@@ -177,6 +180,14 @@ classdef CarasLabDBApp < handle
                 "Key", {}, "Title", {}, "Table", {}, "ActiveTable", {}, ...
                 "Columns", {}, "DateCols", {}, "NumCols", {}, ...
                 "HasSubject", {}, "OrderBy", {}, "Entity", {});
+
+            defs(end+1) = struct( ...
+                "Key", "projects", "Title", "Projects", ...
+                "Table", "project", "ActiveTable", "", ...
+                "Columns", ["project_id","name","description","protocol_ids","started_on", ...
+                            "is_active","notes","created_at","created_by"], ...
+                "DateCols", ["started_on","created_at"], "NumCols", strings(1,0), ...
+                "HasSubject", false, "OrderBy", "name", "Entity", "project");
 
             defs(end+1) = struct( ...
                 "Key", "subjects", "Title", "Subjects", ...
@@ -321,6 +332,7 @@ classdef CarasLabDBApp < handle
             %ONKEYPRESS Keyboard shortcuts mirroring the toolbar/filter buttons.
             %   Ctrl+R Refresh · Ctrl+E Export→WS · Ctrl+Shift+E Add Event ·
             %   Ctrl+Shift+S Add Subject · Ctrl+Shift+N Add Session ·
+            %   Ctrl+Shift+P Add Project ·
             %   Ctrl+D Edit/Supersede · Ctrl+T Tags, Ctrl+L Variables and
             %   Ctrl+Delete Retract for the selected row ·
             %   Ctrl+Shift+F File disposition of the selected artifact ·
@@ -356,6 +368,8 @@ classdef CarasLabDBApp < handle
                 obj.onAddMenu("subject");
             elseif key == "n" && ctrl && shift
                 obj.onAddMenu("session");
+            elseif key == "p" && ctrl && shift
+                obj.onAddMenu("project");
             elseif key == "f" && ctrl && shift
                 obj.onFileDisposition();
             elseif key == "d" && ctrl && shift
@@ -391,11 +405,12 @@ classdef CarasLabDBApp < handle
                 case "event",   obj.showEventEditor("add", "", "");
                 case "subject", obj.showSubjectEditor("add", "");
                 case "session", obj.showSessionEditor("add", "");
+                case "project", obj.showProjectEditor("add", "");
             end
         end
 
         function onEditSelected(obj, ~, ~)
-            %ONEDITSELECTED Edit (subject, session) or supersede (event) the selected row.
+            %ONEDITSELECTED Edit (project, subject, session) or supersede (event) the selected row.
             [d, id] = obj.pRequireSelection("Edit", "Editing is not available on this tab.");
             if ismissing(id)
                 return
@@ -404,6 +419,7 @@ classdef CarasLabDBApp < handle
                 case "event",   obj.showEventEditor("supersede", "", id);
                 case "subject", obj.showSubjectEditor("edit", id);
                 case "session", obj.showSessionEditor("edit", id);
+                case "project", obj.showProjectEditor("edit", id);
                 otherwise
                     uialert(obj.Fig, "Artifacts cannot be edited here. To withdraw one " + ...
                         "that should not have been registered, use Retract (Ctrl+Delete).", "Edit");
@@ -436,8 +452,8 @@ classdef CarasLabDBApp < handle
             d = obj.pCurrentTabDef();
             if isempty(d) || ~ismember(d.Entity, ["event", "artifact"])
                 uialert(obj.Fig, "Only events and artifacts can be retracted: select a " + ...
-                    "row on the Events or Artifacts tab. Subjects and sessions are " + ...
-                    "edited in place.", "Retract");
+                    "row on the Events or Artifacts tab. Projects, subjects and " + ...
+                    "sessions are edited in place.", "Retract");
                 return
             end
             [d, id] = obj.pRequireSelection("Retract", "Select a row first.");

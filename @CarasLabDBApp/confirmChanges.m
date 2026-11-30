@@ -17,7 +17,9 @@ function tf = confirmChanges(fig, what, changes, note)
 %
 %   The subject, session and event editors call this from pFormDialog's
 %   accept hook, i.e. while the form is still open: "Go back" returns to the
-%   form with everything the user typed, and nothing has been written.
+%   form with everything the user typed, and nothing has been written. The
+%   project editor calls it the same way from its own window, for an edit of
+%   the details, of a person's role and of a link.
 %
 %   See also CARASLABDBAPP/PFORMDIALOG, CARASLABDBAPP/FORMATVALUE,
 %   CARASLABDBAPP/SHOWSUBJECTEDITOR, CARASLABDBAPP/SHOWSESSIONEDITOR,

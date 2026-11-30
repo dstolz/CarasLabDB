@@ -178,6 +178,74 @@ def test_projects(world):
         db.add_project_artifact(project_id=world.project, title="x", kind="url")
 
 
+def test_projects_are_edited_in_place(world):
+    db = world.db
+    name = unique("project-")
+    pid = db.add_project(name=name, description="first", protocol_ids="R-JAN-25-03",
+                         notes="pilot", started_on=datetime.date(2026, 1, 5))
+    row = db.get_projects(project_id=pid)[0]
+    assert (row["protocol_ids"], row["notes"]) == ("R-JAN-25-03", "pilot")
+
+    db.update_project(pid, name=name + " b", protocol_ids="R-JAN-25-03, IBC-1187",
+                      is_active=False, clear=["notes", "started_on"])
+    row = db.get_projects(project_id=pid)[0]
+    assert (row["name"], row["protocol_ids"], row["description"]) == (
+        name + " b", "R-JAN-25-03, IBC-1187", "first")
+    assert row["is_active"] is False and row["notes"] is None and row["started_on"] is None
+    with raises("clearAndSet"):
+        db.update_project(pid, notes="x", clear="notes")
+    with raises("invalidValue"):
+        db.update_project(pid, clear="name")
+    with raises("invalidValue"):
+        db.update_project(pid, name="  ")
+    with raises("projectNotFound"):
+        db.update_project(new_id(), notes="x")
+    with pytest.warns(CarasLabDBWarning, match="nothingToUpdate"):
+        db.update_project(pid)
+
+    # People: add, change the role, clear it, remove.
+    db.add_project_member(project_id=pid, person_id=world.person, role="experimenter")
+    db.update_project_member(project_id=pid, person_id=world.person, role="lead")
+    assert db.get_project_members(project_id=pid)[0]["role"] == "lead"
+    db.update_project_member(project_id=pid, person_id=world.person, role=" ")
+    assert db.get_project_members(project_id=pid)[0]["role"] is None
+    db.remove_project_member(project_id=pid, person_id=world.person)
+    assert len(db.get_project_members(project_id=pid)) == 0
+    with raises("projectMemberNotFound"):
+        db.remove_project_member(project_id=pid, person_id=world.person)
+    with raises("projectMemberNotFound"):
+        db.update_project_member(project_id=pid, person_id=world.person, role="lead")
+    with raises("invalidValue"):
+        db.remove_project_member(project_id=pid, person_id=None)
+
+    # Documents: a link becomes a file on lab storage.
+    aid = db.add_project_artifact(project_id=pid, title="Surgery log", kind="google_sheet",
+                                  uri="https://docs.google.com/spreadsheets/d/x")
+    db.update_project_artifact(aid, title="Surgery log 2026", description="one row per surgery")
+    db.update_project_artifact(aid, kind="file", storage_root_id=world.root,
+                               relative_path="surgery-log.xlsx", clear="uri")
+    row = db.get_project_artifacts(project_artifact_id=aid)[0]
+    assert (row["title"], row["kind"], row["relative_path"], row["uri"]) == (
+        "Surgery log 2026", "file", "surgery-log.xlsx", None)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        db.update_project_artifact(aid, kind="url")
+    with raises("invalidValue"):
+        db.update_project_artifact(aid, kind="pdf")
+    db.remove_project_artifact(aid)
+    assert len(db.get_project_artifacts(project_id=pid)) == 0
+    with raises("projectArtifactNotFound"):
+        db.remove_project_artifact(aid)
+    with raises("projectArtifactNotFound"):
+        db.update_project_artifact(aid, title="x")
+
+    # What was removed is kept in the history the database keeps.
+    removed = db.run_query(
+        "SELECT table_name FROM lab.row_history WHERE operation = 'DELETE' AND "
+        "(row_key->>'project_id' = %s OR row_key->>'project_artifact_id' = %s) "
+        "ORDER BY table_name", [pid, aid]).column("table_name")
+    assert removed == ["project_artifact", "project_member"]
+
+
 def test_project_badge(world, tmp_path):
     db = world.db
     svg = db.get_project_badge(world.project)

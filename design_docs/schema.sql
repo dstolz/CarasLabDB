@@ -134,7 +134,13 @@ CREATE TABLE lab.project (
     started_on  date,
     is_active   boolean NOT NULL DEFAULT true,
     created_at  timestamptz NOT NULL DEFAULT now(),
-    created_by  uuid REFERENCES lab.person(person_id)
+    created_by  uuid REFERENCES lab.person(person_id),
+    -- The approvals the work is done under (animal-use protocol, biosafety
+    -- registration, ...), as written on them: free text, several separated
+    -- by commas. Who works on the project is lab.project_member, and its
+    -- documents and logs are lab.project_artifact.
+    protocol_ids text,
+    notes       text
 );
 
 -- People associated with a project (many-to-many; a project has one or more).

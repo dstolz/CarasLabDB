@@ -94,7 +94,15 @@ by nobody:
 
 - [ ] `runtests("tests/matlab/TagGuiTests.m")` passes on Windows.
 - [ ] **Every form opens:** Add Subject, Add Session, Add Event (type picker,
-      then form), and Edit on a subject, a session and an event.
+      then form), Add Project, and Edit on a project, a subject, a session and
+      an event.
+- [ ] **Project editor (Ctrl+Shift+P, or Edit on the Projects tab).** The
+      automated test drives it through its controls; check by hand what it
+      cannot: the date picker sets "Started on", Open (Ctrl+O) shows an
+      https link in the web browser and only describes a file on lab storage,
+      a link of kind "File on lab storage" is saved with a storage root and a
+      relative path, and Ctrl+S, Ctrl+N, Delete and Esc work from the
+      keyboard while a list or a button has the focus.
 - [ ] **Change preview.** Edit a subject's strain and clear its notes, then
       OK: one confirmation lists the old and new strain and "Notes … (cleared)"
       on separate lines, over the still-open form. "Go back" returns with the
