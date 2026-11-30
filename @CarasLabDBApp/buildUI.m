@@ -3,8 +3,8 @@ function buildUI(obj)
 %
 %   Applies remembered geometry and the active-view toggle from preferences,
 %   builds the two toolbar rows (actions on the database as a whole, then
-%   actions on the selected row), the four browse tabs
-%   (Subjects/Sessions/Events/Artifacts) plus the Custom SQL tab, wires
+%   actions on the selected row), the five browse tabs
+%   (Projects/Subjects/Sessions/Events/Artifacts) plus the Custom SQL tab, wires
 %   callbacks, and selects the last-used tab.
 %
 %   All obj-touching construction is done here in the primary method (a class
@@ -13,7 +13,7 @@ function buildUI(obj)
 %
 %   See also CARASLABDBAPP, CARASLABDBAPP/REFRESHACTIVETAB.
 
-    obj.TabKeys = ["subjects", "sessions", "events", "artifacts"];
+    obj.TabKeys = ["projects", "subjects", "sessions", "events", "artifacts"];
 
     % ---- main figure --------------------------------------------------------
     pos = obj.Prefs.Geometry;
@@ -33,9 +33,9 @@ function buildUI(obj)
     root.Padding = [6 6 6 6];
 
     % ---- toolbar, row 1: the database as a whole ----------------------------
-    tb = uigridlayout(root, [1 10]);
+    tb = uigridlayout(root, [1 11]);
     tb.Layout.Row = 1; tb.Layout.Column = 1;
-    tb.ColumnWidth = {80, 110, 90, 100, 100, 110, 90, 140, '1x', 100};
+    tb.ColumnWidth = {80, 110, 90, 100, 100, 100, 110, 90, 140, '1x', 100};
     tb.Padding = [0 0 0 0];
 
     uibutton(tb, "Text", "Refresh", "Tooltip", "Refresh (Ctrl+R)", ...
@@ -48,6 +48,8 @@ function buildUI(obj)
         "ButtonPushedFcn", @(~,~) obj.onAddMenu("subject"));
     uibutton(tb, "Text", "Add Session", "Tooltip", "Add Session (Ctrl+Shift+N)", ...
         "ButtonPushedFcn", @(~,~) obj.onAddMenu("session"));
+    uibutton(tb, "Text", "Add Project", "Tooltip", "Add Project (Ctrl+Shift+P)", ...
+        "ButtonPushedFcn", @(~,~) obj.onAddMenu("project"));
     uibutton(tb, "Text", "Husbandry…", ...
         "Tooltip", "Enter today's weights and water for all animals (Ctrl+H)", ...
         "ButtonPushedFcn", @(s,e) obj.onHusbandry(s,e));
@@ -71,7 +73,8 @@ function buildUI(obj)
     rb.Padding = [0 0 0 0];
 
     uilabel(rb, "Text", "Selected row:", "HorizontalAlignment", "right");
-    uibutton(rb, "Text", "Edit / Supersede", "Tooltip", "Edit / Supersede (Ctrl+D)", ...
+    uibutton(rb, "Text", "Edit / Supersede", ...
+        "Tooltip", "Edit the selected project, subject or session, or supersede the selected event (Ctrl+D)", ...
         "ButtonPushedFcn", @(s,e) obj.onEditSelected(s,e));
     uibutton(rb, "Text", "Tags…", "Tooltip", "Tags of the selected row (Ctrl+T)", ...
         "ButtonPushedFcn", @(s,e) obj.onEditTags(s,e));

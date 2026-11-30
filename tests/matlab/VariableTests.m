@@ -170,6 +170,76 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
             end
         end
 
+        function projectStatementsAreSentAsDocumented(tc)
+            % A project, its membership and its documents are edited in
+            % place: the UPDATE and DELETE statements, and what is refused
+            % before anything is sent.
+            [db, conn] = VariableTests.recordingDb();
+            id = VariableTests.FakeId;
+            who = "00000000-0000-0000-0000-000000000009";
+            want = {
+                @() db.addProject(Name="P", ProtocolIds="R-JAN-25-03, IBC-1187", Notes="it's new")
+                "INSERT INTO lab.project (name, is_active, created_by, protocol_ids, notes) VALUES " + ...
+                    "('P', true, '00000000-0000-0000-0000-000000000001', " + ...
+                    "'R-JAN-25-03, IBC-1187', 'it''s new') RETURNING project_id;"
+                @() db.updateProject(id, ProtocolIds="R-1", IsActive=false, Clear=["notes", "started_on"])
+                "UPDATE lab.project SET protocol_ids = 'R-1', is_active = false, notes = NULL, " + ...
+                    "started_on = NULL WHERE project_id = '" + id + "' RETURNING project_id;"
+                @() db.updateProject(id, Name="Renamed", StartedOn=datetime(2026, 1, 5, 13, 0, 0))
+                "UPDATE lab.project SET name = 'Renamed', started_on = '2026-01-05' WHERE project_id = "
+                @() db.updateProjectMember(ProjectId=id, PersonId=who, Role="lead")
+                "UPDATE lab.project_member SET role = 'lead' WHERE project_id = '" + id + ...
+                    "' AND person_id = '" + who + "' RETURNING project_id;"
+                @() db.updateProjectMember(ProjectId=id, PersonId=who, Role="  ")
+                "UPDATE lab.project_member SET role = NULL WHERE project_id = "
+                @() db.removeProjectMember(ProjectId=id, PersonId=who)
+                "DELETE FROM lab.project_member WHERE project_id = '" + id + ...
+                    "' AND person_id = '" + who + "' RETURNING project_id;"
+                @() db.updateProjectArtifact(id, Kind="url", Uri="https://example.edu/log", ...
+                        Clear=["storage_root_id", "relative_path"])
+                "UPDATE lab.project_artifact SET kind = 'url', uri = 'https://example.edu/log', " + ...
+                    "storage_root_id = NULL, relative_path = NULL WHERE project_artifact_id = '" + ...
+                    id + "' RETURNING project_artifact_id;"
+                @() db.removeProjectArtifact(id)
+                "DELETE FROM lab.project_artifact WHERE project_artifact_id = '" + id + ...
+                    "' RETURNING project_artifact_id;"};
+            for i = 1:2:numel(want)
+                conn.clearLog();
+                try
+                    want{i}();
+                catch
+                    % only the statement matters here: the fake returns no row
+                end
+                tc.assertNotEmpty(conn.Log, func2str(want{i}));
+                tc.verifySubstring(conn.Log(1), want{i + 1}, func2str(want{i}));
+                tc.verifyEqual(conn.LogVia(1), "fetch", func2str(want{i}));
+                tc.verifyTrue(conn.LogInTransaction(1), ...
+                    "a statement that writes and returns rows is sent inside a transaction");
+            end
+
+            % The fake reports no row for any of them, which is "no such row".
+            tc.verifyError(@() db.updateProject(id, Notes="x"), "CarasLabDB:projectNotFound");
+            tc.verifyError(@() db.updateProjectMember(ProjectId=id, PersonId=who, Role="lead"), ...
+                "CarasLabDB:projectMemberNotFound");
+            tc.verifyError(@() db.removeProjectMember(ProjectId=id, PersonId=who), ...
+                "CarasLabDB:projectMemberNotFound");
+            tc.verifyError(@() db.updateProjectArtifact(id, Title="t"), ...
+                "CarasLabDB:projectArtifactNotFound");
+            tc.verifyError(@() db.removeProjectArtifact(id), "CarasLabDB:projectArtifactNotFound");
+
+            % Refused before anything is sent.
+            conn.clearLog();
+            tc.verifyError(@() db.updateProject(id, Notes="x", Clear="notes"), "CarasLabDB:clearAndSet");
+            tc.verifyError(@() db.updateProject(id, Clear="name"), "CarasLabDB:invalidValue");
+            tc.verifyError(@() db.updateProject(id, Name="   "), "CarasLabDB:invalidValue");
+            tc.verifyError(@() db.updateProjectArtifact(id, Kind="folder"), "CarasLabDB:invalidValue");
+            tc.verifyError(@() db.updateProjectArtifact(id, Title=""), "CarasLabDB:invalidValue");
+            tc.verifyError(@() db.updateProjectArtifact(id, Clear="title"), "CarasLabDB:invalidValue");
+            tc.verifyEmpty(conn.Log, "SQL was sent: " + strjoin(conn.Log, newline));
+            tc.verifyWarning(@() db.updateProject(id), "CarasLabDB:nothingToUpdate");
+            tc.verifyEmpty(conn.Log, "an update that names no column sends nothing");
+        end
+
         function fetchedWritesAreInTransactionsAndReadsAreBare(tc)
             % What the Database Toolbox does with a fetch decides how each
             % statement must be sent (see CarasLabDB.pSelect / pWrite): a
@@ -520,6 +590,71 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
                 "what the database holds");
             T = db.getVariables("session", sid);
             tc.verifyEqual(string(T.value), "12345678901234567890.125", "the same text as the current value");
+        end
+
+        function projectsAreEditedInPlace(tc)
+            % A project's details, its people and its documents are changed
+            % in place by a member of lab_rw, and what is removed is kept in
+            % lab.row_history under the login that removed it.
+            db = tc.requireDb();
+            key = "proj " + tc.Fx.next();
+            pid = db.addProject(Name="mt " + key, Description="first", ...
+                ProtocolIds="R-JAN-25-03", Notes="pilot", StartedOn=datetime(2026, 1, 5));
+            P = db.getProjects(ProjectId=pid);
+            tc.verifyEqual([string(P.name), string(P.protocol_ids), string(P.notes)], ...
+                ["mt " + key, "R-JAN-25-03", "pilot"]);
+            tc.verifyEqual(string(P.created_by), db.CurrentPersonId);
+
+            db.updateProject(pid, Name="mt " + key + " b", ProtocolIds="R-JAN-25-03, IBC-1187", ...
+                IsActive=false, Clear=["notes", "started_on"]);
+            P = db.getProjects(ProjectId=pid);
+            tc.verifyEqual([string(P.name), string(P.protocol_ids), string(P.description)], ...
+                ["mt " + key + " b", "R-JAN-25-03, IBC-1187", "first"], "omitted columns are kept");
+            tc.verifyFalse(logical(P.is_active));
+            tc.verifyTrue(ismissing(string(P.notes)), "Clear= sets NULL");
+            tc.verifyEqual(height(db.getProjects(ProjectId=pid, IsActive=true)), 0);
+            tc.verifyEqual(tc.Fx.rowHistoryCount("project", "project_id", pid), 1);
+            tc.verifyError(@() db.updateProject("00000000-0000-0000-0000-00000000dead", Notes="x"), ...
+                "CarasLabDB:projectNotFound");
+
+            % People: add, change the role, clear it, remove.
+            me = db.CurrentPersonId;
+            db.addProjectMember(ProjectId=pid, PersonId=me, Role="experimenter");
+            db.updateProjectMember(ProjectId=pid, PersonId=me, Role="lead");
+            M = db.getProjectMembers(ProjectId=pid);
+            tc.verifyEqual([string(M.person_id), string(M.role)], [me, "lead"]);
+            db.updateProjectMember(ProjectId=pid, PersonId=me);
+            tc.verifyTrue(ismissing(string(db.getProjectMembers(ProjectId=pid).role)), ...
+                "no Role= clears the role");
+            db.removeProjectMember(ProjectId=pid, PersonId=me);
+            tc.verifyEqual(height(db.getProjectMembers(ProjectId=pid)), 0);
+            tc.verifyError(@() db.removeProjectMember(ProjectId=pid, PersonId=me), ...
+                "CarasLabDB:projectMemberNotFound");
+
+            % Documents: a link becomes a file on lab storage and back.
+            aid = db.addProjectArtifact(ProjectId=pid, Title="Surgery log", Kind="google_sheet", ...
+                Uri="https://docs.google.com/spreadsheets/d/" + key);
+            db.updateProjectArtifact(aid, Title="Surgery log 2026", Description="one row per surgery");
+            path = "mt/" + replace(key, " ", "-") + "/surgery-log.xlsx";
+            db.updateProjectArtifact(aid, Kind="file", StorageRootId=tc.Fx.RootId, ...
+                RelativePath=path, Clear="uri");
+            A = db.getProjectArtifacts(ProjectArtifactId=aid);
+            tc.verifyEqual([string(A.title), string(A.kind), string(A.relative_path), ...
+                string(A.description)], ["Surgery log 2026", "file", path, "one row per surgery"]);
+            tc.verifyEqual(double(A.storage_root_id), tc.Fx.RootId);
+            tc.verifyTrue(ismissing(string(A.uri)));
+            % The database holds a row to one location or the other.
+            err = tc.errorOf(@() db.updateProjectArtifact(aid, Kind="url"));
+            tc.verifySubstring(string(err.message), "project_artifact_location_ck");
+            db.removeProjectArtifact(aid);
+            tc.verifyEqual(height(db.getProjectArtifacts(ProjectId=pid)), 0);
+            tc.verifyError(@() db.removeProjectArtifact(aid), "CarasLabDB:projectArtifactNotFound");
+
+            removed = db.runQuery("SELECT table_name, changed_by FROM lab.row_history " + ...
+                "WHERE operation = 'DELETE' AND (row_key ->> 'project_id' = '" + pid + "' " + ...
+                "OR row_key ->> 'project_artifact_id' = '" + aid + "') ORDER BY table_name");
+            tc.verifyEqual(string(removed.table_name)', ["project_artifact", "project_member"]);
+            tc.verifyEqual(unique(string(removed.changed_by)), LabScratchDb.RwRole);
         end
 
         function unitsMismatchAndDefinitions(tc)

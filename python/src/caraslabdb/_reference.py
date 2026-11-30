@@ -110,22 +110,110 @@ class Reference:
     # Projects
     # ------------------------------------------------------------------
     def add_project(self, *, name: str, description: str | None = None, started_on: Any = None,
-                    is_active: bool = True, created_by: str | None = None) -> str:
-        """Insert a project (unique name); returns the generated project_id."""
+                    is_active: bool = True, created_by: str | None = None,
+                    protocol_ids: str | None = None, notes: str | None = None) -> str:
+        """Insert a project (unique name); returns the generated project_id.
+
+        protocol_ids is the approvals the work is done under (the animal-use
+        protocol, a biosafety registration), as written on them; several are
+        separated by commas. Who works on the project is add_project_member,
+        its documents and logs add_project_artifact. A project is changed
+        with update_project.
+        """
         values = {"name": V.as_text(name, "name")}
         _set(values, "description", V.as_text(description, "description"))
         _set(values, "started_on", V.as_date(started_on, "started_on"))
         values["is_active"] = V.as_bool(is_active, "is_active")
         _set(values, "created_by", self._by(created_by, "created_by"))
+        _set(values, "protocol_ids", V.as_text(protocol_ids, "protocol_ids"))
+        _set(values, "notes", V.as_text(notes, "notes"))
         return self._insert_returning("project", values, "project_id")
+
+    def update_project(self, project_id: str, *, name: str | None = None,
+                       description: str | None = None, protocol_ids: str | None = None,
+                       started_on: Any = None, is_active: bool | None = None,
+                       notes: str | None = None, clear: Any = None) -> None:
+        """In-place update of a project row (lab.row_history records the change).
+
+        Only the arguments supplied are changed. clear= names columns to set
+        to NULL, any of description, protocol_ids, started_on, notes (name
+        and is_active cannot be NULL). is_active=False marks a finished
+        project: it is no longer offered for new subjects. The project_id
+        and who created the project are never changed. Who works on it and
+        its documents are rows of their own (update_project_member,
+        update_project_artifact and the remove_* methods).
+        """
+        name = V.as_text(name, "name")
+        if name is not None and not name.strip():
+            raise V.invalid("name cannot be blank.")
+        values: dict = {}
+        _set(values, "name", name)
+        _set(values, "description", V.as_text(description, "description"))
+        _set(values, "protocol_ids", V.as_text(protocol_ids, "protocol_ids"))
+        _set(values, "started_on", V.as_date(started_on, "started_on"))
+        _set(values, "is_active", V.as_bool(is_active, "is_active"))
+        _set(values, "notes", V.as_text(notes, "notes"))
+        _apply_clear(values, clear, ("description", "protocol_ids", "started_on", "notes"))
+        # A wrong project_id would otherwise update zero rows and report success.
+        if self._update("project", values, "project_id",
+                        V.check_uuid(project_id, "project_id")) == 0:
+            raise CarasLabDBError("projectNotFound", f"No project with id {project_id}.")
 
     def add_project_member(self, *, project_id: str, person_id: str,
                            role: str | None = None) -> None:
-        """Associate a person with a project (project_member edge)."""
+        """Associate a person with a project (project_member edge).
+
+        role is free text: "PI", "lead", "experimenter", "analyst", ...
+        """
         values = {"project_id": V.check_uuid(project_id, "project_id"),
                   "person_id": V.check_uuid(person_id, "person_id")}
         _set(values, "role", V.as_text(role, "role"))
         self._insert("project_member", values)
+
+    def _project_member_key(self, project_id: Any, person_id: Any) -> list:
+        """The bound (project_id, person_id) of one lab.project_member row; both required."""
+        key = [V.check_uuid(project_id, "project_id"), V.check_uuid(person_id, "person_id")]
+        if None in key:
+            raise V.invalid("project_id and person_id are required.")
+        return key
+
+    def update_project_member(self, *, project_id: str, person_id: str,
+                              role: str | None = None) -> None:
+        """Change the role of a person in a project.
+
+        Without role= (or with a blank one) the role is cleared: the role is
+        the only thing a membership row holds besides its key. The previous
+        row is kept in lab.row_history. Raises projectMemberNotFound when
+        the person is not a member of the project.
+        """
+        role = V.as_text(role, "role")
+        if role is not None and not role.strip():
+            role = None                     # a blank role is no role
+        key = self._project_member_key(project_id, person_id)
+        rows = self._fetch(
+            f"UPDATE {self._t('project_member')} SET role = %s "
+            "WHERE project_id = %s AND person_id = %s RETURNING project_id", [role] + key)
+        if not rows:
+            raise CarasLabDBError(
+                "projectMemberNotFound",
+                f"Person {person_id} is not a member of project {project_id}.")
+
+    def remove_project_member(self, *, project_id: str, person_id: str) -> None:
+        """Take a person off a project.
+
+        Deletes the membership row: membership is a current-state fact, not
+        a log. The removed row, and the login that removed it, are kept in
+        lab.row_history. Nothing the person recorded changes. Raises
+        projectMemberNotFound when the person is not a member of the project.
+        """
+        key = self._project_member_key(project_id, person_id)
+        rows = self._fetch(
+            f"DELETE FROM {self._t('project_member')} "
+            "WHERE project_id = %s AND person_id = %s RETURNING project_id", key)
+        if not rows:
+            raise CarasLabDBError(
+                "projectMemberNotFound",
+                f"Person {person_id} is not a member of project {project_id}.")
 
     def add_project_artifact(self, *, project_id: str, title: str, kind: str = "file",
                              content_type: str | None = None, uri: str | None = None,
@@ -148,6 +236,61 @@ class Reference:
         _set(values, "description", V.as_text(description, "description"))
         _set(values, "created_by", self._by(created_by, "created_by"))
         return self._insert_returning("project_artifact", values, "project_artifact_id")
+
+    def update_project_artifact(self, project_artifact_id: str, *, title: str | None = None,
+                                kind: str | None = None, content_type: str | None = None,
+                                uri: str | None = None, storage_root_id: int | None = None,
+                                relative_path: str | None = None,
+                                description: str | None = None, clear: Any = None) -> None:
+        """In-place update of a project document or link (lab.row_history records the change).
+
+        Only the arguments supplied are changed. clear= names columns to set
+        to NULL, any of content_type, uri, storage_root_id, relative_path,
+        description. The id, the project and who created the row are never
+        changed. A "file" is located by storage_root_id + relative_path and
+        has no uri; every other kind by uri alone. The database CHECK holds
+        the row to that, so changing the kind between the two takes the new
+        location and a clear of the old one in the same call:
+
+            db.update_project_artifact(aid, kind="url", uri="https://...",
+                                       clear=["storage_root_id", "relative_path"])
+        """
+        V.check_member(kind, ("file", "google_doc", "google_sheet", "url", "other"), "kind")
+        title = V.as_text(title, "title")
+        if title is not None and not title.strip():
+            raise V.invalid("title cannot be blank.")
+        values: dict = {}
+        _set(values, "title", title)
+        _set(values, "kind", V.as_text(kind, "kind"))
+        _set(values, "content_type", V.as_text(content_type, "content_type"))
+        _set(values, "uri", V.as_text(uri, "uri"))
+        _set(values, "storage_root_id", V.as_integer(storage_root_id, "storage_root_id"))
+        _set(values, "relative_path", V.as_text(relative_path, "relative_path"))
+        _set(values, "description", V.as_text(description, "description"))
+        _apply_clear(values, clear, ("content_type", "uri", "storage_root_id",
+                                     "relative_path", "description"))
+        if self._update("project_artifact", values, "project_artifact_id",
+                        V.check_uuid(project_artifact_id, "project_artifact_id")) == 0:
+            raise CarasLabDBError("projectArtifactNotFound",
+                                  f"No project document with id {project_artifact_id}.")
+
+    def remove_project_artifact(self, project_artifact_id: str) -> None:
+        """Take a document or link off its project.
+
+        Deletes the lab.project_artifact row; the file or page it points at
+        is not touched. The removed row, and the login that removed it, are
+        kept in lab.row_history. Raises projectArtifactNotFound when there is
+        no such row.
+        """
+        checked = V.check_uuid(project_artifact_id, "project_artifact_id")
+        if checked is None:
+            raise V.invalid("project_artifact_id is required.")
+        rows = self._fetch(
+            f"DELETE FROM {self._t('project_artifact')} WHERE project_artifact_id = %s "
+            "RETURNING project_artifact_id", [checked])
+        if not rows:
+            raise CarasLabDBError("projectArtifactNotFound",
+                                  f"No project document with id {project_artifact_id}.")
 
     # ------------------------------------------------------------------
     # Subjects and sessions

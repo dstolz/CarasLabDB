@@ -1692,5 +1692,110 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyTrue(isnan(T.latest_weight_g(1)));
             tc.verifyEqual(T.latest_weight_g(2), 30);
         end
+
+        function theSubjectCacheKeepsTagsAndVariables(tc)
+            % tags and variable values of the subjects, read with the rest and given back from the file
+            t0 = datetime(2026, 11, 2, 9, 0, 0, "TimeZone", "UTC");
+            tc.Fake.Tags = table(["subject"; "subject"; "subject"; "session"], ["SUBJ-1"; "SUBJ-1"; "SUBJ-2"; "SUBJ-1"], ...
+                ["Cohort:A"; "pilot"; "cohort:b"; "qc:pass"], repmat(t0, 4, 1), ...
+                'VariableNames', tc.Fake.Tags.Properties.VariableNames);
+            tc.Fake.Variables = table(["subject"; "subject"; "subject"], ["SUBJ-1"; "SUBJ-1"; "SUBJ-2"], ...
+                ["age at perfusion"; "housing"; "age at perfusion"], ["92"; "pair"; "120.5"], [92; NaN; 120.5], ...
+                [""; "pair"; ""], ["d"; ""; "d"], repmat(t0, 3, 1), ...
+                'VariableNames', tc.Fake.Variables.Properties.VariableNames);
+            tc.Fake.VariableLabels = table("age at perfusion", "Age at perfusion", 'VariableNames', {'variable', 'label'});
+
+            [T0, at0] = labclient.SubjectCache.tags(["SUBJ-1"; "SUBJ-2"]);
+            tc.verifyEqual(height(T0), 0, "nothing asked yet");
+            tc.verifyTrue(all(isnat(at0)));
+            tc.verifyEqual(string(T0.Properties.VariableNames), ["subject_id" "tag" "display_tag" "namespace" "value"]);
+
+            r = labclient.SubjectCache.refresh(["SUBJ-1"; "SUBJ-2"; "NOPE"]);
+            tc.verifyTrue(r.Connected && r.TagsRead, r.Message);
+
+            % the file only
+            tc.Fake.Reachable = false;
+            labclient.DB.disconnect();
+            [T, at] = labclient.SubjectCache.tags(["SUBJ-2"; "SUBJ-1"; "NOPE"; "NEVER"]);
+            tc.verifyEqual(T.subject_id, ["SUBJ-2"; "SUBJ-1"; "SUBJ-1"]);
+            tc.verifyEqual(T.tag, ["cohort:b"; "cohort:a"; "tag:pilot"], "as the database stores them; a session's tag is not the subject's");
+            tc.verifyEqual(T.display_tag, ["cohort:b"; "cohort:a"; "pilot"]);
+            tc.verifyEqual(T.namespace, ["cohort"; "cohort"; "tag"]);
+            tc.verifyEqual(T.value, ["b"; "a"; "pilot"]);
+            tc.verifyEqual(isnat(at), [false; false; false; true], "asked and none is not never asked");
+
+            [V, vat] = labclient.SubjectCache.variables(["SUBJ-1"; "SUBJ-2"; "NEVER"]);
+            tc.verifyEqual(V.subject_id, ["SUBJ-1"; "SUBJ-1"; "SUBJ-2"]);
+            tc.verifyEqual(V.variable, ["age at perfusion"; "housing"; "age at perfusion"]);
+            tc.verifyEqual(V.label, ["Age at perfusion"; "housing"; "Age at perfusion"]);
+            tc.verifyEqual(V.value, ["92"; "pair"; "120.5"]);
+            tc.verifyEqual(V.value_num, [92; NaN; 120.5]);
+            tc.verifyEqual(V.units, ["d"; ""; "d"]);
+            tc.verifyEqual(V.value_type, ["number"; "text"; "number"]);
+            tc.verifyEqual(posixtime(V.set_at(1)), posixtime(t0));
+            tc.verifyEqual(isnat(vat), [false; false; true]);
+            tc.verifyEqual(labclient.SubjectCache.status("SUBJ-1").sex, "F", "the rest of the entry is as before");
+        end
+
+        function tagsThatCouldNotBeReadStayAsTheyWere(tc)
+            t0 = datetime(2026, 11, 2, "TimeZone", "UTC");
+            tc.Fake.Tags = table("subject", "SUBJ-1", "cohort:a", t0, 'VariableNames', tc.Fake.Tags.Properties.VariableNames);
+            labclient.SubjectCache.refresh("SUBJ-1");
+            tc.Fake.Tags.tag(1) = "cohort:b";
+            tc.Fake.Fail = struct("Method", "entityTags", "Identifier", "labclient:Refused", ...
+                "Message", "permission denied for view tag_current", "AfterWrite", false);
+            r = labclient.SubjectCache.refresh("SUBJ-1");
+            tc.verifyTrue(r.Connected, "the subject itself was read");
+            tc.verifyFalse(r.TagsRead);
+            tc.verifySubstring(r.Message, "tags and variables could not be read");
+            tc.verifyEqual(labclient.SubjectCache.tags("SUBJ-1").tag, "cohort:a", "the earlier answer stays");
+            tc.Fake.Fail(:) = [];
+            r = labclient.SubjectCache.refresh("SUBJ-1");
+            tc.verifyTrue(r.TagsRead, r.Message);
+            tc.verifyEqual(labclient.SubjectCache.tags("SUBJ-1").tag, "cohort:b");
+            % a tag that was removed is gone after the next refresh
+            tc.Fake.Tags = tc.Fake.Tags([], :);
+            labclient.SubjectCache.refresh("SUBJ-1");
+            [T, at] = labclient.SubjectCache.tags("SUBJ-1");
+            tc.verifyEqual(height(T), 0);
+            tc.verifyFalse(isnat(at));
+        end
+
+        % ---- tags held on this computer -------------------------------------------------------------------
+
+        function aTagIsWrittenAsTheDatabaseStoresIt(tc)
+            [t, ok] = labclient.Tags.canonical([" Stage:Raw ", "Auditory_Cortex", "my tag", "stage:", "a:b:c", "v:2.1-x", ""]);
+            tc.verifyEqual(t, ["stage:raw", "tag:auditory_cortex", "", "", "", "v:2.1-x", ""]);
+            tc.verifyEqual(ok, [true true false false false true false]);
+            tc.verifyEqual(labclient.Tags.display(["tag:pilot" "cohort:a"]), ["pilot" "cohort:a"]);
+            [ns, v] = labclient.Tags.parts(["cohort:a" "tag:pilot"]);
+            tc.verifyEqual(ns, ["cohort" "tag"]);
+            tc.verifyEqual(v, ["a" "pilot"]);
+        end
+
+        function theTagFilterIsTheGrammarOfTheDashboards(tc)
+            [f, problems] = labclient.Tags.parseFilter("  Stage:Raw -QC:fail topic:*  pilot ");
+            tc.verifyEmpty(problems);
+            tc.verifyEqual(f.All, ["stage:raw" "topic:*" "tag:pilot"]);
+            tc.verifyEqual(f.None, "qc:fail");
+            mine = ["stage:raw" "topic:tonotopy" "tag:pilot" "qc:pass"];
+            tc.verifyTrue(labclient.Tags.match(mine, f));
+            tc.verifyFalse(labclient.Tags.match([mine "qc:fail"], f), "a negated token it has");
+            tc.verifyFalse(labclient.Tags.match(mine(mine ~= "topic:tonotopy"), f), "no tag of the namespace");
+            tc.verifyTrue(labclient.Tags.match(mine, ""), "an empty filter matches every row");
+            tc.verifyTrue(labclient.Tags.match(strings(1, 0), "-qc:*"), "never QC'd");
+            tc.verifyFalse(labclient.Tags.match(mine, "-qc:*"));
+            tc.verifyTrue(labclient.Tags.match(mine, "PILOT"), "case does not matter");
+
+            [f, problems] = labclient.Tags.parseFilter("cohort:a my:tag:x -bad! qc:*");
+            tc.verifyEqual(f.All, ["cohort:a" "qc:*"], "what is no tag is left out");
+            tc.verifyEmpty(f.None);
+            tc.verifyEqual(numel(problems), 2);
+            tc.verifySubstring(problems(1), "my:tag:x");
+
+            % a typo matches nothing: the caller can say which token nothing here carries
+            tc.verifyEqual(labclient.Tags.unmatched("cohort:a -qc:fial pilot", ["cohort:a" "tag:pilot" "qc:fail"]), "qc:fial");
+            tc.verifyEmpty(labclient.Tags.unmatched("cohort:* -qc:fail", ["cohort:a" "qc:fail"]));
+        end
     end
 end

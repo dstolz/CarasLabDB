@@ -160,8 +160,10 @@ L   = db.artifactLineage(aid, Direction="up");
 ```
 
 The GUI (`@CarasLabDBApp`) is a `uifigure` front end over the same class: search
-and browse subjects, sessions, events and artifacts (including by tag, e.g.
-`stage:raw -qc:fail`); add and correct events; edit a row's tags (Ctrl+T) and
+and browse projects, subjects, sessions, events and artifacts (including by tag, e.g.
+`stage:raw -qc:fail`); add and correct events; add a project and edit its
+details (protocol IDs, description, notes), who works on it and its links to
+documents and logs (Ctrl+Shift+P, or Edit on the Projects tab); edit a row's tags (Ctrl+T) and
 variables (Ctrl+L); retract a row (Ctrl+Delete); record that a file was replaced,
 moved or deleted (Ctrl+Shift+F); check whether a selected file is where it is
 recorded and, when it is missing, find it by its contents and update its recorded

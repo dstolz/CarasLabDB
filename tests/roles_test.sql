@@ -200,6 +200,42 @@ SELECT pg_temp.expect_error(
     $q$UPDATE lab.person SET db_login = 'rt_member'
        WHERE person_id = '00000000-0000-0000-0000-0000000000a2'$q$, 'permission denied');
 
+-- May describe a project and keep its membership and its documents: add,
+-- change and remove. What is removed stays in row_history under the member's
+-- login. A project itself is never deleted.
+UPDATE lab.project SET protocol_ids = 'R-TEST-25-01', notes = 'described by a member'
+ WHERE project_id = '00000000-0000-0000-0000-0000000000b1';
+INSERT INTO lab.project_member (project_id, person_id, role)
+VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a2', 'experimenter');
+UPDATE lab.project_member SET role = 'lead'
+ WHERE project_id = '00000000-0000-0000-0000-0000000000b1'
+   AND person_id = '00000000-0000-0000-0000-0000000000a2';
+DELETE FROM lab.project_member
+ WHERE project_id = '00000000-0000-0000-0000-0000000000b1'
+   AND person_id = '00000000-0000-0000-0000-0000000000a2';
+INSERT INTO lab.project_artifact (project_id, title, kind, uri)
+VALUES ('00000000-0000-0000-0000-0000000000b1', 'protocol', 'url', 'https://example.edu/protocol');
+UPDATE lab.project_artifact SET title = 'animal-use protocol'
+ WHERE project_id = '00000000-0000-0000-0000-0000000000b1';
+DELETE FROM lab.project_artifact WHERE project_id = '00000000-0000-0000-0000-0000000000b1';
+SELECT pg_temp.assert(
+    (SELECT protocol_ids || '|' || notes FROM lab.project
+      WHERE project_id = '00000000-0000-0000-0000-0000000000b1')
+        = 'R-TEST-25-01|described by a member'
+    AND NOT EXISTS (SELECT 1 FROM lab.project_member
+                    WHERE project_id = '00000000-0000-0000-0000-0000000000b1')
+    AND NOT EXISTS (SELECT 1 FROM lab.project_artifact
+                    WHERE project_id = '00000000-0000-0000-0000-0000000000b1')
+    AND (SELECT count(*) FROM lab.row_history
+          WHERE table_name IN ('project_member', 'project_artifact')
+            AND operation = 'DELETE' AND changed_by = 'rt_member') = 2
+    AND (SELECT old_row ->> 'role' FROM lab.row_history
+          WHERE table_name = 'project_member' AND operation = 'DELETE') = 'lead',
+    'a member may describe a project and add, change and remove its members and documents; removals are recorded');
+SELECT pg_temp.expect_error(
+    $q$DELETE FROM lab.project WHERE project_id = '00000000-0000-0000-0000-0000000000b1'$q$,
+    'permission denied');
+
 -- May not touch the append-only log, the audit logs or the vocabulary of
 -- event types, and may not edit people.
 SELECT pg_temp.expect_error($q$UPDATE lab.event SET notes = 'tampered'$q$, 'permission denied');

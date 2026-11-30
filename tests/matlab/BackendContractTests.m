@@ -746,6 +746,19 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             if isempty(at.TimeZone); at.TimeZone = "local"; end   % as labclient.Sync.whenOf reads it
             tc.verifyTrue(at == t, "the instant that was written: " + string(at));
             tc.verifyEqual(height(tc.Be.verifications(a0)), 0);
+
+            % the tags and variable values of rows: a subject that has none, and one the database does not have,
+            % give no rows and the columns all the same (labclient.SubjectCache reads a column of the answer)
+            G = tc.Be.entityTags("subject", [tc.Subject, "NO-SUCH-" + tc.Key]);
+            tc.verifyEqual(height(G), 0);
+            tc.verifyTrue(has(G, ["entity_id" "tag" "display_tag" "namespace" "value" "applied_at"]));
+            tc.verifyEqual(numel(string(G.tag)), 0);
+            V = tc.Be.entityVariables("subject", [tc.Subject, "NO-SUCH-" + tc.Key]);
+            tc.verifyEqual(height(V), 0);
+            tc.verifyTrue(has(V, ["entity_id" "variable" "label" "value" "value_num" "value_text" "units" ...
+                "value_type" "set_at"]));
+            tc.verifyClass(V.value_num, "double");
+            tc.verifyEqual(height(tc.Be.entityTags("subject", strings(1, 0))), 0, "no id asked about");
         end
     end
 end

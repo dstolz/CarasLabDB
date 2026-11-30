@@ -71,6 +71,13 @@ classdef Api
     %        Bundles.problems says so when the record is made (Outbox.put
     %        keeps it held, NotSendable), the sender when it places an
     %        output under a root (Sync). FakeBackend refuses such a path.
+    %     8  Tags and variables for a toolbox to show, filter and plot by:
+    %        the backends' entityTags and entityVariables (the current tags
+    %        and variable values of rows of one kind), which
+    %        SubjectCache.refresh now reads for its subjects and
+    %        SubjectCache.tags and .variables give back from the file;
+    %        labclient.Tags (the tag syntax and the filter grammar, on tags
+    %        held here).
     %
     %   The version is about what toolboxes call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -79,7 +86,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 7   % see the list above when this changes, and add to it
+        Version = 8   % see the list above when this changes, and add to it
     end
 
     methods (Static)

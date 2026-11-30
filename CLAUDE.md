@@ -406,7 +406,10 @@ records:
   (`grants.sql`). Onboarding = a login `IN ROLE lab_rw` + a person row with
   `db_login`; offboarding = `ALTER ROLE ... NOLOGIN`, never `DROP ROLE` (the
   name is in the log). `lab_rw` cannot change `subject.subject_id`,
-  `UPDATE lab.person`, set `db_login`, or `INSERT lab.event_type`.
+  `UPDATE lab.person`, set `db_login`, or `INSERT lab.event_type`. The only
+  rows it may `DELETE` are a project's membership and documents
+  (`lab.project_member`, `lab.project_artifact`; the removed row stays in
+  `row_history`). A project is never deleted: it is set `is_active = false`.
 - **Corrections and the graph.** Provenance edges are immutable, so after a
   correction they still name superseded rows. `fn_artifact_lineage(id, dir,
   follow_corrections := true)` therefore resolves every node to its current
@@ -811,6 +814,18 @@ Key behaviors baked into the class:
   mirrors `fn_canonical_variable` (in all three clients: `A`-`Z` to lower
   case and ASCII white space folded, nothing outside ASCII, which is
   refused; the name sent is the canonical one).
+- Projects: `addProject(Name=, Description=, ProtocolIds=, StartedOn=,
+  IsActive=, Notes=)` and `updateProject(id, ..., Clear=)` (own file) write
+  `lab.project` (`protocol_ids` is free text: the approvals the work is done
+  under, several separated by commas); who works on it is
+  `addProjectMember` / `updateProjectMember` (the role) /
+  `removeProjectMember`, and its documents and logs `addProjectArtifact` /
+  `updateProjectArtifact(id, ..., Clear=)` (own file) /
+  `removeProjectArtifact`. All are in-place edits of the mutable layer, like
+  `updateSubject`; a statement that returns rows (`UPDATE` / `DELETE ...
+  RETURNING`) goes through `pWrite`, and a key that matches nothing is an
+  error (`CarasLabDB:projectNotFound`, `projectMemberNotFound`,
+  `projectArtifactNotFound`).
 - Retraction and housekeeping: `retractEvent(id, reason)` /
   `retractArtifact(id, reason)` (through `lab.fn_retract`), `checkIntegrity()`
   (`lab.fn_check_integrity()`), `addHusbandryBatch(T, OccurredAt=)` (one
@@ -884,7 +899,14 @@ Key behaviors baked into the class:
   SQL, and never the overlap, the time zone or the freeze, which are the
   database's. `PathPrefix=` is `starts_with`, never `LIKE`.
 - The GUI (`@CarasLabDBApp`, a programmatic `uifigure` app, not App
-  Designer) adds per-row editors for tags (Ctrl+T) and variables (Ctrl+L), a
+  Designer) has a Projects browse tab and a project editor
+  (`showProjectEditor`: Add Project, Ctrl+Shift+P, or Edit, Ctrl+D, on a
+  project row) that holds a project's details, its people with their roles
+  and its links in one window: Save details (Ctrl+S) adds the project or
+  writes the changed details after `confirmChanges`; Set and Save link write
+  one person or one link (an edit is confirmed, an add is not); Remove asks
+  first; a new project gets people and links once its details are saved;
+  Open hands only http(s) links to the browser. It adds per-row editors for tags (Ctrl+T) and variables (Ctrl+L), a
   retract action (Ctrl+Delete), a file-disposition dialog (Ctrl+Shift+F), a
   daily husbandry entry grid (Ctrl+H; a typed weight orange below 85% of
   the subject's baseline, red at 80% or lower, exactly, by
@@ -1051,7 +1073,16 @@ Rules a change must keep:
   go through `Bundles.event`, `Sync`, both backends and `CarasLabDB.recordEvent`.
 - `SubjectCache` keeps `lab.subject_current` + the `baseline weight` subject
   variable in a JSON file; `status` never touches the network, `refresh` probes
-  first and never throws.
+  first and never throws. Since interface version 8 it also keeps each
+  subject's current tags and variable values (`Backend.entityTags` /
+  `entityVariables`, read by `refresh` while its budget lasts; when they
+  cannot be read the ones in the file stay), given back by `tags` and
+  `variables`, each with an as-of time so "none" and "never asked" stay
+  apart. `labclient.Tags` is the tag syntax and the filter grammar of
+  `design_docs/tagging.md` (§1, §2, §7) for tags held on a computer: pure, no
+  vocabulary, so a token nothing carries matches nothing and `unmatched`
+  names it. The package only READS tags and variables; they are written
+  through `@CarasLabDB` and the GUI.
 
 Tests: `tests/matlab/LabClientTests.m` (`FakeBackend`, temp prefs/vault/folder;
 no server, no Database Toolbox). Backend methods are the only seam to
@@ -1346,7 +1377,14 @@ to exercise the code:
   the database-free tests. The GUI tests drive modal windows from a timer
   callback, where `matlab.uitest` does not wait for the app: steps there use
   `typeIn`/`pressOn`/`chooseIn`/`dismissAlert`, not the plain gestures. See
-  `design_docs/testing-locally.md` §2.7.
+  `design_docs/testing-locally.md` §2.7. On Windows run them with
+  `tests\Run-MatlabTests.ps1 [-Admin <login>] [Class[/methodPattern] ...]`:
+  MATLAB then runs on a desktop that is never shown (`-Visible` to watch),
+  with its own preferences folder, a log, a timeout, and exit 3 with an
+  `ACTION NEEDED` block if a dialog waits for a person. A window a test
+  opens from inside a modal window's callback cannot be driven (the gesture
+  never returns), which is why the project editor edits people and links in
+  the window itself instead of in a form of their own.
 - **MATLAB class**: add the repo root to the MATLAB path (so `@CarasLabDB` is
   visible as a class folder), then adapt `examples/carasLabDB_demo.m` — it
   needs a real reachable Postgres instance with the schema applied.

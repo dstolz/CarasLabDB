@@ -743,6 +743,17 @@ setenv("CARASLABDB_MTEST_PGBIN", "C:\Program Files\PostgreSQL\16\bin")  % if psq
 results = runtests("tests/matlab")
 ```
 
+On Windows, `tests\Run-MatlabTests.ps1` runs the same tests in a MATLAB on a
+desktop of its own that is never shown, so the windows `TagGuiTests` opens do
+not come over yours (`-Visible` to watch), with a log, a timeout, and a stop
+if a dialog waits for a person:
+
+```powershell
+tests\Run-MatlabTests.ps1 -Admin postgres                       # everything
+tests\Run-MatlabTests.ps1 -Admin postgres TagGuiTests/project*  # some tests
+tests\Run-MatlabTests.ps1                                       # no database
+```
+
 `CARASLABDB_MTEST_HOST` and `CARASLABDB_MTEST_PORT` default to `localhost` and
 `5432`. Use a development server, never the lab's production one; the fixture
 will not touch an existing `lab_mtest` it did not create. Without
@@ -813,6 +824,10 @@ Log in against `localhost` / `lab_test` / `test_rw`, then verify each surface
       leaves the table while "Active only" is on.
 - [ ] Ctrl+H opens the daily husbandry grid and writes the day's weights in
       one go; Ctrl+I shows the integrity report.
+- [ ] Ctrl+Shift+P opens the project editor: Save details adds the project
+      (name, protocol IDs, start date, description, notes), then a person
+      with a role and a link can be added to it; the Projects tab lists it,
+      and Ctrl+D on its row opens the same editor.
 - [ ] In the integrity report, a missing file's finding (move a registered
       file to another folder of its storage root and run
       `tools/verify_artifacts.py` first): Find files… (Ctrl+F) with the

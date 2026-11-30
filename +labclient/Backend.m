@@ -43,6 +43,11 @@ classdef (Abstract) Backend < handle
     %                                %   under its event's subject and session)
     %     T = b.subjectCurrent(ids)  % lab.subject_current rows of subject ids IDS (none for an unknown one)
     %     T = b.variableValues(name, kind)   % variable_current: entity_kind, entity_id, value, value_num, value_text, units, set_at
+    %     T = b.entityTags(kind, ids)        % the current tags of the KIND rows IDS (lab.tag_current): entity_id, tag,
+    %                                %   display_tag, namespace, value, applied_at; no row for a row without tags
+    %     T = b.entityVariables(kind, ids)   % their current variable values (lab.variable_current): entity_id,
+    %                                %   variable, label, value (text, exact digits), value_num (NaN for text),
+    %                                %   value_text, units, value_type ("number" | "text"), set_at
     %     b.addDisposition(d)        % d: ArtifactId, Disposition, SuccessorArtifactId ("" none),
     %                                %   OccurredAt (zoned), Note, AttributesJson
     %
@@ -92,5 +97,7 @@ classdef (Abstract) Backend < handle
         addDisposition(obj, d)
         T = subjectCurrent(obj, ids)
         T = variableValues(obj, name, kind)
+        T = entityTags(obj, kind, ids)
+        T = entityVariables(obj, kind, ids)
     end
 end

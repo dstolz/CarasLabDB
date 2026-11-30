@@ -157,6 +157,69 @@ test_that("projects, members and documents", {
   expect_db_error(db$add_project_artifact(project_id = w$project, title = "x", kind = "url"))
 })
 
+test_that("projects, their people and their documents are edited in place", {
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  name <- uniq("project-")
+  pid <- db$add_project(name = name, description = "first", protocol_ids = "R-JAN-25-03",
+                        notes = "pilot", started_on = as.Date("2026-01-05"))
+  row <- db$get_projects(project_id = pid)
+  expect_equal(c(row$protocol_ids, row$notes), c("R-JAN-25-03", "pilot"))
+
+  db$update_project(pid, name = paste(name, "b"), protocol_ids = "R-JAN-25-03, IBC-1187",
+                    is_active = FALSE, clear = c("notes", "started_on"))
+  row <- db$get_projects(project_id = pid)
+  expect_equal(c(row$name, row$protocol_ids, row$description),
+               c(paste(name, "b"), "R-JAN-25-03, IBC-1187", "first"))
+  expect_false(row$is_active)
+  expect_true(is.na(row$notes) && is.na(row$started_on))
+  expect_caras(db$update_project(pid, notes = "x", clear = "notes"), "clearAndSet")
+  expect_caras(db$update_project(pid, clear = "name"), "invalidValue")
+  expect_caras(db$update_project(pid, name = "  "), "invalidValue")
+  expect_caras(db$update_project(new_id(), notes = "x"), "projectNotFound")
+  expect_warning(db$update_project(pid), class = "CarasLabDB_nothingToUpdate")
+
+  # People: add, change the role, clear it, remove.
+  db$add_project_member(project_id = pid, person_id = w$person, role = "experimenter")
+  db$update_project_member(project_id = pid, person_id = w$person, role = "lead")
+  expect_equal(db$get_project_members(project_id = pid)$role, "lead")
+  db$update_project_member(project_id = pid, person_id = w$person, role = " ")
+  expect_true(is.na(db$get_project_members(project_id = pid)$role))
+  db$remove_project_member(project_id = pid, person_id = w$person)
+  expect_equal(nrow(db$get_project_members(project_id = pid)), 0L)
+  expect_caras(db$remove_project_member(project_id = pid, person_id = w$person),
+               "projectMemberNotFound")
+  expect_caras(db$update_project_member(project_id = pid, person_id = w$person, role = "lead"),
+               "projectMemberNotFound")
+  expect_caras(db$remove_project_member(project_id = pid, person_id = NULL), "invalidValue")
+
+  # Documents: a link becomes a file on lab storage.
+  aid <- db$add_project_artifact(project_id = pid, title = "Surgery log", kind = "google_sheet",
+                                 uri = "https://docs.google.com/spreadsheets/d/x")
+  db$update_project_artifact(aid, title = "Surgery log 2026",
+                             description = "one row per surgery")
+  db$update_project_artifact(aid, kind = "file", storage_root_id = w$root,
+                             relative_path = "surgery-log.xlsx", clear = "uri")
+  row <- db$get_project_artifacts(project_artifact_id = aid)
+  expect_equal(c(row$title, row$kind, row$relative_path),
+               c("Surgery log 2026", "file", "surgery-log.xlsx"))
+  expect_true(is.na(row$uri))
+  expect_db_error(db$update_project_artifact(aid, kind = "url"))
+  expect_caras(db$update_project_artifact(aid, kind = "pdf"), "invalidValue")
+  db$remove_project_artifact(aid)
+  expect_equal(nrow(db$get_project_artifacts(project_id = pid)), 0L)
+  expect_caras(db$remove_project_artifact(aid), "projectArtifactNotFound")
+  expect_caras(db$update_project_artifact(aid, title = "x"), "projectArtifactNotFound")
+
+  # What was removed is kept in the history the database keeps.
+  removed <- db$run_query(paste0(
+    "SELECT table_name FROM lab.row_history WHERE operation = 'DELETE' AND ",
+    "(row_key->>'project_id' = $1 OR row_key->>'project_artifact_id' = $2) ",
+    "ORDER BY table_name"), list(pid, aid))
+  expect_equal(removed$table_name, c("project_artifact", "project_member"))
+})
+
 test_that("a project's badge is the text the database stores", {
   skip_without_db()
   w <- new_world()

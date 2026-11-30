@@ -7,7 +7,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
 %   (CarasLabDBApp.wallClockTime), the variables editor, the file-disposition
 %   dialog, the integrity report's file actions with the find-missing-files
 %   dialog, the file-location window (Locate file…, Ctrl+O),
-%   and the scan directories dialog (Ctrl+Shift+D).
+%   the scan directories dialog (Ctrl+Shift+D) and the project editor.
 %
 %   results = runtests("tests/matlab/TagGuiTests.m")
 %
@@ -578,13 +578,13 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             % Variables, Retract, Husbandry and Integrity each have a toolbar
             % button, and Ctrl+? lists their shortcuts.
             m = tc.mainParts();
-            for txt = ["Variables…", "Retract…", "File…", "Locate file…", "Husbandry…", "Integrity…"]
+            for txt = ["Variables…", "Retract…", "File…", "Locate file…", "Husbandry…", "Integrity…", "Add Project"]
                 tc.verifyNumElements(findall(m.Fig, "Type", "uibutton", "Text", txt), 1, txt);
             end
             TagGuiTests.key(m.Fig, "slash", {'control'}, '?');
             a = TagGuiTests.alerts();
             tc.assertNumElements(a, 1);
-            for shortcut = ["Ctrl+L ", "Ctrl+Delete ", "Ctrl+Shift+F ", "Ctrl+O ", "Ctrl+H ", "Ctrl+I ", "Ctrl+D ", "Ctrl+E "]
+            for shortcut = ["Ctrl+L ", "Ctrl+Delete ", "Ctrl+Shift+F ", "Ctrl+O ", "Ctrl+H ", "Ctrl+I ", "Ctrl+D ", "Ctrl+E ", "Ctrl+Shift+P "]
                 tc.verifySubstring(a.Message, shortcut);
             end
             tc.dismissAlertDialog(m.Fig);
@@ -1876,6 +1876,186 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
     end
 
     % =====================================================================
+    % Projects tab and the project editor
+    % =====================================================================
+    methods (Test)
+        function projectEditorAddsAProjectWithPeopleAndLinks(tc)
+            % Ctrl+Shift+P opens the project editor on a new project. Typing
+            % writes nothing; Save details adds the project and the window
+            % stays open for its people and links. Set adds a person and
+            % changes a role (the change is confirmed); Save link adds a
+            % link, refuses one that is no link, and saves an edit after a
+            % confirmation; Remove asks first. Closing with details typed
+            % but not saved asks, and "Go back" keeps the window.
+            db = tc.Fx.Db;
+            name = "gui project " + tc.Fx.next();
+            me = db.CurrentPersonId;
+            myName = string(db.getPersons(PersonId=me).full_name);
+            sheet = "https://docs.google.com/spreadsheets/d/gui" + tc.Fx.next();
+            m = tc.mainParts();
+            projectOf = @() db.getProjects(Name=name);
+
+            obs = tc.withWindow("Project ", ...
+                @() TagGuiTests.key(m.Fig, "p", {'control', 'shift'}, char(16)), ...
+                @(f, obs) local_add(tc, f, obs));
+
+            tc.verifyEqual(obs("nameAtStart"), "Project · new");
+            tc.verifyFalse(obs("listsOnAtStart"), "people and links wait for the project to exist");
+            tc.verifyEqual(obs("rowsAfterTyping"), 0, "typing the details writes nothing");
+            tc.verifyEqual(obs("nameAfterAdd"), "Project · " + name);
+            tc.verifyTrue(obs("listsOnAfterAdd"));
+            tc.verifyEqual(obs("protocolAfterAdd"), "R-JAN-25-03");
+            tc.verifyEqual(obs("roleAfterAdd"), "experimenter");
+            tc.verifySubstring(obs("roleConfirm"), 'Role:  "experimenter"  →  "lead"');
+            tc.verifyEqual(obs("roleAfterChange"), "lead");
+            tc.verifySubstring(obs("statusSameRole"), "nothing was written");
+            tc.verifyEqual(obs("linkAfterAdd"), ["Surgery log", "google_sheet", sheet], ...
+                "a pasted Google Sheets link is stored as one");
+            tc.verifySubstring(obs("badLinkAlert"), "A link starts with its scheme");
+            tc.verifyEqual(obs("linksAfterBad"), 1, "a location that is no link is refused");
+            tc.verifyEqual(obs("loadedTitle"), "Surgery log", "selecting a link puts it into the boxes");
+            tc.verifySubstring(obs("linkConfirm"), 'Title:  "Surgery log"  →  "Surgery log 2026"');
+            tc.verifyEqual(obs("linkAfterEdit"), "Surgery log 2026");
+            tc.verifySubstring(obs("removeConfirm"), "Surgery log 2026");
+            tc.verifyEqual(obs("linksAfterRemove"), 0);
+            tc.verifySubstring(obs("detailsConfirm"), 'Notes:  (empty)  →  "renewal due in January"');
+            tc.verifyEqual(obs("notesAfterSave"), "renewal due in January");
+            tc.verifyTrue(obs("stayedOpen"), "'Go back' keeps the window and what was typed");
+            tc.verifyTrue(obs("closed"));
+
+            P = projectOf();
+            tc.assertEqual(height(P), 1);
+            pid = string(P.project_id);
+            tc.verifyEqual(string(P.protocol_ids), "R-JAN-25-03", ...
+                "the protocol typed last was discarded with 'Close anyway'");
+            removed = db.runQuery("SELECT count(*) AS n FROM lab.row_history WHERE operation = 'DELETE' " + ...
+                "AND table_name = 'project_artifact' AND old_row ->> 'project_id' = '" + pid + "'");
+            tc.verifyEqual(double(removed.n), 1, "the removed link is kept in row_history");
+
+            % The Projects tab lists it; Edit (Ctrl+D) opens the same editor on it.
+            tc.chooseTab("projects");
+            tc.selectRow("projects", pid);
+            obs = tc.withWindow("Project ", ...
+                @() TagGuiTests.key(m.Fig, "d", {'control'}, char(4)), ...
+                @(f, obs) local_edit(f, obs));
+            tc.verifyEqual(obs("name"), "Project · " + name);
+            tc.verifyEqual(obs("shownName"), name);
+            tc.verifyEqual(obs("shownNotes"), "renewal due in January");
+            tc.verifyEqual(obs("people"), myName);
+            tc.verifyEqual(obs("roles"), "lead");
+
+            function local_add(tc, f, obs)
+                p = TagGuiTests.projectParts(f);
+                rows = @() height(projectOf());
+                obs("nameAtStart") = string(f.Name);
+                obs("listsOnAtStart") = logical(p.Set.Enable);
+                tc.typeIn(p.Name, name);
+                tc.typeIn(p.Protocol, "R-JAN-25-03");
+                obs("rowsAfterTyping") = rows();
+                tc.pressOn(p.SaveDetails);
+                P1 = projectOf();
+                obs("nameAfterAdd") = string(f.Name);
+                obs("listsOnAfterAdd") = logical(p.Set.Enable);
+                obs("protocolAfterAdd") = string(P1.protocol_ids);
+                id = string(P1.project_id);
+                roleOf = @() string(db.getProjectMembers(ProjectId=id).role);
+                links = @() db.getProjectArtifacts(ProjectId=id);
+
+                % People: add, change the role (confirmed), the same role again.
+                tc.chooseIn(p.Person, myName);
+                tc.typeIn(p.Role, "experimenter");
+                tc.pressOn(p.Set);
+                obs("roleAfterAdd") = roleOf();
+                tc.typeIn(p.Role, "lead");
+                setappdata(groot, "TagGuiTests_confirms", []);
+                setappdata(groot, "TagGuiTests_confirmAnswer", 'Save');
+                tc.pressOn(p.Set);
+                obs("roleConfirm") = TagGuiTests.lastConfirm();
+                obs("roleAfterChange") = roleOf();
+                tc.pressOn(p.Set);
+                obs("statusSameRole") = string(p.Status.Text);
+
+                % Links: add, refuse, edit (confirmed), remove (confirmed).
+                tc.typeIn(p.Title, "Surgery log");
+                tc.typeIn(p.Where, sheet);
+                tc.pressOn(p.SaveLink);
+                L = links();
+                obs("linkAfterAdd") = [string(L.title), string(L.kind), string(L.uri)];
+                tc.typeIn(p.Title, "Not a link");
+                tc.typeIn(p.Where, "docs.google.com/x");
+                setappdata(groot, "TagGuiTests_alerts", []);
+                tc.pressOn(p.SaveLink);
+                a = TagGuiTests.alerts();
+                obs("badLinkAlert") = strjoin([a.Message], newline);
+                tc.dismissAlert(f);
+                obs("linksAfterBad") = height(links());
+                tc.chooseIn(p.Links, [1 1]);
+                obs("loadedTitle") = string(p.Title.Value);
+                tc.typeIn(p.Title, "Surgery log 2026");
+                setappdata(groot, "TagGuiTests_confirms", []);
+                tc.pressOn(p.SaveLink);
+                obs("linkConfirm") = TagGuiTests.lastConfirm();
+                obs("linkAfterEdit") = string(links().title);
+                tc.chooseIn(p.Links, [1 1]);
+                setappdata(groot, "TagGuiTests_confirms", []);
+                setappdata(groot, "TagGuiTests_confirmAnswer", 'Remove');
+                tc.pressOn(p.RemoveLink);
+                obs("removeConfirm") = TagGuiTests.lastConfirm();
+                obs("linksAfterRemove") = height(links());
+
+                % Details: an edit is confirmed (Ctrl+S); unsaved typing is asked about.
+                tc.typeIn(p.Notes, "renewal due in January");
+                setappdata(groot, "TagGuiTests_confirms", []);
+                setappdata(groot, "TagGuiTests_confirmAnswer", 'Save');
+                TagGuiTests.key(f, "s", {'control'}, char(19));
+                obs("detailsConfirm") = TagGuiTests.lastConfirm();
+                obs("notesAfterSave") = string(projectOf().notes);
+                tc.typeIn(p.Protocol, "R-JAN-28-01");
+                setappdata(groot, "TagGuiTests_confirmAnswer", 'Go back');
+                TagGuiTests.key(f, "escape", {});
+                obs("stayedOpen") = ~TagGuiTests.resumed(f) && string(p.Protocol.Value) == "R-JAN-28-01";
+                setappdata(groot, "TagGuiTests_confirmAnswer", 'Close anyway');
+                TagGuiTests.key(f, "escape", {});
+                obs("closed") = TagGuiTests.resumed(f);
+                setappdata(groot, "TagGuiTests_confirmAnswer", []);
+            end
+
+            function local_edit(f, obs)
+                p = TagGuiTests.projectParts(f);
+                obs("name") = string(f.Name);
+                obs("shownName") = string(p.Name.Value);
+                obs("shownNotes") = strjoin(string(p.Notes.Value), newline);
+                obs("people") = reshape(string(p.People.Data.Person), 1, []);
+                obs("roles") = reshape(string(p.People.Data.Role), 1, []);
+                TagGuiTests.key(f, "escape", {});
+            end
+        end
+
+        function projectsTabFiltersByTag(tc)
+            % The Projects tab is a browse tab like the others: the Tags
+            % field gives the rows lab.fn_find_by_tags gives, and the row
+            % actions reach the selected project.
+            db = tc.Fx.Db;
+            w = tc.Fx.makeWorld("gui-proj", 0);
+            db.addTag("project", w.ProjectId, "topic:gui_projects");
+            m = tc.mainParts();
+            tc.chooseTab("projects");
+            tc.type(m.TagField, "topic:gui_projects");
+            tc.verifyEmpty(TagGuiTests.alerts());
+            tc.verifyEqual(LabScratchDb.column(m.Tables.projects.Data, "project_id"), ...
+                tc.Fx.findByTagsSql("project", "topic:gui_projects"));
+            tc.selectRow("projects", w.ProjectId);
+            obs = tc.withEditor(@() tc.press(m.TagsBtn), @(ed, obs) local_name(ed, obs));
+            tc.verifyEqual(obs("name"), "Tags · project " + w.ProjectId);
+
+            function local_name(ed, obs)
+                obs("name") = string(ed.Fig.Name);
+                uiresume(ed.Fig);
+            end
+        end
+    end
+
+    % =====================================================================
     % Helpers
     % =====================================================================
     methods (Access = private)
@@ -1902,7 +2082,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             root = f.Children(1);
             m.Status = findall(root, "-depth", 1, "Type", "uilabel");
             m.Tables = struct();
-            for key = ["subjects", "sessions", "events", "artifacts"]
+            for key = ["projects", "subjects", "sessions", "events", "artifacts"]
                 m.Tables.(key) = findall(findall(f, "Type", "uitab", "Tag", key), "Type", "uitable");
             end
         end
@@ -2061,6 +2241,7 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             TagGuiTests.closeWindows("File location");
             TagGuiTests.closeWindows("File disposition");
             TagGuiTests.closeWindows("Scan directories");
+            TagGuiTests.closeWindows("Project ");
             setappdata(groot, "TagGuiTests_confirmAnswer", []);
             if ~isempty(tc.App) && isvalid(tc.App)
                 delete(tc.App);
@@ -2276,6 +2457,44 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             assert(fid >= 0, "cannot write " + file);
             fwrite(fid, bytes, "uint8");
             fclose(fid);
+        end
+
+        function p = projectParts(f)
+            %PROJECTPARTS The project editor's controls, found by type and text.
+            box = @(hint) findall(f, "Type", "uieditfield", "Placeholder", hint);
+            btn = @(txt) findall(f, "Type", "uibutton", "Text", txt);
+            p.Name = box("unique project name");
+            p.Protocol = box("e.g. R-JAN-25-03, IBC-1187");
+            p.Notes = findall(f, "Type", "uitextarea", ...
+                "Tooltip", "Anything else worth keeping with the project");
+            p.SaveDetails = btn("Save details");
+            dds = findall(f, "Type", "uidropdown");
+            editable = arrayfun(@(d) logical(d.Editable), dds);
+            p.Role = dds(editable);
+            fixed = dds(~editable);
+            p.Person = fixed(arrayfun(@(d) string(d.Items{1}) == "(choose a person)", fixed));
+            p.Set = btn("Set");
+            p.Title = box("title, e.g. Surgery log");
+            p.Where = box("https://…");
+            p.SaveLink = btn("Save link");
+            rm = btn("Remove");
+            p.RemoveLink = rm(arrayfun(@(b) contains(string(b.Tooltip), "link"), rm));
+            tables = findall(f, "Type", "uitable");
+            isPeople = arrayfun(@(t) contains(string(t.Parent.Parent.Title), "People"), tables);
+            p.People = tables(isPeople);
+            p.Links = tables(~isPeople);
+            close = btn("Close");
+            p.Status = findall(close.Parent, "-depth", 1, "Type", "uilabel");
+        end
+
+        function msg = lastConfirm()
+            %LASTCONFIRM The text of the confirmation asked last ("" if none was).
+            log = getappdata(groot, "TagGuiTests_confirms");
+            if isempty(log)
+                msg = "";
+            else
+                msg = log(end).Message;
+            end
         end
 
         function f = findWindow(prefix)

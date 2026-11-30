@@ -592,6 +592,17 @@ SELECT pg_temp.assert(
                          'person_id',  '00000000-0000-0000-0000-0000000000a1'),
     'project_member delete recorded with its composite key');
 
+-- A project is described in place (protocol identifiers and notes among its
+-- columns), and the edit is recorded like any other.
+UPDATE lab.project SET protocol_ids = 'R-JAN-25-03, IBC-1187', notes = 'renewal due in January'
+ WHERE project_id = '00000000-0000-0000-0000-0000000000b1';
+SELECT pg_temp.assert(
+    (SELECT (old_row ->> 'protocol_ids') IS NULL
+            AND new_row ->> 'protocol_ids' = 'R-JAN-25-03, IBC-1187'
+            AND new_row ->> 'notes' = 'renewal due in January'
+       FROM lab.row_history WHERE table_name = 'project'),
+    'a project''s protocol identifiers and notes are edited in place and recorded');
+
 -- ---------------------------------------------------------------------------
 -- fn_rename_subject still works end to end, and is recorded
 -- ---------------------------------------------------------------------------

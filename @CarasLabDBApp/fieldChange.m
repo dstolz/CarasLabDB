@@ -27,7 +27,7 @@ function [action, v] = fieldChange(f, raw, isEdit, opts)
 %       DateOnly - true for a field stored as a calendar date: a datetime
 %                  field is then unchanged when the day is the same.
 %
-%   The three editors share this one definition; each still does its own
+%   The editors share this one definition; each still does its own
 %   conversion of a "set" value (dropdown label to key, JSON validation).
 %
 %   See also CARASLABDBAPP/PFORMDIALOG, CARASLABDBAPP/SHOWEVENTEDITOR,

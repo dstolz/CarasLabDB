@@ -168,6 +168,7 @@ function c = local_tagClause(tabDef, tagText, fnRef)
 
     % Fixed tab -> entity-kind map: the kind is never taken from user text.
     switch tabDef.Key
+        case "projects",  kind = "project";
         case "subjects",  kind = "subject";
         case "sessions",  kind = "session";
         case "events",    kind = "event";

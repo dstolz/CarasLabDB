@@ -191,8 +191,8 @@ erDiagram
 
 | Table | Purpose |
 |---|---|
-| `project` | The unit of work a subject belongs to. `subject.project_id` is `NOT NULL`, so every animal has exactly one. |
-| `project_member` | Many-to-many `project`↔`person`, with a `role` (`PI`, `lead`, `analyst`, …). |
+| `project` | The unit of work a subject belongs to. `subject.project_id` is `NOT NULL`, so every animal has exactly one. Besides `name` (unique), `description`, `started_on` and `is_active` it holds `protocol_ids` -- the approvals the work is done under (animal-use protocol, biosafety registration), as written on them, free text, several separated by commas -- and `notes`. |
+| `project_member` | Many-to-many `project`↔`person`, with a `role` (`PI`, `lead`, `experimenter`, `analyst`, …): who works on the project. |
 | `project_artifact` | Project-level attachments — NAS files *and* external references (Google Docs/Sheets, arbitrary URLs). Distinct from the provenance `artifact` table: these are reference material, not checksummed data files produced by an event. A `CHECK` enforces that `kind = 'file'` rows are located by (`storage_root_id`, `relative_path`) and every other kind by `uri`, never both. |
 
 | `project_badge` | Each project's badge: a small round picture, stored as SVG text, that tells projects apart at a glance. The database draws it when the project is created (`trg_project_badge`), so every client downloads the same picture (`getProjectBadge` / `get_project_badge`) and none draws its own. Only the owner changes one (`lab.fn_assign_project_badge`). See below. |
@@ -201,6 +201,16 @@ These four tables are the schema's mutable layer. They are intentionally
 **not** covered by the append-only triggers in §4: membership and documents are
 current-state facts, not a log of events. Every change to them is still
 recorded, with its previous value, in `row_history` (§3.6).
+
+Members of `lab_rw` edit `project`, `project_member` and `project_artifact` in
+place (not `project_badge`, see below), and may also remove a membership
+row or a project document (`grants.sql` grants `DELETE` on `project_member`
+and `project_artifact` only; the removed row stays in `row_history` with the
+login that removed it). A project itself is never deleted: one that is
+finished is set `is_active = false`. The MATLAB class has `updateProject`,
+`updateProjectMember`, `removeProjectMember`, `updateProjectArtifact` and
+`removeProjectArtifact` for this, and the GUI's project editor (Add Project,
+or Edit on the Projects tab) is built on them.
 
 **Badges.** A badge is one of 276 480 designs (`design_no`, 0–276 479), each
 a 100 × 100 circle of radius 46 with a dark outline (`#232B35`), drawn by

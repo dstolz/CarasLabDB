@@ -95,16 +95,54 @@ CarasLabDB$set("public", "add_acquisition_system", function(code, label) {
 # Projects
 # ---------------------------------------------------------------------------
 
+# protocol_ids is the approvals the work is done under (the animal-use
+# protocol, a biosafety registration), as written on them; several are
+# separated by commas. Who works on the project is add_project_member, its
+# documents and logs add_project_artifact. A project is changed with
+# update_project.
 CarasLabDB$set("public", "add_project", function(name, description = NULL, started_on = NULL,
-                                                 is_active = TRUE, created_by = NULL) {
+                                                 is_active = TRUE, created_by = NULL,
+                                                 protocol_ids = NULL, notes = NULL) {
   values <- list(name = required(as_text(name, "name"), "name"))
   values <- set_if(values, "description", as_text(description, "description"))
   values <- set_if(values, "started_on", as_date(started_on, "started_on"))
   values$is_active <- required(as_flag(is_active, "is_active"), "is_active")
   values <- set_if(values, "created_by", private$by(created_by, "created_by"))
+  values <- set_if(values, "protocol_ids", as_text(protocol_ids, "protocol_ids"))
+  values <- set_if(values, "notes", as_text(notes, "notes"))
   private$insert_returning("project", values, "project_id")
 })
 
+# In-place update of a project row (lab.row_history records the change).
+# Only the arguments supplied are changed. clear = names columns to set to
+# NULL, any of description, protocol_ids, started_on, notes (name and
+# is_active cannot be NULL). is_active = FALSE marks a finished project: it is
+# no longer offered for new subjects. The project_id and who created the
+# project are never changed. Who works on it and its documents are rows of
+# their own (update_project_member, update_project_artifact, remove_*).
+CarasLabDB$set("public", "update_project", function(
+    project_id, name = NULL, description = NULL, protocol_ids = NULL, started_on = NULL,
+    is_active = NULL, notes = NULL, clear = NULL) {
+  name <- as_text(name, "name")
+  if (!is.null(name) && !nzchar(trimws(name))) invalid("name cannot be blank.")
+  values <- list()
+  values <- set_if(values, "name", name)
+  values <- set_if(values, "description", as_text(description, "description"))
+  values <- set_if(values, "protocol_ids", as_text(protocol_ids, "protocol_ids"))
+  values <- set_if(values, "started_on", as_date(started_on, "started_on"))
+  values <- set_if(values, "is_active", as_flag(is_active, "is_active"))
+  values <- set_if(values, "notes", as_text(notes, "notes"))
+  values <- apply_clear(values, clear, c("description", "protocol_ids", "started_on", "notes"))
+  # A wrong project_id would otherwise update zero rows and report success.
+  changed <- private$update("project", values, "project_id",
+                            required(check_uuid(project_id, "project_id"), "project_id"))
+  if (identical(as.integer(changed), 0L)) {
+    caras_stop("projectNotFound", "No project with id ", project_id, ".")
+  }
+  invisible(NULL)
+})
+
+# role is free text: "PI", "lead", "experimenter", "analyst", ...
 CarasLabDB$set("public", "add_project_member", function(project_id, person_id, role = NULL) {
   values <- list(project_id = required(check_uuid(project_id, "project_id"), "project_id"),
                  person_id = required(check_uuid(person_id, "person_id"), "person_id"))
@@ -112,6 +150,51 @@ CarasLabDB$set("public", "add_project_member", function(project_id, person_id, r
   private$insert("project_member", values)
   invisible(NULL)
 })
+
+# Change the role of a person in a project. Without role (or with a blank
+# one) the role is cleared: the role is the only thing a membership row holds
+# besides its key. The previous row is kept in lab.row_history.
+# CarasLabDB_projectMemberNotFound when the person is not a member.
+CarasLabDB$set("public", "update_project_member", function(project_id, person_id, role = NULL) {
+  role <- as_text(role, "role")
+  if (!is.null(role) && !nzchar(trimws(role))) role <- NULL   # a blank role is no role
+  bound <- binder()
+  set_role <- bound$add(role, "role")
+  key <- project_member_key(project_id, person_id, bound)
+  rows <- private$fetch(paste0("UPDATE ", private$t("project_member"), " SET role = ",
+                               set_role, " WHERE ", key, " RETURNING project_id"),
+                        bound$values())
+  if (!nrow(rows)) {
+    caras_stop("projectMemberNotFound", "Person ", person_id, " is not a member of project ",
+               project_id, ".")
+  }
+  invisible(NULL)
+})
+
+# Take a person off a project: deletes the membership row (a current-state
+# fact, not a log). The removed row, and the login that removed it, are kept
+# in lab.row_history; nothing the person recorded changes.
+# CarasLabDB_projectMemberNotFound when the person is not a member.
+CarasLabDB$set("public", "remove_project_member", function(project_id, person_id) {
+  bound <- binder()
+  key <- project_member_key(project_id, person_id, bound)
+  rows <- private$fetch(paste0("DELETE FROM ", private$t("project_member"), " WHERE ", key,
+                               " RETURNING project_id"), bound$values())
+  if (!nrow(rows)) {
+    caras_stop("projectMemberNotFound", "Person ", person_id, " is not a member of project ",
+               project_id, ".")
+  }
+  invisible(NULL)
+})
+
+# The WHERE clause naming one lab.project_member row, its values bound
+# through BOUND; both ids are required.
+project_member_key <- function(project_id, person_id, bound) {
+  project <- required(check_uuid(project_id, "project_id"), "project_id")
+  person <- required(check_uuid(person_id, "person_id"), "person_id")
+  paste0("project_id = ", bound$add(project, "project_id"),
+         " AND person_id = ", bound$add(person, "person_id"))
+}
 
 # kind = "file" requires storage_root_id + relative_path (a NAS file); every
 # other kind (google_doc / google_sheet / url / other) requires uri. The
@@ -130,6 +213,59 @@ CarasLabDB$set("public", "add_project_artifact", function(
   values <- set_if(values, "description", as_text(description, "description"))
   values <- set_if(values, "created_by", private$by(created_by, "created_by"))
   private$insert_returning("project_artifact", values, "project_artifact_id")
+})
+
+# In-place update of a project document or link (lab.row_history records the
+# change). Only the arguments supplied are changed. clear = names columns to
+# set to NULL, any of content_type, uri, storage_root_id, relative_path,
+# description. The id, the project and who created the row are never
+# changed. A "file" is located by storage_root_id + relative_path and has no
+# uri; every other kind by uri alone, so changing the kind between the two
+# takes the new location and a clear of the old one in the same call:
+#   db$update_project_artifact(aid, kind = "url", uri = "https://...",
+#                              clear = c("storage_root_id", "relative_path"))
+CarasLabDB$set("public", "update_project_artifact", function(
+    project_artifact_id, title = NULL, kind = NULL, content_type = NULL, uri = NULL,
+    storage_root_id = NULL, relative_path = NULL, description = NULL, clear = NULL) {
+  check_member(kind, c("file", "google_doc", "google_sheet", "url", "other"), "kind")
+  title <- as_text(title, "title")
+  if (!is.null(title) && !nzchar(trimws(title))) invalid("title cannot be blank.")
+  values <- list()
+  values <- set_if(values, "title", title)
+  values <- set_if(values, "kind", as_text(kind, "kind"))
+  values <- set_if(values, "content_type", as_text(content_type, "content_type"))
+  values <- set_if(values, "uri", as_text(uri, "uri"))
+  values <- set_if(values, "storage_root_id", as_integer(storage_root_id, "storage_root_id"))
+  values <- set_if(values, "relative_path", as_text(relative_path, "relative_path"))
+  values <- set_if(values, "description", as_text(description, "description"))
+  values <- apply_clear(values, clear, c("content_type", "uri", "storage_root_id",
+                                         "relative_path", "description"))
+  changed <- private$update("project_artifact", values, "project_artifact_id",
+                            required(check_uuid(project_artifact_id, "project_artifact_id"),
+                                     "project_artifact_id"))
+  if (identical(as.integer(changed), 0L)) {
+    caras_stop("projectArtifactNotFound", "No project document with id ",
+               project_artifact_id, ".")
+  }
+  invisible(NULL)
+})
+
+# Take a document or link off its project: deletes the lab.project_artifact
+# row; the file or page it points at is not touched. The removed row, and the
+# login that removed it, are kept in lab.row_history.
+# CarasLabDB_projectArtifactNotFound when there is no such row.
+CarasLabDB$set("public", "remove_project_artifact", function(project_artifact_id) {
+  bound <- binder()
+  id <- bound$add(required(check_uuid(project_artifact_id, "project_artifact_id"),
+                           "project_artifact_id"), "project_artifact_id")
+  rows <- private$fetch(paste0("DELETE FROM ", private$t("project_artifact"),
+                               " WHERE project_artifact_id = ", id,
+                               " RETURNING project_artifact_id"), bound$values())
+  if (!nrow(rows)) {
+    caras_stop("projectArtifactNotFound", "No project document with id ",
+               project_artifact_id, ".")
+  }
+  invisible(NULL)
 })
 
 # ---------------------------------------------------------------------------
