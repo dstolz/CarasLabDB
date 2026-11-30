@@ -1377,7 +1377,14 @@ to exercise the code:
   the database-free tests. The GUI tests drive modal windows from a timer
   callback, where `matlab.uitest` does not wait for the app: steps there use
   `typeIn`/`pressOn`/`chooseIn`/`dismissAlert`, not the plain gestures. See
-  `design_docs/testing-locally.md` §2.7.
+  `design_docs/testing-locally.md` §2.7. On Windows run them with
+  `tests\Run-MatlabTests.ps1 [-Admin <login>] [Class[/methodPattern] ...]`:
+  MATLAB then runs on a desktop that is never shown (`-Visible` to watch),
+  with its own preferences folder, a log, a timeout, and exit 3 with an
+  `ACTION NEEDED` block if a dialog waits for a person. A window a test
+  opens from inside a modal window's callback cannot be driven (the gesture
+  never returns), which is why the project editor edits people and links in
+  the window itself instead of in a form of their own.
 - **MATLAB class**: add the repo root to the MATLAB path (so `@CarasLabDB` is
   visible as a class folder), then adapt `examples/carasLabDB_demo.m` — it
   needs a real reachable Postgres instance with the schema applied.

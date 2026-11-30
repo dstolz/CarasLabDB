@@ -743,6 +743,17 @@ setenv("CARASLABDB_MTEST_PGBIN", "C:\Program Files\PostgreSQL\16\bin")  % if psq
 results = runtests("tests/matlab")
 ```
 
+On Windows, `tests\Run-MatlabTests.ps1` runs the same tests in a MATLAB on a
+desktop of its own that is never shown, so the windows `TagGuiTests` opens do
+not come over yours (`-Visible` to watch), with a log, a timeout, and a stop
+if a dialog waits for a person:
+
+```powershell
+tests\Run-MatlabTests.ps1 -Admin postgres                       # everything
+tests\Run-MatlabTests.ps1 -Admin postgres TagGuiTests/project*  # some tests
+tests\Run-MatlabTests.ps1                                       # no database
+```
+
 `CARASLABDB_MTEST_HOST` and `CARASLABDB_MTEST_PORT` default to `localhost` and
 `5432`. Use a development server, never the lab's production one; the fixture
 will not touch an existing `lab_mtest` it did not create. Without
