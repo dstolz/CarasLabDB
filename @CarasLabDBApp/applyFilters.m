@@ -5,9 +5,10 @@ function applyFilters(obj)
 %   honoring the active-only toggle (events/artifacts read the *_active view,
 %   or the *_version view for full history), executes via CarasLabDB.runQuery,
 %   and shows the result. Event rows are color-coded by event_type,
-%   recorded_login is shown next to recorded_by, and in full history the rows
+%   recorded_login is shown next to recorded_by, in full history the rows
 %   that are no longer in force (superseded or retracted: is_current false)
-%   are greyed. Errors (e.g. a bad regex) surface in the status bar and an
+%   are greyed, and on the Subjects tab each project_id cell shows its
+%   project's badge (the SVG the database stores, CarasLabDBApp.pProjectBadgeFiles). Errors (e.g. a bad regex) surface in the status bar and an
 %   alert rather than throwing.
 %
 %   One row more than the row limit is asked for, so "capped" means that
@@ -91,6 +92,11 @@ function applyFilters(obj)
     obj.DisplaySel.(char(d.Key)) = [];      % no selection event has happened on this data
     local_colorEvents(obj, d, tbl, T);
     local_greyNotCurrent(tbl, T);
+    if d.Key == "subjects" && istable(T) && height(T) > 0 ...
+            && ismember("project_id", string(T.Properties.VariableNames))
+        [pids, ~, at] = unique(string(T.project_id));
+        local_projectBadges(tbl, T, at, obj.pProjectBadgeFiles(pids));
+    end
 
     n = height(T);
     obj.Capped.(char(d.Key)) = capped;      % exportToWorkspace reports it
@@ -176,6 +182,26 @@ function [problem, hint] = local_tagFilterProblem(db, fnRef, kind, tagText)
     catch
         problem = "";
         hint = "";
+    end
+end
+
+function local_projectBadges(tbl, T, at, files)
+    %LOCAL_PROJECTBADGES Show each project's badge in the project_id cells.
+    %   Row r is of the project whose badge is in FILES(AT(r)), the SVG text
+    %   lab.project_badge stores, written to a file; a project whose badge
+    %   could not be read ("") shows none. The cell's text stays the id.
+    try
+        col = find(string(T.Properties.VariableNames) == "project_id", 1);
+        for k = 1:numel(files)
+            if strlength(files(k)) == 0
+                continue
+            end
+            rows = find(at == k);
+            addStyle(tbl, uistyle("Icon", files(k), "IconAlignment", "left"), ...
+                "cell", [rows(:), repmat(col, numel(rows), 1)]);
+        end
+    catch
+        % A badge is a convenience; the project_id column still says it.
     end
 end
 

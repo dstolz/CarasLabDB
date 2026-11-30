@@ -820,6 +820,37 @@ Log in against `localhost` / `lab_test` / `test_rw`, then verify each surface
       `moved` disposition, the file's row at its new path and an `ok` check;
       the finding is gone after the report refreshes. File… (Ctrl+Shift+F)
       on such a finding opens the disposition dialog for that artifact.
+- [ ] **Missing-file recovery, as a lab member would do it** (the GUI tests
+      in `TagGuiTests` drive every step below except the progress window's
+      Stop and the hand-off from Locate file to the search, which are
+      checked here). Register a file, then move it to another folder of its
+      storage root (and rename it). On the Artifacts tab select it and press
+      Locate file… (Ctrl+O): the window says "Recording not found at its
+      expected location." and shows the file name, animal, session,
+      experiment and original location; Show technical details adds the
+      artifact id and checksum. Find this file (Ctrl+F) opens "Find missing
+      files" with the storage location and the file's old folder filled in;
+      Search finds nothing there when the file moved to a sibling folder
+      ("No match ... Try a wider folder"); Look in folder above (Ctrl+Up),
+      Search: "Verified match". Update location… shows the original and new
+      location and says the file is not moved, renamed, modified or deleted;
+      Update location, then the summary says "File location successfully
+      updated." with the history row's time and login. Close: the
+      file-location window now says the file is at its expected location
+      and that its move was recorded. Check the file's bytes and
+      modification time are unchanged.
+- [ ] Recovery, what must not happen: unplug the network (or give a mount
+      folder that does not exist): Locate file says the storage location
+      cannot be reached, "has NOT been reported missing", and offers no
+      search. Start a search on a large folder and press Stop in the
+      progress window while listing (nothing is read; the results stay as
+      they were) and while reading (the status line starts "Search
+      incomplete: the search was stopped", and a missing file with nothing
+      found says "Search incomplete", not "No match"). Make two identical
+      copies: both rows say "Multiple matches", and the confirmation warns
+      and asks "Use this copy". Edit or delete the found file between the
+      search and Update location: nothing is written and the row says to
+      search again.
 - [ ] Find files with a file-name pattern (e.g. `\.dat$`): only matching
       names are read; an invalid pattern such as `(` is refused before
       anything is read. On a large folder the progress window counts folders

@@ -450,6 +450,9 @@ try{
   .pg-tags{margin-top:8px;}
   .pg-projects{font-size:13px;line-height:1.7;text-align:right;}
   .pbadge{width:18px;height:18px;border-radius:50%;vertical-align:-4px;margin-right:5px;}
+  .pbadge.pbadge-card{width:24px;height:24px;vertical-align:-7px;}
+  .pbadge.pbadge-title{width:26px;height:26px;vertical-align:-6px;margin-right:8px;}
+  .pbadge.pbadge-page{width:40px;height:40px;vertical-align:middle;margin-right:10px;}
   .pg-export{border:none;margin:0;padding:0;}
   .pg-kpis{margin-bottom:12px;}
   .pg-toc{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12.5px;margin-bottom:var(--gap);position:sticky;top:0;z-index:20;
@@ -2649,7 +2652,7 @@ try{
     });
     document.getElementById('projects-meta').textContent = `${rows.length} project${rows.length!==1?'s':''}`;
     const cols=[
-      {key:'name',label:'Project',render:p=>projectLink(p.project_id,`<span style="font-weight:600">${esc(p.name)}</span>`)},
+      {key:'name',label:'Project',render:p=>projectBadge(p.project_id)+projectLink(p.project_id,`<span style="font-weight:600">${esc(p.name)}</span>`)},
       {key:'description',label:'Description',sortable:false,render:p=>`<span class="truncate" style="max-width:320px;display:inline-block;vertical-align:bottom" title="${esc(p.description||'')}">${esc(p.description||'—')}</span>`},
       {key:'_members',label:'Members',cls:'num',sortVal:p=>(membersByProject.get(p.project_id)||[]).length,render:p=>(membersByProject.get(p.project_id)||[]).length},
       {key:'_subjects',label:'Subjects',cls:'num',sortVal:p=>(subjectCountByProject.get(p.project_id)||0)+guestCount(p.project_id),
@@ -2988,7 +2991,7 @@ try{
     body+=listCapped(projArtifacts, 80,
       a=>`<div class="lineage-node"><span class="pill">${esc(a.role||'')}</span><span class="mono truncate" style="flex:1" title="${esc(a.relative_path)}">${esc(a.relative_path)}</span><span class="muted">${fmtBytes(a.size_bytes)}</span>${artifactOpenLinks(a)}</div>`);
 
-    openModal(esc(p.name), `${p.is_active?'active':'inactive'} project · ${subs.length} subject${subs.length!==1?'s':''} · ${projArtifacts.length} file${projArtifacts.length!==1?'s':''}`, body, {kind:'project', id:pid});
+    openModal(projectBadge(pid,'pbadge-title')+esc(p.name), `${p.is_active?'active':'inactive'} project · ${subs.length} subject${subs.length!==1?'s':''} · ${projArtifacts.length} file${projArtifacts.length!==1?'s':''}`, body, {kind:'project', id:pid});
     document.getElementById('modal-body').querySelectorAll('[data-export]').forEach(el=>el.onclick=()=>{
       const fmt=el.dataset.export;
       if(fmt==='csv') exportProjectCSV(pid);
@@ -4802,7 +4805,7 @@ try{
     const icon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>';
     SECTIONS.length=0;
     let h=crumbs([{view:'projects',label:'Projects'},{html:esc(p.name)}]);
-    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Project</div><h2>${esc(p.name)}</h2>
+    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Project</div><h2>${projectBadge(pid,'pbadge-page')}${esc(p.name)}</h2>
       <div class="pg-sub">${p.is_active?'<span class="pill active">active</span>':'<span class="pill superseded">inactive</span>'} · started ${esc(fmtDate(p.started_on))}${p.created_by?' · created by '+esc(personName(p.created_by)):''}</div></div>
       <div class="export-bar pg-export"><span class="export-label">Export all data</span>
         <button class="btn-export" data-export="csv" title="Download every table of this project as one CSV file">${icon}CSV</button>
@@ -5074,7 +5077,7 @@ try{
     const rows=filteredProjects().slice().sort((a,b)=>(b.is_active-a.is_active) || a.name.localeCompare(b.name));
     if(!rows.length){ box.innerHTML='<div class="lineage-empty">No project matches the tag filter.</div>'; return; }
     box.innerHTML=rows.map(p=>{ const g=guestCount(p.project_id);
-      return `<div class="proj-link">${projectLink(p.project_id,`<span class="proj-name">${esc(p.name)}</span>`)} ${p.is_active?'':'<span class="pill superseded">inactive</span>'}
+      return `<div class="proj-link">${projectBadge(p.project_id,'pbadge-card')}${projectLink(p.project_id,`<span class="proj-name">${esc(p.name)}</span>`)} ${p.is_active?'':'<span class="pill superseded">inactive</span>'}
         <div class="muted">${plural(subjectCountByProject.get(p.project_id)||0,'subject','subjects')}${g?` (+${fmtNum(g)} through a form)`:''} · ${plural(sessionCountByProject.get(p.project_id)||0,'session','sessions')} · ${plural(artifactCountByProject.get(p.project_id)||0,'file','files')}</div>
         ${p.description?`<div class="proj-desc" title="${esc(p.description)}">${esc(p.description)}</div>`:''}</div>`; }).join('');
   }
@@ -5099,7 +5102,7 @@ try{
       if(!q.trim()){ list.hidden=true; list.innerHTML=''; return; }
       sel=Math.min(sel,Math.max(0,Math.min(items.length,LIMIT)-1));
       list.innerHTML = items.length
-        ? items.slice(0,LIMIT).map((it,i)=>`<a class="finder-item${i===sel?' sel':''}" role="option" aria-selected="${i===sel}" href="${esc(pageHref(it.kind,it.id))}" data-page-kind="${esc(it.kind)}" data-page-id="${esc(it.id)}"><span class="pill">${it.kind}</span><span class="${it.kind==='subject'?'mono ':''}finder-label">${esc(it.label)}</span><span class="muted finder-sub">${esc(it.sub)}</span></a>`).join('')
+        ? items.slice(0,LIMIT).map((it,i)=>`<a class="finder-item${i===sel?' sel':''}" role="option" aria-selected="${i===sel}" href="${esc(pageHref(it.kind,it.id))}" data-page-kind="${esc(it.kind)}" data-page-id="${esc(it.id)}"><span class="pill">${it.kind}</span><span class="${it.kind==='subject'?'mono ':''}finder-label">${it.kind==='project'?projectBadge(it.id):''}${esc(it.label)}</span><span class="muted finder-sub">${esc(it.sub)}</span></a>`).join('')
           + (items.length>LIMIT?`<div class="finder-more muted">${fmtNum(items.length-LIMIT)} more — keep typing to narrow it</div>`:'')
         : `<div class="finder-more muted">No subject or project matches “${esc(q.trim())}”.</div>`;
       list.hidden=false;

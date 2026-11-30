@@ -1219,7 +1219,8 @@ overwritten without a `replaced` disposition, and `disposed_file_found` that
 one recorded as gone was later found intact.
 
 A file that the verifier reports `missing` because it was moved is recorded
-from the MATLAB app's integrity report: Find files… looks for it by size and
+from the MATLAB app (Locate file…, Ctrl+O, on the file; or the integrity
+report's Find files…, which opens the same search): it looks for it by size and
 checksum under a mounted storage root (optionally only among files whose
 name matches a regular expression, which is also how a file registered
 without its size is looked for), and `CarasLabDB.recordArtifactMove`

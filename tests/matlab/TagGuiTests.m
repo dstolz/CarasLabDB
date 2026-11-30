@@ -5,7 +5,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
 %   the browse filters and columns, the toolbar and shortcut list, the typed
 %   number rule (CarasLabDBApp.parseNumber) and typed time of day
 %   (CarasLabDBApp.wallClockTime), the variables editor, the file-disposition
-%   dialog, the integrity report's file actions with the find-files dialog,
+%   dialog, the integrity report's file actions with the find-missing-files
+%   dialog, the file-location window (Locate file…, Ctrl+O),
 %   and the scan directories dialog (Ctrl+Shift+D).
 %
 %   results = runtests("tests/matlab/TagGuiTests.m")
@@ -577,13 +578,13 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             % Variables, Retract, Husbandry and Integrity each have a toolbar
             % button, and Ctrl+? lists their shortcuts.
             m = tc.mainParts();
-            for txt = ["Variables…", "Retract…", "File…", "Husbandry…", "Integrity…"]
+            for txt = ["Variables…", "Retract…", "File…", "Locate file…", "Husbandry…", "Integrity…"]
                 tc.verifyNumElements(findall(m.Fig, "Type", "uibutton", "Text", txt), 1, txt);
             end
             TagGuiTests.key(m.Fig, "slash", {'control'}, '?');
             a = TagGuiTests.alerts();
             tc.assertNumElements(a, 1);
-            for shortcut = ["Ctrl+L ", "Ctrl+Delete ", "Ctrl+Shift+F ", "Ctrl+H ", "Ctrl+I ", "Ctrl+D ", "Ctrl+E "]
+            for shortcut = ["Ctrl+L ", "Ctrl+Delete ", "Ctrl+Shift+F ", "Ctrl+O ", "Ctrl+H ", "Ctrl+I ", "Ctrl+D ", "Ctrl+E "]
                 tc.verifySubstring(a.Message, shortcut);
             end
             tc.dismissAlertDialog(m.Fig);
@@ -673,6 +674,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             % a finding looks for that one file.
             w = tc.Fx.makeWorld("gui-report", 1);
             aid = w.ArtifactIds(1);         % never verified: a finding about its file
+            A = tc.Fx.Db.getArtifacts(ArtifactId=aid);
+            rel = string(A.relative_path(1));
             rep = tc.openReport();
             for txt = ["File…", "Find files…", "Refresh"]
                 tc.verifyNumElements(findall(rep, "Type", "uibutton", "Text", txt), 1, txt);
@@ -690,34 +693,42 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
                 string(list.Data.Subject) == aid, 1);
             tc.assertNotEmpty(r, "the report lists artifact " + aid + " as never verified");
             list.Selection = r;
-            obs = tc.withWindow("Find files", ...
+            obs = tc.withWindow("Find missing files", ...
                 @() TagGuiTests.key(rep, "f", {'control'}, char(6)), ...
                 @(f, obs) local_look(f, obs));
-            tc.verifyEqual(obs("head"), "Looking for the file of artifact " + aid + ...
-                " by its size and checksum.");
+            parts = split(rel, "/");
+            tc.verifyEqual(obs("head"), "Looking for " + parts(end) + " (animal " + w.SubjectId + ")", ...
+                "the file by its name and animal, not by its id");
+            tc.verifyEqual(obs("columns"), ["File", "Animal", "Expected at", "Found at", "Size", ...
+                "Result", "What this means"], "plain columns until technical details are asked for");
             tc.verifyEqual(obs("listed"), aid, "only the selected finding's file");
-            tc.verifyTrue(startsWith(obs("state"), "no size recorded: looked for only with a file-name pattern · "), ...
-                "a file registered without its size is looked for by name only, and says so: " + obs("state"));
-            tc.verifySubstring(obs("state"), "artifact_never_verified: ", ...
-                "before a search, the row shows the finding it came from");
+            tc.verifyEqual(obs("result"), "Needs a name pattern", ...
+                "a file registered without its size is looked for by name only, and says so");
+            tc.verifySubstring(obs("meaning"), "artifact_never_verified: ", ...
+                "with technical details, the row shows the finding it came from");
 
             function local_look(f, obs)
                 bold = findall(f, "Type", "uilabel", "FontWeight", "bold");
                 obs("head") = string(bold(1).Text);
                 dlgTable = findall(f, "Type", "uitable");
+                obs("columns") = string(dlgTable.Data.Properties.VariableNames);
+                obs("result") = string(dlgTable.Data.Result(1));
+                tc.tick(findall(f, "Tag", "details"));
                 D = dlgTable.Data;
                 obs("listed") = reshape(string(D.Artifact), [], 1);
-                obs("state") = string(D.State(1));
+                obs("meaning") = string(D.("What this means")(1));
                 TagGuiTests.key(f, "escape", {});
             end
         end
 
         function findFilesRecordsAMoveAndAFileThatCameBack(tc)
-            % Find files: a file that moved within the storage root is found
-            % by its size and checksum (a file of the same size with other
-            % bytes is not), and Record writes its new row, the check and
-            % the 'moved' disposition; a file back at its own path gets an
-            % 'ok' check. Each write is confirmed first.
+            % Find missing files: a file that moved within the storage root
+            % is found by its size and checksum (a file of the same size
+            % with other bytes is not), and Update location writes its new
+            % row, the check and the 'moved' disposition; a file back at
+            % its own path gets an 'ok' check. Each write is confirmed
+            % first, in plain words, and summed up after. The old row and
+            % its path stay (the history), and the file is not touched.
             db = tc.Fx.Db;
             fx = tc.Fx;
             w = fx.makeWorld("gui-find", 0);
@@ -735,8 +746,10 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             TagGuiTests.writeBytes(mount, relNew, bytesA);
             TagGuiTests.writeBytes(mount, relBack, bytesB);
             TagGuiTests.writeBytes(mount, base + "/decoy.dat", decoy);
-            chkA = CarasLabDB.fileChecksum(fullfile(mount, "mt", w.Key, "archive", "moved.dat"));
+            movedFile = fullfile(mount, "mt", w.Key, "archive", "moved.dat");
+            chkA = CarasLabDB.fileChecksum(movedFile);
             chkB = CarasLabDB.fileChecksum(fullfile(mount, "mt", w.Key, "back.dat"));
+            before = dir(movedFile);
             add = @(rel, chk, n) db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
                 RelativePath=rel, Checksum=chk, SizeBytes=n, Role="raw", Format="dat", ...
                 SubjectId=w.SubjectId, SessionId=w.SessionId);
@@ -746,30 +759,47 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             db.addArtifactVerification(ArtifactId=aMoved, Status="missing", VerifiedAt=missedAt);
             db.addArtifactVerification(ArtifactId=aBack, Status="missing", VerifiedAt=missedAt);
 
-            obs = tc.withWindow("Find files", ...
+            obs = tc.withWindow("Find missing files", ...
                 @() setappdata(groot, "TagGuiTests_found", tc.App.showFindFileDialog([aMoved; aBack])), ...
                 @(f, obs) local_steps(f, obs));
             n = getappdata(groot, "TagGuiTests_found");
             rmappdata(groot, "TagGuiTests_found");
 
-            tc.verifyEqual(obs("before"), ["not searched yet"; "not searched yet"]);
+            tc.verifyEqual(obs("before"), ["Not searched yet"; "Not searched yet"]);
             tc.verifyEqual(obs("nMoved"), 1, "the moved file is found once; the decoy is not");
+            tc.verifyEqual(obs("movedResult"), "Verified match");
+            tc.verifyTrue(startsWith(obs("status"), "Search complete. "), obs("status"));
             tc.verifySubstring(obs("status"), "Listed 3 file(s) in ");
             tc.verifySubstring(obs("status"), "Read 3 of 3 candidate(s)", ...
                 "the moved file's size: it and the decoy; the other file's size: it");
             tc.verifySubstring(obs("status"), "Found 2.");
             tc.verifyTrue(endsWith(obs("foundAt"), ":" + relNew));
             tc.verifyEqual(obs("time"), string(missedAt, "HH:mm"), ...
-                "'When it moved' starts at the check that did not find it");
+                "'Moved no later than' starts at the check that did not find it");
             tc.verifySubstring(obs("note"), "Found by its checksum at ");
             tc.verifySubstring(obs("note"), "Never checked ok at its old path");
             q = obs("questions");
-            tc.assertNumElements(q, 2, "each Record asks first");
-            tc.verifySubstring(q(1), "From: ");
+            tc.assertNumElements(q, 2, "each write asks first");
+            tc.verifySubstring(q(1), "Original location:" + newline + "    ");
             tc.verifySubstring(q(1), ":" + relOld);
-            tc.verifySubstring(q(1), "a new artifact row for it there");
-            tc.verifySubstring(q(2), "is at its own path again");
-            tc.verifyTrue(all(startsWith(obs("after"), "recorded: ")), "both rows are recorded");
+            tc.verifySubstring(q(1), "New location:" + newline + "    ");
+            tc.verifySubstring(q(1), "Animal: " + w.SubjectId);
+            tc.verifySubstring(q(1), "Match: verified");
+            tc.verifySubstring(q(1), "The actual experimental file will not be moved, renamed, " + ...
+                "modified, or deleted.");
+            tc.verifySubstring(q(1), "a new artifact row for it there", "the technical details are there too");
+            tc.verifySubstring(q(2), "is back at its original location");
+            s = obs("summaries");
+            tc.assertNumElements(s, 2, "each write is summed up");
+            tc.verifyEqual(obs("summaryTitles"), ["File location updated", "File location updated"]);
+            tc.verifySubstring(s(1), "File location successfully updated.");
+            tc.verifySubstring(s(1), "Original location: ");
+            tc.verifySubstring(s(1), ":" + relOld);
+            tc.verifySubstring(s(1), "New location: ");
+            tc.verifySubstring(s(1), "was not modified");
+            tc.verifySubstring(s(1), "The move is in its history: recorded ");
+            tc.verifySubstring(s(2), "File confirmed at its original location.");
+            tc.verifyEqual(obs("after"), ["Recorded"; "Recorded"], "both rows are recorded");
             tc.verifyEqual(n, 2, "the dialog returns the number of files recorded");
 
             L = db.getArtifactDispositions(ArtifactId=aMoved);
@@ -784,6 +814,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             tc.verifyEqual(string(S.relative_path(1)), relNew);
             tc.verifyEqual(string(S.checksum(1)), chkA);
             tc.verifyEqual(string(S.produced_by_event_id(1)), w.EventId);
+            tc.verifyEqual(string(S.subject_id(1)), w.SubjectId, "the same animal");
+            tc.verifyEqual(string(S.session_id(1)), w.SessionId, "the same session");
             tc.verifyEqual(double(S.size_bytes(1)), numel(bytesA));
             V = db.getArtifactVerifications(ArtifactId=succ);
             tc.verifyEqual(LabScratchDb.column(V, "status"), "ok");
@@ -794,47 +826,65 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             I = fx.integrity([aMoved; aBack; succ], ["artifact_verification_failed", "artifact_never_verified"]);
             tc.verifyEqual(height(I), 0, "neither file has a finding left");
 
+            % The history: the old row is still there, active, at its old
+            % path, with its 'missing' check; the file was only read.
+            O = db.getArtifacts(ArtifactId=aMoved, ActiveOnly=true);
+            tc.assertEqual(height(O), 1, "the original row stays active");
+            tc.verifyEqual(string(O.relative_path(1)), relOld, "and keeps the original location");
+            tc.verifyEqual(LabScratchDb.column(db.getArtifactVerifications(ArtifactId=aMoved), "status"), ...
+                "missing", "the check that did not find it is kept");
+            after = dir(movedFile);
+            tc.verifyEqual(after.bytes, before.bytes, "the file's size is unchanged");
+            tc.verifyEqual(after.datenum, before.datenum, "the file was not written");
+            tc.verifyEqual(CarasLabDB.fileChecksum(movedFile), chkA, "the file's bytes are unchanged");
+
             function local_steps(f, obs)
                 list = findall(f, "Type", "uitable");
-                obs("before") = reshape(extractBefore(string(list.Data.State) + " · ", " · "), [], 1);
-                tc.typeIn(findall(f, "Type", "uieditfield", ...
-                    "Placeholder", "the folder this storage root is on this computer"), char(mount));
-                labels = findall(f, "Type", "uilabel");
-                status = labels(startsWith(string({labels.Text}), "Choose where to look"));
-                tc.pressOn(findall(f, "Type", "uibutton", "Text", "Search"));
+                obs("before") = reshape(string(list.Data.Result), [], 1);
+                tc.typeIn(findall(f, "Tag", "mount"), char(mount));
+                status = findall(f, "Tag", "status");
+                tc.pressOn(findall(f, "Tag", "search"));
                 obs("status") = string(status.Text);
                 D = list.Data;
-                isMoved = string(D.Artifact) == aMoved & strlength(string(D.("Found at"))) > 0;
+                isMoved = TagGuiTests.rowsAbout(D, relOld) & strlength(string(D.("Found at"))) > 0;
                 obs("nMoved") = nnz(isMoved);
                 rMoved = find(isMoved, 1);
                 obs("foundAt") = string(D.("Found at")(rMoved));
+                obs("movedResult") = string(D.Result(rMoved));
                 tc.chooseIn(list, [rMoved 1]);
-                timeBox = findall(f, "Type", "uieditfield", "Tooltip", "The time it moved, HH:mm (24-hour)");
-                noteBox = findall(f, "Type", "uieditfield", "Placeholder", "recorded with the move");
+                timeBox = findall(f, "Tag", "time");
+                noteBox = findall(f, "Tag", "note");
                 obs("time") = string(timeBox.Value);
                 obs("note") = string(noteBox.Value);
-                record = findall(f, "Type", "uibutton", "Text", "Record…");
-                setappdata(groot, "TagGuiTests_confirmAnswer", "Record");
+                record = findall(f, "Tag", "record");
+                setappdata(groot, "TagGuiTests_alerts", []);
+                setappdata(groot, "TagGuiTests_confirmAnswer", "Update location");
                 tc.pressOn(record);
-                rBack = find(string(list.Data.Artifact) == aBack & ...
+                tc.dismissAlert(f);
+                rBack = find(TagGuiTests.rowsAbout(list.Data, relBack) & ...
                     strlength(string(list.Data.("Found at"))) > 0, 1);
                 tc.chooseIn(list, [rBack 1]);
+                setappdata(groot, "TagGuiTests_confirmAnswer", "Confirm");
                 tc.pressOn(record);
+                tc.dismissAlert(f);
                 setappdata(groot, "TagGuiTests_confirmAnswer", []);
-                obs("after") = reshape(string(list.Data.State), [], 1);
+                obs("after") = reshape(string(list.Data.Result), [], 1);
                 c = getappdata(groot, "TagGuiTests_confirms");
                 obs("questions") = reshape([c.Message], [], 1);
+                a = TagGuiTests.alerts();
+                obs("summaries") = reshape([strings(1, 0), a.Message], [], 1);
+                obs("summaryTitles") = [strings(1, 0), a.Title];
                 TagGuiTests.key(f, "escape", {});
             end
         end
 
         function findFilesByNamePattern(tc)
-            % File name (regex): only files whose name matches are
-            % candidates, for every file looked for; a file with no recorded
-            % size is looked for only with a pattern; Ignore case decides
-            % letter case; a name match with other bytes is not a find; an
-            % invalid pattern is refused before anything is read. The status
-            % line says what was listed, read and found.
+            % Name pattern: only files whose name matches are candidates,
+            % for every file looked for; a file with no recorded size is
+            % looked for only with a pattern; Ignore case decides letter
+            % case; a name match with other bytes is not a find; an invalid
+            % pattern is refused before anything is read. The status line
+            % says what was listed, read and found.
             db = tc.Fx.Db;
             fx = tc.Fx;
             w = fx.makeWorld("gui-name", 0);
@@ -849,29 +899,32 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             TagGuiTests.writeBytes(mount, base + "/moved/other.bin", bytesS);
             chkN = CarasLabDB.fileChecksum(fullfile(mount, "mt", w.Key, "renamed", "NoSize-2026.dat"));
             chkS = CarasLabDB.fileChecksum(fullfile(mount, "mt", w.Key, "moved", "other.bin"));
+            relNo = base + "/nosize.dat";
+            relSized = base + "/sized.bin";
             aNo = db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
-                RelativePath=base + "/nosize.dat", Checksum=chkN, Role="raw", Format="dat", ...
+                RelativePath=relNo, Checksum=chkN, Role="raw", Format="dat", ...
                 SubjectId=w.SubjectId, SessionId=w.SessionId);
             aSized = db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
-                RelativePath=base + "/sized.bin", Checksum=chkS, SizeBytes=numel(bytesS), ...
+                RelativePath=relSized, Checksum=chkS, SizeBytes=numel(bytesS), ...
                 Role="raw", Format="bin", SubjectId=w.SubjectId, SessionId=w.SessionId);
 
-            obs = tc.withWindow("Find files", @() tc.App.showFindFileDialog([aNo; aSized]), ...
+            obs = tc.withWindow("Find missing files", @() tc.App.showFindFileDialog([aNo; aSized]), ...
                 @(f, obs) local_steps(f, obs));
 
-            tc.verifyEqual(obs("initial"), "no size recorded: looked for only with a file-name pattern");
-            tc.verifySubstring(obs("noPattern"), "give a file-name pattern");
-            tc.verifyTrue(startsWith(obs("sizedNoPattern"), "found"), "without a pattern, by size");
+            tc.verifyEqual(obs("initial"), "Needs a name pattern");
+            tc.verifySubstring(obs("noPattern"), "give a name pattern");
+            tc.verifyEqual(obs("sizedNoPattern"), "Verified match", "without a pattern, by size");
             tc.verifySubstring(obs("statusNoPattern"), "Listed 3 file(s) in 5 folder(s)");
             tc.verifySubstring(obs("statusNoPattern"), "Read 1 of 1 candidate(s)");
             bad = obs("badAlert");
             tc.verifySubstring(bad(1), "not a valid regular expression: a ( is not closed", "pattern '('");
             tc.verifySubstring(bad(2), "not a valid regular expression: a [ is not closed", "pattern 'a[b'");
-            tc.verifySubstring(obs("caseState"), "among the files named like /^nosize/", ...
+            tc.verifyEqual(obs("caseResult"), "No match", ...
                 "case-sensitive: NoSize-2026.dat is not a candidate, nosize-copy.dat has other bytes");
+            tc.verifySubstring(obs("caseState"), "named like /^nosize/");
             tc.verifyEqual(obs("nFound"), 1, "a name match with other bytes is not a find");
             tc.verifyTrue(endsWith(obs("foundAt"), ":" + base + "/renamed/NoSize-2026.dat"));
-            tc.verifySubstring(obs("sizedWithPattern"), "among the files named like /^nosize/ (any case)", ...
+            tc.verifySubstring(obs("sizedWithPattern"), "named like /^nosize/ (any case)", ...
                 "the pattern applies to every file looked for");
             tc.verifySubstring(obs("statusPattern"), "; 2 named like /^nosize/ (any case)");
             tc.verifySubstring(obs("statusPattern"), "Read 2 of 2 candidate(s)");
@@ -885,19 +938,18 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
 
             function local_steps(f, obs)
                 list = findall(f, "Type", "uitable");
-                stateOf = @(id) string(list.Data.State(find(string(list.Data.Artifact) == id, 1)));
-                labels = findall(f, "Type", "uilabel");
-                status = labels(startsWith(string({labels.Text}), "Choose where to look"));
-                search = findall(f, "Type", "uibutton", "Text", "Search");
-                pattern = findall(f, "Type", "uieditfield", "Placeholder", ...
-                    "optional: a regular expression the file's name must match, e.g. ^G-0421_.*\.dat$");
+                pick = @(rel) find(TagGuiTests.rowsAbout(list.Data, rel), 1);
+                resultOf = @(rel) string(list.Data.Result(pick(rel)));
+                stateOf = @(rel) string(list.Data.("What this means")(pick(rel)));
+                status = findall(f, "Tag", "status");
+                search = findall(f, "Tag", "search");
+                pattern = findall(f, "Tag", "pattern");
                 anyCase = findall(f, "Type", "uicheckbox", "Text", "Ignore case");
-                obs("initial") = stateOf(aNo);
-                tc.typeIn(findall(f, "Type", "uieditfield", ...
-                    "Placeholder", "the folder this storage root is on this computer"), char(mount));
+                obs("initial") = resultOf(relNo);
+                tc.typeIn(findall(f, "Tag", "mount"), char(mount));
                 tc.pressOn(search);
-                obs("noPattern") = stateOf(aNo);
-                obs("sizedNoPattern") = stateOf(aSized);
+                obs("noPattern") = stateOf(relNo);
+                obs("sizedNoPattern") = resultOf(relSized);
                 obs("statusNoPattern") = string(status.Text);
 
                 % "(" is accepted by regexp itself without an error; the
@@ -918,21 +970,361 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
                 tc.typeIn(pattern, "^nosize");
                 anyCase.Value = false;
                 tc.pressOn(search);
-                obs("caseState") = stateOf(aNo);
+                obs("caseResult") = resultOf(relNo);
+                obs("caseState") = stateOf(relNo);
                 anyCase.Value = true;
                 tc.pressOn(search);
                 D = list.Data;
-                found = string(D.Artifact) == aNo & strlength(string(D.("Found at"))) > 0;
+                found = TagGuiTests.rowsAbout(D, relNo) & string(D.Result) == "Verified match";
                 obs("nFound") = nnz(found);
                 r = find(found, 1);
                 obs("foundAt") = string(D.("Found at")(r));
-                obs("sizedWithPattern") = stateOf(aSized);
+                obs("sizedWithPattern") = stateOf(relSized);
                 obs("statusPattern") = string(status.Text);
 
                 tc.chooseIn(list, [r 1]);
-                setappdata(groot, "TagGuiTests_confirmAnswer", "Record");
-                tc.pressOn(findall(f, "Type", "uibutton", "Text", "Record…"));
+                setappdata(groot, "TagGuiTests_confirmAnswer", "Update location");
+                tc.pressOn(findall(f, "Tag", "record"));
+                tc.dismissAlert(f);
                 setappdata(groot, "TagGuiTests_confirmAnswer", []);
+                TagGuiTests.key(f, "escape", {});
+            end
+        end
+
+        function findFilesTellsCopiesAndLookalikesApart(tc)
+            % Two identical copies are "Multiple matches": a person must pick
+            % one deliberately (the plain "Update location" answer writes
+            % nothing; the confirmation warns and asks "Use this copy"). A
+            % file with the recording's name and size but other contents is
+            % a "Different file" and cannot be used.
+            db = tc.Fx.Db;
+            fx = tc.Fx;
+            w = fx.makeWorld("gui-copies", 0);
+            mount = string(tempname);
+            mkdir(mount);
+            tc.addTeardown(@() rmdir(mount, "s"));
+            base = "mt/" + w.Key;
+            relOld = base + "/old/rec.dat";
+            bytes = uint8(char("recording with two copies, " + w.Key));
+            other = bytes;
+            other(1) = other(1) + 1;                    % same size, other bytes
+            TagGuiTests.writeBytes(mount, base + "/a/rec.dat", other);
+            TagGuiTests.writeBytes(mount, base + "/b/rec_copy1.dat", bytes);
+            TagGuiTests.writeBytes(mount, base + "/c/rec_copy2.dat", bytes);
+            chk = CarasLabDB.fileChecksum(fullfile(mount, "mt", w.Key, "b", "rec_copy1.dat"));
+            aid = db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
+                RelativePath=relOld, Checksum=chk, SizeBytes=numel(bytes), Role="raw", ...
+                Format="dat", SubjectId=w.SubjectId, SessionId=w.SessionId);
+
+            obs = tc.withWindow("Find missing files", @() tc.App.showFindFileDialog(aid), ...
+                @(f, obs) local_steps(f, obs));
+
+            tc.verifyEqual(sort(obs("results")), sort(["Different file"; ...
+                "Multiple matches (1 of 2)"; "Multiple matches (2 of 2)"]));
+            tc.verifySubstring(obs("lookalike"), "Same name and size, but different contents");
+            tc.verifyEqual(obs("lookalikeAlert"), "Not the same file");
+            tc.verifyEqual(obs("writtenAfterPlainAnswer"), 0, ...
+                "with several copies the usual answer is not taken: nothing written");
+            q = obs("question");
+            tc.verifySubstring(q, "Caution: 2 identical copies were found.");
+            L = db.getArtifactDispositions(ArtifactId=aid);
+            tc.assertEqual(height(L), 1, "the copy chosen deliberately was recorded");
+            S = db.getArtifacts(ArtifactId=string(L.successor_artifact_id(1)));
+            tc.verifyEqual(LabScratchDb.column(S, "relative_path"), obs("chosen"));
+
+            function local_steps(f, obs)
+                list = findall(f, "Type", "uitable");
+                tc.typeIn(findall(f, "Tag", "mount"), char(mount));
+                tc.pressOn(findall(f, "Tag", "search"));
+                D = list.Data;
+                obs("results") = reshape(string(D.Result), [], 1);
+                record = findall(f, "Tag", "record");
+
+                rLook = find(string(D.Result) == "Different file", 1);
+                obs("lookalike") = string(D.("What this means")(rLook));
+                tc.chooseIn(list, [rLook 1]);
+                setappdata(groot, "TagGuiTests_alerts", []);
+                tc.pressOn(record);
+                a = TagGuiTests.alerts();
+                obs("lookalikeAlert") = [strings(1, 0), a.Title];
+                tc.dismissAlert(f);
+
+                rCopy = find(startsWith(string(D.Result), "Multiple matches"), 1);
+                found = string(D.("Found at")(rCopy));
+                obs("chosen") = extractAfter(found, ":");
+                tc.chooseIn(list, [rCopy 1]);
+                setappdata(groot, "TagGuiTests_confirmAnswer", "Update location");
+                tc.pressOn(record);
+                obs("writtenAfterPlainAnswer") = height(db.getArtifactDispositions(ArtifactId=aid));
+                setappdata(groot, "TagGuiTests_confirms", []);
+                setappdata(groot, "TagGuiTests_confirmAnswer", "Use this copy");
+                tc.pressOn(record);
+                tc.dismissAlert(f);
+                setappdata(groot, "TagGuiTests_confirmAnswer", []);
+                c = getappdata(groot, "TagGuiTests_confirms");
+                obs("question") = string(c(1).Message);
+                TagGuiTests.key(f, "escape", {});
+            end
+        end
+
+        function findFilesRefusesAFileThatChangedSinceItWasChecked(tc)
+            % A verified match is looked at again before it is used: one
+            % deleted, or one whose size changed, since the search is
+            % refused with nothing written, and the row says to search
+            % again.
+            db = tc.Fx.Db;
+            fx = tc.Fx;
+            w = fx.makeWorld("gui-stale", 0);
+            mount = string(tempname);
+            mkdir(mount);
+            tc.addTeardown(@() rmdir(mount, "s"));
+            base = "mt/" + w.Key;
+            bytesA = uint8(char("deleted after the search, " + w.Key));
+            bytesB = uint8(char("grown after the search, " + w.Key));
+            TagGuiTests.writeBytes(mount, base + "/x/a.dat", bytesA);
+            TagGuiTests.writeBytes(mount, base + "/x/b.dat", bytesB);
+            add = @(rel, file, n) db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
+                RelativePath=rel, Checksum=CarasLabDB.fileChecksum(file), SizeBytes=n, Role="raw", ...
+                Format="dat", SubjectId=w.SubjectId, SessionId=w.SessionId);
+            fileA = fullfile(mount, "mt", w.Key, "x", "a.dat");
+            fileB = fullfile(mount, "mt", w.Key, "x", "b.dat");
+            aA = add(base + "/a.dat", fileA, numel(bytesA));
+            aB = add(base + "/b.dat", fileB, numel(bytesB));
+
+            obs = tc.withWindow("Find missing files", @() tc.App.showFindFileDialog([aA; aB]), ...
+                @(f, obs) local_steps(f, obs));
+
+            tc.verifyEqual(obs("titles"), ["File changed since it was checked", ...
+                "File changed since it was checked"]);
+            tc.verifySubstring(obs("messages"), "is no longer there");
+            tc.verifySubstring(obs("messages"), "has changed (its size is not what it was)");
+            tc.verifyEqual(obs("results"), ["Changed since checked"; "Changed since checked"]);
+            tc.verifyEqual(obs("confirms"), 0, "nothing is offered for confirmation");
+            tc.verifyEmpty(db.getArtifactDispositions(ArtifactId=aA), "nothing written");
+            tc.verifyEmpty(db.getArtifactDispositions(ArtifactId=aB), "nothing written");
+
+            function local_steps(f, obs)
+                list = findall(f, "Type", "uitable");
+                tc.typeIn(findall(f, "Tag", "mount"), char(mount));
+                tc.pressOn(findall(f, "Tag", "search"));
+                record = findall(f, "Tag", "record");
+                setappdata(groot, "TagGuiTests_alerts", []);
+                setappdata(groot, "TagGuiTests_confirmAnswer", "Update location");
+                delete(fileA);
+                tc.chooseIn(list, [find(TagGuiTests.rowsAbout(list.Data, base + "/a.dat"), 1) 1]);
+                tc.pressOn(record);
+                tc.dismissAlert(f);
+                TagGuiTests.writeBytes(mount, base + "/x/b.dat", [bytesB, uint8('!')]);
+                tc.chooseIn(list, [find(TagGuiTests.rowsAbout(list.Data, base + "/b.dat"), 1) 1]);
+                tc.pressOn(record);
+                tc.dismissAlert(f);
+                setappdata(groot, "TagGuiTests_confirmAnswer", []);
+                a = TagGuiTests.alerts();
+                obs("titles") = [strings(1, 0), a.Title];
+                obs("messages") = strjoin([strings(1, 0), a.Message], newline);
+                obs("results") = reshape(string(list.Data.Result), [], 1);
+                obs("confirms") = numel(getappdata(groot, "TagGuiTests_confirms"));
+                TagGuiTests.key(f, "escape", {});
+            end
+        end
+
+        function findFilesDoesNotSearchAStorageLocationItCannotReach(tc)
+            % A storage location that is not there, or that looks like an
+            % unmounted share (empty), is refused before anything is read,
+            % and nothing is reported missing.
+            w = tc.Fx.makeWorld("gui-nas", 1);
+            gone = string(tempname);                % never created
+            empty = string(tempname);
+            mkdir(empty);
+            tc.addTeardown(@() rmdir(empty, "s"));
+            obs = tc.withWindow("Find missing files", @() tc.App.showFindFileDialog(w.ArtifactIds(1)), ...
+                @(f, obs) local_steps(f, obs));
+            tc.verifySubstring(obs("gone"), "cannot be reached from this computer");
+            tc.verifySubstring(obs("gone"), "has NOT been reported missing");
+            tc.verifySubstring(obs("gone"), "Nothing was searched.");
+            tc.verifySubstring(obs("empty"), "looks empty");
+            tc.verifyEqual(obs("result"), "Needs a name pattern", "the row is as before the search");
+
+            function local_steps(f, obs)
+                mountEf = findall(f, "Tag", "mount");
+                search = findall(f, "Tag", "search");
+                for k = ["gone", "empty"]
+                    if k == "gone"
+                        tc.typeIn(mountEf, char(gone));
+                    else
+                        tc.typeIn(mountEf, char(empty));
+                    end
+                    setappdata(groot, "TagGuiTests_alerts", []);
+                    tc.pressOn(search);
+                    a = TagGuiTests.alerts();
+                    obs(char(k)) = strjoin([strings(1, 0), a.Message], newline);
+                    if ~isempty(a)
+                        tc.dismissAlert(f);
+                    end
+                end
+                list = findall(f, "Type", "uitable");
+                obs("result") = string(list.Data.Result(1));
+                TagGuiTests.key(f, "escape", {});
+            end
+        end
+
+        function findFilesSaysASearchIsIncompleteAndAFileIsUnverified(tc)
+            % A folder that cannot be opened makes a search incomplete, never
+            % a "No match"; a candidate that cannot be read is a "Possible
+            % match", which cannot be used. Needs permissions that hold
+            % (not Windows, not root).
+            tc.assumeFalse(ispc, "chmod permissions are a Unix test");
+            db = tc.Fx.Db;
+            fx = tc.Fx;
+            w = fx.makeWorld("gui-perm", 0);
+            mount = string(tempname);
+            mkdir(mount);
+            base = "mt/" + w.Key;
+            bytesL = uint8(char("in a locked folder, " + w.Key));
+            bytesU = uint8(char("an unreadable file, another size, " + w.Key));   % not l.dat's size
+            TagGuiTests.writeBytes(mount, base + "/locked/l.dat", bytesL);
+            TagGuiTests.writeBytes(mount, base + "/open/u.dat", bytesU);
+            locked = fullfile(mount, "mt", w.Key, "locked");
+            fileU = fullfile(mount, "mt", w.Key, "open", "u.dat");
+            add = @(rel, file, n) db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
+                RelativePath=rel, Checksum=CarasLabDB.fileChecksum(file), SizeBytes=n, Role="raw", ...
+                Format="dat", SubjectId=w.SubjectId, SessionId=w.SessionId);
+            aL = add(base + "/l.dat", fullfile(locked, "l.dat"), numel(bytesL));
+            aU = add(base + "/u.dat", fileU, numel(bytesU));
+            system("chmod 000 '" + locked + "' '" + fileU + "'");
+            tc.addTeardown(@() rmdir(mount, "s"));
+            tc.addTeardown(@() system("chmod 755 '" + locked + "'; chmod 644 '" + fileU + "'"));
+            fid = fopen(fileU, "r");
+            if fid >= 0
+                fclose(fid);
+            end
+            tc.assumeTrue(fid < 0 && isempty(dir(locked)), ...
+                "this account can read files without permission (root?): not testable here");
+
+            obs = tc.withWindow("Find missing files", @() tc.App.showFindFileDialog([aL; aU]), ...
+                @(f, obs) local_steps(f, obs));
+
+            tc.verifyTrue(startsWith(obs("status"), "Search incomplete: 1 folder(s) could not be opened"), ...
+                obs("status"));
+            tc.verifyEqual(obs("locked"), "Search incomplete", "not 'No match'");
+            tc.verifySubstring(obs("lockedState"), "This is not a ""no match""");
+            tc.verifyEqual(obs("unreadable"), "Possible match");
+            tc.verifySubstring(obs("unreadableState"), "could not be opened");
+            tc.verifyEqual(obs("alertTitle"), "Not verified");
+            tc.verifyEmpty(db.getArtifactDispositions(ArtifactId=aU), "nothing written");
+            tc.verifyEmpty(db.getArtifactDispositions(ArtifactId=aL), "nothing written");
+
+            function local_steps(f, obs)
+                list = findall(f, "Type", "uitable");
+                tc.typeIn(findall(f, "Tag", "mount"), char(mount));
+                tc.pressOn(findall(f, "Tag", "search"));
+                status = findall(f, "Tag", "status");
+                obs("status") = string(status.Text);
+                D = list.Data;
+                rL = find(TagGuiTests.rowsAbout(D, base + "/l.dat"), 1);
+                rU = find(TagGuiTests.rowsAbout(D, base + "/u.dat"), 1);
+                obs("locked") = string(D.Result(rL));
+                obs("lockedState") = string(D.("What this means")(rL));
+                obs("unreadable") = string(D.Result(rU));
+                obs("unreadableState") = string(D.("What this means")(rU));
+                tc.chooseIn(list, [rU 1]);
+                setappdata(groot, "TagGuiTests_alerts", []);
+                tc.pressOn(findall(f, "Tag", "record"));
+                a = TagGuiTests.alerts();
+                obs("alertTitle") = [strings(1, 0), a.Title];
+                tc.dismissAlert(f);
+                TagGuiTests.key(f, "escape", {});
+            end
+        end
+
+        function locateFileSaysWhatIsWrongAndWhenItIsFine(tc)
+            % Locate file… (Ctrl+O): the file by its name, animal, session
+            % and original location; a storage location that cannot be
+            % reached is said as such (not "missing") and offers no search;
+            % a reachable one without the file says "Recording not found"
+            % and offers Find this file; the file in its place is fine; a
+            % recorded move is followed to the new location.
+            db = tc.Fx.Db;
+            fx = tc.Fx;
+            m = tc.mainParts();
+            w = fx.makeWorld("gui-locate", 0);
+            mount = string(tempname);
+            mkdir(mount);
+            tc.addTeardown(@() rmdir(mount, "s"));
+            base = "mt/" + w.Key;
+            rel = base + "/old/rec.dat";
+            bytes = uint8(char("a recording to locate, " + w.Key));
+            TagGuiTests.writeBytes(mount, base + "/old/other.dat", uint8('x'));   % the folder is there
+            TagGuiTests.writeBytes(mount, base + "/new/rec.dat", bytes);
+            newFile = fullfile(mount, "mt", w.Key, "new", "rec.dat");
+            chk = CarasLabDB.fileChecksum(newFile);
+            aid = db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
+                RelativePath=rel, Checksum=chk, SizeBytes=numel(bytes), Role="raw", ...
+                Format="dat", SubjectId=w.SubjectId, SessionId=w.SessionId);
+
+            tc.chooseTab("events");
+            TagGuiTests.key(m.Fig, "o", {'control'}, char(15));
+            a = TagGuiTests.alerts();
+            tc.assertNumElements(a, 1);
+            tc.verifyEqual(a.Title, "Locate file");
+            tc.verifySubstring(a.Message, "Artifacts tab");
+            tc.dismissAlertDialog(m.Fig);
+
+            obs = tc.withWindow("File location", @() tc.App.showFileAccessDialog(aid), ...
+                @(f, obs) local_steps(f, obs));
+            tc.verifyEqual(obs("file"), "rec.dat");
+            tc.verifyEqual(obs("animal"), w.SubjectId);
+            tc.verifyEqual(obs("session"), "sess-" + w.Key);
+            tc.verifyTrue(endsWith(obs("expected"), ":" + rel));
+            tc.verifyEqual(obs("goneTitle"), "The storage location cannot be reached from this computer.");
+            tc.verifySubstring(obs("goneMessage"), "has NOT been reported missing");
+            tc.verifyEqual(obs("goneFind"), "off", "no search while the NAS is not there");
+            tc.verifyEqual(obs("missingTitle"), "Recording not found at its expected location.");
+            tc.verifyEqual(obs("missingFind"), "on", "Find this file is offered");
+            tc.verifyEqual(obs("presentTitle"), "The file is at its expected location.");
+            tc.verifyEqual(obs("presentFind"), "off");
+
+            % A recorded move is followed to where the file now is.
+            delete(fullfile(mount, "mt", w.Key, "old", "rec.dat"));
+            db.recordArtifactMove(aid, StorageRootId=fx.RootId, RelativePath=base + "/new/rec.dat", ...
+                OccurredAt=datetime("now", "TimeZone", "local"));
+            obs = tc.withWindow("File location", @() tc.App.showFileAccessDialog(aid), ...
+                @(f, obs) local_again(f, obs));
+            tc.verifyEqual(obs("title"), "The file is at its expected location.");
+            tc.verifySubstring(obs("message"), "Its move was recorded");
+            tc.verifyTrue(endsWith(obs("expected"), ":" + rel), "the original location is still shown");
+
+            function local_steps(f, obs)
+                for k = ["file", "animal", "session", "expected"]
+                    lbl = findall(f, "Tag", k);
+                    obs(char(k)) = string(lbl.Text);
+                end
+                titleLbl = findall(f, "Tag", "title");
+                msg = findall(f, "Tag", "message");
+                findBtn = findall(f, "Tag", "find");
+                mountEf = findall(f, "Tag", "mount");
+                tc.typeIn(mountEf, char(string(tempname)));
+                obs("goneTitle") = string(titleLbl.Text);
+                obs("goneMessage") = string(msg.Text);
+                obs("goneFind") = string(findBtn.Enable);
+                tc.typeIn(mountEf, char(mount));
+                obs("missingTitle") = string(titleLbl.Text);
+                obs("missingFind") = string(findBtn.Enable);
+                TagGuiTests.writeBytes(mount, rel, bytes);
+                tc.pressOn(findall(f, "Tag", "check"));
+                obs("presentTitle") = string(titleLbl.Text);
+                obs("presentFind") = string(findBtn.Enable);
+                TagGuiTests.key(f, "escape", {});
+            end
+
+            function local_again(f, obs)
+                tc.typeIn(findall(f, "Tag", "mount"), char(mount));
+                titleLbl = findall(f, "Tag", "title");
+                msg = findall(f, "Tag", "message");
+                expected = findall(f, "Tag", "expected");
+                obs("title") = string(titleLbl.Text);
+                obs("message") = string(msg.Text);
+                obs("expected") = string(expected.Text);
                 TagGuiTests.key(f, "escape", {});
             end
         end
@@ -1009,6 +1401,40 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
                 tc.verifyEqual(sort(got), sort(ids(contains(ids, ch))), ...
                     "'" + ch + "' lists exactly the ids that contain it");
             end
+        end
+
+        function subjectsTabShowsProjectBadges(tc)
+            % Each project_id cell of the Subjects tab shows its project's
+            % badge: an icon file holding exactly the text lab.project_badge
+            % stores (the app never draws one).
+            w = tc.Fx.makeWorld("gui-badge", 0);
+            m = tc.mainParts();
+            tc.chooseTab("subjects");
+            tc.press(m.Clear);
+            tbl = m.Tables.subjects;
+            T = tbl.Data;
+            r = find(string(T.subject_id) == w.SubjectId, 1);
+            tc.assertNotEmpty(r, "this test's subject is listed");
+            col = find(string(T.Properties.VariableNames) == "project_id", 1);
+            sc = tbl.StyleConfigurations;
+            icon = "";
+            for i = 1:height(sc)
+                if string(sc.Target(i)) == "cell" && ismember([r col], sc.TargetIndex{i}, "rows")
+                    ic = sc.Style(i).Icon;
+                    if (ischar(ic) || isstring(ic)) && strlength(string(ic)) > 0
+                        icon = string(ic);
+                    end
+                end
+            end
+            tc.assertNotEqual(icon, "", "the subject's project cell has an icon");
+            stored = string(tc.Fx.scalar("SELECT svg FROM lab.project_badge WHERE project_id = " + ...
+                LabScratchDb.quote(w.ProjectId) + "::uuid"));
+            fid = fopen(icon, "r");
+            tc.assertGreaterThan(fid, 0, "the icon file can be read");
+            bytes = fread(fid, Inf, "uint8=>uint8")';
+            fclose(fid);
+            tc.verifyEqual(bytes, unicode2native(char(stored), "UTF-8"), ...
+                "the icon is the stored badge, byte for byte");
         end
 
         function exactDateFilterCoversTheWholeDay(tc)
@@ -1580,6 +2006,13 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             TagGuiTests.await(mark, @() string(comp.Value) == string(text), "typing '" + string(text) + "'");
         end
 
+        function tick(tc, cb)
+            %TICK tc.press on a check box that is not ticked, then wait until its callback has returned.
+            mark = TagGuiTests.track(cb, "ValueChangedFcn");
+            tc.press(cb);
+            TagGuiTests.await(mark, @() logical(cb.Value), "ticking '" + string(cb.Text) + "'");
+        end
+
         function pressOn(tc, comp)
             %PRESSON tc.press on a button, then wait until its callback has returned.
             mark = TagGuiTests.track(comp, "ButtonPushedFcn");
@@ -1624,7 +2057,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
         function closeAll(tc)
             TagGuiTests.closeEditors();
             TagGuiTests.closeWindows("Variables ");
-            TagGuiTests.closeWindows("Find files");
+            TagGuiTests.closeWindows("Find missing files");
+            TagGuiTests.closeWindows("File location");
             TagGuiTests.closeWindows("File disposition");
             TagGuiTests.closeWindows("Scan directories");
             setappdata(groot, "TagGuiTests_confirmAnswer", []);
@@ -1824,6 +2258,11 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
                     end
                 end
             end
+        end
+
+        function tf = rowsAbout(D, rel)
+            %ROWSABOUT The rows of a find-files result table about the file recorded at REL.
+            tf = endsWith(string(D.("Expected at")), ":" + rel);
         end
 
         function writeBytes(root, rel, bytes)

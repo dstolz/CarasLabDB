@@ -52,6 +52,8 @@ function showSubjectEditor(obj, mode, subjectId)
     catch
         projects = struct("Ids", strings(1,0), "Choices", strings(1,0));
     end
+    % Each project's badge beside its name (the SVG the database stores).
+    projectIcons = obj.pProjectBadgeFiles(projects.Ids);
 
     row = table();
     if isEdit
@@ -70,7 +72,7 @@ function showSubjectEditor(obj, mode, subjectId)
 
     fields = [ ...
         local_spec("SubjectId","subject_id","Subject id","text", strings(1,0)), ...
-        local_spec("ProjectId","project_id","Project","enum", projects.Choices), ...
+        local_spec("ProjectId","project_id","Project","enum", projects.Choices, projectIcons), ...
         local_spec("SpeciesCode","species_code","Species","enum", speciesChoices), ...
         local_spec("Sex","sex","Sex","enum", ["M","F","U"]), ...
         local_spec("Strain","strain","Strain","text", strings(1,0)), ...
@@ -258,11 +260,19 @@ function [action, v] = local_convert(f, raw, isEdit, speciesCodes, speciesChoice
 end
 
 % ---- spec helpers ------------------------------------------------------------
-function s = local_spec(key, col, label, type, choices)
+function s = local_spec(key, col, label, type, choices, icons)
+    arguments
+        key
+        col
+        label
+        type
+        choices
+        icons string = strings(1,0)   % an icon file per choice ("" for none)
+    end
     s = struct("Key", string(key), "Arg", string(key), "Col", string(col), ...
         "Label", string(label), "Type", string(type), ...
         "Choices", string(choices), "Value", string(missing), "Editable", true, ...
-        "Placeholder", "");
+        "Placeholder", "", "ChoiceIcons", icons);
 end
 
 % ---- dropdown label <-> key mapping ------------------------------------------

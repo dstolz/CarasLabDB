@@ -137,15 +137,23 @@ by nobody:
       at the top shows the two colours.
 - [ ] **Integrity (Ctrl+I).** Opens non-modal, errors on top; a second Ctrl+I
       brings the same window forward; closing the main window closes it.
+- [ ] **Locate file (Ctrl+O on the Artifacts tab), on Windows.** With the NAS
+      share disconnected (or its drive letter unmapped), the window says the
+      storage location cannot be reached and that the file has not been
+      reported missing; Find this file is disabled. Reconnect, Check again
+      (Ctrl+R): a moved file says "Recording not found at its expected
+      location." A file open in a program that locks it (e.g. an Excel
+      workbook) says the file is there but cannot be read. A folder the
+      account may not open says so, not "missing".
 - [ ] **Find files (Ctrl+F in the integrity report), on Windows.** With a
-      storage root mapped in the client settings, "Mounted here at" is filled
+      storage root mapped in the client settings, "On this computer at" is filled
       in. A file moved within the root is found; the "Found at" path uses `/`
       and the case of the names on disk; a folder outside the root is
       refused; a folder holding another root's `.caraslabdb-root.json` is
       refused. Stop in the progress window ends a long search within a
       large file (between 8 MiB chunks) and while listing; the listing
       counts go up a few times a second. A file-name pattern with Ignore
-      case matches `RAW.DAT` for `^raw\.dat$` on Windows. Record… on a
+      case matches `RAW.DAT` for `^raw\.dat$` on Windows. Update location… on a
       moved file writes the row at the new path, an `ok` check and the
       `moved` disposition (check them in `lab.artifact_disposition`).
 - [ ] **Scan directories (Ctrl+Shift+D), on Windows.** With the schema owner's

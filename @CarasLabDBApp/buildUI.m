@@ -39,7 +39,7 @@ function buildUI(obj)
     tb.Padding = [0 0 0 0];
 
     uibutton(tb, "Text", "Refresh", "Tooltip", "Refresh (Ctrl+R)", ...
-        "ButtonPushedFcn", @(s,e) obj.onRefresh(s,e));
+        "ButtonPushedFcn", @(s,e) obj.onReload(s,e));
     uibutton(tb, "Text", "Export → WS", "Tooltip", "Export → Workspace (Ctrl+E)", ...
         "ButtonPushedFcn", @(s,e) obj.onExport(s,e));
     uibutton(tb, "Text", "Add Event", "Tooltip", "Add Event (Ctrl+Shift+E)", ...
@@ -65,9 +65,9 @@ function buildUI(obj)
         "ValueChangedFcn", @(s,e) obj.onRefresh(s,e));
 
     % ---- toolbar, row 2: the selected row -----------------------------------
-    rb = uigridlayout(root, [1 7]);
+    rb = uigridlayout(root, [1 8]);
     rb.Layout.Row = 2; rb.Layout.Column = 1;
-    rb.ColumnWidth = {90, 130, 80, 100, 90, 70, '1x'};
+    rb.ColumnWidth = {90, 130, 80, 100, 90, 70, 110, '1x'};
     rb.Padding = [0 0 0 0];
 
     uilabel(rb, "Text", "Selected row:", "HorizontalAlignment", "right");
@@ -85,6 +85,10 @@ function buildUI(obj)
         "Tooltip", "Record that the selected artifact's file was replaced, moved, " + ...
         "deleted or restored (Ctrl+Shift+F)", ...
         "ButtonPushedFcn", @(s,e) obj.onFileDisposition(s,e));
+    uibutton(rb, "Text", "Locate file…", ...
+        "Tooltip", "Is the selected artifact's file where it is recorded? If it is " + ...
+        "missing, find it by its contents (Ctrl+O)", ...
+        "ButtonPushedFcn", @(s,e) obj.onLocateFile(s,e));
     uilabel(rb, "Text", "");   % spacer
 
     % ---- body: filter panel | tab group ------------------------------------

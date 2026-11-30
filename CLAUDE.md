@@ -86,7 +86,9 @@ data. It has nine parts:
   tiles count present files (`isArtifactPresent`, each file once) and a
   tile lists exactly the rows it counts; Age is calendar days to the
   viewer's date at `NOW` (`ageDays`). A subject page shows each of its
-  projects' badge (`projectBadges`, `projectBadge`: an `img` from a `data:`
+  projects' badge, and so do the Projects table, the Overview's project
+  cards, a project page's heading, the project dialog's title and the Go to
+  results (`projectBadges`, `projectBadge`: an `img` from a `data:`
   URL of the stored SVG text, never markup); the demo's four are the texts
   the database drew for its synthetic projects, embedded, never drawn in the
   page. Lineage follows
@@ -693,7 +695,11 @@ records:
   the text of the lab's generator byte for byte); a change is a
   new version, and stored badges stay as drawn; a page shows the SVG as an
   image (`<img src="data:image/svg+xml,...">`), never as markup inserted into
-  the page.
+  the page. The dashboards and the forms page show them (above, and
+  `web/forms/`), and the MATLAB app on the Subjects tab's `project_id` cells
+  and in the subject editor's Project list (`pProjectBadgeFiles`: written
+  with `getProjectBadge(File=)` into a folder of the app's own, read once
+  per session, again on Refresh).
 - `lab.fn_check_integrity()` has 19 checks (see `database-design.md` §4.2);
   a new invariant that a constraint cannot enforce gets a check there.
 
@@ -888,13 +894,31 @@ Key behaviors baked into the class:
   once the directory has runs -- and tabs of its runs and held files; Ctrl+S,
   Ctrl+N, Ctrl+R, Esc; read-only unless `canEditScanDirectories`) and an
   integrity view (Ctrl+I) with File… (Ctrl+Shift+F) and Find files… (Ctrl+F,
-  `showFindFileDialog`: lists a mounted storage root folder by folder,
-  reads only candidates -- files of a missing file's size, narrowed by an
-  optional file-name regex, which is also how a file with no recorded size
-  is looked for -- matches by checksum only, shows a progress window with
-  counts, bytes, time and Stop for every phase, and records a move or an
-  `ok` check after a confirmation); `fileChecksum(ProgressFcn=)` reports
-  bytes read per chunk. Ctrl+? lists the shortcuts. Its settings persist
+  `showFindFileDialog`, window "Find missing files": lists a mounted
+  storage root folder by folder, reads only candidates -- files of a
+  missing file's size, narrowed by an optional file-name regex, which is
+  also how a file with no recorded size is looked for -- matches by
+  checksum only, shows a progress window with counts, bytes, time and Stop
+  for every phase, and records a move or an `ok` check after a
+  confirmation). Missing-file recovery is one path, in plain language:
+  Locate file… (Ctrl+O, Artifacts tab, `showFileAccessDialog`) says
+  whether the selected file is where it is recorded, by
+  `CarasLabDBApp.fileAccess` (database-free: "missing" only when the
+  storage root is reachable, not empty, not another root's marker, and the
+  file's folder can be listed; otherwise `unavailable` / `root_empty` /
+  `wrong_root` / `folder_unreadable` / `access_denied`, never "missing"),
+  follows recorded moves, and its Find this file opens the same
+  `showFindFileDialog(MountPath=, SearchFolder=)` in the deepest folder
+  still there. Rules a change must keep: a result is classed by
+  `CarasLabDBApp.recoveryVerdict` (Verified / Multiple / Possible /
+  Search incomplete / No match; a name or size alone is never a match,
+  and a search with an unlistable folder, a Stop, or the root gone during
+  it is never "No match"); only a verified match can be recorded; with
+  several identical copies the confirmation's answer is "Use this copy";
+  the file is looked at again (exists, same size and modification time
+  as when it was hashed) before anything is written; the confirmation and
+  the summary say that only the database's record changes, never the
+  file. `fileChecksum(ProgressFcn=)` reports bytes read per chunk. Ctrl+? lists the shortcuts. Its settings persist
   through `getpref`/`setpref` (`loadPrefs`/`savePrefs`).
 
 ## The shared client (`+labclient`)
