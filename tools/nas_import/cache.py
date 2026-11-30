@@ -21,6 +21,11 @@ a content problem that depends only on the bytes:
 * ``{"reader": "mat5/2", "variables": [[name, class, dims or null, compressed], ...]}``
 * ``{"reader": "rhd/2", "header": {... whole numbers ..., "sample_rate": "num/den"}}``
 * ``{"reader": "ts/1", "packets": n}``
+* ``{"reader": "rhdinfo/1", "header": {...}, "amplifier_names": [text, ...]}`` (an
+  ``info.rhd``)
+* ``{"reader": "oebin/1", "streams": [[folder, "num/den", channels], ...]}``
+* ``{"reader": "oecontinuous/1", "sample_rate": "num/den", "records": n}``
+* ``{"reader": "nwb/1", "hdf5": true}``
 * ``{"reader": <tag>, "problem": [reason_code, sentence]}``
 
 An entry is used only if every value is one a fresh read of a file of the
@@ -30,7 +35,9 @@ hostile or damaged entry included -- is a miss and the file is read.
 
 No floats anywhere. Transient outcomes (``unreadable_file``,
 ``changed_during_scan``) are never entries. The tags are the module
-constants ``mat5.READER``, ``rhd.READER`` and ``content.TS_READER``; each
+constants ``mat5.READER``, ``rhd.READER``, ``rhd.INFO_READER``,
+``content.TS_READER`` and ``openephys.OEBIN_READER`` / ``CONTINUOUS_READER`` /
+``NWB_READER``; each
 must be raised whenever its reader's result for the same bytes could change,
 and an entry whose tag is not the current one is treated as absent.
 
@@ -47,7 +54,7 @@ import os
 import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 
-from . import content, mat5, rhd
+from . import content, mat5, openephys, rhd
 from .content import ContentProblem
 from .model import ListedFile
 
@@ -73,6 +80,19 @@ _KINDS = {
            lambda fh, size: {"reader": content.TS_READER,
                              "packets": content.check_mpeg_ts(fh, size)},
            _ts_from_entry),
+    "rhdinfo": (lambda: rhd.INFO_READER,
+                lambda fh, size: rhd.to_info_entry(rhd.read_info(fh, size)),
+                rhd.from_info_entry),
+    "oebin": (lambda: openephys.OEBIN_READER,
+              lambda fh, size: openephys.oebin_to_entry(openephys.read_oebin(fh, size)),
+              openephys.oebin_from_entry),
+    "oecontinuous": (lambda: openephys.CONTINUOUS_READER,
+                     lambda fh, size: openephys.continuous_to_entry(
+                         openephys.read_continuous(fh, size)),
+                     openephys.continuous_from_entry),
+    "nwb": (lambda: openephys.NWB_READER,
+            lambda fh, size: openephys.nwb_to_entry(openephys.check_nwb(fh, size)),
+            openephys.nwb_from_entry),
 }
 
 # The problem codes each reader can raise from the bytes alone.
@@ -82,6 +102,11 @@ _PROBLEMS = {
     "rhd": frozenset({"rhd_bad_magic", "rhd_truncated", "rhd_bad_header", "rhd_partial_block",
                       "rhd_unknown_version"}),
     "ts": frozenset({"video_not_mpeg_ts"}),
+    "rhdinfo": frozenset({"rhd_bad_magic", "rhd_truncated", "rhd_bad_header",
+                          "rhd_partial_block", "rhd_unknown_version"}),
+    "oebin": frozenset({"openephys_oebin_bad"}),
+    "oecontinuous": frozenset({"openephys_continuous_bad", "openephys_partial_record"}),
+    "nwb": frozenset({"openephys_nwb_not_hdf5"}),
 }
 
 
@@ -219,7 +244,8 @@ class HeaderReader:
             setattr(self.stats, name, getattr(self.stats, name, 0) + n)
 
     def read(self, f: ListedFile, kind: str):
-        """The decoded result of reader KIND (``mat5`` | ``rhd`` | ``ts``) for file F.
+        """The decoded result of reader KIND (``mat5`` | ``rhd`` | ``rhdinfo`` | ``ts`` |
+        ``oebin`` | ``oecontinuous`` | ``nwb``) for file F.
 
         Raises ContentProblem for a content problem, cached or fresh.
         """

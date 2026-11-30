@@ -3333,6 +3333,138 @@ READ_FUNCTIONS = ("lab.fn_artifact_current", "lab.fn_event_current", "lab.fn_sca
                   "lab.fn_scan_window_open", "lab.fn_current_person", "lab.fn_check_integrity")
 
 
+# --------------------------------------------------------------------------- other formats
+O = P.O  # noqa: E741
+
+
+def salted(salt, size):
+    """SIZE bytes of their own (no other test writes them)."""
+    seed = hashlib.sha256(("%s:%s" % (TAG, salt)).encode()).digest()
+    return (seed * (size // len(seed) + 1))[:size]
+
+
+def recording_event(w, folder):
+    """(acquisition system, rate, channels, duration, session length) of FOLDER's event, as text."""
+    return q("SELECT r.acquisition_system_code, r.sample_rate_hz::text, r.n_channels, "
+             "r.duration_s::text, (s.ended_at - s.started_at)::text, e.attributes #>> "
+             "'{import,layout}' FROM lab.artifact a JOIN lab.event e "
+             "ON e.event_id = a.produced_by_event_id JOIN lab.recording_event r USING (event_id) "
+             "JOIN lab.session s ON s.session_id = e.session_id WHERE a.storage_root_id = %s "
+             "AND starts_with(a.relative_path, %s) GROUP BY 1, 2, 3, 4, 5, 6",
+             (w.root_id, folder + "/"))
+
+
+@named
+def intan_split_format_recordings_register_with_the_values_of_info_rhd_and_time_dat():
+    w = World("split")
+    i = w.directory(I, "intan")
+    s = w.subject()
+    n = 2000                                       # samples at 1000 Hz: 2 s
+    info = P.rhd_header(fs=1000.0, n_amp=4, n_aux=3)
+    per_type = "%s/%s/%s_260501_100000" % (I, s, s)
+    per_channel = "%s/%s/%s_260502_100000" % (I, s, s)
+    bad = "%s/%s/%s_260503_100000" % (I, s, s)
+    files = {per_type + "/info.rhd": info + salted("t-note", 0),
+             per_type + "/time.dat": salted(per_type + "time", 4 * n),
+             per_type + "/amplifier.dat": salted(per_type + "amp", 2 * 4 * n),
+             per_type + "/auxiliary.dat": salted(per_type + "aux", 2 * 3 * n),
+             per_type + "/settings.xml": salted(per_type + "xml", 40),
+             per_channel + "/info.rhd": info,
+             per_channel + "/time.dat": salted(per_channel + "time", 4 * n)}
+    for k in range(4):
+        files[per_channel + "/amp-A-%03d.dat" % k] = salted(per_channel + str(k), 2 * n)
+    for rel, data in files.items():
+        w.write(rel, data)
+    w.write(bad + "/info.rhd", info)
+    w.write(bad + "/time.dat", salted(bad + "time", 4 * n))
+    w.write(bad + "/amplifier.dat", salted(bad + "amp", 2 * 4 * n - 2))
+    w.ok(i, times=2)
+    arts = w.artifacts()
+    check(set(arts) == set(files), "registered %s" % sorted(set(arts) ^ set(files)))
+    check(all(arts[p]["checksum"] == sha(d) and arts[p]["size"] == len(d)
+              for p, d in files.items()), "checksums and sizes as read")
+    for folder in (per_type, per_channel):
+        got = recording_event(w, folder)
+        check(got == [("intan_rhx", "1000", 4, "2", "00:00:02", "intan")],
+              "%s: %s" % (folder, got))
+    check(codes(w, [bad + "/info.rhd"]) == ["intan_dat_size_mismatch"]
+          and statuses(w, [bad + "/info.rhd", bad + "/time.dat"]) == ["held"],
+          "an amplifier.dat of another size holds the recording: %s" % codes(w, [bad + "/info.rhd"]))
+    steady(w, i)
+    w.off()
+
+
+def oe_binary(w, folder, streams, segments=((1, 1),)):
+    """A Binary-format recording FOLDER: STREAMS (folder, rate text, channels, samples)."""
+    out = {}
+    for exp, rec in segments:
+        seg = "%s/Record Node 101/experiment%d/recording%d" % (folder, exp, rec)
+        out[w.write(seg + "/structure.oebin",
+                    P.oebin_text([(f, r, c) for f, r, c, _n in streams]))] = None
+        for f, _r, c, n in streams:
+            rel = "%s/continuous/%s/continuous.dat" % (seg, f)
+            out[w.write(rel, salted(rel, 2 * c * n))] = None
+    out[w.write(folder + "/Record Node 101/settings.xml", salted(folder, 30))] = None
+    return out
+
+
+@named
+def open_ephys_recordings_register_with_the_values_every_stream_agrees_on():
+    w = World("openephys")
+    o = w.directory(O, "openephys")
+    s = w.subject()
+    one = "%s/%s/%s_2026-03-01_12-00-00" % (O, s, s)
+    two = "%s/%s/2026-03-02_12-00-00" % (O, s)
+    legacy = "%s/%s/2026-03-03_12-00-00" % (O, s)
+    nwb = "%s/%s/2026-03-04_12-00-00" % (O, s)
+    missing = "%s/%s/2026-03-05_12-00-00" % (O, s)
+    files = oe_binary(w, one, [(P.RHYTHM, "30000.0", 4, 15000)], segments=((1, 1), (1, 2)))
+    files.update(oe_binary(w, two, [(P.RHYTHM, "30000", 4, 30000), (P.NIDAQ, "40000", 2, 40000)]))
+    for ch in ("CH1", "CH2"):
+        rel = "%s/100_%s.continuous" % (legacy, ch)
+        files[w.write(rel, P.cont_file(5, salt=(TAG + rel).encode()))] = None
+    files[w.write(nwb + "/Record Node 101/experiment1.nwb",
+                  b"\x89HDF\r\n\x1a\n" + salted(nwb, 64))] = None
+    held = oe_binary(w, missing, [(P.RHYTHM, "30000", 4, 10)])
+    os.remove(w.abs([p for p in held if p.endswith("continuous.dat")][0]))
+    w.ok(o, times=2)
+    arts = w.artifacts()
+    check(set(arts) == set(files), "registered %s" % sorted(set(arts) ^ set(files)))
+    check(all(a["role"] == "raw" and a["attributes"]["reader"] == "openephys"
+              for a in arts.values()), "raw artifacts of the openephys reader")
+    for folder, want in ((one, ("open_ephys", "30000", 4, "1", "00:00:01", "openephys")),
+                         (two, ("open_ephys", None, None, "1", "00:00:01", "openephys")),
+                         (legacy, ("open_ephys", "30000", 2, None, None, "openephys")),
+                         (nwb, ("open_ephys", None, None, None, None, "openephys"))):
+        got = recording_event(w, folder)
+        check(got == [want], "%s: %s, expected %s" % (folder, got, [want]))
+    check(q1("SELECT started_at = timestamptz '2026-03-01 12:00:00 America/New_York' FROM "
+             "lab.session WHERE storage_root_id = %s AND label = %s",
+             (w.root_id, one.rsplit("/", 1)[1])), "the session starts at the folder's time")
+    left = [p for p in held if not p.endswith("continuous.dat")]
+    check(codes(w, left) == ["openephys_missing_continuous_dat"] and statuses(w, left) == ["held"],
+          "a stream without its continuous.dat holds the recording: %s" % codes(w, left))
+    steady(w, o)
+
+    # The reviewed path plans and writes the same, its values compared again by apply.
+    w2 = World("openephys-plan")
+    o2 = w2.directory(O, "openephys", mode="report")
+    s2 = w2.subject()
+    rec = "%s/%s/2026-03-06_12-00-00" % (O, s2)
+    planned = oe_binary(w2, rec, [(P.RHYTHM, "25000", 2, 25000), (P.NIDAQ, "30000", 2, 30000)])
+    code, out, plan = scan(w2, o2)
+    check(code == 0 and plan, "scan exited %d: %s" % (code, out))
+    g = groups_of(plan)
+    check(len(g) == 1 and list(g.values())[0]["action"] == "register", "plan %s" % g)
+    code, out = apply(w2, plan)
+    check(code == 0, "apply exited %d: %s" % (code, out))
+    check(set(w2.artifacts()) == set(planned), "apply registered the plan's files")
+    check(recording_event(w2, rec) == [("open_ephys", None, 2, "1", "00:00:01", "openephys")],
+          "applied values: %s" % recording_event(w2, rec))
+    w.off()
+    w2.off()
+
+
 def audit_statements():
     """Every statement of every run sent in this check: a SELECT, or an INSERT into one of
     the nine tables an unattended run writes (never with a supersedes column); every

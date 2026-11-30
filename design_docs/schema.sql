@@ -6892,7 +6892,8 @@ ON CONFLICT (code) DO NOTHING;
 
 -- The layouts tools/import_nas_files.py implements (see lab.scan_layout).
 INSERT INTO lab.scan_layout (code, label) VALUES
-    ('epsych','EPsych behavior files'), ('intan','Intan RHX recording folders')
+    ('epsych','EPsych behavior files'), ('intan','Intan RHX recording folders'),
+    ('openephys','Open Ephys recording folders')
 ON CONFLICT (code) DO NOTHING;
 
 -- Starting tag vocabulary; every row is editable by lab members, within the

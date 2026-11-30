@@ -156,7 +156,7 @@ FROM lab.storage_root WHERE name = 'nas-rig3';
 |---|---|---|
 | `storage_root_id` | The root the directory lies under. | required |
 | `relative_path` | The directory, relative to the root. Stored in one spelling (`lab.fn_normalized_path`): `\` is read as `/`, and `.` segments, `//` and a trailing `/` are removed (`a/./b/` is `a/b`). A `..` segment, an absolute path or a drive letter is refused, and so is an empty path: the root itself cannot be listed, list its folders. | required |
-| `layout` | Which module reads it: `epsych` or `intan` (§12). | required |
+| `layout` | Which module reads it: `epsych`, `intan` or `openephys` (§12). | required |
 | `rig` | Recorded on the sessions registered from it. | none |
 | `pair_with` | Another directory on the **same root** whose files belong with this one's. Set it on the Intan directory, naming the ePsych directory (§6.5). | none |
 | `time_zone` | The zone of the wall-clock times in the file names, and of the window. A name from `pg_timezone_names`, spelled as it is there (`America/New_York`), not an abbreviation or an offset. | required |
@@ -279,7 +279,7 @@ directory that is missing, empty or not listed completely: the run is
 
 | When | What is read |
 |---|---|
-| A file whose name a layout recognises, not yet registered | Its **start**: for a `.mat` file the beginning of each variable, for an `.rhd` its header, for a `.ts` its first packets. This is how the content check is made. |
+| A file whose name a layout recognises, not yet registered | Its **start**: for a `.mat` file the beginning of each variable, for an `.rhd` (an `info.rhd` too) its header, for a `.ts` its first packets, for a `.continuous` its 1024-byte header and the sample count of its first and last record, for a `.nwb` its first 8 bytes; a `structure.oebin` is read whole. This is how the content check is made. Files whose size alone is checked (`time.dat`, `amplifier.dat`, `amp-*.dat`, `continuous.dat`) are not opened. |
 | A registered file whose size and modification time are as the memory says, whose artifact is still active and present | **Nothing**, when the cache holds its header (§11). Without a cache entry its start is read again, as for a new file. |
 | A file of a stable group, in `register` mode, not yet registered | **All of it**, once: SHA-256 in 4 MiB chunks (and the MD5 as well, when another client registered a file at that path with an MD5 checksum). Its size and modification time are checked before, during and after the read. An ePsych `.mat` file is read a second time for a structural check: every variable is walked to its end, nested matrices included, and a compressed one is inflated. A damaged file holds its group, and only held rows are written for it. |
 | A file held after it was read to its end | Not read again while it and every other unregistered file of its group keep their size and modification time: the hold stands until a person acts or a file of the group is added, changed or gone. |
@@ -533,17 +533,35 @@ well: a plan never acts on it.
 | `video_not_mpeg_ts` | A `.ts` file without MPEG-TS sync bytes. | Replace it. |
 | `converted_video_without_source` | A `_conv.mp4` whose `.ts` is not in the folder. | Add the `.ts`. |
 | `converted_video_source_held` | A `_conv.mp4` whose `.ts` is held. | Resolve the `.ts`. |
-| **Intan groups** | | |
+| **Intan and Open Ephys groups** | | |
 | `not_in_recording_folder` | A file directly in a subject folder. | Move it. |
-| `unrecognised_folder` | A folder whose name is not `<name>_<yyMMdd>_<HHmmss>`. | Rename it. |
+| `unrecognised_folder` | A folder whose name is not the layout's recording folder name (`intan`: `<name>_<yyMMdd>_<HHmmss>`; `openephys`: `[<text>_]<yyyy-MM-dd_HH-mm-ss>[_<text>]`). | Rename it. |
+| **Intan groups** | | |
 | `recording_folder_without_rhd` | A recording-named folder with no `.rhd` directly in it. Still takes part in pairing. | It is registered once an `.rhd` arrives. |
 | `rhd_in_subfolder` | An `.rhd` in a subfolder of a recording folder. | Move it. |
-| `intan_split_format` | An `info.rhd`: a split-format recording, which this layout does not read. | None in the tool. |
+| `intan_split_format` | Retired: nothing produces it any more (the split formats are read, §12.2). | — |
+| `intan_mixed_format` | An `info.rhd` beside other `.rhd` files, or both `amplifier.dat` and `amp-*.dat` files: two save formats in one folder. | A person separates the recordings on the NAS. |
+| `intan_info_has_data` | An `info.rhd` that holds data blocks after its header. | A person looks at the recording. |
+| `intan_split_no_time` | A split-format recording without `time.dat`. | Copy the recording again. |
+| `intan_dat_partial_sample` | `time.dat` is not a whole number of 4-byte samples. | Copy the recording again. |
+| `intan_split_no_amplifier_data` | A split-format recording with neither `amplifier.dat` nor `amp-*.dat` files. | A person looks at the recording. |
+| `intan_dat_size_mismatch` | `amplifier.dat` is not 2 bytes x enabled channels x samples, or an `amp-*.dat` not 2 bytes x samples (samples: `time.dat`'s size / 4). | Copy the recording again. |
+| `intan_dat_channel_mismatch` | The `amp-*.dat` files are not exactly the enabled amplifier channels `info.rhd` names. | Copy the recording again, or a person looks at it. |
 | `rhd_unknown_version` | The main version of an `.rhd` is not 1, 2 or 3. | None in the tool. |
 | `rhd_bad_magic`, `rhd_truncated`, `rhd_bad_header`, `rhd_partial_block` | An `.rhd` that is not one, ends inside its header, holds a value the reader will not accept (a sample rate RHX does not offer; in a version 3 file, a signal group whose amplifier-channel count differs from its channel records), or is not a whole number of data blocks. Holds the whole recording. | Copy the recording again. |
 | `rhd_header_mismatch` | The `.rhd` files of one recording disagree on sample rate or channel count. | A person looks at the recording. |
-| `rhd_no_amplifier_channels` | The header has no enabled amplifier channel. | None in the tool. |
+| `rhd_no_amplifier_channels` | The header (or `info.rhd`) has no enabled amplifier channel. | None in the tool. |
 | `rhd_duration_inexact` | The duration has no exact decimal value. At 30 kS/s and 15 kS/s most recordings have none (§13). | None in the tool. |
+| **Open Ephys groups** | | |
+| `openephys_no_data` | A recording folder with no `structure.oebin`, `.continuous` or `.nwb` file. | It is registered once a data file arrives. |
+| `openephys_oebin_bad` | A `structure.oebin` that is not UTF-8 JSON, is over 16 MiB, or names a stream without a usable folder name, a positive rate or a channel, with a `num_channels` that disagrees, or twice. | Copy the recording again, or a person looks at it. |
+| `openephys_missing_continuous_dat` | A stream that a `structure.oebin` names has no `continuous.dat`. | Copy the recording again. |
+| `openephys_partial_sample` | A `continuous.dat` that is not whole samples of its stream's channels (2 bytes each). | Copy the recording again. |
+| `openephys_unindexed_data` | A `continuous.dat` that no `structure.oebin` names. | A person looks at the recording. |
+| `openephys_continuous_bad` | A `.continuous` file whose header is not accepted: not the Open Ephys data format, a version below 0.2, a block length other than 1024, no positive sample rate, or a record that does not hold 1024 samples. | Copy the recording again, or a person looks at it. |
+| `openephys_partial_record` | A `.continuous` file that is not its header plus whole 2070-byte records. | Copy the recording again. |
+| `openephys_unrecognised_continuous` | A `.continuous` file not named `<processor>_[<name>_]<channel>[_<n>].continuous`. | Rename or move it. |
+| `openephys_nwb_not_hdf5` | A `.nwb` file without the HDF5 signature at byte 0. | Copy the recording again. |
 | **Subjects and overrides** | | |
 | `unknown_subject` | The level-1 folder is not a known subject (`TEST`, `videos`, a misspelt folder, a subject not yet in the database). | Add the subject to the database, or an override that skips the folder or names the subject (§8). |
 | `subject_folder_case_variant` | The folder matches a subject only when case is ignored. | Rename the folder, or an override that names the subject. |
@@ -994,8 +1012,9 @@ Delete the file at any time.
 
 A layout is a module of the tool that turns a directory tree into **groups**
 (one session and one event each, with its files). `lab.scan_layout` lists
-the layouts the tool implements: `epsych` and `intan`. The walker lists the
-tree; a layout only interprets the listing.
+the layouts the tool implements: `epsych`, `intan` and `openephys`. The
+walker lists the tree; a layout only interprets the listing. TDT Synapse
+tanks have no layout yet: the lab's TDT folders have not been profiled.
 
 ### 12.1 `epsych`
 
@@ -1040,6 +1059,20 @@ Tree: `<directory>/<subject folder>/<name>_<yyMMdd>_<HHmmss>/<files>`. A
 of that form. It is registrable when it holds at least one `.rhd` file
 directly in it (compared without regard to case).
 
+Three save formats of Intan RHX are read. Which one a folder holds is decided
+by the files directly in it:
+
+| Format | Files | Values from |
+|---|---|---|
+| Traditional | one or more `.rhd` files (header and data blocks) | each `.rhd` header and size |
+| One file per signal type | `info.rhd` (header only), `time.dat`, `amplifier.dat`, other signal types' `.dat` | `info.rhd`; samples = `time.dat` bytes / 4; `amplifier.dat` must be 2 x channels x samples bytes |
+| One file per channel | `info.rhd`, `time.dat`, `amp-<channel>.dat` per enabled amplifier channel, other signal types' `.dat` | `info.rhd`; samples as above; each `amp-*.dat` must be 2 x samples bytes, and their names exactly the enabled channels of `info.rhd` (compared without letter case) |
+
+The other `.dat` files of the split formats (auxiliary, supply, analog and
+digital inputs and outputs, filtered or spike outputs) are registered with
+the recording and their sizes are not checked. The values inside `time.dat`
+are not read.
+
 - **Every** file in the folder, recursively, belongs to the recording: one
   session, one `recording` event, and one artifact per file, role `raw`,
   attributes `{"kind": "raw", "reader": "intan"}` plus `source_mtime`.
@@ -1048,18 +1081,86 @@ directly in it (compared without regard to case).
 - Session: `label` is the folder name, `relative_path` the folder,
   `started_at` from the name and `ended_at` that plus the duration. Event:
   `acquisition_system_code` `intan_rhx`, `modality` `ephys`, and from the
-  `.rhd` headers `sample_rate_hz`, `n_channels` (enabled amplifier channels)
-  and `duration_s` (the sum of each file's samples over the sample rate,
-  exact).
+  headers `sample_rate_hz`, `n_channels` (enabled amplifier channels) and
+  `duration_s` (the samples over the sample rate, exact; in the traditional
+  format the sum of each file's samples).
 - Held: files directly in the listed directory or in a subject folder; a
   folder of another name; a recording whose `.rhd` files cannot be read or
-  disagree; an `.rhd` in a subfolder; an `info.rhd` (split format). A link,
-  a special entry or an unstorable name anywhere in a recording folder holds
-  the whole recording.
+  disagree; an `.rhd` (an `info.rhd` too) in a subfolder; a split-format
+  recording whose files are missing or of other sizes than `info.rhd` and
+  `time.dat` give, or two formats in one folder (the `intan_*` codes of §7).
+  A link, a special entry or an unstorable name anywhere in a recording
+  folder holds the whole recording.
+- Which files are the recording's data, for the copy rule (§6.4): the
+  `.rhd` files other than `info.rhd`, `amplifier.dat` and `amp-*.dat`.
+  `settings.xml`, `info.rhd` and `time.dat` can be byte for byte the same in
+  two recordings, and match nothing by themselves.
 - Not read: the timestamps inside the data blocks. Gaps and resets of the
   acquisition clock are not detected: the duration is samples over rate.
 
-### 12.3 Adding a layout
+### 12.3 `openephys`
+
+Tree: `<directory>/<subject folder>/<recording folder>/<files>`, where the
+recording folder is named as the Open Ephys GUI names it,
+`[<text>_]<yyyy-MM-dd_HH-mm-ss>[_<text>]`: its date-and-time folder with the
+optional prepended and appended text, each joined by one `_` and itself
+without `_` or white space. The time is the recording's start, in the
+directory's time zone.
+
+- **Every** file in the folder, recursively, belongs to the recording: one
+  session, one `recording` event, one artifact per file, role `raw`,
+  attributes `{"kind": "raw", "reader": "openephys"}` plus `source_mtime`
+  (`Record Node` folders, `settings.xml`, events, spikes and `.npy` files
+  included). A zero-byte file other than a data file is held alone.
+- Subject: the subject folder, as in every layout. A prepended or appended
+  text that differs from the folder (other than in letter case) is taken as
+  the subject the name gives: the recording is held `subject_mismatch` until
+  an override names the subject (§8). Text that is not a subject id (for
+  example `_baseline`) therefore needs an override per recording.
+- Session: `label` is the folder name, `relative_path` the folder,
+  `started_at` from the name, `ended_at` that plus the duration when the
+  duration is set. Event: `acquisition_system_code` `open_ephys`, `modality`
+  `ephys`.
+- Data files, at any depth (at least one, else `openephys_no_data`):
+
+| Format | Files | Read |
+|---|---|---|
+| Binary | `structure.oebin` in each segment folder (`[Record Node N/]experimentK/recordingM/`), `continuous/<stream>/continuous.dat` | Each stream's rate (the JSON number as written, never a binary float) and channels from `structure.oebin`; samples = `continuous.dat` bytes / (2 x channels) |
+| Open Ephys | `<processor>_[<name>_]<channel>[_<n>].continuous`, one per channel and segment `<n>` | Each file's 1024-byte header (rate) and its number of 2070-byte records (1024 samples each) |
+| NWB | `*.nwb` | Only the HDF5 signature; nothing else |
+
+- A **stream** is one `structure.oebin` entry (identified by the folder above
+  `experimentK/recordingM` and its folder name), or the `.continuous` files
+  of one folder, processor and name. Its samples are summed over its
+  segments (`recordingM` of every experiment, or `_<n>`), as the Intan
+  layout sums its files.
+- The event's values: `sample_rate_hz` when every stream is read and they
+  all have the same rate; `n_channels` likewise (a stream's channels as
+  `structure.oebin` lists them, or its `.continuous` files: auxiliary and
+  ADC channels of the stream included, unlike `intan`, which counts enabled
+  amplifier channels); `duration_s` when every stream gives the same exact
+  duration. Otherwise the value is left empty, never one chosen among
+  several, and the report's note says why (`detail_not_single`; a duration
+  with no exact decimal, `duration_inexact`; an NWB stream,
+  `openephys_nwb_not_read`). Two Record Nodes recording the same stream
+  agree, so their values are set. Within one segment of an Open Ephys format
+  stream, channels that disagree on rate or length leave that stream's
+  values unknown.
+- Held: a damaged or unreadable data file, a stream without its
+  `continuous.dat`, a `continuous.dat` no `structure.oebin` names, a
+  `.continuous` file of another name (the `openephys_*` codes of §7), and
+  as in `intan` files outside a recording folder, folders of another name,
+  links, special entries and unstorable names.
+- Not read: timestamps and sample numbers, so gaps between records or
+  between segments are not detected (the duration is samples over rate, and
+  `ended_at` is start plus that duration, which is earlier than the wall
+  clock end when the recording was stopped and started again), events,
+  spikes, `settings.xml`.
+- The copy rule's data files (§6.4): `continuous.dat`, `.continuous` and
+  `.nwb` files.
+- Pairing with ePsych is not defined for this layout.
+
+### 12.4 Adding a layout
 
 A layout is a module `tools/nas_import/layouts/<name>.py` with a function
 that turns a listing into groups, held items and reported items, registered
@@ -1073,14 +1174,20 @@ INSERT INTO lab.scan_layout (code, label) VALUES ('newlayout', 'Label shown in t
 The module and the row arrive together: a row without its module names a
 layout nothing can read, and a module without its row cannot be chosen.
 Pairing is defined only for `intan` with `epsych`. Each new layout needs its
-own tests (`tests/check_nas_import_parsing.py`).
+own tests (`tests/check_nas_import_parsing.py`), and its data files a line
+in `engine.is_data_file` (the copy rule, §6.4).
 
 ## 13. Limits and what is not verified
 
 **What has not been checked**
 
-- **No file from the lab's NAS has been read by this code.** Neither reader
-  has met a real recording or a real ePsych file from the lab's rigs.
+- **No file from the lab's NAS has been read by this code.** No reader has
+  met a real recording or a real ePsych file from the lab's rigs. The split
+  Intan formats and the three Open Ephys formats were written from the
+  formats as the readers of the neo package (0.14.6, `intanrawio.py`,
+  `openephysbinaryrawio.py`, `openephysrawio.py`) read them, and are tested
+  only on files built in the tests. The lab's Open Ephys folders have not
+  been profiled either; the layout follows the GUI's own folder names.
 - **What the checks used.** The repository's MAT 5.0 fixtures
   (`tests/testdata/nas_import`) are written by scipy, and the tests of the
   `.rhd` reader use synthetic headers built in the tests. Separately, an
@@ -1124,9 +1231,21 @@ own tests (`tests/check_nas_import_parsing.py`).
 - **The wait is counted from the start** of the earlier run (§6.3).
 - **Date-only ePsych sessions are never paired** and get a session of their
   own.
-- Only `.mat`, `.ts`, `_conv.mp4` (ePsych) and recording folders (Intan) are
-  recognised. Other files are held. RIG1, RIG2, Open Ephys, TDT, miniscope
-  and the folders beside `Data` have no layout yet.
+- Only `.mat`, `.ts`, `_conv.mp4` (ePsych) and recording folders (Intan,
+  Open Ephys) are recognised. Other files are held. TDT Synapse, miniscope
+  and the folders beside `Data` have no layout yet, nor do RIG1 and RIG2
+  until their trees are profiled.
+- **Open Ephys durations at 30 kS/s are mostly left empty**
+  (`duration_inexact`, §12.3), while an Intan recording in the same case is
+  held (`rhd_duration_inexact`). The Open Ephys layout registers the
+  recording and leaves the value empty; it never rounds either.
+- **Open Ephys `n_channels`** counts every channel of the stream, auxiliary
+  and ADC channels included; for Intan it is the enabled amplifier channels.
+- **NWB files** are registered without their content being read: their
+  recordings have no sample rate, channel count or duration.
+- **The size of the split Intan formats' other `.dat` files** (auxiliary,
+  supply, digital) is not checked; nor, for Open Ephys, are events, spikes
+  or `.npy` files.
 - What is inside an ePsych file beyond the trial count (protocol, box, notes)
   is not read.
 

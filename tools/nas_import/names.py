@@ -9,7 +9,10 @@ the formats the plan lists:
 * ePsych, date only: ``<SUBJ>_<dd-Mon-yyyy>[_A|_B].mat`` and
   ``<SUBJ>_<yyMMdd>.mat`` (not read by findCopySessions at all);
 * Intan folder: ``<SUBJ>_<yyMMdd>_<HHmmss>`` (EphysDataset.DefaultNamePattern
-  ``{SubjectID}_{Date:yyMMdd}_{Time:HHmmss}``).
+  ``{SubjectID}_{Date:yyMMdd}_{Time:HHmmss}``);
+* Open Ephys folder: ``[<text>_]<yyyy-MM-dd_HH-mm-ss>[_<text>]``, the GUI's
+  date-and-time folder name with its optional prepended and appended text,
+  each joined by one ``_`` and itself without ``_`` or white space.
 
 ``<SUBJ>`` is any run of characters without ``_`` or white space
 (nameIdentity refuses a subject holding either). A suffix is one run of ASCII
@@ -46,6 +49,9 @@ EPSYCH_DMY = re.compile(_SUBJ + r"_(?P<day>[0-9]{2})-(?P<mon>[A-Z][a-z]{2})-(?P<
                         r"(?:_(?P<ab>[AB]))?\.mat\Z")
 EPSYCH_YMD = re.compile(_SUBJ + r"_(?P<d>[0-9]{6})\.mat\Z")
 INTAN_FOLDER = re.compile(_SUBJ + r"_(?P<d>[0-9]{6})_(?P<t>[0-9]{6})\Z")
+OPENEPHYS_FOLDER = re.compile(r"(?:(?P<pre>[^_\s]+)_)?(?P<y>[0-9]{4})-(?P<mo>[0-9]{2})-(?P<d>[0-9]{2})"
+                              r"_(?P<h>[0-9]{2})-(?P<mi>[0-9]{2})-(?P<s>[0-9]{2})"
+                              r"(?:_(?P<post>[^_\s]+))?\Z")
 
 _MONTHS_EN = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 MONTHS = {m: i + 1 for i, m in enumerate(_MONTHS_EN)}
@@ -88,6 +94,15 @@ class EpsychName:
 @dataclass(frozen=True)
 class IntanName:
     subject: str
+    date: str
+    start_local: str
+
+
+@dataclass(frozen=True)
+class OpenEphysName:
+    """A parsed Open Ephys recording folder name; ``pre`` / ``post`` the texts around the stamp."""
+    pre: str | None
+    post: str | None
     date: str
     start_local: str
 
@@ -141,6 +156,18 @@ def parse_intan_folder(name: str) -> IntanName | None:
         return None
     date = _yymmdd(m["d"])
     return IntanName(m["subj"], date, date + " " + _hhmmss(m["t"]))
+
+
+def parse_openephys_folder(name: str) -> OpenEphysName | None:
+    """Parse an Open Ephys recording folder name; None if it does not have the form."""
+    m = OPENEPHYS_FOLDER.match(name)
+    if not m:
+        return None
+    if not YEAR_MIN <= int(m["y"]) <= YEAR_MAX:
+        raise BadNameTime("the year %s is outside %d-%d" % (m["y"], YEAR_MIN, YEAR_MAX))
+    date = _check_date(int(m["y"]), int(m["mo"]), int(m["d"]))
+    time = _hhmmss(m["h"] + m["mi"] + m["s"])
+    return OpenEphysName(m["pre"], m["post"], date, date + " " + time)
 
 
 def wall_seconds(local: str) -> int:

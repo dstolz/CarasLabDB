@@ -50,6 +50,11 @@ Differences from the MATLAB, all towards refusing rather than guessing
 Not read: the 32-bit timestamps inside the data blocks (gaps and resets of
 the acquisition clock are not detected; the duration is samples / rate).
 
+``read_info`` reads the ``info.rhd`` of a split-format recording (one file per
+signal type, one file per channel) with the same parser, and also gives the
+native names of its enabled amplifier channels (the ``amp-<name>.dat`` files
+of the per-channel format); the layout checks the ``.dat`` sizes against it.
+
 ``recording_summary`` combines the headers of one recording folder as
 ``IntanReader.refreshMetadata`` does: every file must have the first file's
 amplifier channel count and sample rate (``rhd_header_mismatch`` otherwise);
@@ -176,6 +181,25 @@ def block_bytes(spb: int, n_amp: int, n_aux: int, n_supply: int, n_adc: int, n_d
 
 def read_header(fh, size: int) -> RhdHeader:
     """Parse the header of the .rhd file open as FH (SIZE bytes); see the module docstring."""
+    return _parse(fh, size, None)
+
+
+def read_info(fh, size: int) -> tuple[RhdHeader, tuple[str, ...]]:
+    """The header of a split-format recording's ``info.rhd``, and the native names of
+    its enabled amplifier channels in the order of the header's records.
+
+    The header is read exactly as :func:`read_header` reads it (an ``info.rhd``
+    holds a header and no data block, so ``num_data_blocks`` is 0 when the
+    file is what its name says). The names are the QStrings as decoded
+    (UTF-16 LE, an undecodable unit as U+FFFD); a name the layout cannot
+    match to a file name holds the recording there, never here.
+    """
+    names: list[str] = []
+    header = _parse(fh, size, names)
+    return header, tuple(names)
+
+
+def _parse(fh, size: int, amp_names: list | None) -> RhdHeader:
     r = _Reader(fh, size)
     if size < 4:
         raise RhdProblem("rhd_truncated", "%d bytes, shorter than the magic number" % size)
@@ -225,7 +249,7 @@ def read_header(fh, size: int) -> RhdHeader:
                              % (nchan, namp))
         amp_records = 0
         for _c in range(nchan):
-            r.qstring()                        # native name
+            native = r.qstring()               # native name
             r.qstring()                        # custom name
             r.i16()                            # native order
             r.i16()                            # custom order
@@ -241,6 +265,8 @@ def read_header(fh, size: int) -> RhdHeader:
                 amp_records += 1
             if channel_enabled:
                 counts[signal_type] += 1
+                if signal_type == 0 and amp_names is not None:
+                    amp_names.append(native)
         # The RHX writer stores, per group, the number of its amplifier channel
         # records, enabled or not (savefile.cpp:380, numChannels(AmplifierSignal)).
         # Checked for main version 3 (RHX) only: the RHX source does not show how
@@ -390,3 +416,30 @@ def from_entry(entry: dict, size: int) -> RhdHeader:
             or v["header_bytes"] + v["num_data_blocks"] * v["bytes_per_block"] != size):
         raise ValueError("sizes")
     return RhdHeader(sample_rate=rate, **v)
+
+
+# Version of what read_info makes of an info.rhd's bytes (cache.py); raise it
+# whenever the result for the same bytes could change.
+INFO_READER = "rhdinfo/1"
+NAME_MAX = QSTRING_MAX // 2     # UTF-16 code units of the longest QString read
+
+
+def to_info_entry(result: tuple[RhdHeader, tuple[str, ...]]) -> dict:
+    """A JSON-ready cache entry of read_info's RESULT."""
+    h, names = result
+    entry = to_entry(h)
+    entry["reader"] = INFO_READER
+    entry["amplifier_names"] = list(names)
+    return entry
+
+
+def from_info_entry(entry: dict, size: int) -> tuple[RhdHeader, tuple[str, ...]]:
+    """read_info's result from a cache entry; ValueError unless a fresh read could give it."""
+    if set(entry) != {"reader", "header", "amplifier_names"}:
+        raise ValueError("unexpected keys")
+    h = from_entry({"reader": READER, "header": entry["header"]}, size)
+    names = entry["amplifier_names"]
+    if (not isinstance(names, list) or len(names) != h.num_amplifier_channels
+            or not all(isinstance(n, str) and len(n) <= NAME_MAX for n in names)):
+        raise ValueError("amplifier_names")
+    return h, tuple(names)
