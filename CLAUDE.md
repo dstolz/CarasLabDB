@@ -1051,7 +1051,16 @@ Rules a change must keep:
   go through `Bundles.event`, `Sync`, both backends and `CarasLabDB.recordEvent`.
 - `SubjectCache` keeps `lab.subject_current` + the `baseline weight` subject
   variable in a JSON file; `status` never touches the network, `refresh` probes
-  first and never throws.
+  first and never throws. Since interface version 8 it also keeps each
+  subject's current tags and variable values (`Backend.entityTags` /
+  `entityVariables`, read by `refresh` while its budget lasts; when they
+  cannot be read the ones in the file stay), given back by `tags` and
+  `variables`, each with an as-of time so "none" and "never asked" stay
+  apart. `labclient.Tags` is the tag syntax and the filter grammar of
+  `design_docs/tagging.md` (§1, §2, §7) for tags held on a computer: pure, no
+  vocabulary, so a token nothing carries matches nothing and `unmatched`
+  names it. The package only READS tags and variables; they are written
+  through `@CarasLabDB` and the GUI.
 
 Tests: `tests/matlab/LabClientTests.m` (`FakeBackend`, temp prefs/vault/folder;
 no server, no Database Toolbox). Backend methods are the only seam to

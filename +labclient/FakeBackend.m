@@ -50,7 +50,10 @@ classdef FakeBackend < labclient.Backend
     %   the newest husbandry event's weight_g; SubjectInfo (subject_id,
     %   date_of_birth, endpoint_at) fills what no event here gives. Variables
     %   (entity_kind, entity_id, variable, value, value_num, value_text,
-    %   units, set_at) answers variableValues.
+    %   units, set_at) answers variableValues and entityVariables (a variable's
+    %   label is its name unless VariableLabels (variable, label) names one),
+    %   and Tags (entity_kind, entity_id, tag, applied_at) answers entityTags;
+    %   a tag is kept as the database would store it (labclient.Tags.canonical).
     %
     %     fake = labclient.FakeBackend();
     %     restore = labclient.DB.useBackend(@() fake);   % labclient.DB uses it until cleared
@@ -84,6 +87,9 @@ classdef FakeBackend < labclient.Backend
         Variables table = table(strings(0, 1), strings(0, 1), strings(0, 1), strings(0, 1), zeros(0, 1), ...
             strings(0, 1), strings(0, 1), NaT(0, 1, "TimeZone", "UTC"), 'VariableNames', {'entity_kind', ...
             'entity_id', 'variable', 'value', 'value_num', 'value_text', 'units', 'set_at'})
+        VariableLabels table = table(strings(0, 1), strings(0, 1), 'VariableNames', {'variable', 'label'})
+        Tags table = table(strings(0, 1), strings(0, 1), strings(0, 1), NaT(0, 1, "TimeZone", "UTC"), ...
+            'VariableNames', {'entity_kind', 'entity_id', 'tag', 'applied_at'})
         Fail struct = struct("Method", {}, "Identifier", {}, "Message", {}, "AfterWrite", {})
         DispositionTimes (1,1) logical = true   % false: dispositions come back with no occurred_at, as a backend that gives none
         Verifications table = table(strings(0, 1), strings(0, 1), NaT(0, 1, "TimeZone", "UTC"), ...
@@ -628,6 +634,42 @@ classdef FakeBackend < labclient.Backend
             V = obj.Variables;
             keep = lower(V.variable) == lower(string(name)) & V.entity_kind == string(kind);
             T = V(keep, {'entity_kind', 'entity_id', 'value', 'value_num', 'value_text', 'units', 'set_at'});
+        end
+
+        function T = entityTags(obj, kind, ids)
+            %entityTags  The rows of Tags of the KIND rows IDS, as lab.tag_current gives them.
+            obj.requireOpen("entityTags");
+            obj.maybeFail("entityTags", false);
+            ids = reshape(string(ids), 1, []);
+            G = obj.Tags(obj.Tags.entity_kind == string(kind) & ismember(obj.Tags.entity_id, ids), :);
+            [tag, ok] = labclient.Tags.canonical(G.tag);
+            G = G(ok, :);
+            tag = reshape(tag(ok), [], 1);
+            [ns, value] = labclient.Tags.parts(tag);
+            T = table(G.entity_id, tag, reshape(labclient.Tags.display(tag), [], 1), reshape(ns, [], 1), ...
+                reshape(value, [], 1), G.applied_at, 'VariableNames', {'entity_id', 'tag', 'display_tag', ...
+                'namespace', 'value', 'applied_at'});
+            T = sortrows(T, {'entity_id', 'tag'});
+        end
+
+        function T = entityVariables(obj, kind, ids)
+            %entityVariables  The rows of Variables of the KIND rows IDS, as lab.variable_current gives them.
+            obj.requireOpen("entityVariables");
+            obj.maybeFail("entityVariables", false);
+            ids = reshape(string(ids), 1, []);
+            V = obj.Variables(obj.Variables.entity_kind == string(kind) & ismember(obj.Variables.entity_id, ids), :);
+            n = height(V);
+            label = V.variable;
+            for k = 1:n
+                j = find(lower(obj.VariableLabels.variable) == lower(V.variable(k)), 1);
+                if ~isempty(j); label(k) = obj.VariableLabels.label(j); end
+            end
+            type = repmat("text", n, 1);
+            type(~isnan(V.value_num)) = "number";
+            T = table(V.entity_id, lower(V.variable), label, V.value, V.value_num, V.value_text, V.units, type, ...
+                V.set_at, 'VariableNames', {'entity_id', 'variable', 'label', 'value', 'value_num', 'value_text', ...
+                'units', 'value_type', 'set_at'});
+            T = sortrows(T, {'entity_id', 'variable'});
         end
 
         function tf = addEventInput(obj, eventId, artifactId, role)

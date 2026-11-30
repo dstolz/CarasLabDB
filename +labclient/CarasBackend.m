@@ -281,6 +281,61 @@ classdef CarasBackend < labclient.Backend
             T = obj.Db.getVariableValues(name, Kind=kind);
         end
 
+        function T = entityTags(obj, kind, ids)
+            %entityTags  The current tags of the KIND rows IDS (CarasLabDB.getEntityTags, one call per id).
+            %   Columns entity_id, tag, display_tag, namespace, value (text)
+            %   and applied_at; a row without tags, or one the database does
+            %   not have, gives no row.
+            obj.requireOpen();
+            ids = reshape(string(ids), 1, []);
+            names = ["tag" "display_tag" "namespace" "value"];
+            T = table(strings(0, 1), strings(0, 1), strings(0, 1), strings(0, 1), strings(0, 1), ...
+                NaT(0, 1, "TimeZone", "UTC"), 'VariableNames', {'entity_id', 'tag', 'display_tag', 'namespace', ...
+                'value', 'applied_at'});
+            for id = ids
+                R = obj.Db.getEntityTags(kind, id);
+                n = height(R);
+                if n == 0; continue; end
+                P = table(repmat(id, n, 1), 'VariableNames', {'entity_id'});
+                for c = names
+                    P.(c) = labclient.CarasBackend.textColumn(R, c);
+                end
+                P.applied_at = labclient.CarasBackend.timeColumn(R, "applied_at");
+                T = [T; P]; %#ok<AGROW>
+            end
+        end
+
+        function T = entityVariables(obj, kind, ids)
+            %entityVariables  The current variable values of the KIND rows IDS (CarasLabDB.getVariables, one call per id).
+            %   Columns entity_id, variable, label, value (as text, exact
+            %   digits), value_num (NaN for a text variable), value_text,
+            %   units, value_type ("number" | "text") and set_at.
+            obj.requireOpen();
+            ids = reshape(string(ids), 1, []);
+            names = ["variable" "label" "value" "value_text" "units" "value_type"];
+            T = table(strings(0, 1), strings(0, 1), strings(0, 1), strings(0, 1), zeros(0, 1), strings(0, 1), ...
+                strings(0, 1), strings(0, 1), NaT(0, 1, "TimeZone", "UTC"), 'VariableNames', {'entity_id', ...
+                'variable', 'label', 'value', 'value_num', 'value_text', 'units', 'value_type', 'set_at'});
+            for id = ids
+                R = obj.Db.getVariables(kind, id);
+                n = height(R);
+                if n == 0; continue; end
+                P = table(repmat(id, n, 1), 'VariableNames', {'entity_id'});
+                for c = names
+                    P.(c) = labclient.CarasBackend.textColumn(R, c);
+                end
+                num = NaN(n, 1);
+                if ismember("value_num", string(R.Properties.VariableNames))
+                    v = R.value_num;
+                    if iscell(v) || isstring(v) || ischar(v); v = str2double(string(v)); end
+                    num = reshape(double(v), [], 1);
+                end
+                P.value_num = num;
+                P.set_at = labclient.CarasBackend.timeColumn(R, "set_at");
+                T = [T; P(:, T.Properties.VariableNames)]; %#ok<AGROW>
+            end
+        end
+
         function delete(obj)
             obj.close();
         end
@@ -309,6 +364,30 @@ classdef CarasBackend < labclient.Backend
     end
 
     methods (Static, Access = private)
+        function c = textColumn(R, name)
+            %textColumn  Column NAME of an answer as a string column ("" for NULL, and when the answer has no such column).
+            n = height(R);
+            c = strings(n, 1);
+            if ~ismember(name, string(R.Properties.VariableNames)); return; end
+            c = reshape(string(R.(name)), [], 1);
+            c(ismissing(c)) = "";
+        end
+
+        function t = timeColumn(R, name)
+            %timeColumn  Column NAME of an answer as datetimes in UTC (NaT where there is none or it does not read as one).
+            n = height(R);
+            t = NaT(n, 1, "TimeZone", "UTC");
+            if ~ismember(name, string(R.Properties.VariableNames)); return; end
+            v = R.(name);
+            try
+                if ~isdatetime(v); v = datetime(string(v)); end
+                if isempty(v.TimeZone); v.TimeZone = "local"; end
+                v.TimeZone = "UTC";
+                t = reshape(v, [], 1);
+            catch
+            end
+        end
+
         function v = orMissing(v)
             %orMissing  "" as string(missing): a value not given, left to the database.
             v = string(v);
