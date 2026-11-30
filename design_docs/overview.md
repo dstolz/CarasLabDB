@@ -66,7 +66,7 @@ server ([deployment guide](deployment-windows.md)).
 ```mermaid
 flowchart LR
     subgraph Rig
-      A[Acquisition<br/>Intan RHX / Open Ephys] --> R[(NAS<br/>subject/session)]
+      A[Acquisition<br/>Intan RHX / Open Ephys / TDT Synapse] --> R[(NAS<br/>subject/session)]
     end
     U[MATLAB GUI / CarasLabDB] -- append events --> DB[(PostgreSQL<br/>event log)]
     U -- register artifacts --> DB
@@ -144,7 +144,7 @@ flowchart LR
   single-writer use.
 - The NAS is mounted on each workstation. Artifact paths are stored relative to
   a configured NAS root so they resolve across machines and OSes.
-- Acquisition software (Intan RHX, Open Ephys) and analysis pipelines (e.g.
+- Acquisition software (Intan RHX, Open Ephys, TDT Synapse) and analysis pipelines (e.g.
   Kilosort) are external. The system records their outputs and parameters; it
   does not run them.
 

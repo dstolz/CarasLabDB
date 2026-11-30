@@ -9,16 +9,46 @@ file (``{"kind": "raw", "reader": "intan"}`` as ``LabCapture.copiedSession``
 writes them, plus ``source_mtime``), ``settings.xml`` and ``_manifest.json``
 included.
 
-Content: every ``.rhd`` directly in the folder is parsed (:mod:`..rhd`); the
-event's ``sample_rate_hz``, ``n_channels`` and ``duration_s`` come from them
-(exact decimal text). The whole recording is held when:
+Three save formats of Intan RHX are read, decided by the files directly in
+the folder:
+
+* **Traditional** (no ``info.rhd``): every ``.rhd`` directly in the folder
+  is parsed (:mod:`..rhd`); ``sample_rate_hz``, ``n_channels`` and
+  ``duration_s`` come from them (exact decimal text).
+* **One file per signal type**: ``info.rhd`` (a header and no data block),
+  ``time.dat`` (one int32 per sample), ``amplifier.dat`` (int16, every
+  enabled amplifier channel interleaved per sample) and the other signal
+  types' ``.dat`` files.
+* **One file per channel**: ``info.rhd``, ``time.dat`` and one
+  ``amp-<native channel name>.dat`` (int16 per sample) per enabled amplifier
+  channel, plus the other signal types' files.
+
+For both split formats the sample rate and the enabled amplifier channels
+come from ``info.rhd`` (:func:`..rhd.read_info`), the number of samples from
+``time.dat``'s size over 4, and every amplifier file must have exactly the
+size that gives: 2 bytes x channels x samples for ``amplifier.dat``, 2 x
+samples for each ``amp-*.dat``, whose names must be exactly the enabled
+channels (compared without ASCII case). The other ``.dat`` files (auxiliary,
+supply, analog and digital inputs and outputs, filtered or spike outputs)
+are registered and their sizes not checked. The values inside ``time.dat``
+are not read (gaps are not detected), as in the traditional format.
+
+The whole recording is held when:
 
 * an ``.rhd`` cannot be parsed or is not a whole number of data blocks
   (``rhd_bad_magic``, ``rhd_truncated``, ``rhd_bad_header``,
   ``rhd_partial_block``, ``unreadable_file``, ``changed_during_scan``);
 * the files disagree on sample rate or channel count (``rhd_header_mismatch``);
-* an ``.rhd`` lies in a subfolder (``rhd_in_subfolder``) or an ``info.rhd``
-  says it is a split-format recording (``intan_split_format``);
+* an ``.rhd`` lies in a subfolder (``rhd_in_subfolder``);
+* split format: ``info.rhd`` beside other ``.rhd`` files, or both
+  ``amplifier.dat`` and ``amp-*.dat`` (``intan_mixed_format``); ``info.rhd``
+  holding data blocks (``intan_info_has_data``); no ``time.dat``
+  (``intan_split_no_time``) or one that is not whole samples
+  (``intan_dat_partial_sample``); no amplifier file
+  (``intan_split_no_amplifier_data``); an amplifier file of another size
+  (``intan_dat_size_mismatch``); ``amp-*.dat`` names other than the enabled
+  channels (``intan_dat_channel_mismatch``); no enabled amplifier channel
+  (``rhd_no_amplifier_channels``);
 * the duration has no exact decimal (``rhd_duration_inexact``).
 
 A folder with the recording name but no ``.rhd`` directly in it is still a
@@ -37,11 +67,13 @@ from __future__ import annotations
 import dataclasses
 from collections import defaultdict
 
+from fractions import Fraction
+
 from ..cache import HeaderReader
 from ..content import ContentProblem
 from ..model import Group, Hold, HeldItem, LayoutResult, ListedFile, Listing, Note
-from ..names import BadNameTime, parse_intan_folder
-from ..rhd import decimal_text, recording_summary
+from ..names import BadNameTime, ascii_fold, parse_intan_folder
+from ..rhd import RecordingSummary, decimal_text, recording_summary
 from ._common import (empty_folders, file_format, group_file, held, odd_hold_sentence,
                       parts_under, split_listing, unstorable_reason)
 
@@ -109,20 +141,28 @@ def _group(listing, reader, subject_folder, rec, parsed, folder_path, files, rhd
     rhd_paths = {f.path for f in rhds}
 
     nested = [f.path for f in files if f.path not in rhd_paths and file_format(f.path) == "rhd"]
-    split = [f.path for f in files if f.path.rsplit("/", 1)[1].lower() == "info.rhd"]
+    info = [f for f in rhds if _name(f) == "info.rhd"]
     if odd:
         hold = Hold(odd[0].reason_code, odd_hold_sentence(odd[0]))
-    elif split:
-        hold = Hold("intan_split_format", "%s: a split-format recording, which this layout "
-                    "does not read" % split[0])
     elif nested:
         hold = Hold("rhd_in_subfolder", "%s lies in a subfolder of the recording folder"
                     % nested[0])
     elif not rhds:
         hold = Hold("recording_folder_without_rhd", "the folder %s holds no .rhd file" % rec)
+    elif info and len(rhds) > 1:
+        hold = Hold("intan_mixed_format", "%s lies beside other .rhd files (%s)" % (
+            info[0].path.rsplit("/", 1)[1],
+            ", ".join(sorted(f.path.rsplit("/", 1)[1] for f in rhds if f is not info[0]))))
 
     headers = []
-    if hold is None:
+    split_summary = None
+    if hold is None and info:
+        direct = [f for f in files if f.path.count("/") == folder_path.count("/") + 1]
+        try:
+            split_summary = _split_summary(reader, info[0], direct)
+        except ContentProblem as exc:
+            hold = Hold(exc.code, exc.sentence)
+    elif hold is None:
         for f in rhds:
             try:
                 headers.append((f.path.rsplit("/", 1)[1], reader.read(f, "rhd")))
@@ -133,7 +173,7 @@ def _group(listing, reader, subject_folder, rec, parsed, folder_path, files, rhd
     detail: dict = {}
     if hold is None:
         try:
-            summary = recording_summary(headers)
+            summary = split_summary if split_summary is not None else recording_summary(headers)
         except ContentProblem as exc:
             hold = Hold(exc.code, exc.sentence)
         else:
@@ -165,3 +205,70 @@ def _group(listing, reader, subject_folder, rec, parsed, folder_path, files, rhd
         precision="second", duration=duration, files=tuple(out),
         held_files=tuple(held_files), detail=detail, notes=tuple(notes),
         status="ready" if hold is None else "held", hold=hold)
+
+
+def _name(f: ListedFile) -> str:
+    """F's file name with the ASCII letters lowered (names compare without case)."""
+    return ascii_fold(f.path.rsplit("/", 1)[1])
+
+
+def _split_summary(reader: HeaderReader, info: ListedFile, direct: list[ListedFile]):
+    """The summary of a split-format recording; ContentProblem with the hold's code."""
+    try:
+        header, names = reader.read(info, "rhdinfo")
+    except ContentProblem as exc:
+        raise ContentProblem(exc.code, "info.rhd: %s" % exc.sentence) from None
+    if header.num_data_blocks:
+        raise ContentProblem("intan_info_has_data", "info.rhd holds %d data blocks after its "
+                             "header" % header.num_data_blocks)
+    if header.num_amplifier_channels <= 0:
+        raise ContentProblem("rhd_no_amplifier_channels", "info.rhd enables no amplifier "
+                             "channel")
+    by_name = {_name(f): f for f in direct}
+    time = by_name.get("time.dat")
+    if time is None:
+        raise ContentProblem("intan_split_no_time", "info.rhd without time.dat")
+    samples, rest = divmod(time.size, 4)
+    if rest:
+        raise ContentProblem("intan_dat_partial_sample", "time.dat holds %d bytes, not a whole "
+                             "number of 4-byte samples" % time.size)
+    n_amp = header.num_amplifier_channels
+    per_type = by_name.get("amplifier.dat")
+    per_channel = {name[len("amp-"):-len(".dat")]: f for name, f in by_name.items()
+                   if name.startswith("amp-") and name.endswith(".dat")
+                   and len(name) > len("amp-.dat")}
+    if per_type is not None and per_channel:
+        raise ContentProblem("intan_mixed_format", "both amplifier.dat and amp-*.dat files")
+    if per_type is not None:
+        want = 2 * n_amp * samples
+        if per_type.size != want:
+            raise ContentProblem("intan_dat_size_mismatch", "amplifier.dat holds %d bytes; %d "
+                                 "channels x %d samples (time.dat) x 2 bytes are %d"
+                                 % (per_type.size, n_amp, samples, want))
+    elif per_channel:
+        enabled = {ascii_fold(n): n for n in names}
+        if len(enabled) != len(names):
+            raise ContentProblem("intan_dat_channel_mismatch", "info.rhd names an enabled "
+                                 "amplifier channel twice")
+        missing = sorted(set(enabled) - set(per_channel))
+        extra = sorted(set(per_channel) - set(enabled))
+        if missing or extra:
+            said = []
+            if missing:
+                said.append("no file amp-<channel>.dat for the enabled channel(s) %s"
+                            % ", ".join(enabled[n] for n in missing[:5]))
+            if extra:
+                said.append("%s name no enabled channel" % ", ".join(
+                    per_channel[n].path.rsplit("/", 1)[1] for n in extra[:5]))
+            raise ContentProblem("intan_dat_channel_mismatch", "; ".join(said))
+        for n in sorted(per_channel):
+            f = per_channel[n]
+            if f.size != 2 * samples:
+                raise ContentProblem("intan_dat_size_mismatch", "%s holds %d bytes; %d samples "
+                                     "(time.dat) x 2 bytes are %d" % (
+                                         f.path.rsplit("/", 1)[1], f.size, samples, 2 * samples))
+    else:
+        raise ContentProblem("intan_split_no_amplifier_data", "info.rhd without amplifier.dat "
+                             "or amp-*.dat files")
+    return RecordingSummary(header.sample_rate, n_amp, samples,
+                            Fraction(samples) / header.sample_rate, 1, ())

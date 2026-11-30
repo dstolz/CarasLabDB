@@ -70,10 +70,23 @@ REASON_CODES: dict[str, str] = {
     "converted_video_source_held": "a _conv.mp4 whose .ts is held",
     # Intan groups
     "not_in_recording_folder": "a file directly in a subject folder, not in a recording folder",
-    "unrecognised_folder": "a folder whose name is not <name>_<yyMMdd>_<HHmmss>",
+    "unrecognised_folder": "a folder whose name is not the layout's recording folder name "
+                           "(intan: <name>_<yyMMdd>_<HHmmss>; openephys: "
+                           "[<name>_]<yyyy-MM-dd_HH-mm-ss>[_<name>])",
     "recording_folder_without_rhd": "a recording-named folder holding no .rhd file",
     "rhd_in_subfolder": "an .rhd file in a subfolder of a recording folder",
-    "intan_split_format": "an info.rhd file: a split-format recording, not read by this layout",
+    "intan_split_format": "retired: no longer produced (split-format recordings are read)",
+    "intan_mixed_format": "a recording folder mixing save formats: an info.rhd beside other .rhd "
+                          "files, or both amplifier.dat and amp-*.dat",
+    "intan_info_has_data": "an info.rhd that holds data blocks after its header",
+    "intan_split_no_time": "a split-format recording (info.rhd) without time.dat",
+    "intan_split_no_amplifier_data": "a split-format recording with neither amplifier.dat nor "
+                                     "amp-*.dat files",
+    "intan_dat_partial_sample": "time.dat is not a whole number of 4-byte samples",
+    "intan_dat_size_mismatch": "an amplifier .dat file's size is not what info.rhd and time.dat "
+                               "give",
+    "intan_dat_channel_mismatch": "the amp-*.dat files are not exactly the enabled amplifier "
+                                  "channels info.rhd names",
     "rhd_unknown_version": "an .rhd file whose main version is not 1, 2 or 3",
     "rhd_bad_magic": "an .rhd file without the Intan magic number 0xC6912702",
     "rhd_truncated": "the .rhd file ends inside its header",
@@ -83,6 +96,22 @@ REASON_CODES: dict[str, str] = {
                            "channel count",
     "rhd_no_amplifier_channels": "the .rhd header has no enabled amplifier channel",
     "rhd_duration_inexact": "the duration has no exact decimal value",
+    # Open Ephys groups
+    "openephys_no_data": "a recording folder holding no structure.oebin, .continuous or .nwb "
+                         "file",
+    "openephys_oebin_bad": "a structure.oebin that is not the JSON of an Open Ephys binary "
+                           "recording this reader accepts",
+    "openephys_missing_continuous_dat": "a stream named in structure.oebin has no "
+                                        "continuous.dat",
+    "openephys_partial_sample": "a continuous.dat that is not a whole number of samples of its "
+                                "stream's channels",
+    "openephys_unindexed_data": "a continuous.dat that no structure.oebin names",
+    "openephys_continuous_bad": "a .continuous file whose header this reader cannot accept",
+    "openephys_partial_record": "the .continuous data is not a whole number of 2070-byte "
+                                "records",
+    "openephys_unrecognised_continuous": "a .continuous file whose name is not "
+                                         "<processor>_[<name>_]<channel>[_<n>].continuous",
+    "openephys_nwb_not_hdf5": "a .nwb file without the HDF5 signature at its start",
     # subjects and overrides
     "subject_mismatch": "the name names another subject than the subject folder",
     "subject_folder_case_variant": "the subject folder matches a subject only when case is ignored",
@@ -140,6 +169,10 @@ NOTE_CODES: dict[str, str] = {
     "pairing_date_only": "a date-only session is never paired",
     "pairing_skipped_recording": "a recording in the pairing window was skipped by an override",
     "epsych_no_plain_file": "the session has no file without a suffix",
+    "detail_not_single": "the streams of the recording disagree (or one is not read), so a "
+                         "sample rate, channel count or duration is left empty",
+    "duration_inexact": "the duration has no exact decimal value and is left empty",
+    "openephys_nwb_not_read": "an NWB file is registered but its content is not read",
 }
 
 

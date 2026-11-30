@@ -650,7 +650,7 @@ records:
     `not_a_subject_folder` is retired and stays listed. The result counters
     are defined once, in `database.RESULT_COUNTERS`.
   - What interprets a tree is database-free (`walk`, `names`, `content`,
-    `mat5`, `rhd`, `layouts/`, `subjects`, `pairing`, `interpret`, `ids`,
+    `mat5`, `rhd`, `openephys`, `layouts/`, `subjects`, `pairing`, `interpret`, `ids`,
     `model`): it reads the tree (and the overrides file), writes nothing and
     keeps no state between calls. `cache.py` is the header cache, a JSON
     file. Every statement the tool sends is in `database.py`;
@@ -658,7 +658,10 @@ records:
     are in `engine.py`; `reviewed.py` is `scan`, `apply` and the plan file
     (and writes their reports); `report.py` writes `run`'s CSV and text
     reports. A layout is one module of `layouts/` plus a `scan_layout` row,
-    inserted by the owner. The header cache is an optimisation only: nothing
+    inserted by the owner (`epsych`, `intan` -- traditional and both split
+    formats -- and `openephys`; TDT has none until its folders are
+    profiled), and its data files a line in `engine.is_data_file` (the copy
+    rule). The header cache is an optimisation only: nothing
     may depend on it for correctness.
 - **The breeding colony and IACUC protocols** (`database-design.md` §3.11).
   `breeder_pair`, `litter`, `protocol` and `protocol_species_limit` are

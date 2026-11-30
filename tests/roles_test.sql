@@ -599,7 +599,7 @@ SELECT scan_run_id AS rt_owner_run FROM lab.scan_run \gset
 SET SESSION AUTHORIZATION rt_member;
 SELECT pg_temp.assert(
     (SELECT count(*) FROM lab.scan_directory) = 1
-    AND (SELECT count(*) FROM lab.scan_layout) = 2
+    AND (SELECT count(*) FROM lab.scan_layout) = 3
     AND (SELECT count(*) FROM lab.scan_run) = 1
     AND (SELECT is_due AND is_running AND created_login <> 'rt_member'
          FROM lab.scan_directory_status)

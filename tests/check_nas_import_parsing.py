@@ -423,7 +423,7 @@ def build_tree(root):
     rec("SUBJ-ID-2000/SUBJ-ID-2000_261332_100000/a.rhd", rhd_file(1))            # invalid date
     rec("SUBJ-ID-2000/SUBJ-ID-2000_260409_100000/a.rhd", rhd_file(10))
     rec("SUBJ-ID-2000/SUBJ-ID-2000_260409_100000/sub/b.rhd", rhd_file(10))        # nested .rhd
-    rec("SUBJ-ID-2000/SUBJ-ID-2000_260410_100000/info.rhd", rhd_header())         # split format
+    rec("SUBJ-ID-2000/SUBJ-ID-2000_260410_100000/info.rhd", rhd_header())         # split, no time.dat
     rec("SUBJ-ID-2000/SUBJ-ID-2000_260410_100000/amplifier.dat", b"\0" * 16)
     rec("loose.txt", b"x")
     os.makedirs(os.path.join(root, "outside"))
@@ -621,7 +621,7 @@ def check_tree(root, symlinked):
                          ("SUBJ-ID-2000_260405_100000", "rhd_header_mismatch"),
                          ("SUBJ-ID-2000_260406_100000", "rhd_bad_magic"),
                          ("SUBJ-ID-2000_260409_100000", "rhd_in_subfolder"),
-                         ("SUBJ-ID-2000_260410_100000", "intan_split_format")):
+                         ("SUBJ-ID-2000_260410_100000", "intan_split_no_time")):
         g = G[rk("SUBJ-ID-2000/" + folder)]
         check(g.status == "held" and g.hold.reason_code == code,
               "%s: %s %s" % (folder, g.status, g.hold))
@@ -882,7 +882,8 @@ def check_cache(tmp):
           "every fresh read gives one header entry")
     for key, entry in cold.headers.items():
         check(isinstance(key, tuple) and len(key) == 4 and entry["reader"] in
-              (mat5.READER, rhd.READER, content.TS_READER), "header entry shape %r" % (key,))
+              (mat5.READER, rhd.READER, rhd.INFO_READER, content.TS_READER),
+              "header entry shape %r" % (key,))
         ids.canonical_json(entry)                      # JSON-ready, no float
     problems = {k[1].split("/", 2)[2]: e["problem"][0] for k, e in cold.headers.items()
                 if "problem" in e}
@@ -1653,6 +1654,468 @@ def check_e_hooks(tmp):
         check(code in REASON_CODES, "E3 %s" % code)
 
 
+# --------------------------------------------------------------------------- Intan split formats
+I_ALONE = dataclasses.replace(SPECS[1], pair_with=None)
+
+
+def check_intan_split(tmp):
+    """One file per signal type and one file per channel (info.rhd + .dat files)."""
+    from nas_import import engine
+    root = os.path.join(tmp, "split")
+    base = I + "/SUBJ-ID-1255/SUBJ-ID-1255_2605%02d_100000"
+    n = 2000                                     # samples at 1000 Hz: 2 s
+
+    def folder(day, files):
+        for name, data in files.items():
+            put(root, (base % day) + "/" + name, data)
+
+    info4 = rhd_header(fs=1000.0, n_amp=4, disabled=1, n_aux=3, n_supply=1)
+    time_ok = struct.pack("<%di" % n, *range(n))
+    folder(1, {"info.rhd": info4, "time.dat": time_ok, "amplifier.dat": b"\1" * (2 * 4 * n),
+               "auxiliary.dat": b"\2" * (2 * 3 * n), "supply.dat": b"\3" * 7,
+               "digitalin.dat": b"\4" * (2 * n), "settings.xml": b"<xml/>"})
+    per_channel = {"info.rhd": info4, "time.dat": time_ok,
+                   "board-DIGITAL-IN-00.dat": b"\4" * (2 * n)}
+    per_channel.update({"amp-A-%03d.dat" % k: bytes([k + 1]) * (2 * n) for k in range(4)})
+    folder(2, per_channel)
+    folder(3, {"info.rhd": info4, "time.dat": time_ok, "amplifier.dat": b"\1" * (2 * 4 * n - 2)})
+    folder(4, {"info.rhd": info4, "time.dat": time_ok[:-1], "amplifier.dat": b"\1" * 8})
+    folder(5, {k: v for k, v in per_channel.items() if k != "amp-A-003.dat"})
+    folder(6, dict(per_channel, **{"amp-A-099.dat": b"\5" * (2 * n)}))
+    folder(7, dict(per_channel, **{"amplifier.dat": b"\1" * (2 * 4 * n)}))
+    folder(8, {"info.rhd": info4, "a.rhd": rhd_file(3, fs=1000.0), "time.dat": time_ok,
+               "amplifier.dat": b"\1" * (2 * 4 * n)})
+    folder(9, {"info.rhd": rhd_file(2, fs=1000.0, n_amp=4), "time.dat": time_ok,
+               "amplifier.dat": b"\1" * (2 * 4 * n)})
+    folder(10, {"info.rhd": info4, "time.dat": time_ok, "auxiliary.dat": b"\2" * 8})
+    folder(11, {"info.rhd": rhd_header(fs=30000.0, n_amp=4), "time.dat": b"\0" * (4 * 1000),
+                "amplifier.dat": b"\1" * (2 * 4 * 1000)})
+    folder(12, {"info.rhd": rhd_header(fs=1000.0, n_amp=0), "time.dat": time_ok})
+    folder(13, dict(per_channel, **{"amp-A-002.dat": b"\3" * (2 * n + 2)}))
+    folder(14, {"info.rhd": info4, "amplifier.dat": b"\1" * 8})
+    folder(15, {"INFO.RHD": info4, "Time.dat": time_ok, "AMPLIFIER.DAT": b"\1" * (2 * 4 * n)})
+    folder(16, dict(per_channel, **{"sub/info.rhd": info4}))
+    listing = walk.walk(root, I_ALONE)
+    res = interpret([listing], {ROOT: root}, KNOWN)
+    G = by_key(res)
+
+    def g(day):
+        return G["recording:%s:%s" % (ROOT, base % day)]
+
+    for day in (1, 2, 15):
+        x = g(day)
+        check(x.status == "ready", "split %d: %s %s" % (day, x.status, x.hold))
+        check(x.detail == {"acquisition_system_code": "intan_rhx", "modality": "ephys",
+                           "sample_rate_hz": "1000", "n_channels": 4, "duration_s": "2"},
+              "split %d detail %s" % (day, x.detail))
+        check(x.duration == 2 and not x.held_files, "split %d duration" % day)
+        check(all(f.role == "raw" and f.attributes["kind"] == "raw"
+                  and f.attributes["reader"] == "intan" for f in x.files), "split %d roles" % day)
+    check(len(g(1).files) == 7 and len(g(2).files) == 7, "every file of a split recording")
+    for day, code in ((3, "intan_dat_size_mismatch"), (4, "intan_dat_partial_sample"),
+                      (5, "intan_dat_channel_mismatch"), (6, "intan_dat_channel_mismatch"),
+                      (7, "intan_mixed_format"), (8, "intan_mixed_format"),
+                      (9, "intan_info_has_data"), (10, "intan_split_no_amplifier_data"),
+                      (11, "rhd_duration_inexact"), (12, "rhd_no_amplifier_channels"),
+                      (13, "intan_dat_size_mismatch"), (14, "intan_split_no_time"),
+                      (16, "rhd_in_subfolder")):
+        x = g(day)
+        check(x.status == "held" and x.hold.reason_code == code,
+              "split %d: expected %s, got %s %s" % (day, code, x.status, x.hold))
+    check("A-003" in g(5).hold.sentence and "amp-A-099.dat" in g(6).hold.sentence,
+          "the channel mismatch names the files: %s / %s" % (g(5).hold.sentence,
+                                                             g(6).hold.sentence))
+
+    # info.rhd keeps the names of the enabled amplifier channels only, in header order.
+    import io
+    h, names_ = rhd.read_info(io.BytesIO(info4), len(info4))
+    check(names_ == ("A-000", "A-001", "A-002", "A-003") and h.num_data_blocks == 0,
+          "read_info names %s" % (names_,))
+    check(rhd.read_header(io.BytesIO(info4), len(info4)) == h, "read_info's header is read_header's")
+    entry = rhd.to_info_entry((h, names_))
+    check(rhd.from_info_entry(json.loads(json.dumps(entry)), len(info4)) == (h, names_),
+          "info entry round-trip")
+    for bad in (dict(entry, amplifier_names=None), dict(entry, amplifier_names=["A-000"]),
+                dict(entry, amplifier_names=[1, 2, 3, 4]), dict(entry, extra=1)):
+        try:
+            rhd.from_info_entry(bad, len(info4))
+        except ValueError:
+            continue
+        fail("a bad info entry was accepted: %r" % (bad,))
+
+    # Which files carry the recording's data (a copy of these is the recording).
+    for layout, path, fmt, want in (
+            ("intan", "x/info.rhd", "rhd", False), ("intan", "x/INFO.rhd", "rhd", False),
+            ("intan", "x/a.rhd", "rhd", True), ("intan", "x/time.dat", "dat", False),
+            ("intan", "x/amplifier.dat", "dat", True), ("intan", "x/amp-A-000.dat", "dat", True),
+            ("intan", "x/auxiliary.dat", "dat", False), ("intan", "x/settings.xml", "xml", False),
+            ("openephys", "x/continuous.dat", "dat", True),
+            ("openephys", "x/structure.oebin", "oebin", False),
+            ("openephys", "x/sample_numbers.npy", "npy", False),
+            ("openephys", "x/100_CH1.continuous", "continuous", True),
+            ("openephys", "x/experiment1.nwb", "nwb", True),
+            ("epsych", "x/a.mat", "mat", True), ("epsych", "x/a.ts", "ts", False)):
+        check(engine.is_data_file(layout, path, fmt) == want,
+              "is_data_file(%s, %s) is not %s" % (layout, path, want))
+
+    # A warm cache gives the same result and opens nothing.
+    with CountingOpener():
+        cold = interpret([listing], {ROOT: root}, KNOWN)
+    with CountingOpener() as o:
+        warm = interpret([listing], {ROOT: root}, KNOWN,
+                         header_cache=cache.HeaderCache(json.loads(json.dumps(
+                             [[list(k), v] for k, v in cold.headers.items()]))
+                             and {tuple(k): v for k, v in cold.headers.items()}))
+    check(o.opened == [] and without_headers(warm) == without_headers(cold),
+          "split: a warm cache differs or opened %s" % o.opened[:3])
+    check(any(e["reader"] == rhd.INFO_READER for e in cold.headers.values()), "rhdinfo cached")
+
+
+# --------------------------------------------------------------------------- Open Ephys
+O = "openephys_files/Data"  # noqa: E741
+O_SPEC = DirectorySpec(ROOT, O, "openephys", rig="RIG3", time_zone="America/New_York",
+                       min_age_min=1440)
+RHYTHM = "Acquisition_Board-100.Rhythm Data"
+NIDAQ = "NI-DAQmx-101.PXIe-6341"
+
+
+def oebin_text(streams, gui="0.6.7"):
+    """structure.oebin with (folder, rate as written, channels[, num_channels]) streams."""
+    parts = []
+    for s in streams:
+        folder, rate, n = s[:3]
+        given = s[3] if len(s) > 3 else n
+        chans = ", ".join('{"channel_name": "CH%d", "bit_volts": 0.195, "units": "uV"}' % (k + 1)
+                          for k in range(n))
+        parts.append('{"folder_name": %s, "sample_rate": %s, "source_processor_id": 100, '
+                     '"num_channels": %s, "channels": [%s]}'
+                     % (json.dumps(folder + "/"), rate, json.dumps(given), chans))
+    return ('{"GUI version": "%s", "continuous": [%s], "events": [], "spikes": []}'
+            % (gui, ", ".join(parts))).encode("utf-8")
+
+
+def cont_header(rate="30000", version="0.4", fmt="Open Ephys Data Format", block="1024"):
+    text = ("header.format = '%s';\nheader.version = %s;\nheader.header_bytes = 1024;\n"
+            "header.description = 'each record contains one 64-bit timestamp, one 16-bit sample "
+            "count (N), 1 uint16 recordingNumber, N 16-bit samples, and one 10-byte record marker "
+            "(0 1 2 3 4 5 6 7 8 255)';\nheader.date_created = '1-Mar-2026 120000';\n"
+            "header.channel = 'CH1';\nheader.channelType = 'Continuous';\n"
+            "header.sampleRate = %s;\nheader.blockLength = %s;\nheader.bufferSize = 1024;\n"
+            "header.bitVolts = 0.195;\n" % (fmt, version, rate, block))
+    return text.encode("ascii").ljust(1024, b" ")
+
+
+def cont_file(records, rate="30000", salt=b"", n_last=1024, **kw):
+    def rec(n):
+        return (struct.pack("<qHH", 0, n, 0) + salt.ljust(2048, b"\0")[:2048]
+                + bytes(range(9)) + b"\xff")
+    if records == 0:
+        return cont_header(rate=rate, **kw)
+    return cont_header(rate=rate, **kw) + rec(1024) * (records - 1) + rec(n_last)
+
+
+def check_openephys_readers():
+    import io
+    from nas_import import openephys as oe
+
+    def oebin(data):
+        return oe.read_oebin(io.BytesIO(data), len(data))
+
+    def cont(data):
+        return oe.read_continuous(io.BytesIO(data), len(data))
+
+    s = oebin(oebin_text([(RHYTHM, "30000.0", 4), (NIDAQ, "40000", 8)]))
+    check(s == (oe.OebinStream(RHYTHM, Fraction(30000), 4), oe.OebinStream(NIDAQ, Fraction(40000), 8)),
+          "oebin streams %s" % (s,))
+    check(oebin(b"\xef\xbb\xbf" + oebin_text([("a", "2500.5", 1)]))[0].sample_rate
+          == Fraction(5001, 2), "a BOM and a decimal rate, read exactly")
+    check(oebin(oebin_text([("a", "3333.3333333333335", 1)]))[0].sample_rate
+          == Fraction("3333.3333333333335"), "a rate as written, never a float")
+    check(oebin(b'{"GUI version": "0.6.7"}') == (), "an oebin without continuous streams")
+    for data, what in ((b"{", "not JSON"), (b"[]", "not an object"), (b"\xff\xfe", "not UTF-8"),
+                       (b'{"continuous": 5}', "continuous not a list"),
+                       (b'{"continuous": [5]}', "an entry not an object"),
+                       (oebin_text([("a", "NaN", 1)]), "NaN"),
+                       (oebin_text([("a", "Infinity", 1)]), "Infinity"),
+                       (oebin_text([("a", "0", 1)]), "zero rate"),
+                       (oebin_text([("a", "-30000", 1)]), "negative rate"),
+                       (oebin_text([("a", '"30000"', 1)]), "rate as text"),
+                       (oebin_text([("a", "true", 1)]), "rate as a boolean"),
+                       (oebin_text([("a", "30000", 0)]), "no channel"),
+                       (oebin_text([("a", "30000", 2, 3)]), "num_channels disagrees"),
+                       (oebin_text([("a", "30000", 2, True)]), "num_channels a boolean"),
+                       (oebin_text([("a", "30000", 1), ("a", "30000", 1)]), "two streams, one folder"),
+                       (oebin_text([("..", "30000", 1)]), "a '..' folder"),
+                       (oebin_text([("a//b", "30000", 1)]), "an empty component"),
+                       (oebin_text([("a\\b", "30000", 1)]), "a backslash"),
+                       (oebin_text([("", "30000", 1)]), "an empty folder"),
+                       (b'{"continuous": [{"sample_rate": 1, "channels": [{}]}]}', "no folder_name"),
+                       (b"[" * 100000, "deeply nested")):
+        expect_problem(lambda: oebin(data), "openephys_oebin_bad", "oebin " + what)
+    entry = oe.oebin_to_entry(s)
+    check(oe.oebin_from_entry(json.loads(json.dumps(entry)), 10) == s, "oebin entry round-trip")
+
+    h = cont(cont_file(3, rate="25000"))
+    check(h == oe.ContinuousHeader(Fraction(25000), 3) and h.num_samples == 3072,
+          "continuous header %s" % (h,))
+    check(cont(cont_file(0)).records == 0, "a .continuous with a header only")
+    check(cont(cont_file(1, rate="30000.0", version="0.2")).sample_rate == 30000, "version 0.2")
+    for data, code, what in (
+            (cont_file(2)[:-1], "openephys_partial_record", "a record cut short"),
+            (cont_file(2) + b"\0", "openephys_partial_record", "a byte more"),
+            (cont_file(1)[:1000], "openephys_continuous_bad", "shorter than the header"),
+            (cont_file(1, fmt="Other Format"), "openephys_continuous_bad", "another format"),
+            (cont_file(1, version="0.1"), "openephys_continuous_bad", "version 0.1"),
+            (cont_file(1, version="x"), "openephys_continuous_bad", "a version that is no number"),
+            (cont_file(1, rate="0"), "openephys_continuous_bad", "a zero rate"),
+            (cont_file(1, rate="NaN"), "openephys_continuous_bad", "a NaN rate"),
+            (cont_file(1, block="512"), "openephys_continuous_bad", "another block length"),
+            (cont_file(3, n_last=1000), "openephys_continuous_bad", "a short last record"),
+            (b"\xff" * 1024, "openephys_continuous_bad", "a header that is not ASCII"),
+            (cont_header().replace(b"header.sampleRate = 30000;", b"header.channelX = 30000;  "),
+             "openephys_continuous_bad", "no sampleRate")):
+        expect_problem(lambda: cont(data), code, "continuous " + what)
+    entry = oe.continuous_to_entry(h)
+    size = len(cont_file(3, rate="25000"))
+    check(oe.continuous_from_entry(json.loads(json.dumps(entry)), size) == h, "continuous entry")
+    for bad in (dict(entry, records=4), dict(entry, records=-1), dict(entry, records=True),
+                dict(entry, sample_rate="0/1"), dict(entry, sample_rate="50000/2"),
+                dict(entry, sample_rate=25000), dict(entry, extra=1)):
+        try:
+            oe.continuous_from_entry(bad, size)
+        except ValueError:
+            continue
+        fail("a bad continuous entry was accepted: %r" % (bad,))
+    check(oe.check_nwb(io.BytesIO(oe.HDF5_SIGNATURE + b"\0" * 8), 16), "an HDF5 signature")
+    for data in (b"", b"\x89HDF", b"PK\x03\x04" + b"\0" * 12):
+        expect_problem(lambda: oe.check_nwb(io.BytesIO(data), len(data)),
+                       "openephys_nwb_not_hdf5", "nwb %r" % data[:4])
+
+    for name, want in (("100_CH1.continuous", ("100", "CH1", 1)),
+                       ("100_CH12_2.continuous", ("100", "CH12", 2)),
+                       ("100_AUX3.continuous", ("100", "AUX3", 1)),
+                       ("100_RhythmData-A_CH0.continuous", ("100_RhythmData-A", "CH0", 1)),
+                       ("100_RhythmData-A_CH0_3.continuous", ("100_RhythmData-A", "CH0", 3)),
+                       ("CH1.continuous", None), ("x_CH1.continuous", None),
+                       ("100_1.continuous", None), ("100__CH1.continuous", None),
+                       ("100_CH1_0.continuous", None)):
+        from nas_import.layouts import openephys as oel
+        check(oel.parse_continuous_name(name) == want, "continuous name %s: %s"
+              % (name, oel.parse_continuous_name(name)))
+    for name, want in (("2026-03-01_12-00-00", (None, None, "2026-03-01 12:00:00")),
+                       ("S-1_2026-03-01_12-00-00", ("S-1", None, "2026-03-01 12:00:00")),
+                       ("2026-03-01_12-00-00_S-1", (None, "S-1", "2026-03-01 12:00:00")),
+                       ("a_b_2026-03-01_12-00-00", None), ("2026-03-01_12-00-00_", None),
+                       ("2026-03-01 12-00-00", None), ("26-03-01_12-00-00", None)):
+        p = names.parse_openephys_folder(name)
+        check((p and (p.pre, p.post, p.start_local)) == want, "folder %s: %s" % (name, p))
+    for name in ("2026-02-30_12-00-00", "2026-03-01_24-00-00", "1989-03-01_12-00-00"):
+        try:
+            names.parse_openephys_folder(name)
+        except names.BadNameTime:
+            continue
+        fail("%s is not a valid time" % name)
+
+
+def build_openephys(root):
+    s = "SUBJ-ID-1255/"
+
+    def put_oe(rel, data):
+        put(root, O + "/" + s + rel, data)
+
+    def binary(folder, node, segments, streams):
+        """SEGMENTS: [(experiment, recording, {stream folder: samples})]; STREAMS: folder ->
+        (rate text, channels)."""
+        for exp, rec, samples in segments:
+            seg = "%s/%sexperiment%d/recording%d" % (folder, node + "/" if node else "", exp, rec)
+            put_oe(seg + "/structure.oebin",
+                   oebin_text([(f, streams[f][0], streams[f][1]) for f in samples]))
+            for f, n in samples.items():
+                put_oe(seg + "/continuous/%s/continuous.dat" % f,
+                       (b"%s/%s" % (seg.encode(), f.encode()) * 99999)[:2 * streams[f][1] * n])
+                put_oe(seg + "/continuous/%s/sample_numbers.npy" % f, b"\x93NUMPY" + bytes(10))
+            put_oe(seg + "/sync_messages.txt", b"Start Time for ... @ 30000 Hz: 0\n")
+        put_oe(folder + "/" + (node + "/" if node else "") + "settings.xml", b"<SETTINGS/>")
+
+    rhythm = {RHYTHM: ("30000.0", 4)}
+    binary("2026-03-01_12-00-00", "Record Node 101",
+           [(1, 1, {RHYTHM: 15000}), (1, 2, {RHYTHM: 7500})], rhythm)
+    binary("SUBJ-ID-1255_2026-03-02_12-00-00", "Record Node 101", [(1, 1, {RHYTHM: 3000})], rhythm)
+    binary("SUBJ-ID-1255_2026-03-02_12-00-00", "Record Node 102", [(1, 1, {RHYTHM: 3000})], rhythm)
+    put_oe("SUBJ-ID-1255_2026-03-02_12-00-00/notes.txt", b"")               # zero bytes
+    binary("2026-03-03_12-00-00", "Record Node 101", [(1, 1, {RHYTHM: 30000, NIDAQ: 40000})],
+           {RHYTHM: ("30000", 4), NIDAQ: ("40000", 8)})
+    binary("2026-03-18_12-00-00", "", [(1, 1, {RHYTHM: 30000})], {RHYTHM: ("30000", 2)})
+    for seg, records in (("", 3), ("_2", 2)):                               # Open Ephys format
+        for ch in ("CH1", "CH2"):
+            put_oe("2026-03-04_12-00-00/100_%s%s.continuous" % (ch, seg),
+                   cont_file(records, salt=(ch + seg).encode()))
+    put_oe("2026-03-04_12-00-00/all_channels.events", b"events")
+    put_oe("2026-03-04_12-00-00/settings.xml", b"<SETTINGS/>")
+    for ch in ("CH1", "CH2"):
+        put_oe("2026-03-05_12-00-00/Record Node 101/100_RhythmData-A_%s.continuous" % ch,
+               cont_file(25, rate="25000", salt=ch.encode()))
+    put_oe("2026-03-06_12-00-00/Record Node 101/experiment1.nwb",
+           b"\x89HDF\r\n\x1a\n" + bytes(100))
+    put_oe("2026-03-06_12-00-00/Record Node 101/settings.xml", b"<SETTINGS/>")
+    binary("2026-03-07_12-00-00", "Record Node 101", [(1, 1, {RHYTHM: 10})], rhythm)
+    os.remove(os.path.join(root, *(O + "/" + s + "2026-03-07_12-00-00/Record Node 101/experiment1/"
+                                   "recording1/continuous/%s/continuous.dat" % RHYTHM).split("/")))
+    binary("2026-03-08_12-00-00", "Record Node 101", [(1, 1, {RHYTHM: 10})], rhythm)
+    with open(os.path.join(root, *(O + "/" + s + "2026-03-08_12-00-00/Record Node 101/experiment1/"
+                                   "recording1/continuous/%s/continuous.dat" % RHYTHM).split("/")),
+              "ab") as fh:
+        fh.write(b"\0")
+    binary("2026-03-09_12-00-00", "Record Node 101", [(1, 1, {RHYTHM: 10})], rhythm)
+    put_oe("2026-03-09_12-00-00/Record Node 101/experiment1/recording1/continuous/other/"
+           "continuous.dat", b"\0" * 16)
+    put_oe("2026-03-10_12-00-00/settings.xml", b"<SETTINGS/>")
+    put_oe("2026-03-11_12-00-00/Record Node 101/experiment1/recording1/structure.oebin", b"{")
+    put_oe("2026-03-12_12-00-00/100_CH1.continuous", cont_file(2)[:-7])
+    put_oe("2026-03-13_12-00-00/foo.continuous", cont_file(2))
+    put_oe("2026-03-14_12-00-00/experiment1.nwb", b"not hdf5 at all")
+    binary("OTHER-SUBJ_2026-03-15_12-00-00", "Record Node 101", [(1, 1, {RHYTHM: 10})], rhythm)
+    binary("subj-id-1255_2026-03-16_12-00-00", "Record Node 101", [(1, 1, {RHYTHM: 10})], rhythm)
+    put_oe("2026-03-17_12-00-00/100_CH1.continuous", cont_file(3, salt=b"a"))
+    put_oe("2026-03-17_12-00-00/100_CH2.continuous", cont_file(2, salt=b"b"))  # shorter
+    put_oe("2026-02-30_12-00-00/settings.xml", b"<SETTINGS/>")
+    put_oe("notarecording/x.txt", b"x")
+    put_oe("loose.txt", b"x")
+    put(root, O + "/TEST/2026-03-01_12-00-00/experiment1.nwb", b"\x89HDF\r\n\x1a\n" + bytes(8))
+
+
+def check_openephys(tmp):
+    root = os.path.join(tmp, "oe")
+    build_openephys(root)
+    listing = walk.walk(root, O_SPEC)
+    res = interpret([listing], {ROOT: root}, KNOWN)
+    G = by_key(res)
+    H = held_codes(res)
+    pre = O + "/SUBJ-ID-1255/"
+
+    def g(folder):
+        return G["recording:%s:%s%s" % (ROOT, pre, folder)]
+
+    def codes(x):
+        return {n.code for n in x.notes}
+
+    base = {"acquisition_system_code": "open_ephys", "modality": "ephys"}
+    x = g("2026-03-01_12-00-00")
+    check(x.status == "ready" and x.detail == dict(base, sample_rate_hz="30000", n_channels=4,
+                                                    duration_s="0.75"),
+          "binary, two segments: %s %s %s" % (x.status, x.hold, x.detail))
+    check(x.duration == Fraction(3, 4) and x.start_local == "2026-03-01 12:00:00"
+          and x.label == "2026-03-01_12-00-00" and x.subject_in_name == "SUBJ-ID-1255"
+          and x.subject_id == "SUBJ-ID-1255" and x.kind == "recording" and x.layout == "openephys",
+          "binary group values")
+    check(len(x.files) == 9 and not x.held_files and all(
+        f.role == "raw" and f.attributes["kind"] == "raw" and f.attributes["reader"] == "openephys"
+        for f in x.files), "every file of the recording, raw: %s" % [f.path for f in x.files])
+    check(not codes(x) & {"detail_not_single", "duration_inexact"}, "no note: %s" % (x.notes,))
+
+    x = g("SUBJ-ID-1255_2026-03-02_12-00-00")
+    check(x.status == "ready" and x.detail == dict(base, sample_rate_hz="30000", n_channels=4,
+                                                    duration_s="0.1"),
+          "two record nodes agreeing: %s %s" % (x.hold, x.detail))
+    check([h.reason_code for h in x.held_files] == ["zero_byte"], "zero-byte notes.txt held alone")
+
+    x = g("2026-03-03_12-00-00")
+    check(x.status == "ready" and x.detail == dict(base, duration_s="1")
+          and "detail_not_single" in codes(x), "two streams: %s %s" % (x.detail, x.notes))
+    x = g("2026-03-18_12-00-00")
+    check(x.status == "ready" and x.detail == dict(base, sample_rate_hz="30000", n_channels=2,
+                                                    duration_s="1"), "GUI 0.5 layout: %s" % x.detail)
+
+    x = g("2026-03-04_12-00-00")
+    check(x.status == "ready" and x.detail == dict(base, sample_rate_hz="30000", n_channels=2)
+          and "duration_inexact" in codes(x) and x.duration is None,
+          "Open Ephys format, 5120 samples at 30 kHz: %s %s" % (x.detail, x.notes))
+    x = g("2026-03-05_12-00-00")
+    check(x.status == "ready" and x.detail == dict(base, sample_rate_hz="25000", n_channels=2,
+                                                    duration_s="1.024"),
+          "named stream in a Record Node: %s %s" % (x.hold, x.detail))
+    x = g("2026-03-06_12-00-00")
+    check(x.status == "ready" and x.detail == base
+          and {"openephys_nwb_not_read", "detail_not_single"} <= codes(x), "NWB: %s" % (x.notes,))
+    x = g("2026-03-17_12-00-00")
+    check(x.status == "ready" and x.detail == base and "detail_not_single" in codes(x),
+          "channels of different lengths: %s %s" % (x.detail, x.notes))
+
+    for folder, code in (("2026-03-07_12-00-00", "openephys_missing_continuous_dat"),
+                         ("2026-03-08_12-00-00", "openephys_partial_sample"),
+                         ("2026-03-09_12-00-00", "openephys_unindexed_data"),
+                         ("2026-03-10_12-00-00", "openephys_no_data"),
+                         ("2026-03-11_12-00-00", "openephys_oebin_bad"),
+                         ("2026-03-12_12-00-00", "openephys_partial_record"),
+                         ("2026-03-13_12-00-00", "openephys_unrecognised_continuous"),
+                         ("2026-03-14_12-00-00", "openephys_nwb_not_hdf5"),
+                         ("OTHER-SUBJ_2026-03-15_12-00-00", "subject_mismatch")):
+        x = g(folder)
+        check(x.status == "held" and x.hold.reason_code == code
+              and (x.detail == {}) == code.startswith("openephys_"),
+              "%s: expected %s, got %s %s" % (folder, code, x.status, x.hold))
+    x = g("subj-id-1255_2026-03-16_12-00-00")
+    check(x.status == "ready" and "subject_name_case_variant" in codes(x), "case variant")
+    check(H[pre + "2026-02-30_12-00-00/settings.xml"] == "invalid_name_time"
+          and H[pre + "notarecording/x.txt"] == "unrecognised_folder"
+          and H[pre + "loose.txt"] == "not_in_recording_folder", "loose items %s"
+          % {k: v for k, v in H.items() if k.startswith(pre)})
+    t = G["recording:%s:%s/TEST/2026-03-01_12-00-00" % (ROOT, O)]
+    check(t.status == "held" and t.hold.reason_code == "unknown_subject", "unknown subject")
+    check(res.complete, "complete listing")
+
+    # Ready groups have a digest; the sighting is deterministic.
+    again = interpret([walk.walk(root, O_SPEC)], {ROOT: root}, KNOWN)
+    check(without_headers(again) == without_headers(res), "a second interpretation differs")
+    for x in res.groups:
+        if x.status == "ready":
+            ids.client_digest(x)
+
+    # A warm cache gives the same result and opens nothing; hostile entries are misses.
+    with CountingOpener() as o:
+        cold = interpret([listing], {ROOT: root}, KNOWN)
+    readers = {e["reader"] for e in cold.headers.values()}
+    check({"oebin/1", "oecontinuous/1", "nwb/1"} <= readers, "readers cached: %s" % readers)
+    for entry in cold.headers.values():
+        ids.canonical_json(entry)
+    loaded = cache.HeaderCache({k: json.loads(json.dumps(v)) for k, v in cold.headers.items()})
+    with CountingOpener() as o:
+        warm = interpret([listing], {ROOT: root}, KNOWN, header_cache=loaded)
+    check(o.opened == [] and without_headers(warm) == without_headers(cold),
+          "openephys: a warm cache differs or opened %s" % o.opened[:3])
+    want = without_headers(cold)
+    tried = 0
+    for key, e in cold.headers.items():
+        variants = [{"reader": e["reader"]}, dict(e, extra=1),
+                    {"reader": e["reader"], "problem": ["unreadable_file", "x"]},
+                    {"reader": e["reader"], "problem": ["rhd_bad_magic", "wrong reader"]}]
+        if "streams" in e:
+            for rows in (None, 5, [5], [["a", "30000/1"]], [["a", "0/1", 4]], [["a", "1/0", 4]],
+                         [["a", "60000/2", 4]], [["a", "30000/1", 0]], [["a", "30000/1", True]],
+                         [["..", "30000/1", 4]], [["", "30000/1", 4]], [["a", 30000, 4]],
+                         [["a", "30000/1", 4], ["a", "30000/1", 4]], [["a", "30000/1", 4.0]]):
+                variants.append({"reader": e["reader"], "streams": rows})
+        if "records" in e:
+            for v in (None, -1, "3", 3.0, True, e["records"] + 1):
+                variants.append(dict(e, records=v))
+            for v in ("0/1", "1/0", "-1/1", "30000", 30000, "60000/2"):
+                variants.append(dict(e, sample_rate=v))
+        if "hdf5" in e:
+            for v in (False, 1, "true", None):
+                variants.append(dict(e, hdf5=v))
+        for bad in variants:
+            c = dict(cold.headers)
+            c[key] = bad
+            try:
+                r = interpret([listing], {ROOT: root}, KNOWN, header_cache=c)
+            except Exception as exc:  # noqa: BLE001
+                fail("a hostile cache entry crashed the interpretation: %r -> %r" % (bad, exc))
+            check(without_headers(r) == want, "a hostile cache entry changed the result: %r"
+                  % (bad,))
+            tried += 1
+    check(tried > 100, "hostile openephys entries tried: %d" % tried)
+
+
 def main():
     check_rhd()
     check_mat()
@@ -1660,6 +2123,7 @@ def main():
     check_pairing_rule()
     check_ts()
     check_minor()
+    check_openephys_readers()
     tmp = tempfile.mkdtemp(prefix="nas_import_")
     try:
         root = os.path.join(tmp, "root")
@@ -1687,6 +2151,8 @@ def main():
         check_roots_on_two_windows_drives(tmp)
         check_g_group_amp_count()
         check_e_hooks(tmp)
+        check_intan_split(tmp)
+        check_openephys(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("check_nas_import_parsing: OK")

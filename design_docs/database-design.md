@@ -184,8 +184,8 @@ erDiagram
 | `pipeline` | Analysis pipeline registry (name + repo). Each *run* pins its own `code_version`/`parameters` on the `analysis_event`, so this table stays stable while runs vary. |
 | `event_type` | The nine event-type codes; the discriminator that selects a detail table. |
 | `artifact_role` | Role a file plays (`raw`, `spikes`, `lfp`, `video`, `figure`, …). |
-| `acquisition_system` | Acquisition software (`intan_rhx`, `open_ephys`). |
-| `scan_layout` | The layouts the importer implements (`epsych`, `intan`): how a listed directory's tree is read (§3.10). Each is a module of `tools/import_nas_files.py`, so, like `event_type`, a row arrives with its code and `grants.sql` withholds `INSERT` from `lab_rw`. Mutable, recorded in `row_history`. |
+| `acquisition_system` | Acquisition software (`intan_rhx`, `open_ephys`, `tdt_synapse`). |
+| `scan_layout` | The layouts the importer implements (`epsych`, `intan`, `openephys`): how a listed directory's tree is read (§3.10). Each is a module of `tools/import_nas_files.py`, so, like `event_type`, a row arrives with its code and `grants.sql` withholds `INSERT` from `lab_rw`. Mutable, recorded in `row_history`. |
 
 ### 3.2 Projects
 
@@ -736,7 +736,7 @@ the plan). The user guide, the tool and the layouts are in
 
 | Table | Purpose |
 |---|---|
-| `scan_layout` | `code`, `label`. Seeded `epsych` and `intan`. See §3.1. |
+| `scan_layout` | `code`, `label`. Seeded `epsych`, `intan` and `openephys`. See §3.1. |
 | `scan_directory` | One directory to search, under a storage root. **Mutable**, recorded in `row_history`. `relative_path`, `layout`, `rig`, `pair_with` (another directory of the same root: a composite foreign key keeps the pair on one root), `time_zone` (a name from `pg_timezone_names`), `scan_interval_min` (1 to 527040), `window_start` / `window_end` (both or neither, whole minutes, wrapping midnight when the start is later), `min_age_min` (default 1440), `mode` (`off`, `report`, `register`; default `report`), `mode_changed_at`, `notes`, `created_at`, `created_by`, `created_login`. |
 | `scan_run` | **Append-only.** One row when a run of one directory starts (`scan` makes none): `command` (`run` or `apply`), `mode` (`report` or `register`), `due_at` (the scheduled time the run answers, as `fn_scan_status` gave it; NULL for a run made by hand, which never moves the schedule), `started_at` (the database's clock, set by `trg_scan_run_policy` whatever the client sends; only a role with the owner's privileges gives its own), `tool_version`, `host`, `run_login` (stamped). |
 | `scan_run_result` | **Append-only.** One row when a run ends: `outcome` (`ok`, `partial`, `failed`, `unreachable`), the counts of files and groups, `bytes_read`, `message` and a `details` object; `finished_at` the database's clock (`trg_scan_run_result_policy`, the same rule). A run with no result is running or was interrupted. |

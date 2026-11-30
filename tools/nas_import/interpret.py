@@ -3,7 +3,8 @@
 ``interpret(listings, root_paths, known_subjects, overrides, header_cache)``
 takes the walker's listings and returns an :class:`Interpretation`. It is a
 pure function of its arguments and of the header bytes it reads (the layouts
-read the start of ``.mat``, ``.rhd`` and ``.ts`` files): two listings of an
+read the start of ``.mat``, ``.rhd``, ``.ts``, ``.continuous`` and ``.nwb``
+files and the whole of a ``structure.oebin``): two listings of an
 unchanged tree give equal results, the same keys and signatures. It never
 opens a database, writes nothing, and keeps no state between calls.
 

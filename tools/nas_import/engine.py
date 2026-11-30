@@ -97,7 +97,7 @@ from .interpret import interpret
 from .layouts._common import unstorable_reason
 from .model import TOOL_NAME, DirectorySpec, Group, GroupFile, Interpretation, Listing
 
-VERSION = "1.0"
+VERSION = "1.1"           # 1.1: Intan split formats, the openephys layout
 CHUNK = 4 * 1024 * 1024
 READ_MARK = "[read: sha256="
 CHANGED_CODE = "changed_during_scan"     # a pending row written by a read, not by a listing
@@ -823,22 +823,37 @@ def plan(db: Database, s: Sighting, now_us: int) -> Plan:
 
 # The raw files that carry a session's data, by layout: a match of one of these
 # with another event's raw file means the recording itself is registered there.
-# Other raw files (an Intan settings.xml) can be byte for byte the same in two
-# recordings made with the same settings, and match nothing by themselves.
-DATA_FORMATS = {"intan": ("rhd",), "epsych": ("mat",)}
+# Other raw files (an Intan settings.xml or info.rhd, a time.dat, an Open Ephys
+# structure.oebin or sample_numbers.npy) can be byte for byte the same in two
+# recordings made with the same settings or of the same length, and match
+# nothing by themselves.
+DATA_FORMATS = {"intan": ("rhd",), "epsych": ("mat",), "openephys": ("continuous", "nwb")}
+
+
+def is_data_file(layout: str, path: str, file_format: str | None) -> bool:
+    """Whether the file at PATH carries the recording's (or session's) data (see above)."""
+    name = ascii_fold(path.rsplit("/", 1)[-1])
+    if layout == "intan":
+        if name == "info.rhd":
+            return False
+        if name == "amplifier.dat" or (name.startswith("amp-") and name.endswith(".dat")):
+            return True
+    if layout == "openephys" and name == "continuous.dat":
+        return True
+    return file_format in DATA_FORMATS.get(layout, ())
 
 
 def partial_copy(db: Database, g: Group, events_of: dict[str, set]) -> tuple[str, str] | None:
     """(code, sentence) when some, not all, of G's raw files are raw files of other events.
 
     EVENTS_OF: raw file path -> the active events holding its bytes as a raw
-    file. Counts only when a data file (:data:`DATA_FORMATS`) is among the
+    file. Counts only when a data file (:func:`is_data_file`) is among the
     matching ones. ``copy_partial`` when the events are other clients',
     ``duplicate_content`` when this tool wrote one of them.
     """
     matched = {p: e for p, e in events_of.items() if e}
-    formats = DATA_FORMATS.get(g.layout, ())
-    if not matched or not any(f.format in formats for f in g.files if f.path in matched):
+    if not matched or not any(is_data_file(g.layout, f.path, f.format)
+                              for f in g.files if f.path in matched):
         return None
     events = sorted(set().union(*matched.values()))
     unmatched = sorted(p for p in events_of if p not in matched)

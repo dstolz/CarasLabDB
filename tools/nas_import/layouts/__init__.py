@@ -15,13 +15,14 @@ from typing import Callable
 
 from ..cache import HeaderReader
 from ..model import LayoutResult, Listing
-from . import epsych, intan
+from . import epsych, intan, openephys
 
 LayoutFn = Callable[[Listing, HeaderReader], LayoutResult]
 
 LAYOUTS: dict[str, LayoutFn] = {
     epsych.NAME: epsych.interpret_listing,
     intan.NAME: intan.interpret_listing,
+    openephys.NAME: openephys.interpret_listing,
 }
 
 

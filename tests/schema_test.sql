@@ -2454,8 +2454,8 @@ RETURNS bigint LANGUAGE sql STABLE AS $$
 $$;
 
 SELECT pg_temp.assert(
-    (SELECT string_agg(code, ',' ORDER BY code) FROM lab.scan_layout) = 'epsych,intan',
-    'the two layouts of the tool are seeded');
+    (SELECT string_agg(code, ',' ORDER BY code) FROM lab.scan_layout) = 'epsych,intan,openephys',
+    'the three layouts of the tool are seeded');
 
 -- ---------------------------------------------------------------------------
 -- A directory: what its columns accept
@@ -2514,7 +2514,7 @@ SELECT pg_temp.expect_error($q$
     VALUES (pg_temp.scan_root(), 'limits/mode', 'epsych', 'UTC', 60, 'on')$q$, 'scan_directory_mode_ck');
 SELECT pg_temp.expect_error($q$
     INSERT INTO lab.scan_directory (storage_root_id, relative_path, layout, time_zone, scan_interval_min)
-    VALUES (pg_temp.scan_root(), 'limits/layout', 'openephys', 'UTC', 60)$q$, 'scan_directory_layout_fkey');
+    VALUES (pg_temp.scan_root(), 'limits/layout', 'no_such_layout', 'UTC', 60)$q$, 'scan_directory_layout_fkey');
 SELECT pg_temp.expect_error($q$
     INSERT INTO lab.scan_directory (storage_root_id, relative_path, layout, time_zone, scan_interval_min)
     VALUES (-1, 'limits/root', 'epsych', 'UTC', 60)$q$, 'scan_directory_storage_root_id_fkey');
