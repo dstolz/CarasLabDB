@@ -391,3 +391,22 @@ def test_a_flag_that_is_not_given_takes_its_default():
         assert V.flag_or(missing, False) is False
     assert V.flag_or(False, True) is False and V.flag_or(True, False) is True
     assert V.flag_or(0, True) is False and V.flag_or(1, False) is True
+
+
+def test_flags_not_given_take_their_default():
+    nan = float("nan")
+    for given in (None, nan):
+        assert V.flag_or(given, True) is True
+        assert V.flag_or(given, False) is False
+    assert V.flag_or(False, True) is False
+
+
+@pytest.mark.parametrize("use_active_views", [True, False])
+def test_active_only_not_given_follows_the_client_setting(use_active_views):
+    from caraslabdb import CarasLabDB
+    client = CarasLabDB.__new__(CarasLabDB)
+    client.use_active_views = use_active_views
+    assert client._active(None) is use_active_views
+    assert client._active(float("nan")) is use_active_views
+    assert client._active(True) is True
+    assert client._active(False) is False

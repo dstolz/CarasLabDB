@@ -124,7 +124,7 @@ class Variables:
         pk = V.ENTITY_PK[V.check_kind(kind)]
         where = f" WHERE x.entity_kind = %s AND x.{pk} = %s"
         params = [kind, V.as_text(entity_id, "entity_id")]
-        if history:
+        if V.flag_or(history, False):
             return self._fetch(
                 "SELECT x.value_id, x.variable, x.op, "
                 "coalesce(x.value_text, x.value_num::text) AS value, x.value_num, x.value_text, "
@@ -172,7 +172,7 @@ class Variables:
         filters = {}
         if V.is_provided(name):
             filters["name"] = V.normalize_variable_name(name)
-        extra = [] if include_retired else [("retired_at IS NULL", [])]
+        extra = [] if V.flag_or(include_retired, False) else [("retired_at IS NULL", [])]
         clause, params = self._where(filters, extra)
         return self._fetch(
             "SELECT name, label, description, units, value_type, "
@@ -235,9 +235,9 @@ class Variables:
             "WHERE name = %s", [name])
         if not found:
             raise CarasLabDBError("variableNotFound", f"No variable named {name}.")
-        if found[0]["is_retired"] == bool(retired):
+        if found[0]["is_retired"] == V.flag_or(retired, True):
             return      # already in the requested state
-        self._update("variable", {"retired_at": _now() if retired else None}, "name", name)
+        self._update("variable", {"retired_at": _now() if V.flag_or(retired, True) else None}, "name", name)
 
 
 

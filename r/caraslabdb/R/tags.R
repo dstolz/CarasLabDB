@@ -60,8 +60,7 @@ CarasLabDB$set("public", "add_tag_namespace", function(
   bound <- binder()
   names <- c("namespace", "mutability", "cardinality", "open_vocabulary", "applies_to")
   placeholders <- c(bound$text(namespace), bound$text(mutability), bound$text(cardinality),
-                    bound$add(required(as_flag(open_vocabulary, "open_vocabulary"),
-                                       "open_vocabulary")),
+                    bound$add(flag_or(open_vocabulary, "open_vocabulary", TRUE)),
                     bound$text(array_literal(kinds), "::text[]"))
   optional <- list(description = as_text(description, "description"),
                    created_by = private$by(created_by, "created_by"))

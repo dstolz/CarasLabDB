@@ -943,6 +943,28 @@ def test_tag_filters(world):
     assert set(db.find_by_tags("artifact", tags=topic, active_only=False)) == {b, c, newer}
 
 
+def test_a_flag_or_choice_given_as_none_takes_the_column_default(world):
+    db = world.db
+    person = db.add_person(full_name=unique("P"), is_active=None)
+    assert world.text("SELECT is_active::text AS v FROM lab.person WHERE person_id = %s",
+                      [person]) == "true"
+    project = db.add_project(name=unique("proj"), is_active=None)
+    assert world.text("SELECT is_active::text AS v FROM lab.project WHERE project_id = %s",
+                      [project]) == "true"
+    document = db.add_project_artifact(project_id=project, title="Notes", kind=None,
+                                       storage_root_id=world.root, relative_path="n.docx")
+    assert world.text("SELECT kind AS v FROM lab.project_artifact "
+                      "WHERE project_artifact_id = %s", [document]) == "file"
+    subject = db.add_subject(subject_id=unique("S"), project_id=project, sex=None)
+    assert world.text("SELECT sex::text AS v FROM lab.subject WHERE subject_id = %s",
+                      [subject]) == "U"
+    namespace = unique("ns")
+    db.add_tag_namespace(namespace=namespace, mutability="mutable", cardinality="multi",
+                         applies_to=["event"], open_vocabulary=None)
+    assert world.text("SELECT open_vocabulary::text AS v FROM lab.tag_namespace "
+                      "WHERE namespace = %s", [namespace]) == "true"
+
+
 def test_tag_vocabulary(world):
     db = world.db
     namespace = unique("ns")

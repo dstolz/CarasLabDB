@@ -994,7 +994,7 @@ class Events:
             "WHERE event_id = %s::uuid", [event_id])
 
     def _active(self, active_only: bool | None) -> bool:
-        return self.use_active_views if active_only is None else bool(active_only)
+        return V.flag_or(active_only, self.use_active_views)
 
     # ------------------------------------------------------------------
     # Retraction and the integrity report

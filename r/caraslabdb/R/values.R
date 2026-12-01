@@ -136,6 +136,13 @@ flag_or <- function(x, what, default) {
   if (is.null(value)) default else value
 }
 
+# A text argument that has a default, in the same way: DEFAULT when it is
+# not given (NULL or NA).
+text_or <- function(x, what, default) {
+  value <- as_text(x, what)
+  if (is.null(value)) default else value
+}
+
 # A calendar date for a date column: a Date, the date part of a date-time
 # (in its own zone), or text written YYYY-MM-DD.
 as_date <- function(x, what) {

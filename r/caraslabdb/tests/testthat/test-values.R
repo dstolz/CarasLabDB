@@ -257,6 +257,13 @@ test_that("a flag that is not given takes its default", {
   expect_identical(flag_or(c(a = TRUE), "flag", FALSE), TRUE)
   expect_caras(flag_or("yes", "flag", TRUE), "invalidValue")
   expect_caras(flag_or(c(TRUE, FALSE), "flag", TRUE), "invalidValue")
+  # A text argument with a default (add_subject's sex, add_project_artifact's
+  # kind) in the same way.
+  for (missing in list(NULL, NA, NA_character_)) {
+    expect_identical(text_or(missing, "sex", "U"), "U")
+  }
+  expect_identical(text_or(c(a = "F"), "sex", "U"), "F")
+  expect_caras(text_or(1, "sex", "U"), "invalidValue")
 })
 
 test_that("a column named by the caller is held to its kind", {
