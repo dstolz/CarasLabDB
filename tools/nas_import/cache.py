@@ -34,7 +34,8 @@ arithmetic, a problem code that reader can raise); anything else -- a
 hostile or damaged entry included -- is a miss and the file is read.
 
 No floats anywhere. Transient outcomes (``unreadable_file``,
-``changed_during_scan``) are never entries. The tags are the module
+``changed_during_scan``) are never entries, nor is the "bad file" problem of a
+file the reader failed on unforeseen (:meth:`HeaderReader.read`). The tags are the module
 constants ``mat5.READER``, ``rhd.READER``, ``rhd.INFO_READER``,
 ``content.TS_READER`` and ``openephys.OEBIN_READER`` / ``CONTINUOUS_READER`` /
 ``NWB_READER``; each
@@ -51,7 +52,9 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import tempfile
+import zlib
 from collections.abc import Iterable, Iterator, Mapping
 
 from . import content, mat5, openephys, rhd
@@ -108,6 +111,20 @@ _PROBLEMS = {
     "oecontinuous": frozenset({"openephys_continuous_bad", "openephys_partial_record"}),
     "nwb": frozenset({"openephys_nwb_not_hdf5"}),
 }
+
+# The "bad file" code of each reader, for a file that made it raise something other
+# than a ContentProblem (see HeaderReader.read).
+_BAD_FILE = {"mat5": "mat_corrupt", "rhd": "rhd_bad_header", "ts": "video_not_mpeg_ts",
+             "rhdinfo": "rhd_bad_header", "oebin": "openephys_oebin_bad",
+             "oecontinuous": "openephys_continuous_bad", "nwb": "openephys_nwb_not_hdf5"}
+
+# What a reader may raise on a hostile or damaged file that it did not foresee: the
+# errors bytes can provoke in parsing and arithmetic (decimal.InvalidOperation is an
+# ArithmeticError, struct.error and zlib.error are their own classes). Not OSError,
+# which open_listed already turns into the transient ``unreadable_file``; never
+# KeyboardInterrupt or SystemExit (not Exceptions).
+_UNFORESEEN = (ArithmeticError, ValueError, LookupError, TypeError, RecursionError,
+               MemoryError, EOFError, struct.error, zlib.error)
 
 
 def file_key(root: str, f: ListedFile) -> Key:
@@ -189,6 +206,16 @@ class HeaderCache(Mapping):
             raise
 
 
+SENTENCE_MAX = 4096         # characters of a problem's sentence (a file's text may be quoted)
+
+
+def _bounded(sentence: str) -> str:
+    """SENTENCE, cut to SENTENCE_MAX characters (a hostile file can make it any length)."""
+    if len(sentence) <= SENTENCE_MAX:
+        return sentence
+    return sentence[:SENTENCE_MAX - 3] + "..."
+
+
 def _check_no_float(v) -> None:
     if isinstance(v, float):
         raise TypeError("a float in a cache entry")
@@ -247,7 +274,12 @@ class HeaderReader:
         """The decoded result of reader KIND (``mat5`` | ``rhd`` | ``rhdinfo`` | ``ts`` |
         ``oebin`` | ``oecontinuous`` | ``nwb``) for file F.
 
-        Raises ContentProblem for a content problem, cached or fresh.
+        Raises ContentProblem for a content problem, cached or fresh. A file that
+        makes the reader raise anything else it may (``_UNFORESEEN``: a number too
+        large to convert, a recursion, ...) is a content problem too, with the
+        reader's "bad file" code and what was raised: the file is held, never the
+        directory's run failed. Such a problem is not kept in ``fresh`` (so never
+        in the cache file): a reader that learns to read the file reads it again.
         """
         tag_fn, read_fn, decode = _KINDS[kind]
         tag = tag_fn()
@@ -268,13 +300,21 @@ class HeaderReader:
             with content.open_listed(self.root_path, f) as fh:
                 self._count("files_opened", 1)
                 entry = read_fn(_CountingFile(fh, self), f.size)
+            _check_no_float(entry)
+            result = decode(entry, f.size)
         except ContentProblem as exc:
             if exc.code in content.TRANSIENT:
                 raise
-            entry = {"reader": tag, "problem": [exc.code, exc.sentence]}
-        _check_no_float(entry)
+            entry = {"reader": tag, "problem": [exc.code, _bounded(exc.sentence)]}
+            self.fresh[key] = entry
+            return self._decode(entry, decode, kind, f.size)
+        except _UNFORESEEN as exc:
+            said = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+            raise ContentProblem(_BAD_FILE[kind], _bounded(
+                "the reader failed on this file (%s%s); held until a reader can read it"
+                % (type(exc).__name__, ": " + said if said else ""))) from None
         self.fresh[key] = entry
-        return self._decode(entry, decode, kind, f.size)
+        return result
 
     @staticmethod
     def _decode(entry: dict, decode, kind: str, size: int):
@@ -286,7 +326,7 @@ class HeaderReader:
                 raise ValueError("a malformed problem entry")
             code, sentence = problem
             if (not isinstance(code, str) or not isinstance(sentence, str)
-                    or code not in _PROBLEMS[kind] or len(sentence) > 4096):
+                    or code not in _PROBLEMS[kind] or len(sentence) > SENTENCE_MAX):
                 raise ValueError("a malformed problem entry")
             raise ContentProblem(code, sentence)
         return decode(entry, size)

@@ -25,6 +25,9 @@ lines naming the server's and pg_dump's versions, the random key of pg_dump's
 within one object's privileges (it is the order the grants were made in).
 Everything else must be byte for byte the same, entries in the same order.
 Data is not compared, nor settings made with ALTER DATABASE or ALTER ROLE.
+Line endings are not compared either (a carriage return before a line feed
+is ignored, also inside a function body): a database installed with psql -f
+from a CR LF checkout, as on Windows, equals one installed from an LF checkout.
 
 Deployment-specific grants. The deployment guides grant some privileges to
 logins by name, which grants.sql cannot know: the NAS search's INSERT on the
@@ -273,6 +276,7 @@ HEADER = re.compile(r"-- Name: (?P<name>.*); Type: (?P<type>[A-Z][A-Z ]*); "
 RESTRICT = re.compile(r"\\(?:un)?restrict [A-Za-z0-9]+\Z")
 VERSION_LINE = re.compile(r"-- Dumped (?:from database|by pg_dump) version .*\Z")
 COMPLETE = "-- PostgreSQL database dump complete"
+LINE_END = re.compile(r"\r+\n")
 ACL_TYPES = ("ACL", "DEFAULT ACL")
 ACL_STATEMENT = re.compile(r"(?:GRANT|REVOKE|ALTER DEFAULT PRIVILEGES) .*;\Z")
 SET_AUTHORIZATION = re.compile(r"SET SESSION AUTHORIZATION (?P<role>.+);\Z")
@@ -348,8 +352,12 @@ def normalise_dump(text):
     Removed: the server's and pg_dump's version lines of the header and the
     random key lines (\\restrict, \\unrestrict) of the header and the end.
     Reordered: the statements of each ACL and DEFAULT ACL entry, sorted, since
-    pg_dump writes them in the order the grants were made. Nothing else is
-    changed."""
+    pg_dump writes them in the order the grants were made. Line endings are
+    not compared: every run of CR before an LF becomes the LF alone, so a
+    database installed from a CR LF checkout (psql -f keeps the carriage
+    returns inside function bodies) and one installed from an LF checkout
+    compare equal. Nothing else is changed."""
+    text = LINE_END.sub("\n", text)
     lines = text.split("\n")
     starts = [i for i in range(len(lines) - 2)
               if lines[i] == "--" and HEADER.match(lines[i + 1]) and lines[i + 2] == "--"]

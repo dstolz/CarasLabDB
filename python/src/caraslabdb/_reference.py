@@ -45,7 +45,7 @@ class Reference:
         values = {"full_name": V.as_text(full_name, "full_name")}
         _set(values, "email", V.as_text(email, "email"))
         _set(values, "role", V.as_text(role, "role"))
-        values["is_active"] = V.as_bool(is_active, "is_active")
+        _set(values, "is_active", V.as_bool(is_active, "is_active"))
         return self._insert_returning("person", values, "person_id")
 
     def add_storage_root(self, *, name: str, description: str | None = None) -> int:
@@ -123,7 +123,7 @@ class Reference:
         values = {"name": V.as_text(name, "name")}
         _set(values, "description", V.as_text(description, "description"))
         _set(values, "started_on", V.as_date(started_on, "started_on"))
-        values["is_active"] = V.as_bool(is_active, "is_active")
+        _set(values, "is_active", V.as_bool(is_active, "is_active"))
         _set(values, "created_by", self._by(created_by, "created_by"))
         _set(values, "protocol_ids", V.as_text(protocol_ids, "protocol_ids"))
         _set(values, "notes", V.as_text(notes, "notes"))
@@ -228,7 +228,8 @@ class Reference:
         """
         V.check_member(kind, ("file", "google_doc", "google_sheet", "url", "other"), "kind")
         values = {"project_id": V.check_uuid(project_id, "project_id"),
-                  "title": V.as_text(title, "title"), "kind": kind}
+                  "title": V.as_text(title, "title")}
+        _set(values, "kind", kind)
         _set(values, "content_type", V.as_text(content_type, "content_type"))
         _set(values, "uri", V.as_text(uri, "uri"))
         _set(values, "storage_root_id", V.as_integer(storage_root_id, "storage_root_id"))
@@ -302,7 +303,8 @@ class Reference:
         """Insert a subject (natural key subject_id); returns subject_id."""
         V.check_member(sex, ("M", "F", "U"), "sex")
         values = {"subject_id": V.as_text(subject_id, "subject_id"),
-                  "project_id": V.check_uuid(project_id, "project_id"), "sex": sex}
+                  "project_id": V.check_uuid(project_id, "project_id")}
+        _set(values, "sex", sex)
         _set(values, "species_code", V.as_text(species_code, "species_code"))
         _set(values, "strain", V.as_text(strain, "strain"))
         _set(values, "genotype", V.as_text(genotype, "genotype"))

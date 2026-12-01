@@ -479,6 +479,9 @@ function t = local_time(col)
     if isempty(t.TimeZone)
         t.TimeZone = "local";
     end
+    % The driver may hand a timestamptz back zoned (UTC): the same instant,
+    % read on this computer's clock, so a date and a time taken from it are local.
+    t.TimeZone = "local";
 end
 
 function pos = local_center(w, h)

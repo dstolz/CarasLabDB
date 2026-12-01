@@ -30,7 +30,8 @@ Commands
 ``check``  Searches nothing and writes nothing. Exit 1 when a directory is
            overdue, when two listed directories overlap, when more than one
            directory that is not ``off`` pairs with the same one (none of them
-           can be searched), or when a directory
+           can be searched), when a directory that is not ``off`` is paired
+           with one of another ``time_zone`` (its runs fail), or when a directory
            that is due lies on a storage root not given with ``--root`` (this
            third test is skipped, and said to be, when no ``--root`` is
            given). Prints the pending and held files of each directory, and
@@ -573,7 +574,8 @@ def main(argv=None):
         description="Search nothing and write nothing: say whether the scheduled searches are "
                     "being made, and how many files are pending and held.",
         epilog="Exit status: 0 when no directory is overdue, none overlap, no directory is "
-               "named by more than one that is not off as its pair_with, and (with --root) "
+               "named by more than one that is not off as its pair_with, none that is not off "
+               "is paired with a directory of another time_zone, and (with --root) "
                "every due directory's storage root was given; 1 otherwise; 2 on a usage or "
                "connection error. Groups that wait for a recording whose directory is not in "
                "register mode are counted and do not change it.")

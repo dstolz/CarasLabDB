@@ -670,7 +670,8 @@ CarasLabDB$set("private", "record_event_rows", function(
     # it is added: it is reported again, so a caller that lost the answer to
     # that send can still add it later. An input is left out while the event
     # has no edge to it; a "replaces" row while it has no 'replaced'
-    # disposition naming the output's row.
+    # disposition naming a version of the output's row (a correction of the
+    # event since gives the file a new row).
     if (length(inputs)) {
       ids <- vapply(inputs, function(e) e$artifact_id, character(1))
       have <- private$fetch(
@@ -686,7 +687,8 @@ CarasLabDB$set("private", "record_event_rows", function(
         recorded <- nrow(private$fetch(
           paste0("SELECT 1 AS recorded FROM ", private$t("artifact_disposition"),
                  " WHERE artifact_id = $1::uuid AND disposition = 'replaced'",
-                 " AND successor_artifact_id = $2::uuid"),
+                 " AND successor_artifact_id IN (SELECT ",
+                 private$t("fn_artifact_versions"), "($2::uuid))"),
           list(replaced, out$output_ids[k]))) > 0L
       }
       if (!recorded) out$skipped_replaces <- c(out$skipped_replaces, replaced)

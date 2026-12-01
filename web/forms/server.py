@@ -223,10 +223,22 @@ class Session:
         self.lock = threading.Lock()
         self.created = time.monotonic()
         self.last_used = self.created
+        self.ended = False
 
     def close(self):
+        """End the session. Its connection is never closed under a request
+        of it that holds self.lock on another thread: that request closes it
+        when it is done (with_conn), and none starts on it after this."""
+        self.ended = True
+        if self.lock.acquire(blocking=False):
+            try:
+                self.close_conn()
+            finally:
+                self.lock.release()
+
+    def close_conn(self):
         try:
-            self.conn.close()
+            self.conn.close()       # a second call does nothing
         except Exception:
             pass
 
@@ -239,6 +251,7 @@ class SessionStore:
         self._sessions = {}
         self._lock = threading.Lock()
         self._failures = {}
+        self.clock = time.monotonic     # of the failed sign-ins (a test may set it)
 
     @staticmethod
     def _key(token):
@@ -297,19 +310,28 @@ class SessionStore:
         with self._lock:
             self._expire_locked()
 
-    # Repeated failed sign-ins for one login are slowed down.
+    # Repeated failed sign-ins for one login are slowed down: after
+    # FAILED_LOGIN_LIMIT failures, each less than FAILED_LOGIN_PAUSE after the
+    # one before, sign-ins are refused until FAILED_LOGIN_PAUSE has passed
+    # since the last. Then the count starts again, so a failure now and then
+    # cannot keep a member out.
     def check_failures(self, login):
         with self._lock:
             n, last = self._failures.get(login, (0, 0.0))
-            if n >= FAILED_LOGIN_LIMIT and time.monotonic() - last < FAILED_LOGIN_PAUSE:
+            if n >= FAILED_LOGIN_LIMIT and self.clock() - last < FAILED_LOGIN_PAUSE:
                 return False
             return True
 
     def record_failure(self, login, failed):
         with self._lock:
+            now = self.clock()
+            # A count whose pause has passed is forgotten (also keeps the table small).
+            for k, (_, last) in list(self._failures.items()):
+                if now - last >= FAILED_LOGIN_PAUSE:
+                    del self._failures[k]
             if failed:
                 n, _ = self._failures.get(login, (0, 0.0))
-                self._failures[login] = (n + 1, time.monotonic())
+                self._failures[login] = (n + 1, now)
             else:
                 self._failures.pop(login, None)
 
@@ -1240,6 +1262,12 @@ def make_handler(app):
         app.sessions.record_failure(login, False)
         session = Session(conn, who["session_user"], who["person_id"], who["person_name"],
                           who["can_write"])
+        # The session this browser's cookie named ends now, as at a sign-out:
+        # the new cookie replaces it, so nothing could reach it again, and its
+        # connection would otherwise stay open until its idle limit.
+        old = h._cookie()
+        if old:
+            app.sessions.remove(old)
         token = app.sessions.add(session)
         h._token = token
         extra.append(h._set_cookie(token))
@@ -1265,9 +1293,18 @@ def make_handler(app):
         def wrapped(h, body, extra, write=False):
             s = h._session(write)
             with s.lock:
-                if s.conn.closed:
-                    raise app.psycopg.OperationalError("connection closed")
-                return fn(h, s, body, extra)
+                try:
+                    if s.ended:
+                        # signed out, or in again, since this request found it
+                        raise ApiError(401, "You are signed out. Sign in again; entries not "
+                                            "yet saved are kept in this browser.",
+                                       signed_out=True)
+                    if s.conn.closed:
+                        raise app.psycopg.OperationalError("connection closed")
+                    return fn(h, s, body, extra)
+                finally:
+                    if s.ended:
+                        s.close_conn()      # Session.close found the request running
         return wrapped
 
     def writes(fn):

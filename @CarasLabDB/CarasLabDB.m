@@ -2068,17 +2068,14 @@ classdef CarasLabDB < handle
 
         function pInsert(obj, tableRef, s)
             %PINSERT Build and execute an INSERT from a column->value struct.
-            [cols, vals] = obj.pColsVals(s);
-            sql = "INSERT INTO " + tableRef + " (" + strjoin(cols, ", ") + ...
-                ") VALUES (" + strjoin(vals, ", ") + ");";
-            obj.pExec(sql);
+            %   A struct with no fields inserts a row of the column defaults
+            %   (DEFAULT VALUES): "() VALUES ()" is not SQL.
+            obj.pExec(CarasLabDB.pInsertSql(tableRef, s) + ";");
         end
 
         function idOut = pInsertReturning(obj, tableRef, s, returningCol)
             %PINSERTRETURNING INSERT ... RETURNING <col>; returns that column as string.
-            [cols, vals] = obj.pColsVals(s);
-            sql = "INSERT INTO " + tableRef + " (" + strjoin(cols, ", ") + ...
-                ") VALUES (" + strjoin(vals, ", ") + ") RETURNING " + string(returningCol) + ";";
+            sql = CarasLabDB.pInsertSql(tableRef, s) + " RETURNING " + string(returningCol) + ";";
             T = obj.pWrite(sql);
             if height(T) == 0
                 error("CarasLabDB:insertFailed", "Insert into %s returned no rows.", tableRef);
@@ -2269,7 +2266,8 @@ classdef CarasLabDB < handle
                 % that lost the answer to that send can still add it later.
                 % An input is left out while the event has no edge to it; a
                 % "replaces" row while it has no 'replaced' disposition
-                % naming the output's row.
+                % naming a version of the output's row (a correction of the
+                % event since gives the file a new row).
                 if ~isempty(inputs)
                     R = obj.pSelect("SELECT artifact_id::text AS artifact_id FROM " + ...
                         obj.pT("event_input") + " WHERE event_id = " + litId + ";");
@@ -2293,7 +2291,8 @@ classdef CarasLabDB < handle
                         D = obj.pSelect("SELECT 1 AS recorded FROM " + ...
                             obj.pT("artifact_disposition") + " WHERE artifact_id = " + ...
                             obj.sqlLiteral(r) + "::uuid AND disposition = 'replaced' " + ...
-                            "AND successor_artifact_id = " + obj.sqlLiteral(out.OutputIds(k)) + "::uuid;");
+                            "AND successor_artifact_id IN (SELECT " + obj.pT("fn_artifact_versions") + ...
+                            "(" + obj.sqlLiteral(out.OutputIds(k)) + "::uuid));");
                         recorded = height(D) > 0;
                     end
                     if ~recorded
@@ -3201,9 +3200,15 @@ classdef CarasLabDB < handle
             %   char row. Anything else raises CarasLabDB:invalidVariableValue;
             %   NAME only labels the message. The number is formatted by
             %   sqlLiteral (shortest decimal that reads back as the same
-            %   double), so the numeric column stores the digits typed.
+            %   double), so the numeric column stores the digits typed; an
+            %   integer class (int64, uint64, ...) is written from its own
+            %   digits, never through a double.
             if isnumeric(value) && isscalar(value)
-                v = double(value);
+                if isinteger(value)
+                    v = value;
+                else
+                    v = double(value);
+                end
                 if ~isreal(v) || ~isfinite(v)
                     error("CarasLabDB:invalidVariableValue", ...
                         "Variable '%s' needs a finite real number; NaN, Inf and complex " + ...
@@ -3315,6 +3320,20 @@ classdef CarasLabDB < handle
             vals = strings(1, numel(cols));
             for i = 1:numel(cols)
                 vals(i) = CarasLabDB.sqlLiteral(s.(char(cols(i))));
+            end
+        end
+
+        function sql = pInsertSql(tableRef, s)
+            %PINSERTSQL "INSERT INTO <table> (...) VALUES (...)" for struct S, no terminator.
+            %   A struct with no fields gives "INSERT INTO <table> DEFAULT
+            %   VALUES" (e.g. addProbe with nothing given): an empty column
+            %   list is not SQL.
+            [cols, vals] = CarasLabDB.pColsVals(s);
+            if isempty(cols)
+                sql = "INSERT INTO " + tableRef + " DEFAULT VALUES";
+            else
+                sql = "INSERT INTO " + tableRef + " (" + strjoin(cols, ", ") + ...
+                    ") VALUES (" + strjoin(vals, ", ") + ")";
             end
         end
 
@@ -3516,6 +3535,15 @@ classdef CarasLabDB < handle
             if isnumeric(v)
                 if ~isscalar(v)
                     error("CarasLabDB:scalarExpected", "Numeric SQL values must be scalar.");
+                end
+                if isinteger(v)
+                    % From its own class, never through a double: int64 and
+                    % uint64 hold whole numbers above 2^53 that a double
+                    % cannot (int64(9007199254740993) would become ...992).
+                    % string(), not sprintf("%d"): that prints a uint64
+                    % above intmax("int64") as 1.844674e+19.
+                    out = string(v);
+                    return
                 end
                 if isnan(v)
                     out = "NULL";

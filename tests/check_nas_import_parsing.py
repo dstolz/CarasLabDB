@@ -51,10 +51,32 @@ def expect_problem(fn, code, what):
     fail("%s: expected %s, got no problem" % (what, code))
 
 
+def literal(path):
+    """PATH as the file system is to take it: on Windows the \\\\?\\ form, since Win32
+    drops a trailing space of a name (which a NAS share can hold)."""
+    if os.name == "nt" and isinstance(path, str):
+        # Not os.path.abspath, which drops a trailing space too.
+        full = path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
+        return "\\\\?\\" + full.replace("/", "\\")
+    return path
+
+
 def write(path, data=b""):
+    path = literal(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as fh:
         fh.write(data)
+
+
+def case_sensitive(folder):
+    """Whether two names that differ only in case are two files in FOLDER (not on NTFS)."""
+    probe = os.path.join(folder, "case_probe_" + uuid.uuid4().hex)
+    try:
+        write(os.path.join(probe, "a"), b"a")
+        write(os.path.join(probe, "A"), b"A")
+        return len(os.listdir(probe)) == 2
+    finally:
+        shutil.rmtree(probe, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------- RHD
@@ -615,6 +637,8 @@ def check_tree(root, symlinked):
     check(g.status == "ready" and g.pairing.status == "unpaired"
           and "at least 120 s" in g.pairing.note, "near a short recording: %s" % g.pairing.note)
     for stem in ("subj-id-2000_260408T100000", "SUBJ-ID-2000_260408T100000"):
+        if not case_sensitive(os.path.dirname(root)):
+            break                       # one file on this file system (NTFS): no duplicate
         check(G[bk("SUBJ-ID-2000/" + stem)].hold.reason_code == "epsych_duplicate_session",
               "duplicate spelling %s" % stem)
     for folder, code in (("SUBJ-ID-2000_260404_100000", "rhd_partial_block"),
@@ -741,7 +765,7 @@ def check_ids_and_stability(root, first):
     # A touched file (same bytes, new mtime) changes the signature.
     xml = os.path.join(folder, "settings.xml")
     st = os.stat(xml)
-    os.utime(xml, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
+    os.utime(xml, ns=(st.st_atime_ns, st.st_mtime_ns + 1000))   # NTFS keeps 100 ns steps
     _l, res = scan(root)
     check(ids.signature(by_key(res)[rec.key]) != ids.signature(rec2), "touch changes the signature")
     # A twin added to an ePsych session keeps its key and event id.
@@ -1123,14 +1147,15 @@ def check_d4_odd_entries(tmp):
         check(any(h.path.endswith("_02.rhd") for h in g.held_files)
               and ids.signature(g) != ids.signature(full), "%s .rhd in the signature" % label)
         os.unlink(path)
-    os.rename(away, third + " ")                                  # trailing space
+    os.rename(away, literal(third + " "))                         # trailing space
     g = by_key(scan_root(root))[key]
     check(g.status == "held" and g.hold.reason_code == "path_not_storable",
           "an .rhd named with a trailing space: %s %s" % (g.status, g.hold))
-    os.rename(third + " ", os.path.join(os.fsencode(os.path.dirname(third)).decode(
-        "utf-8", "surrogateescape"), b"caf\xe9.rhd".decode("utf-8", "surrogateescape")))
-    g = by_key(scan_root(root))[key]
-    check(g.status == "held" and g.hold.reason_code == "path_not_storable", "a Latin-1 name")
+    if os.name != "nt":                         # NTFS names are UTF-16: no Latin-1 bytes
+        os.rename(third + " ", os.path.join(os.fsencode(os.path.dirname(third)).decode(
+            "utf-8", "surrogateescape"), b"caf\xe9.rhd".decode("utf-8", "surrogateescape")))
+        g = by_key(scan_root(root))[key]
+        check(g.status == "held" and g.hold.reason_code == "path_not_storable", "a Latin-1 name")
     # ePsych: a twin that is a link holds the session.
     S = E + "/SUBJ-ID-1255/"
     put(root, S + "SUBJ-ID-1255_260709T094800.mat", fixture("epsych_n5_z.mat"))
@@ -1171,7 +1196,9 @@ def check_r2_recordings_in_sight(tmp):
     e = by_key(scan_root(root, ov))[bk("SUBJ-ID-1255/SUBJ-ID-1255_260709T094800")]
     check(e.status == "ready" and any(n.code == "pairing_skipped_recording" for n in e.notes),
           "near a skipped recording: %s %s" % (e.status, [n.code for n in e.notes]))
-    # M3: a ':' in folder names does not break the notes.
+    # M3: a ':' in folder names does not break the notes (no ':' in a Windows name).
+    if os.name == "nt":
+        return
     root = mini(tmp, "r2b")
     recording_folder(root, "S:1", "S:1_260709_095155")
     put(root, E + "/S:1/S:1_260709T094800.mat", fixture("epsych_n1_z.mat"))
@@ -1183,6 +1210,8 @@ def check_r2_recordings_in_sight(tmp):
 
 
 def check_m8_case_conflicts(tmp):
+    if not case_sensitive(tmp):
+        return                          # names differing only in case are one file here
     root = mini(tmp, "m8")
     recording_folder(root, "SUBJ-ID-1255", "SUBJ-ID-1255_260709_095155")
     recording_folder(root, "SUBJ-ID-1255", "SUBj-ID-1255_260709_095155")
@@ -2075,7 +2104,7 @@ def check_openephys(tmp):
     with CountingOpener() as o:
         cold = interpret([listing], {ROOT: root}, KNOWN)
     readers = {e["reader"] for e in cold.headers.values()}
-    check({"oebin/1", "oecontinuous/1", "nwb/1"} <= readers, "readers cached: %s" % readers)
+    check({"oebin/2", "oecontinuous/2", "nwb/1"} <= readers, "readers cached: %s" % readers)
     for entry in cold.headers.values():
         ids.canonical_json(entry)
     loaded = cache.HeaderCache({k: json.loads(json.dumps(v)) for k, v in cold.headers.items()})
@@ -2116,6 +2145,147 @@ def check_openephys(tmp):
     check(tried > 100, "hostile openephys entries tried: %d" % tried)
 
 
+def _struct_var(name, dims):
+    """An uncompressed miMATRIX: a struct array of DIMS with no field."""
+    def el(t, data):
+        return struct.pack("<II", t, len(data)) + data + b"\0" * (-len(data) % 8)
+    body = (el(6, struct.pack("<II", 2, 0)) + el(5, struct.pack("<%di" % len(dims), *dims))
+            + el(1, name.encode()) + el(5, struct.pack("<i", 0)) + el(1, b""))
+    return struct.pack("<II", 14, len(body)) + body
+
+
+def check_hostile_numbers(tmp):
+    """A number in a file too large to convert holds that file, quickly; never the run."""
+    import io
+    import time
+    from nas_import import openephys as oe
+    started = time.monotonic()
+    rates = ("1e99999", "1e999999999999999999999", "1e9999999", "1e-99999", "1e13",
+             "0.0000001", "3" * 33, "30000." + "0" * 40, '"%s"' % ("9" * 20000))
+    for rate in rates:
+        data = oebin_text([("a", rate, 1)])
+        expect_problem(lambda: oe.read_oebin(io.BytesIO(data), len(data)),
+                       "openephys_oebin_bad", "oebin sample_rate %s" % rate[:30])
+    for rate in ("1e12", "0.000001", "1" + "0" * 11 + "." + "0" * 19):
+        data = oebin_text([("a", rate, 1)])
+        oe.read_oebin(io.BytesIO(data), len(data))            # the bounds themselves are read
+    for rate in ("1e5000", "1e-5000", "1e999999999999999999999", "1e13"):
+        data = cont_file(1, rate=rate)
+        expect_problem(lambda: oe.read_continuous(io.BytesIO(data), len(data)),
+                       "openephys_continuous_bad", ".continuous sampleRate %s" % rate)
+    for text in ("10000000000000/1", "1/10000000"):
+        try:
+            oe.rate_from_text(text)
+            fail("a cached rate a read refuses was accepted: %s" % text)
+        except ValueError:
+            pass
+    # MAT: a struct array with no field claims as many elements as its dimensions say.
+    head = b"MATLAB 5.0 MAT-file, a test".ljust(116, b" ") + b"\0" * 8 + b"\x00\x01IM"
+    info = _struct_var("Info", [1, 1])
+    for dims in ([2 ** 31 - 1] * 2, [2 ** 31 - 1] * 600):
+        data = head + _struct_var("Data", dims) + info
+        expect_problem(lambda: mat_bytes(data), "mat_corrupt", "MAT dims %d x 2^31-1" % len(dims))
+        expect_problem(lambda: mat5.verify_file(io.BytesIO(data), len(data)), "mat_corrupt",
+                       "MAT verify dims %d x 2^31-1" % len(dims))
+    data = head + _struct_var("Data", [65536, 65536]) + info             # 2^32: a MATLAB size
+    expect_problem(lambda: mat5.epsych_trials(mat_bytes(data)), "mat_corrupt", "2^32 trials")
+    check(mat5.epsych_trials(mat_bytes(head + _struct_var("Data", [1, 7]) + info)) == 7,
+          "a struct without fields still counts its trials")
+    check(time.monotonic() - started < 10, "hostile numbers took %.1f s" % (time.monotonic()
+                                                                           - started))
+
+    # Through the interpretation: the bad recordings are held, the good one beside them is ready.
+    root = os.path.join(tmp, "hostile")
+    pre = O + "/SUBJ-ID-1255/"
+    put(root, pre + "2026-03-01_12-00-00/structure.oebin", oebin_text([("a", "30000", 1)]))
+    put(root, pre + "2026-03-01_12-00-00/continuous/a/continuous.dat", b"\0" * 60)
+    for k, rate in enumerate(("1e99999", "1e999999999999999999999", "1e9999999",
+                              '"%s"' % ("9" * 20000))):
+        folder = pre + "2026-03-%02d_12-00-00/" % (k + 2 if k < 3 else 6)
+        put(root, folder + "structure.oebin", oebin_text([("a", rate, 1)]))
+        put(root, folder + "continuous/a/continuous.dat", b"\0" * 60)
+    put(root, pre + "2026-03-05_12-00-00/100_CH1.continuous", cont_file(1, rate="1e5000"))
+    started = time.monotonic()
+    res = interpret([walk.walk(root, O_SPEC)], {ROOT: root}, KNOWN)
+    check(time.monotonic() - started < 10, "the interpretation took %.1f s"
+          % (time.monotonic() - started))
+    G = by_key(res)
+    key = "recording:%s:%s%s" % (ROOT, pre, "%s")
+    check(G[key % "2026-03-01_12-00-00"].status == "ready", "the good recording is ready")
+    for day, code in (("02", "openephys_oebin_bad"), ("03", "openephys_oebin_bad"),
+                      ("04", "openephys_oebin_bad"), ("05", "openephys_continuous_bad"),
+                      ("06", "openephys_oebin_bad")):
+        g = G[key % ("2026-03-%s_12-00-00" % day)]
+        check(g.status == "held" and g.hold.reason_code == code,
+              "recording of 2026-03-%s: %s %s" % (day, g.status, g.hold))
+    held = G[key % "2026-03-06_12-00-00"].hold.sentence
+    check(len(held) <= cache.SENTENCE_MAX + 100, "a 20000-digit text kept as a %d-character "
+          "reason" % len(held))
+
+    # The safety net: anything else a reader raises holds the file, and is not cached.
+    f = walk.walk(root, O_SPEC).files[0]
+    real = oe.read_oebin
+    for raised in (ValueError("Exceeds the limit (4300 digits)"), RecursionError(),
+                   MemoryError(), OverflowError("x"), struct.error("unpack"), KeyError("k"),
+                   __import__("decimal").InvalidOperation()):
+        def boom(fh, size, raised=raised):
+            raise raised
+        oe.read_oebin = boom
+        try:
+            reader = cache.HeaderReader(ROOT, root)
+            exc = expect_problem(lambda: reader.read(f, "oebin"), "openephys_oebin_bad",
+                                 "a reader raising %r" % raised)
+            check(type(raised).__name__ in exc.sentence and reader.fresh == {},
+                  "unforeseen %r: %s; cached %s" % (raised, exc.sentence, reader.fresh))
+        finally:
+            oe.read_oebin = real
+    for raised in (OSError(5, "I/O error"), KeyboardInterrupt()):
+        def boom(fh, size, raised=raised):
+            raise raised
+        oe.read_oebin = boom
+        try:
+            cache.HeaderReader(ROOT, root).read(f, "oebin")
+            fail("%r became a hold" % raised)
+        except content.ContentProblem as exc:          # an OSError: transient, as ever
+            check(isinstance(raised, OSError) and exc.code == "unreadable_file",
+                  "%r: %s" % (raised, exc.code))
+        except KeyboardInterrupt:
+            check(isinstance(raised, KeyboardInterrupt), "KeyboardInterrupt")
+        finally:
+            oe.read_oebin = real
+
+
+def check_zone_mismatch(tmp):
+    """A pairing of two time zones is refused before anything is read, and check tells it."""
+    from nas_import import engine
+    from nas_import.database import Directory
+    root = mini(tmp, "zones")
+    for zone in ("America/Chicago", "US/Eastern"):
+        specs = [SPECS[0], dataclasses.replace(SPECS[1], time_zone=zone)]
+        try:
+            interpret([walk.walk(root, s) for s in specs], {ROOT: root}, KNOWN)
+            fail("a pairing of America/New_York with %s was accepted" % zone)
+        except ValueError as exc:
+            check(all(t in str(exc) for t in (E, I, zone, "America/New_York")),
+                  "the refusal does not name both directories and zones: %s" % exc)
+    interpret([walk.walk(root, s) for s in SPECS], {ROOT: root}, KNOWN)       # one zone: fine
+
+    def d(id_, path, layout, zone, pair_with=None, mode="register"):
+        return Directory(id_, 1, ROOT, path, layout, "RIG3", pair_with, zone, 0, mode)
+    same = [d(1, E, "epsych", "America/New_York"), d(2, I, "intan", "America/New_York", 1)]
+    check(engine.pairing_problems(same) == [], "one zone is no problem")
+    two = [d(1, E, "epsych", "America/New_York"), d(2, I, "intan", "US/Eastern", 1)]
+    told = engine.pairing_problems(two)
+    check(len(told) == 1 and "US/Eastern" in told[0] and "America/New_York" in told[0]
+          and "1 %s:%s" % (ROOT, E) in told[0] and "2 %s:%s" % (ROOT, I) in told[0],
+          "check's sentence: %s" % told)
+    check(len(engine.pairing_problems([two[0], dataclasses.replace(two[1], mode="off")])) == 1,
+          "a directory in use judged with an off partner of another zone is told")
+    check(engine.pairing_problems([dataclasses.replace(two[0], mode="off"),
+                                   dataclasses.replace(two[1], mode="off")]) == [],
+          "two directories both off are not told")
+
+
 def main():
     check_rhd()
     check_mat()
@@ -2153,6 +2323,8 @@ def main():
         check_e_hooks(tmp)
         check_intan_split(tmp)
         check_openephys(tmp)
+        check_hostile_numbers(tmp)
+        check_zone_mismatch(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("check_nas_import_parsing: OK")

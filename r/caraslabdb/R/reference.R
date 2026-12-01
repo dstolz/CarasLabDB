@@ -33,7 +33,7 @@ CarasLabDB$set("public", "add_person", function(full_name, email = NULL, role = 
   values <- list(full_name = required(as_text(full_name, "full_name"), "full_name"))
   values <- set_if(values, "email", as_text(email, "email"))
   values <- set_if(values, "role", as_text(role, "role"))
-  values$is_active <- required(as_flag(is_active, "is_active"), "is_active")
+  values$is_active <- flag_or(is_active, "is_active", TRUE)
   private$insert_returning("person", values, "person_id")
 })
 
@@ -106,7 +106,7 @@ CarasLabDB$set("public", "add_project", function(name, description = NULL, start
   values <- list(name = required(as_text(name, "name"), "name"))
   values <- set_if(values, "description", as_text(description, "description"))
   values <- set_if(values, "started_on", as_date(started_on, "started_on"))
-  values$is_active <- required(as_flag(is_active, "is_active"), "is_active")
+  values$is_active <- flag_or(is_active, "is_active", TRUE)
   values <- set_if(values, "created_by", private$by(created_by, "created_by"))
   values <- set_if(values, "protocol_ids", as_text(protocol_ids, "protocol_ids"))
   values <- set_if(values, "notes", as_text(notes, "notes"))
@@ -205,7 +205,7 @@ CarasLabDB$set("public", "add_project_artifact", function(
   check_member(kind, c("file", "google_doc", "google_sheet", "url", "other"), "kind")
   values <- list(project_id = required(check_uuid(project_id, "project_id"), "project_id"),
                  title = required(as_text(title, "title"), "title"),
-                 kind = required(as_text(kind, "kind"), "kind"))
+                 kind = text_or(kind, "kind", "file"))
   values <- set_if(values, "content_type", as_text(content_type, "content_type"))
   values <- set_if(values, "uri", as_text(uri, "uri"))
   values <- set_if(values, "storage_root_id", as_integer(storage_root_id, "storage_root_id"))
@@ -278,7 +278,7 @@ CarasLabDB$set("public", "add_subject", function(
   check_member(sex, c("M", "F", "U"), "sex")
   values <- list(subject_id = required(as_text(subject_id, "subject_id"), "subject_id"),
                  project_id = required(check_uuid(project_id, "project_id"), "project_id"),
-                 sex = required(as_text(sex, "sex"), "sex"))
+                 sex = text_or(sex, "sex", "U"))
   values <- set_if(values, "species_code", as_text(species_code, "species_code"))
   values <- set_if(values, "strain", as_text(strain, "strain"))
   values <- set_if(values, "genotype", as_text(genotype, "genotype"))

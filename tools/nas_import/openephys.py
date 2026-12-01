@@ -22,8 +22,10 @@ the layout does that arithmetic. Events and spikes are not read. Refused
 not UTF-8 JSON, a top level that is not an object, a ``continuous`` that is
 not a list, an entry without a usable folder name (empty, ``.`` or ``..``,
 a backslash, an empty component), a rate that is not a positive finite
-number, no channel, a ``num_channels`` that disagrees, two entries naming
-one folder.
+number, or is outside :data:`RATE_MIN` to :data:`RATE_MAX` Hz or written
+with more than :data:`RATE_DIGITS_MAX` digits (decided before any arithmetic,
+:func:`rate_problem`), no channel, a ``num_channels`` that disagrees, two
+entries naming one folder.
 
 **Open Ephys format** (``*.continuous``, one file per channel): a 1024-byte
 ASCII header of ``header.<key> = <value>;`` fields, then records of 2070
@@ -31,7 +33,8 @@ bytes: an int64 timestamp, a uint16 sample count (1024), a uint16 recording
 number, 1024 big-endian int16 samples and a 10-byte marker.
 :func:`read_continuous` requires ``format = 'Open Ephys Data Format'``, a
 ``version`` of at least 0.2 (the record holds the recording number from
-0.2 on), ``sampleRate`` a positive decimal, ``blockLength`` and
+0.2 on), ``sampleRate`` a positive decimal within the same bounds as the
+binary format's rate, ``blockLength`` and
 ``header_bytes``, when given, 1024, a size that is the header plus whole
 records (``openephys_partial_record`` otherwise), and a sample count of 1024
 in the first and the last record. It gives the rate (exact, as written) and
@@ -55,8 +58,8 @@ from .content import ContentProblem
 
 # Versions of what each reader makes of a file's bytes (cache.py): raise one
 # whenever its result for the same bytes could change.
-OEBIN_READER = "oebin/1"
-CONTINUOUS_READER = "oecontinuous/1"
+OEBIN_READER = "oebin/2"
+CONTINUOUS_READER = "oecontinuous/2"
 NWB_READER = "nwb/1"
 
 OEBIN_MAX = 16 * 1024 * 1024            # bytes; a larger structure.oebin is refused
@@ -68,6 +71,14 @@ CONTINUOUS_MIN_VERSION = Decimal("0.2")
 HDF5_SIGNATURE = b"\x89HDF\r\n\x1a\n"
 FOLDER_MAX = 4096                       # characters of a cached folder name
 RATE_TEXT_MAX = 128                     # characters of a cached "num/den"
+# The sample rates accepted, decided from the number as written BEFORE any
+# arithmetic: a rate of 1e99999 would take seconds to expand into a Fraction and
+# then could not be written as text at all. Generous for any acquisition system
+# (a microhertz to a terahertz, 32 significant digits, where a double has 17);
+# with these bounds a rate's "num/den" text stays well under RATE_TEXT_MAX.
+RATE_MIN = Decimal("0.000001")          # Hz
+RATE_MAX = Decimal("1000000000000")     # Hz
+RATE_DIGITS_MAX = 32                    # digits of the number as written
 
 
 class OpenEphysProblem(ContentProblem):
@@ -100,14 +111,45 @@ def _reject_constant(name):
     raise ValueError("%s is not a number" % name)
 
 
+def rate_problem(value) -> str | None:
+    """Why VALUE (a positive int, or a positive finite Decimal as written) is not a sample
+    rate this reader accepts; None when it is.
+
+    Decided by comparison and by counting digits only -- no arithmetic -- so a
+    number like 1e99999 costs nothing (see RATE_MIN, RATE_MAX, RATE_DIGITS_MAX).
+    """
+    if isinstance(value, Decimal) and len(value.as_tuple().digits) > RATE_DIGITS_MAX:
+        return "is written with more than %d digits" % RATE_DIGITS_MAX
+    if type(value) is int:
+        inside = int(RATE_MIN) <= value <= int(RATE_MAX)
+    else:
+        inside = RATE_MIN <= value <= RATE_MAX
+    if not inside:
+        return "is outside %s to %s Hz" % (RATE_MIN, RATE_MAX)
+    return None
+
+
 def _rate(value, what: str) -> Fraction:
     if type(value) is int or isinstance(value, Decimal):
         if isinstance(value, Decimal) and not value.is_finite():
             raise _bad("%s: sample_rate %s is not a finite number" % (what, value))
-        rate = Fraction(value)
-        if rate > 0:
-            return rate
+        if value > 0:
+            why = rate_problem(value)
+            if why is not None:
+                raise _bad("%s: sample_rate %s %s" % (what, _shown_number(value), why))
+            return Fraction(value)
     raise _bad("%s: sample_rate %r is not a positive number" % (what, value))
+
+
+def _shown_number(value) -> str:
+    """VALUE for a sentence: as written when short, else its first digits and its size."""
+    text = str(value)
+    if len(text) <= 40:
+        return text
+    if isinstance(value, Decimal):
+        return "%s... (%d digits, magnitude 1E%+d)" % (text[:20], len(value.as_tuple().digits),
+                                                       value.adjusted())
+    return "%s... (%d digits)" % (text[:20], len(text))
 
 
 def folder_problem(folder: str) -> str | None:
@@ -134,6 +176,8 @@ def read_oebin(fh, size: int) -> tuple[OebinStream, ...]:
         doc = json.loads(text, parse_float=Decimal, parse_constant=_reject_constant)
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise _bad("not UTF-8 JSON: %s" % str(exc)[:200]) from None
+    except ArithmeticError:            # decimal.InvalidOperation: a number Decimal cannot hold
+        raise _bad("a JSON number beyond what a decimal can hold") from None
     if not isinstance(doc, dict):
         raise _bad("the top level is not a JSON object")
     entries = doc.get("continuous", [])
@@ -184,6 +228,8 @@ def rate_from_text(text) -> Fraction:
     rate = Fraction(int(num), int(den))
     if rate_text(rate) != text:
         raise ValueError("rate is not in lowest terms")
+    if not RATE_MIN <= rate <= RATE_MAX:
+        raise ValueError("rate is outside what a read accepts")
     return rate
 
 
@@ -273,6 +319,9 @@ def read_continuous(fh, size: int) -> ContinuousHeader:
     rate = _decimal(fields.get("sampleRate"), "sampleRate")
     if rate <= 0:
         raise _cbad("sampleRate %s is not positive" % rate)
+    why = rate_problem(rate)
+    if why is not None:
+        raise _cbad("sampleRate %s %s" % (_shown_number(rate), why))
     records, rest = divmod(size - CONTINUOUS_HEADER, CONTINUOUS_RECORD)
     if rest:
         raise OpenEphysProblem(

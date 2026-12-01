@@ -94,6 +94,13 @@ SELECT name, label, units, value_type, applies_to FROM lab.variable;
 --  probe depth | Probe Depth | um    | number     | {event,artifact,subject,session,project}
 ```
 
+When two people use a new name for the first time at the same moment, one
+of them defines it and the other's call waits for that definition, then
+compares its value type and units with it like any existing definition: a
+value in `mm` is refused for a variable just defined in `um`
+(`variable probe depth is already defined as a number in um; asked for a
+number in mm`), never filed under it.
+
 **Later uses just set a value.** Units may be omitted (the variable's own
 apply); label and description are not changed by this call (edit the
 definition, §5):
@@ -184,7 +191,8 @@ SELECT lab.fn_unset_variable('session', 'cccccccc-0000-0000-0000-000000000003', 
 ```
 
 **Edit a definition** in place: `label`, `description` and `retired_at` are
-editable by any `lab_rw` member, `applies_to` may only grow once there are
+editable by any `lab_rw` member (except `retired_at` of the reserved
+`entry note`, §9), `applies_to` may only grow once there are
 values, and every edit is kept in `lab.row_history`:
 
 ```sql
@@ -358,7 +366,9 @@ value, units) and have a Variables view of the definitions.
 
 **Forms (`web/forms/`).** Each field of a form template is bound to a
 variable; an entry's values are variables on its `observation` event, and
-its note is the reserved variable `entry note`. Publishing a template
+its note is the reserved variable `entry note`, whose type, units,
+`applies_to` and `retired_at` can never be changed (by anyone; its label and
+description can). Publishing a template
 defines the variables its fields name (for events) and adds `event` to an
 existing variable's `applies_to`; the builder shows an existing variable's
 type and units, which the field must match, and once published they are

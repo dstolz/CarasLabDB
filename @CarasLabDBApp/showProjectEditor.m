@@ -762,7 +762,10 @@ function showProjectEditor(obj, mode, projectId)
             % A pasted Google link says what it is.
             L.Kind = local_kindOfLink(L.Loc);
         end
-        problem = local_linkProblem(L, NONE);
+        % The scheme is asked of a link added, or whose location or kind is changed:
+        % one stored without (the API allows it) can still have its title corrected.
+        checkScheme = isempty(k) || L.Kind ~= links.Kind(k) || L.Loc ~= links.Uri(k);
+        problem = local_linkProblem(L, NONE, checkScheme);
         if strlength(problem) > 0
             uialert(f, problem, "Link not saved");
             return
@@ -1156,8 +1159,9 @@ function s = local_location(kind, loc, root, roots)
     end
 end
 
-function problem = local_linkProblem(L, none)
+function problem = local_linkProblem(L, none, checkScheme)
     %LOCAL_LINKPROBLEM Why the typed link cannot be saved ("" if it can).
+    %   CHECKSCHEME false leaves out the scheme test (a stored link's other edits).
     problem = "";
     if strlength(L.Title) == 0
         problem = "Type a title for the link.";
@@ -1169,7 +1173,7 @@ function problem = local_linkProblem(L, none)
         end
     elseif strlength(L.Loc) == 0
         problem = "Type or paste the link.";
-    elseif L.Kind ~= "other" && isempty(regexp(char(L.Loc), '^[A-Za-z][A-Za-z0-9+.\-]*:\S', 'once'))
+    elseif checkScheme && L.Kind ~= "other" && isempty(regexp(char(L.Loc), '^[A-Za-z][A-Za-z0-9+.\-]*:\S', 'once'))
         problem = "A link starts with its scheme, for example https://. This one is" + ...
             newline + newline + "    " + L.Loc + newline + newline + ...
             "Paste the whole address, or choose the kind Other for a location that is not a link.";

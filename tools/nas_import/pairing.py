@@ -6,7 +6,10 @@ lines 466-533, and its callers, lines 253-310), with its default options
 MinRecordingDuration 2 min.
 
 * Times are the wall-clock times of the names, compared as unzoned times,
-  as findCopySessions compares them; whole seconds.
+  as findCopySessions compares them; whole seconds. So the two directories
+  must have one time zone: a pairing of two zones (two spellings of one
+  zone included) is refused before anything is read (:func:`zone_mismatch`,
+  checked by ``interpret``).
 * An ePsych session is a candidate for a recording of the same subject when
   ``-MaxLeadTime <= dt <= MaxLagTime``, dt = ePsych start - recording start,
   both ends inclusive (line 479: ``dt >= -opts.MaxLeadTime & dt <=
@@ -95,6 +98,24 @@ class PairResult:
     ambiguous_sessions: frozenset
     short: frozenset                # recording keys too short to pair
     candidates: dict                # key -> list of (other key, dt), for notes
+
+
+def zone_mismatch(name: str, zone: str, other_name: str, other_zone: str) -> str | None:
+    """Why directory NAME (time zone ZONE) cannot pair with OTHER_NAME (OTHER_ZONE); None
+    when the zones are the same text.
+
+    Pairing compares the wall-clock times of the two directories' names as one
+    clock, and each event is stored at its own directory's zone: two zones would
+    mispair sessions and put an event in a session hours away. Two names of one
+    zone are refused as well (which zones are the same is not this module's to
+    decide); nothing is guessed.
+    """
+    if zone == other_zone:
+        return None
+    return ("%s (time zone %s) pairs with %s (time zone %s): a pairing compares the "
+            "wall-clock times of both directories' names as one clock, so both must name the "
+            "same time zone, written the same (two names of one zone are refused too); "
+            "nothing is paired or registered until they do" % (name, zone, other_name, other_zone))
 
 
 def pair_subject(recordings: Sequence[Recording], sessions: Sequence[Session]) -> PairResult:

@@ -190,6 +190,31 @@ try:
             % drift.quote_ident(owner))
         print("ok   unchanged, as the owner role given CREATEDB: exit 0")
 
+    # 1b. Line endings are not compared: every function of the database
+    # re-created with CR LF in its body, as psql -f installs it from a
+    # Windows checkout, is still "no differences" (made here, so that it
+    # runs the same on Linux).
+    sql(prod, r"""
+        DO $$
+        DECLARE f oid; n int := 0;
+        BEGIN
+            FOR f IN SELECT p.oid FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
+                     WHERE s.nspname = 'lab' AND p.prokind = 'f' LOOP
+                EXECUTE replace(pg_get_functiondef(f), E'\n', E'\r\n');
+                n := n + 1;
+            END LOOP;
+            IF n < 10 THEN RAISE EXCEPTION 'only % functions re-created', n; END IF;
+        END $$;
+        """, role=owner)
+    if pg.query(prod, "SELECT count(*) FROM pg_proc p JOIN pg_namespace s ON s.oid = "
+                      "p.pronamespace WHERE s.nspname = 'lab' AND p.prosrc LIKE '%' || "
+                      "chr(13) || '%'") in ([("0",)], []):
+        fail("no function body of the database holds a carriage return")
+    code, out, err = tool()
+    expect(code, out, err, 0, ["check_schema_drift: OK: database %s matches" % prod])
+    status(0)
+    print("ok   function bodies with CR LF line endings: exit 0 (line endings are not compared)")
+
     # 2. The deployment guide's grants by name.
     sql(prod, """
         GRANT INSERT ON lab.scan_run, lab.scan_run_result, lab.scan_file TO %(s)s;

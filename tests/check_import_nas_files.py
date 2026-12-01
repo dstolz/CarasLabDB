@@ -2142,7 +2142,9 @@ def a_name_the_database_cannot_store_holds_its_group_and_is_reported_not_remembe
     folder = next(iter(rec)).rsplit("/", 1)[0]
     odd = [w.write(folder + "/caf\u00e9.txt", b"nfc"),          # one code point
            w.write(folder + "/cafe\u0301 2.txt", b"nfd"),        # e and a combining accent
-           w.write(folder + "/what?.txt", b"reserved"),
+           # '?' is refused by the database and by NTFS: there, a fullwidth one.
+           w.write(folder + ("/what？.txt" if os.name == "nt" else "/what?.txt"),
+                   b"reserved"),
            w.write(I + "/r\u00e9sum\u00e9.txt", b"loose")]
     shown = set(odd)
     try:
@@ -3463,6 +3465,118 @@ def open_ephys_recordings_register_with_the_values_every_stream_agrees_on():
           "applied values: %s" % recording_event(w2, rec))
     w.off()
     w2.off()
+
+
+def last_report(w, directory):
+    """The rows of the latest CSV report of DIRECTORY's runs."""
+    names = sorted(n for n in os.listdir(w.reports)
+                   if n.endswith(".csv") and "_dir%d_" % directory in n)
+    check(names, "no report of directory %d" % directory)
+    with open(os.path.join(w.reports, names[-1]), encoding="utf-8", newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+@named
+def a_number_no_reader_can_convert_holds_its_recording_never_the_run():
+    """A sample rate of 1e99999 (or more than a decimal holds) holds that recording; the
+    recordings beside it register after the usual wait, and no run fails."""
+    w = World("hostile")
+    o = w.directory(O, "openephys")
+    s = w.subject()
+    good = oe_binary(w, "%s/%s/2026-03-01_12-00-00" % (O, s), [(P.RHYTHM, "30000", 4, 30000)])
+    bad = {}
+    for day, rate in (("02", "1e99999"), ("03", "1e999999999999999999999"), ("04", "1e9999999")):
+        bad[day] = oe_binary(w, "%s/%s/2026-03-%s_12-00-00" % (O, s, day),
+                             [(P.RHYTHM, rate, 4, 10)])
+    rel = "%s/%s/2026-03-05_12-00-00/100_CH1.continuous" % (O, s)
+    legacy = {w.write(rel, P.cont_file(2, rate="1e5000", salt=(TAG + rel).encode())): None}
+    started = time.time()
+    code, out = w.run(o)
+    check(code == 0 and w.last(o)["outcome"] == "ok" and not w.artifacts(),
+          "the first sighting: %d %s" % (code, out))
+    w.ok(o)
+    check(time.time() - started < 60, "two runs took %.0f s" % (time.time() - started))
+    check(set(w.artifacts()) == set(good), "registered %s" % sorted(set(w.artifacts()) ^ set(good)))
+    for day, files in bad.items():
+        oebin = [p for p in files if p.endswith("structure.oebin")]
+        check(statuses(w, files) == ["held"] and codes(w, oebin) == ["openephys_oebin_bad"],
+              "the recording of 2026-03-%s: %s %s" % (day, statuses(w, files), codes(w, oebin)))
+    check(statuses(w, legacy) == ["held"] and codes(w, legacy) == ["openephys_continuous_bad"],
+          "the .continuous of 1e5000 Hz: %s" % codes(w, legacy))
+    last = w.last(o)
+    check(last["outcome"] == "ok" and last["groups_registered"] == 1 and last["groups_held"] == 4,
+          "the run: %s" % last)
+    steady(w, o)
+    w.off()
+
+
+@named
+def a_group_whose_every_file_to_write_is_held_is_counted_and_reported_held():
+    """A registered recording whose settings.xml now holds other bytes: the group writes
+    only a held row, so it is a held group, not a registered one."""
+    w = World("onlyheld")
+    d = w.directory(I, "intan")
+    s = w.subject()
+    rec = recording(w, s, "260307_101800", blocks=SHORT)
+    folder = next(iter(rec)).rsplit("/", 1)[0]
+    w.ok(d, times=2)
+    check(set(w.artifacts()) == set(rec), "registered %s" % sorted(w.artifacts()))
+    xml = w.write(folder + "/settings.xml", ("<other bytes %s/>" % TAG).encode())
+    w.ok(d)                                     # seen changed: pending
+    w.ok(d)                                     # read: other bytes at a registered path
+    mem = w.memory()
+    last = w.last(d)
+    check(mem[xml]["status"] == "held" and mem[xml]["code"] == "content_changed",
+          "the replaced settings.xml: %s" % mem[xml])
+    check(last["outcome"] == "ok" and last["groups_registered"] == 0 and last["groups_held"] == 1
+          and last["files_registered"] == 0 and last["files_known"] == 0
+          and last["files_held"] == 1, "counted as %s" % {
+              k: last[k] for k in ("groups_registered", "groups_held", "files_registered",
+                                   "files_known", "files_held")})
+    rows = [r for r in last_report(w, d) if r["what"] == "group"]
+    check([(r["action"], r["reason_code"]) for r in rows] == [("held", "content_changed")],
+          "the report says %s" % [(r["action"], r["reason_code"]) for r in rows])
+    steady(w, d)
+    w.off()
+
+
+@named
+def a_pairing_of_two_time_zones_fails_both_searches_and_check_tells_it():
+    w = World("zones")
+    e, i = w.pair()
+    s = w.subject()
+    rec = recording(w, s, "260307_101800")
+    beh = session(w, s, "260307T101500")
+    # A zone every server knows: an alias such as US/Eastern is not in every tzdata
+    # (two names of one zone are judged in check_nas_import_parsing.py, without a database).
+    conn.execute("UPDATE lab.scan_directory SET time_zone = 'America/Chicago' "
+                 "WHERE scan_directory_id = %s", (i,))
+    for d in (i, e):
+        code, out = w.run(d)
+        last = w.last(d)
+        check(code == 1 and last["outcome"] == "failed" and "America/Chicago" in last["message"]
+              and ZONE in last["message"] and I in last["message"] and E in last["message"],
+              "a run of directory %d: %d %s / %s" % (d, code, out, last["message"]))
+    check(not w.memory() and not w.artifacts(), "a failed run wrote memory rows or artifacts")
+    code, out = tool("check")
+    check(code == 1 and "PROBLEM %d %s:%s (time zone America/Chicago) pairs with %d %s:%s (time zone %s)"
+          % (i, w.name, I, e, w.name, E, ZONE) in out, "check: %d %s" % (code, out))
+    code, out, plan = scan(w, i, e)
+    check(code == 1 and sorted(r["directory"] for r in plan_of(plan) if r["type"] == "failed")
+          == sorted([i, e]), "scan: %d %s" % (code, out))
+    # A searched directory's zone is frozen: the one with the wrong zone is turned off and
+    # listed again with the right one. The pair is then searched as usual.
+    conn.execute("UPDATE lab.scan_directory SET mode = 'off' WHERE scan_directory_id = %s", (i,))
+    i = w.directory(I, "intan", pair_with=e)
+    w.ok(i, e, times=2)
+    w.ok(e)
+    code, out = tool("check")
+    check("time zone" not in out, "check after the fix: %s" % out)
+    arts = w.artifacts()
+    check(set(arts) == set(rec) | set(beh)
+          and {arts[p]["session"] for p in beh} == {arts[p]["session"] for p in rec},
+          "after the zones agree: %s" % sorted(arts))
+    w.off()
 
 
 def audit_statements():

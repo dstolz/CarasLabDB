@@ -86,7 +86,9 @@ Each has these actions:
   replaces it in the list and the CSV. A correction keeps the form version
   the entry was made on. A value it leaves unchanged is kept even when its
   variable has been retired since; a changed one of a retired variable is
-  refused. While a correction is being saved, a change of the same entry's
+  refused. The session time and a date-and-time field that you leave as
+  shown are sent back exactly as stored (seconds, offset and all); only one
+  you change is taken from the box, to the minute, in your time zone. While a correction is being saved, a change of the same entry's
   note or tags waits for it, and is then refused: the entry has been
   corrected, so the change belongs on the correction.
 - **Note** (or Ctrl+E on a row that has focus) changes the note without a
@@ -484,7 +486,9 @@ the database:
   minutes, when the network comes back, when the page is shown again, and
   on *Send now*.
 - Sending again is safe. The page gives the entry its id before the first
-  send, and the database recognises an entry it already has (§9).
+  send, and the database recognises an entry it already has (§9). A send
+  with no answer after three minutes is given up like one that could not
+  reach the server, and sent again later.
 - An entry is sent only while its author is signed in. Entries of another
   login wait for that login. A browser has one sign-in for all its tabs:
   when someone signs in in another tab, a tab still showing the earlier
@@ -492,7 +496,11 @@ the database:
   shows the sign-in again, and the entry waits in the outbox until its
   author signs in again.
 - The **Unsent** tab lists what is waiting. *Download (JSON)* and *Download
-  (CSV)* save a copy; a JSON copy can be imported again (§7.3).
+  (CSV)* save a copy; a JSON copy can be imported again (§7.3). *Discard*
+  never takes out an item while it is being sent (from any tab): it waits
+  for that send. If the send failed, the item is discarded; if it reached
+  the database, the entry is recorded, and the page says so instead (withdraw
+  it from the entry list if it should not stand).
 - The page warns before you close it while anything is unsent.
 - Note changes go through the outbox too. Withdrawing an entry and setting
   a baseline weight (§2.3) need the server.
@@ -596,10 +604,18 @@ to move unsent entries from a computer whose browser cannot reach the server.
   cannot sign in.
 - The session cookie is `HttpOnly`, `SameSite=Strict` and, when deployed,
   `Secure` with the `__Host-` prefix. A session ends at sign-out, after 30
-  minutes without a request, after 12 hours, or when its connection is lost.
+  minutes without a request, after 12 hours, when its connection is lost,
+  or when the browser signs in again (in any tab, as any login): the new
+  sign-in replaces the browser's cookie, so the session the cookie named is
+  ended and its connection closed (once a request of it that is still
+  running has finished). A sign-in that fails leaves it alone.
   A statement that fails on a working connection (a timeout, a deadlock)
   does not end it: the request is answered `503`, to be tried again.
-  Repeated wrong passwords for one login are slowed down.
+  Repeated wrong passwords for one login are slowed down: after 5 failures,
+  each within 30 seconds of the one before, sign-ins for that login are
+  refused until 30 seconds have passed since the last; then the count
+  starts again, so an occasional wrong password (anyone's) never keeps a
+  member out.
 - Every request that changes something must carry `X-CarasLab-Forms: 1` and
   come from the page's own origin. It also names the login the page shows
   (`X-CarasLab-Login`; for an entry from the outbox, its author's). A

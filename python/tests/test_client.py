@@ -943,6 +943,28 @@ def test_tag_filters(world):
     assert set(db.find_by_tags("artifact", tags=topic, active_only=False)) == {b, c, newer}
 
 
+def test_a_flag_or_choice_given_as_none_takes_the_column_default(world):
+    db = world.db
+    person = db.add_person(full_name=unique("P"), is_active=None)
+    assert world.text("SELECT is_active::text AS v FROM lab.person WHERE person_id = %s",
+                      [person]) == "true"
+    project = db.add_project(name=unique("proj"), is_active=None)
+    assert world.text("SELECT is_active::text AS v FROM lab.project WHERE project_id = %s",
+                      [project]) == "true"
+    document = db.add_project_artifact(project_id=project, title="Notes", kind=None,
+                                       storage_root_id=world.root, relative_path="n.docx")
+    assert world.text("SELECT kind AS v FROM lab.project_artifact "
+                      "WHERE project_artifact_id = %s", [document]) == "file"
+    subject = db.add_subject(subject_id=unique("S"), project_id=project, sex=None)
+    assert world.text("SELECT sex::text AS v FROM lab.subject WHERE subject_id = %s",
+                      [subject]) == "U"
+    namespace = unique("ns")
+    db.add_tag_namespace(namespace=namespace, mutability="mutable", cardinality="multi",
+                         applies_to=["event"], open_vocabulary=None)
+    assert world.text("SELECT open_vocabulary::text AS v FROM lab.tag_namespace "
+                      "WHERE namespace = %s", [namespace]) == "true"
+
+
 def test_tag_vocabulary(world):
     db = world.db
     namespace = unique("ns")
@@ -1807,3 +1829,24 @@ def test_the_demo_script_runs(monkeypatch, capsys):
     monkeypatch.setenv("PGDATABASE", TEST_DB)
     runpy.run_path(str(REPO / "examples" / "caraslabdb_demo.py"), run_name="__main__")
     assert "demo finished for subject G-" in capsys.readouterr().out
+
+
+def test_record_event_sent_again_after_a_correction_still_knows_the_replaced_file(world):
+    # The disposition names the output's row at the time; after the event is
+    # corrected the file's current row is a new one of its correction chain,
+    # and the 'replaced' row is still recorded: not reported as skipped.
+    db = world.db
+    path = f"{world.subject}/s1/corrected.mat"
+    old_file = record(world, new_id(), sha("before"), outputs=[
+        {"storage_root_id": world.root, "relative_path": path, "checksum": sha("c v1")}])[
+        "output_ids"][0]
+    event, digest = new_id(), sha("replacing run")
+    files = [{"storage_root_id": world.root, "relative_path": path, "checksum": sha("c v2"),
+              "replaces": old_file}]
+    first = record(world, event, digest, outputs=files)
+    assert first["skipped_replaces"] == []
+    db.supersede_event(event, detail_overrides={"code_version": "v2"})
+    again = record(world, event, digest, outputs=files)
+    assert again["outcome"] == "existing"
+    assert again["output_ids"] != first["output_ids"]           # the corrected row
+    assert again["skipped_replaces"] == []

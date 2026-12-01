@@ -227,7 +227,7 @@ CarasLabDB$set("public", "artifact_lineage", function(artifact_id, direction = "
     invalid("direction must be one of: up, down.")
   }
   artifact_id <- required(check_uuid(artifact_id, "artifact_id"), "artifact_id")
-  follow <- required(as_flag(follow_corrections, "follow_corrections"), "follow_corrections")
+  follow <- flag_or(follow_corrections, "follow_corrections", TRUE)
   private$fetch(
     paste0("SELECT depth, event_id, artifact_id FROM ", private$t("fn_artifact_lineage"),
            "($1::uuid, $2, $3::boolean) ORDER BY depth, artifact_id, event_id"),

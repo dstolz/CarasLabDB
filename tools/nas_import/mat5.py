@@ -21,7 +21,10 @@ Plausibility (``mat_corrupt``): a variable's byte count must be able to hold
 its elements -- at least one byte per element of a numeric, logical or char
 array (no MAT storage type is smaller), an 8-byte tag per cell, and an 8-byte
 tag per field per element of a struct array with fields. Sparse arrays,
-objects, function handles and opaque objects are not bounded.
+objects, function handles and opaque objects are not bounded. Dimensions
+giving more than :data:`MAX_NUMEL` (2^48-1, MATLAB's limit) elements are
+``mat_corrupt`` in both passes, and an ePsych ``Data`` of more than
+:data:`MAX_TRIALS` elements in :func:`epsych_trials`.
 
 Stricter than scipy, in the safe direction: dimensions stored as
 ``miUINT32`` (rather than ``miINT32``) or a variable name stored as
@@ -68,9 +71,16 @@ MI_COMPRESSED = 15
 # cached result (cache.py). Raise it whenever the result for the same bytes
 # could change (a fix, a new class, another problem code): older cache
 # entries are then ignored and the files read again.
-READER = "mat5/2"
+READER = "mat5/3"
 
 HEADER_CAP = 64 * 1024
+# The most elements a MATLAB array can have (maxNumel on 64-bit MATLAB, 2^48 - 1).
+# Dimensions whose product is larger are mat_corrupt: a struct array with no
+# fields holds no bytes per element, so nothing else bounds them, and a product
+# of hundreds of int32 dimensions has more digits than Python converts to text.
+MAX_NUMEL = 2 ** 48 - 1
+# The most trials epsych_trials gives (a trial count is a 32-bit integer).
+MAX_TRIALS = 2 ** 31 - 1
 CHUNK = 4096
 
 CLASSES = {
@@ -109,6 +119,18 @@ class MatVariable:
         for d in self.dims:
             n *= d
         return n
+
+
+def too_many_elements(dims) -> bool:
+    """Whether DIMS (non-negative) give more than MAX_NUMEL elements; no large product."""
+    if 0 in dims:
+        return False
+    n = 1
+    for d in dims:
+        n *= d
+        if n > MAX_NUMEL:
+            return True
+    return False
 
 
 def _sub(buf: bytes, pos: int):
@@ -155,6 +177,9 @@ def _parse_matrix(buf: bytes, compressed: bool, body_len: int, capped: bool) -> 
         dims = struct.unpack("<%di" % (len(data) // 4), data)
         if any(d < 0 for d in dims):
             raise MatProblem("mat_corrupt", "negative dimensions %r" % (dims,))
+        if too_many_elements(dims):
+            raise MatProblem("mat_corrupt", "%d dimensions giving more than 2^48-1 elements, "
+                             "more than a MATLAB array can have" % len(dims))
     dtype, data, pos = _sub(buf, pos)
     if dtype != MI_INT8:
         raise MatProblem("mat_corrupt", "a variable without its name sub-element")
@@ -483,6 +508,8 @@ def _matrix(src, n: int, depth: int) -> None:
     dims = struct.unpack("<%di" % (k // 4), _data(src, k, small))
     if any(d < 0 for d in dims):
         raise _Damage("negative dimensions")
+    if too_many_elements(dims):
+        raise _Damage("%d dimensions giving more than 2^48-1 elements" % len(dims))
     numel = 1
     for d in dims:
         numel *= d
@@ -639,6 +666,9 @@ def epsych_trials(variables: tuple[MatVariable, ...]) -> int:
     if n is None or names["Data"].mclass == "opaque":
         raise MatProblem("mat_data_size_unknown", "Data is a %s object whose size is not in "
                          "its header" % names["Data"].mclass)
+    if n > MAX_TRIALS:
+        raise MatProblem("mat_corrupt", "Data has %d elements, more than the %d trials a "
+                         "session can count" % (n, MAX_TRIALS))
     return n
 
 
@@ -670,7 +700,8 @@ def from_entry(entry: dict, size: int) -> tuple[MatVariable, ...]:
                 or type(compressed) is not bool
                 or not (dims is None or (isinstance(dims, list) and 2 <= len(dims) <= 16384
                                          and all(type(d) is int and 0 <= d <= 0x7FFFFFFF
-                                                 for d in dims)))
+                                                 for d in dims)
+                                         and not too_many_elements(dims)))
                 or (dims is None and mclass != "opaque")):
             raise ValueError("a malformed variable row")
         if name and name in seen:

@@ -26,7 +26,12 @@ classdef LabClientTests < matlab.unittest.TestCase
 %   toolboxes sent it first (all its files and inputs kept; held when that
 %   event is withdrawn or another subject's), a record whose tool is not running here never
 %   claimed, a dataset record that names no tool sent only through the tool
-%   registered to take such records; a record the database would refuse
+%   registered to take such records; a record whose files carry no ids sent
+%   again (never a copy of itself); a record whose transaction fails for now
+%   (a deadlock) stepping aside for the others; an edge refused for another
+%   reason than a missing file failing its record; a deletion sent again
+%   recorded once; a hash of a replaced capture never taken; a path's case
+%   kept for what is not on disk; a record the database would refuse
 %   (labclient.Bundles.problems) kept held with its reason, and the fake
 %   refusing what the database refuses; the interface's version
 %   (labclient.Api); labclient.SubjectCache.
@@ -301,6 +306,31 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifySubstring(why, "nas-old");
             labclient.Roots.writeMarker(fullfile(top, "nas"), "nas", 7);
             tc.verifyEqual(labclient.Roots.locate(file, s), "nas", "its own marker: accepted");
+        end
+
+        function rootsLocateKeepsTheCaseOfWhatIsNotOnDisk(tc)
+            % the database compares paths with their case: a file (or folder) that is not on disk
+            % (any more) is cut from the path as it was given, never lower-cased
+            top = string(tempname);
+            mkdir(fullfile(top, "nas", "Rig"));
+            tc.addTeardown(@() rmdir(top, "s"));
+            s = labclient.Settings.defaults();
+            s.Roots = struct("Name", "nas", "Path", fullfile(top, "nas"));
+            [root, rel, why] = labclient.Roots.locate(string(fullfile(top, "nas", "Rig", "Session1.mat")), s);
+            tc.verifyEqual([root, rel, why], ["nas", "Rig/Session1.mat", ""], "a file that is not there keeps its case");
+            [~, rel] = labclient.Roots.locate(string(fullfile(top, "nas", "Gone", "Sub", "A.mat")), s);
+            tc.verifyEqual(rel, "Gone/Sub/A.mat", "and so do folders that are not");
+            [~, rel] = labclient.Roots.locate(string(fullfile(top, "nas", "Rig", "Late")) + filesep, s);
+            tc.verifyEqual(rel, "Rig/Late", "a trailing separator: the same path");
+            if ispc
+                % Windows: what is on disk is spelled as it is there, the rest as given; the
+                % root's folder may be written in any case
+                [~, rel] = labclient.Roots.locate(string(fullfile(top, "nas", "rig", "Session1.mat")), s);
+                tc.verifyEqual(rel, "Rig/Session1.mat");
+                s.Roots.Path = upper(string(fullfile(top, "nas")));
+                [root, rel] = labclient.Roots.locate(string(fullfile(top, "nas", "Rig", "Session1.mat")), s);
+                tc.verifyEqual([root, rel], ["nas", "Rig/Session1.mat"]);
+            end
         end
 
         function offUntilSetUp(tc)
@@ -687,6 +717,43 @@ classdef LabClientTests < matlab.unittest.TestCase
             r = labclient.Outbox.read(b.bundle_id);
             tc.verifyTrue(labclient.Bundles.isSealed(r), "the separate process hashed it");
             tc.verifyEqual(r.record.outputs.sha256, labclient.fileSha256(f));
+        end
+
+        function aHashOfAReplacedCaptureIsNeverTaken(tc)
+            % a capture replaced while its file was hashed out of process: that process may still
+            % finish after the job was cleared, and its result is not the new capture's
+            s = labclient.Settings.load();
+            s.HashInProcessMB = 1e-4;   % about 100 bytes: everything bigger goes out of process
+            labclient.Settings.save(s);
+            f = tc.file("first.bin", uint8(mod(0:99999, 256)));
+            g = tc.file("second.bin", uint8(mod(1:100000, 251)));
+            b = tc.golden();
+            b.record.outputs = labclient.Bundles.item(f, ArtifactId=labclient.Bundles.newId());
+            labclient.Outbox.put(b);
+            labclient.Hasher.work();   % starts the first capture's job
+            d = fullfile(labclient.DB.folder(), "hashing");
+            key = b.bundle_id + "_1";
+            job1 = jsondecode(fileread(fullfile(d, key + ".job.json")));
+            tc.assertTrue(isfield(job1, "token"), "a job names the start that runs it");
+
+            b2 = b;
+            b2.record.outputs = labclient.Bundles.item(g, ArtifactId=labclient.Bundles.newId());
+            b2.captured_at = labclient.Bundles.now();
+            tc.assertEqual(labclient.Outbox.put(b2), "replaced");
+            labclient.Hasher.work();   % the new capture's job
+            job2 = jsondecode(fileread(fullfile(d, key + ".job.json")));
+            tc.assertNotEqual(string(job2.token), string(job1.token), "another start, another token");
+            % the first capture's process finishes now, after its job was cleared
+            writelines(labclient.fileSha256(f), fullfile(d, key + "." + string(job1.token) + ".sha256"));
+            t0 = tic;
+            while toc(t0) < 90 && ~labclient.Bundles.isSealed(labclient.Outbox.read(b.bundle_id))
+                pause(0.5);
+                labclient.Hasher.work();
+            end
+            r = labclient.Outbox.read(b.bundle_id);
+            tc.assertTrue(labclient.Bundles.isSealed(r), "the new capture's job hashed it");
+            tc.verifyEqual(r.record.outputs.sha256, labclient.fileSha256(g), ...
+                "the hash of the bytes captured, never the replaced capture's");
         end
 
         % ---- a record the database would refuse: said where it is made, kept, held ---------------------
@@ -1597,6 +1664,159 @@ classdef LabClientTests < matlab.unittest.TestCase
             tc.verifyTrue(any(tc.Fake.Inputs.event_id == b.bundle_id & tc.Fake.Inputs.artifact_id == inId), ...
                 "the edge the lost answer would have queued is in the database");
             tc.verifyEmpty(tc.edgesRecords("pending"), "nothing waits");
+        end
+
+        function aRecordWithoutFileIdsSentAgainIsNotACopyOfItself(tc)
+            % A toolbox that mints no ids for its files: the first send commits and its answer
+            % is lost. Sent again, the record finds its own raw file under the id the database
+            % gave it -- a file of its own event, not of a recording it is a copy of -- and ends
+            % as a record with minted ids does: "existing", the input left out still added.
+            f = tc.file("rig/noid.mat", 1:43);
+            src = tc.file("rig/noid-input.mat", 44:93);
+            inId = labclient.Bundles.newId();
+            in = labclient.Bundles.item(src, Role="raw", Kind="session", ArtifactId=inId, ...
+                Sha256=labclient.fileSha256(src), Root="nas", Rel="rig/noid-input.mat");
+            out = labclient.Bundles.item(f, Role="raw", Kind="session", ...
+                Sha256=labclient.fileSha256(f), Root="nas", Rel="rig/noid.mat");
+            tc.assertEqual(out.artifact_id, "", "no id minted for the file");
+            b = labclient.Bundles.seal(labclient.Bundles.event(EventId=labclient.Bundles.newId(), ...
+                EventType="behavior", OccurredAt=labclient.Bundles.now(), ...
+                Detail=struct("task", "detect", "trials_completed", 12), Inputs=in, Outputs=out, ...
+                SubjectId="SUBJ-1"));
+            labclient.Outbox.put(b);
+            tc.Fake.Fail = struct("Method", "recordEvent", "Identifier", "labclient:Unreachable", ...
+                "Message", "the connection dropped after the commit", "AfterWrite", true);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(numel(tc.Fake.Events), 1, "the first send committed");
+            tc.assertEqual(labclient.Outbox.stateOf(b.bundle_id), "pending", "its answer was lost");
+
+            labclient.DB.connect(Force=true);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(b.bundle_id), "done", labclient.Outbox.note(b.bundle_id, "pending").reason);
+            n = labclient.Outbox.note(b.bundle_id, "done");
+            tc.verifySubstring(n.reason, "already in the database");
+            tc.verifyFalse(contains(n.reason, "a copy of"), "not filed as a copy of its own event: " + n.reason);
+            tc.verifySubstring(n.reason, "1 input(s) sent later");
+            tc.verifyEqual(numel(tc.Fake.Events), 1, "written once");
+            tc.verifyEqual(height(tc.Fake.Artifacts), 1, "its file once");
+            tc.verifyNotEmpty(tc.edgesRecords("pending"), "the input's edge waits for its file");
+        end
+
+        function aRecordWhoseTransactionFailsForNowStepsAside(tc)
+            % A deadlock or a serialization failure is for now: the record is tried again later,
+            % never failed for a person to see to. It steps aside, as a record waiting for its
+            % files does, so one that fails so every time holds up none of the records behind it.
+            a = tc.record(tc.file("rig/dl-a.mat", 1:15), Subject="SUBJ-1");
+            b = tc.record(tc.file("rig/dl-b.mat", 1:16), Subject="SUBJ-1");
+            labclient.Outbox.put(a);
+            labclient.Outbox.put(b);
+            fail = @(msg) struct("Method", "recordEvent", "Identifier", "fake:database", "Message", msg, ...
+                "AfterWrite", false, "EventId", a.bundle_id);   % only A's sends fail
+            tc.Fake.Fail = [fail("ERROR: deadlock detected"), ...
+                fail("ERROR: could not serialize access due to concurrent update"), ...
+                fail("ERROR: deadlock detected"), fail("ERROR: deadlock detected")];
+            be = labclient.DB.connect();
+            r = labclient.Sync.sendNext(be);
+            tc.verifyEqual([r.id, r.outcome], [a.bundle_id, "waiting"]);
+            tc.verifySubstring(r.reason, "deadlock detected");
+            tc.verifyEqual(labclient.DB.status().State, "connected", "the database answered: the connection is kept");
+            r = labclient.Sync.sendNext(be);
+            tc.verifyEqual([r.id, r.outcome], [b.bundle_id, "done"], "the record behind it is sent");
+            r = labclient.Sync.sendNext(be);
+            tc.verifyEqual([r.id, r.outcome], [a.bundle_id, "waiting"], "tried again once another was sent");
+            tc.verifySubstring(r.reason, "could not serialize access");
+            tc.verifyEqual(labclient.Sync.sendNext(be).outcome, "none", "and then it waits");
+            tc.verifyEqual(labclient.Outbox.stateOf(a.bundle_id), "pending", "never failed");
+            tc.verifySubstring(labclient.Outbox.note(a.bundle_id, "pending").reason, "waiting: will try again");
+
+            % flush sends what may go and stops; once A goes through, it is sent
+            c = tc.record(tc.file("rig/dl-c.mat", 1:17), Subject="SUBJ-1");
+            labclient.Outbox.put(c);
+            res = labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(res.sent, 1, "C, past A, which failed again");
+            tc.verifyEqual(labclient.Outbox.stateOf(c.bundle_id), "done");
+            tc.verifyEqual(labclient.Outbox.stateOf(a.bundle_id), "pending");
+            tc.Fake.Fail(:) = [];
+            d = tc.record(tc.file("rig/dl-d.mat", 1:18), Subject="SUBJ-1");
+            labclient.Outbox.put(d);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual([labclient.Outbox.stateOf(a.bundle_id), labclient.Outbox.stateOf(d.bundle_id)], ["done", "done"]);
+            sent = string({tc.Fake.Events.event_id});
+            tc.verifyEqual(sent, [b.bundle_id, c.bundle_id, d.bundle_id, a.bundle_id], "each written once, A last");
+
+            % the database starting up, or out of reach: nothing else is tried and nothing is reordered
+            e = tc.record(tc.file("rig/dl-e.mat", 1:19), Subject="SUBJ-1");
+            g = tc.record(tc.file("rig/dl-g.mat", 1:20), Subject="SUBJ-1");
+            labclient.Outbox.put(e);
+            labclient.Outbox.put(g);
+            tc.Fake.Fail = struct("Method", "recordEvent", "Identifier", "fake:database", ...
+                "Message", "FATAL: the database system is starting up", "AfterWrite", false, "EventId", e.bundle_id);
+            res = labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(res.sent, 0);
+            tc.verifyEqual([labclient.Outbox.stateOf(e.bundle_id), labclient.Outbox.stateOf(g.bundle_id)], ["pending", "pending"]);
+            tc.verifyTrue(startsWith(labclient.Outbox.note(e.bundle_id, "pending").reason, "will try again"), ...
+                "not failed, and not stepped aside");
+            labclient.DB.connect(Force=true);
+            labclient.Sync.flush(Budget=10);
+            sent = string({tc.Fake.Events.event_id});
+            tc.verifyEqual(sent(end - 1:end), [e.bundle_id, g.bundle_id], "in the order they were captured");
+        end
+
+        function anEdgeRefusedForAnotherReasonIsNotWaitedFor(tc)
+            % an edges record waits for an input file that is not in the database yet; refused with
+            % both its ends there (a provenance cycle, a permission), it fails with the database's
+            % reason, never "not in the database yet" for ever
+            p = tc.record(tc.file("rig/edge-in.mat", 1:23), Subject="SUBJ-1");
+            ev = tc.record(tc.file("rig/edge-ev.mat", 1:24), Subject="SUBJ-1");
+            labclient.Outbox.put(p);
+            labclient.Outbox.put(ev);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual([labclient.Outbox.stateOf(p.bundle_id), labclient.Outbox.stateOf(ev.bundle_id)], ["done", "done"]);
+            there = p.record.outputs(1).artifact_id;
+
+            later = labclient.Bundles.edges(EventId=ev.bundle_id, Inputs=labclient.Bundles.item( ...
+                fullfile(tc.Top, "rig", "edge-later.mat"), Role="raw", ArtifactId=labclient.Bundles.newId()));
+            labclient.Outbox.put(later);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(later.bundle_id), "pending");
+            tc.verifySubstring(labclient.Outbox.note(later.bundle_id, "pending").reason, "1 input file(s) not in the database yet");
+
+            cyclic = labclient.Bundles.edges(EventId=ev.bundle_id, Inputs=labclient.Bundles.item( ...
+                fullfile(tc.Top, "rig", "edge-in.mat"), Role="raw", ArtifactId=there));
+            tc.Fake.Fail = struct("Method", "addEventInput", "Identifier", "labclient:Refused", ...
+                "Message", "the edge would make the provenance graph cyclic (fake trg_event_input_acyclic)", ...
+                "AfterWrite", false, "EventId", ev.bundle_id);
+            labclient.Outbox.put(cyclic);
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(cyclic.bundle_id), "failed", ...
+                labclient.Outbox.note(cyclic.bundle_id, labclient.Outbox.stateOf(cyclic.bundle_id)).reason);
+            tc.verifySubstring(labclient.Outbox.note(cyclic.bundle_id, "failed").reason, "cyclic");
+            tc.verifyFalse(any(tc.Fake.Inputs.event_id == ev.bundle_id & tc.Fake.Inputs.artifact_id == there));
+            tc.verifyEqual(labclient.Outbox.stateOf(later.bundle_id), "pending", "the one waiting for its file still waits");
+        end
+
+        function aDeletionSentAgainIsRecordedOnce(tc)
+            % the fake gives "no successor" as the database does, a missing string, and a files
+            % record of a deletion sent again (its first answer lost) finds the deletion it recorded
+            ev = tc.record(tc.file("rig/del.mat", 1:25), Subject="SUBJ-1");
+            labclient.Outbox.put(ev);
+            labclient.Sync.flush(Budget=10);
+            a0 = ev.record.outputs(1).artifact_id;
+            fb = labclient.Bundles.files(EventId=ev.bundle_id, ...
+                Dispositions=labclient.Bundles.disposition(a0, "deleted", Note="cleaned up"));
+            labclient.Outbox.put(fb);
+            labclient.Sync.flush(Budget=10);
+            tc.assertEqual(labclient.Outbox.stateOf(fb.bundle_id), "done");
+            be = labclient.DB.connect();
+            D = be.dispositions(a0);
+            tc.verifyEqual(height(D), 1);
+            tc.verifyTrue(ismissing(D.successor_artifact_id(1)), "no successor: a NULL, as the database's driver reads it");
+            tc.verifyTrue(ismissing(be.fileDisposition(a0).successor_artifact_id(1)));
+            labclient.Outbox.move(fb.bundle_id, "pending", Reason="sent again by the test");
+            labclient.Sync.flush(Budget=10);
+            tc.verifyEqual(labclient.Outbox.stateOf(fb.bundle_id), "done", ...
+                labclient.Outbox.note(fb.bundle_id, labclient.Outbox.stateOf(fb.bundle_id)).reason);
+            tc.verifyEqual(height(tc.Fake.Dispositions), 1, "recorded once");
         end
 
         function anUnreachableServerLeavesTheOutboxAsItWas(tc)

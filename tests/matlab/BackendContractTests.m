@@ -16,10 +16,11 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
     %       retracted (held) since; a file written again with earlier bytes
     %       (restored, and what it took the place of replaced); a record
     %       held for a subject the database does not have; a dataset's
-    %       recording, which makes its session;
+    %       recording, which makes its session; a deletion (no successor)
+    %       sent again, recorded once;
     %     - what a backend refuses: a Detail field that is not a column, an
     %       id sent again with another digest, a disposition the policy does
-    %       not allow;
+    %       not allow, two outputs that are one file;
     %     - what the reads give: the columns the client reads, converted the
     %       way the client converts them, and an empty answer that still has
     %       its columns.
@@ -539,6 +540,31 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             tc.verifyEqual([string(D2.disposition(1)), string(D2.successor_artifact_id(1))], ["replaced", a1]);
         end
 
+        function aDeletionSentAgainIsRecordedOnce(tc, Kind)
+            % a files record of a disposition with no successor (deleted), sent again (its first
+            % answer lost): the backend gives "no successor" as the database does, and the client
+            % finds the deletion it recorded instead of recording it twice (refused: gone already)
+            tc.start(Kind);
+            [ev, a0] = tc.behavior("deleted.mat", 1);
+            tc.send(ev);
+            tc.assertEqual(labclient.Outbox.stateOf(ev.bundle_id), "done", tc.said(ev.bundle_id));
+            fb = labclient.Bundles.files(EventId=ev.bundle_id, ...
+                Dispositions=labclient.Bundles.disposition(a0, "deleted", Note="BackendContractTests: cleaned up"));
+            tc.send(fb);
+            tc.verifyEqual(labclient.Outbox.stateOf(fb.bundle_id), "done", tc.said(fb.bundle_id));
+            D = tc.Be.dispositions(a0);
+            tc.assertEqual(height(D), 1);
+            tc.verifyEqual(string(D.disposition(1)), "deleted");
+            succ = string(D.successor_artifact_id(1));
+            tc.verifyTrue(ismissing(succ) || succ == "", "no successor");
+            tc.verifyEmpty(tc.presentAt("deleted.mat"), "not present");
+
+            labclient.Outbox.move(fb.bundle_id, "pending", Reason="sent again by the test");
+            labclient.Sync.flush(Budget=30);
+            tc.verifyEqual(labclient.Outbox.stateOf(fb.bundle_id), "done", tc.said(fb.bundle_id));
+            tc.verifyEqual(height(tc.Be.dispositions(a0)), 1, "recorded once");
+        end
+
         function aRecordOfASubjectTheDatabaseDoesNotHaveIsHeld(tc, Kind)
             tc.start(Kind);
             b = tc.behavior("nobody.mat", 1, Subject="NO-SUCH-" + tc.Key);
@@ -639,6 +665,29 @@ classdef (SharedTestFixtures = {LabScratchDb}) BackendContractTests < matlab.uni
             other.Digest = labclient.fileSha256(req.EventId + "/other", Text=true);
             tc.verifyError(@() tc.Be.recordEvent(other), "CarasLabDB:idConflict");
             tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", req.EventId))), 1);
+        end
+
+        function twoOutputsThatAreOneFileAreRefused(tc, Kind)
+            % CarasLabDB.recordEvent refuses two outputs naming one file (root and path), also when
+            % the paths are one only as the database writes them ('a\b' is 'a/b'); nothing is written
+            tc.start(Kind);
+            o = struct("artifact_id", labclient.Bundles.newId(), "storage_root_id", tc.RootId, ...
+                "relative_path", tc.rel("twice.mat"), "checksum", labclient.fileSha256(tc.Key + "|twice", Text=true), ...
+                "size_bytes", 1, "role", "raw", "format", "mat", "attributes_json", "{}", "replaces", "");
+            o2 = o;
+            o2.artifact_id = labclient.Bundles.newId();
+            o2.checksum = labclient.fileSha256(tc.Key + "|twice again", Text=true);
+            req = tc.request("behavior", struct("task", "detect"));
+            req.Outputs = [o, o2];
+            tc.verifyError(@() tc.Be.recordEvent(req), "CarasLabDB:invalidValue", "one path twice");
+            tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", req.EventId))), 0, "nothing written");
+            o3 = o2;
+            o3.relative_path = strrep(tc.rel("twice.mat"), "/", "\");
+            req = tc.request("behavior", struct("task", "detect"));
+            req.Outputs = [o, o3];
+            tc.verifyError(@() tc.Be.recordEvent(req), "CarasLabDB:invalidValue", "one file as the database writes the path");
+            tc.verifyEqual(height(tc.Be.eventRows(struct("EventId", req.EventId))), 0, "nothing written");
+            tc.verifyEqual(height(tc.Be.artifacts(struct("StorageRootId", tc.RootId, "RelativePath", tc.rel("twice.mat")))), 0);
         end
 
         function aDispositionThePolicyDoesNotAllowIsRefused(tc, Kind)

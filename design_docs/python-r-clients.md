@@ -236,10 +236,15 @@ formats a value into SQL text, and the names that do go into the text
   number of any size (`72.0` as `72`, `2.0**53` as `9007199254740992`, not
   `9007199254740992.0`), in a column as inside a JSON value. A Python `Decimal` is stored digit for digit
   (`Decimal("71.900")` as `71.900`). NaN means "not given"; an infinite
-  number is refused (`nonFiniteValue`). R decides which text reads back by
-  exact decimal arithmetic, not with `as.numeric()`, which is not correctly
-  rounded; a double that lies exactly half-way to a shorter decimal (`1e23`
-  is one) is written with all 17 digits, which is the same number.
+  number is refused (`nonFiniteValue`). R works out the digits itself from
+  the double's exact expansion and decides which text reads back by exact
+  decimal arithmetic, never with `as.numeric()`, which is not correctly
+  rounded, nor with `sprintf()`, which is not exact on every platform (on
+  Windows); a shorter decimal that lies exactly half-way between two doubles
+  is not used (`1e23` is one: the double is written
+  `9.999999999999999e+22`, the same number), and the next length is.
+  An `integer64` (bit64) keeps every digit, in a column as inside a JSON
+  value.
 - **Times are instants.** They are sent with microseconds and their UTC
   offset. Python refuses a `datetime` without a time zone (`unzonedTime`)
   rather than guessing one, also inside a JSON value, and a numpy

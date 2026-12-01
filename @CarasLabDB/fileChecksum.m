@@ -7,7 +7,10 @@ function checksum = fileChecksum(filePath, opts)
 %   Reads the file in chunks (8 MiB at a time, so a recording of any size
 %   fits in memory) and digests it with java.security.MessageDigest. The
 %   result is the form lab.artifact.checksum stores: lower-case hex of the
-%   exact width of the algorithm.
+%   exact width of the algorithm. A file that cannot be read to its end (a
+%   share that drops), or whose size is not the one it had when the reading
+%   began, raises CarasLabDB:fileReadIncomplete: the hash of part of a file
+%   is never returned.
 %
 %   Checked in CI, on Linux in MATLAB R2024b, R2025a and the latest release,
 %   against published SHA-256 and MD5 values: the bytes 'abc', an empty file,
@@ -56,6 +59,15 @@ function checksum = fileChecksum(filePath, opts)
     end
     digester = java.security.MessageDigest.getInstance(javaName);
 
+    % The size before the read: a read cut short (a share that drops) ends the
+    % loop below as the end of the file would, and must not give the hash of
+    % part of the file.
+    listing = dir(char(filePath));
+    if ~isscalar(listing)
+        error("CarasLabDB:fileNotFound", "No single file at %s.", filePath);
+    end
+    expectedBytes = double(listing.bytes);
+
     fid = fopen(char(filePath), 'r');
     if fid < 0
         error("CarasLabDB:fileNotReadable", "Could not open %s for reading.", filePath);
@@ -76,6 +88,20 @@ function checksum = fileChecksum(filePath, opts)
         if ~isempty(opts.ProgressFcn)
             opts.ProgressFcn(bytesRead);
         end
+    end
+    % The loop ends when fread returns nothing, at the end of the file or at
+    % a read that failed. Only the whole file, read to its end, has a hash.
+    [readMessage, readError] = ferror(fid);
+    atEnd = feof(fid);
+    if bytesRead ~= expectedBytes || ~atEnd
+        why = "";
+        if ~atEnd && readError ~= 0
+            why = " (" + string(readMessage) + ")";
+        end
+        error("CarasLabDB:fileReadIncomplete", ...
+            "Read %d bytes of %s, which had %d bytes when the reading began%s: " + ...
+            "it could not be read to its end, or it changed while it was read. " + ...
+            "No checksum was computed.", bytesRead, filePath, expectedBytes, why);
     end
 
     % digest() returns Java bytes, which arrive as SIGNED int8 (-128..127).

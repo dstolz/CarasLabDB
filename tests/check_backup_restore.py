@@ -144,6 +144,15 @@ try:
         fail("a status time without a zone was accepted")
     except ValueError:
         pass
+    # A clock stepped back during the task never gives a file that finished
+    # before it started (the dashboard would call the task "not reporting").
+    early = started - datetime.timedelta(hours=1)
+    doc = task_status.status_document("backup", started, 0, "x", finished_at=early)
+    if doc["finished_at"] != doc["started_at"]:
+        fail("finished_at before started_at was written: %s" % doc)
+    doc = task_status.status_document("backup", early, 0, "x", finished_at=started)
+    if not doc["started_at"] < doc["finished_at"]:
+        fail("a normal task's times were changed: %s" % doc)
 
     # A backup, and its check, each with its status file.
     code, out = tool("backup_lab", *pg_exec, "-d", db, backups, "--status-dir", states)

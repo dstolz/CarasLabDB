@@ -158,7 +158,7 @@ FROM lab.storage_root WHERE name = 'nas-rig3';
 | `relative_path` | The directory, relative to the root. Stored in one spelling (`lab.fn_normalized_path`): `\` is read as `/`, and `.` segments, `//` and a trailing `/` are removed (`a/./b/` is `a/b`). A `..` segment, an absolute path or a drive letter is refused, and so is an empty path: the root itself cannot be listed, list its folders. | required |
 | `layout` | Which module reads it: `epsych`, `intan` or `openephys` (§12). | required |
 | `rig` | Recorded on the sessions registered from it. | none |
-| `pair_with` | Another directory on the **same root** whose files belong with this one's. Set it on the Intan directory, naming the ePsych directory (§6.5). | none |
+| `pair_with` | Another directory on the **same root** whose files belong with this one's. Set it on the Intan directory, naming the ePsych directory (§6.5). Both must have the same `time_zone`. | none |
 | `time_zone` | The zone of the wall-clock times in the file names, and of the window. A name from `pg_timezone_names`, spelled as it is there (`America/New_York`), not an abbreviation or an offset. | required |
 | `scan_interval_min` | Minutes between searches, 1 to 527040 (366 days). | required |
 | `window_start`, `window_end` | The hours of the day, in `time_zone`, in which the directory may be searched: from `window_start` up to, not including, `window_end`. Both or neither. Whole minutes. Wraps midnight when the start is after the end (22:00 to 04:00). | none: any time |
@@ -470,8 +470,17 @@ that pairs with a recording on disk waits while the recordings' directory is
 `off` or in `report` mode. `check` says how many groups wait so (§10.2); they
 are registered once that directory is in `register` mode, or by `scan` and
 `apply`. More than one directory that is not `off` may not name the same
-directory in `pair_with`: the search of each of them fails, and `check` exits
-1.
+directory in `pair_with`: the search of each of them fails, and `check`
+exits 1. A directory and the one it is paired with must have the same
+`time_zone`, spelled the same: the names' wall-clock times are compared as one clock. Two
+different zones -- also two names of one zone, such as `US/Eastern` and
+`America/New_York` -- are never paired or guessed at: the search of each of
+them fails (`run` exits 1, `scan` reports the directory failed, `apply`
+refuses it) with a message naming both directories and both zones, and
+`check` exits 1. A searched directory's zone cannot change (§4.2): turn the
+one with the wrong zone off and list its path again with the right zone (and
+`pair_with`), or clear its `pair_with` -- an `off` directory that still names
+its partner is judged with it.
 
 ### 6.6 Subjects and times
 
@@ -502,6 +511,14 @@ last column says what resolves a hold, and, where it names `scan`, what the
 reviewed path does with it (§10.3). Every other hold is held by `scan` as
 well: a plan never acts on it.
 
+A file whose header makes its reader fail in a way the reader did not
+foresee (a number too large to convert, a structure nested too deep) is held
+with that reader's "bad file" code (`mat_corrupt`, `rhd_bad_header`,
+`video_not_mpeg_ts`, `openephys_oebin_bad`, `openephys_continuous_bad`,
+`openephys_nwb_not_hdf5`) and a reason naming what was raised; the rest of
+the directory is searched as usual. Such a hold is not kept in the header
+cache, so a later version of the tool that reads the file reads it again.
+
 | Code | Why | What resolves it |
 |---|---|---|
 | **Any layout** | | |
@@ -521,7 +538,7 @@ well: a plan never acts on it.
 | `mat_v73` | A MATLAB v7.3 (HDF5) file; only MAT 5.0 is read. | Save it as v7 or earlier, or leave it held. |
 | `mat_not_mat5` | Not a MAT 5.0 file (a v4 file, or not a MAT file). | As above. |
 | `mat_truncated` | The file ends inside its header or a variable. | Copy it again. |
-| `mat_corrupt` | The structure cannot be read. Includes damage found by the structural check made when the group is registered (any variable, nested matrices included). | Copy it again. |
+| `mat_corrupt` | The structure cannot be read. Includes damage found by the structural check made when the group is registered (any variable, nested matrices included), dimensions giving more than 2^48-1 elements (more than MATLAB allows), and an ePsych `Data` of more than 2^31-1 elements. | Copy it again. |
 | `mat_big_endian` | A big-endian MAT file, which is not read. | None in the tool. |
 | `mat_not_epsych` | It lacks the variables `Data` and `Info` of an ePsych session. | Rename or move it. |
 | `mat_data_size_unknown` | The size of `Data` cannot be read from its header. | None in the tool. |
@@ -554,11 +571,11 @@ well: a plan never acts on it.
 | `rhd_duration_inexact` | The duration has no exact decimal value. At 30 kS/s and 15 kS/s most recordings have none (§13). | None in the tool. |
 | **Open Ephys groups** | | |
 | `openephys_no_data` | A recording folder with no `structure.oebin`, `.continuous` or `.nwb` file. | It is registered once a data file arrives. |
-| `openephys_oebin_bad` | A `structure.oebin` that is not UTF-8 JSON, is over 16 MiB, or names a stream without a usable folder name, a positive rate or a channel, with a `num_channels` that disagrees, or twice. | Copy the recording again, or a person looks at it. |
+| `openephys_oebin_bad` | A `structure.oebin` that is not UTF-8 JSON, is over 16 MiB, or names a stream without a usable folder name, a positive rate (at most 10^12 Hz and at least 10^-6 Hz, written with at most 32 digits) or a channel, with a `num_channels` that disagrees, or twice. | Copy the recording again, or a person looks at it. |
 | `openephys_missing_continuous_dat` | A stream that a `structure.oebin` names has no `continuous.dat`. | Copy the recording again. |
 | `openephys_partial_sample` | A `continuous.dat` that is not whole samples of its stream's channels (2 bytes each). | Copy the recording again. |
 | `openephys_unindexed_data` | A `continuous.dat` that no `structure.oebin` names. | A person looks at the recording. |
-| `openephys_continuous_bad` | A `.continuous` file whose header is not accepted: not the Open Ephys data format, a version below 0.2, a block length other than 1024, no positive sample rate, or a record that does not hold 1024 samples. | Copy the recording again, or a person looks at it. |
+| `openephys_continuous_bad` | A `.continuous` file whose header is not accepted: not the Open Ephys data format, a version below 0.2, a block length other than 1024, no positive sample rate (within the bounds of a `structure.oebin`'s), or a record that does not hold 1024 samples. | Copy the recording again, or a person looks at it. |
 | `openephys_partial_record` | A `.continuous` file that is not its header plus whole 2070-byte records. | Copy the recording again. |
 | `openephys_unrecognised_continuous` | A `.continuous` file not named `<processor>_[<name>_]<channel>[_<n>].continuous`. | Rename or move it. |
 | `openephys_nwb_not_hdf5` | A `.nwb` file without the HDF5 signature at byte 0. | Copy the recording again. |
@@ -828,7 +845,9 @@ It searches nothing and writes nothing. It prints each directory that is not
 `off` with its pending and held files and its last outcome, and exits 1 when
 a directory is overdue (§5), when two listed directories overlap, when more
 than one directory that is not `off` names the same directory in `pair_with`
-(none of them can be searched, §6.5), or when a directory that is due lies on
+(none of them can be searched, §6.5), when a directory that is not `off` is
+paired with one of another `time_zone` (its searches fail, §6.5), or when a
+directory that is due lies on
 a storage root not given with `--root`. The last test is skipped, and says
 so, when no `--root` is given. Held files do not make it fail: read them
 (§9). It also says how many groups wait for a recording whose directory is

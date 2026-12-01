@@ -212,7 +212,7 @@ class Artifacts:
         """
         active = self._active(active_only)
         table = "artifact_active" if active else "artifact_version"
-        if present_only:
+        if V.flag_or(present_only, False):
             if not active:
                 raise V.invalid(
                     "present_only=True needs active_only=True: only a current row's file "
@@ -297,7 +297,7 @@ class Artifacts:
         """
         artifact_id = V.check_uuid(artifact_id, "artifact_id")
         order_by = "verified_at DESC, verification_id DESC"
-        if not by_file:
+        if not V.flag_or(by_file, False):
             return self._select_from("artifact_verification", {"artifact_id": artifact_id},
                                      order_by=order_by)
         if artifact_id is None:
@@ -358,7 +358,7 @@ class Artifacts:
         V.check_member(disposition, _DISPOSITIONS, "disposition")
         filters = {"artifact_id": V.check_uuid(artifact_id, "artifact_id"),
                    "disposition": disposition}
-        if latest_per_file:
+        if V.flag_or(latest_per_file, False):
             return self._select_from("artifact_disposition_latest", filters,
                                      order_by="artifact_id")
         return self._select_from("artifact_disposition", filters,

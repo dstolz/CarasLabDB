@@ -82,7 +82,12 @@ data. It has nine parts:
   (`decShift`), the variable dialog's range is by exact comparison
   (`decCmp`) and its mean `decMean` with n; *% of baseline* is the forms
   page's exact rule (`percentText`: BigInt, g or no units only, never on the
-  other side of 80 or 85). "On NAS", the storage chart and the Integrity
+  other side of 80 or 85). **Exports** write a cell as stored, except that
+  in the CSV a text a spreadsheet would run as a formula (the rule of
+  `lab.fn_formula_problem`: a start of `=`, `@`, tab or CR, or `+`/`-`
+  that is not a plain number by `fn_form_number_ok`) gets one `'` in front
+  (`csvCell`); the workbook's String cells need no guard, since a formula
+  there is only an `ss:Formula` attribute, never written from data. "On NAS", the storage chart and the Integrity
   tiles count present files (`isArtifactPresent`, each file once) and a
   tile lists exactly the rows it counts; Age is calendar days to the
   viewer's date at `NOW` (`ageDays`). A subject page shows each of its
@@ -147,7 +152,17 @@ data. It has nine parts:
   login than the cookie's session (a sign-in in another tab) is 401
   `signed_out` with nothing done, so nothing is recorded under a login the
   page does not show. Only a lost connection (closed, or SQLSTATE class 08)
-  signs a member out; a timeout or deadlock is a retryable 503. JSON bodies
+  signs a member out; a timeout or deadlock is a retryable 503. A successful
+  sign-in ends the session the request's cookie named (`SessionStore.remove`,
+  as sign-out); a session's connection is never closed under a request that
+  holds its lock (`Session.close` defers it to `with_conn`). Failed sign-ins
+  pause a login after `FAILED_LOGIN_LIMIT` within `FAILED_LOGIN_PAUSE` of
+  each other; once the pause has passed the count starts again. The outbox's
+  sends have a timeout (`SEND_TIMEOUT_MS`) and take the network-error path;
+  Discard and `flush` hold one lock (`caraslab-forms-outbox`) and write back
+  an item only if it is still there unchanged (`obIfStill`). A correction
+  sends a datetime value or session time the person did not change as the
+  text the server gave. JSON bodies
   refuse fractional numbers, since every
   value travels as the text typed. After each change `csv_export.py`
   regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`,
@@ -272,7 +287,10 @@ data. It has nine parts:
   database into a NEW database, checked against the manifest),
   `check_schema_drift.py` (the deployed database's `pg_dump --schema-only`,
   privileges included, against `schema.sql` + `grants.sql` installed in a
-  scratch database it creates and drops, never one that existed; a grant to
+  scratch database it creates and drops, never one that existed; line
+  endings are not compared (a CR before an LF is ignored, also inside
+  function bodies), so a database installed from a CRLF checkout equals one
+  from an LF checkout; a grant to
   a role the repository's grants do not name is deployment-specific and must
   be listed in `--expected-grants`; exit 0 / 1 differs, report in
   `--report-dir` / 2; `--status-dir` writes `schema_drift.json`,
@@ -300,7 +318,9 @@ data. It has nine parts:
   are), `task_status.py` (the status files of the scheduled tasks,
   `--status-dir DIR` writes `DIR/<task>.json`, format
   `caraslabdb-task-status/1`, atomically, whatever the outcome; a failure to
-  write one never changes the exit code; `run_task(task, body, argv)` and
+  write one never changes the exit code; `finished_at` is never earlier than
+  `started_at` (the writer clamps it: the wall clock can step back during a
+  task); `run_task(task, body, argv)` and
   `write_status(...)` are its API, `DEFAULT_STALE_HOURS` the task names),
   `import_nas_files.py` with its package `tools/nas_import/` (searches the
   directories listed in `lab.scan_directory` for files not yet registered and
@@ -311,7 +331,8 @@ data. It has nine parts:
   (a directory `failed` or `unreachable`, or a report that could not be
   written) / 2 (usage, connection, missing privilege); `check` is its
   monitor and only reads: exit 1 when a directory is overdue, two overlap,
-  more than one directory that is not `off` names the same `pair_with`, or a
+  more than one directory that is not `off` names the same `pair_with`, a
+  directory that is not `off` is paired with one of another `time_zone`, or a
   due directory's root was not given with `--root` (it also prints how many
   groups wait for a recording whose directory is not in `register` mode; that
   does not change the exit code); `scan` / `apply` are the reviewed path:
@@ -371,6 +392,11 @@ records:
   `lab.fn_retract('event'|'artifact', id, reason)` appends a `retraction`
   row; the row stays, leaves the `*_active` views, and superseding it later
   restores it (the successor is active). Not a substitute for a correction.
+  `trg_retraction_policy` decides under an advisory lock per row
+  (`lab.supersedes:<kind>:<id>`) that a correction's insert takes too
+  (`trg_event_supersede_same_type`; `trg_artifact_acyclic`, after the
+  provenance lock and before `trg_artifact_unique_active`'s file lock), so a
+  retraction never passes while a correction of the row is uncommitted.
 - **File disposition** records what became of a registered file:
   `lab.artifact_disposition` (`replaced` / `moved` / `deleted` / `restored`,
   with a successor row for a move, and for a replacement when it is
@@ -415,7 +441,8 @@ records:
   follow_corrections := true)` therefore resolves every node to its current
   version by default (`fn_event_current` / `fn_artifact_current`,
   `fn_event_versions` / `fn_artifact_versions`); pass `false` for the rows as
-  recorded. `'up'` and `'down'` walk one graph: a retracted row is walked
+  recorded (a NULL direction or NULL `follow_corrections` raises).
+  `'up'` and `'down'` walk one graph: a retracted row is walked
   through and returned in both directions (never pruned, so nothing beyond
   it is hidden), and the result does not mark it. The graph stays acyclic:
   `trg_event_input_acyclic` checks each edge, `trg_artifact_acyclic` each
@@ -426,7 +453,10 @@ records:
   its (root, path, checksum) across every row describing it, so a correction
   does not lose a failed check; "latest" is `verified_at` (when the check was
   made), and `trg_verification_not_future` refuses a `verified_at` more than
-  five minutes ahead of the database's clock. `trg_artifact_matches_event` requires an
+  five minutes ahead of the database's clock; `trg_verification_observed`
+  refuses an `ok` whose `observed_checksum` is not the artifact row's
+  checksum and a `mismatch` whose `observed_checksum` is (NULL is allowed
+  for `ok`). `trg_artifact_matches_event` requires an
   artifact's subject/session to agree with its producing event's.
 - **File and folder names are printable ASCII.** The five path CHECKs
   (`session`, `artifact`, `project_artifact`, `scan_directory`,
@@ -514,7 +544,10 @@ records:
   excepted). An entry is an `observation` event (`observation_event`: subject
   form, template, version, free `session_label`) whose field values are
   **variables on the event** and whose note is the reserved variable
-  `entry note` (changed later by `fn_set_entry_note`, no correction).
+  `entry note` (changed later by `fn_set_entry_note`, no correction; its
+  definition is frozen for everyone, the owner included: `trg_variable_guard`
+  refuses a change of its `value_type`, `units`, `applies_to` or
+  `retired_at`, while label and description stay editable).
   **`lab.fn_record_observation` is the write path**: idempotent by
   client-minted id plus `attributes.client_digest` (same id and digest is
   `existing`, checked before validation; otherwise SQLSTATE `CLB01`), value
@@ -527,6 +560,11 @@ records:
   value, an option, the note and the session label: `lab.fn_formula_problem`
   is the one rule (a start of `=`, `@`, tab, CR, or `+`/`-` not followed to
   the end by a plain number by `fn_form_number_ok`), never a rewrite. A
+  subject id and a project name are held to the same rule
+  (`trg_subject_formula_guard` / `trg_project_formula_guard`,
+  `lab.fn_name_formula_guard`), a rename by `fn_rename_subject` too: they
+  reach the forms CSV's cells, so `=x`, `@x` and `+3` are refused with the
+  function's reason, `-12` is not. A
   correction locks the entry it corrects, the lock `fn_set_entry_note` /
   `fn_set_entry_tags` take before deciding the entry is current.
   `observation_active` and `fn_subject_project_columns` are the
@@ -666,6 +704,23 @@ records:
     profiled), and its data files a line in `engine.is_data_file` (the copy
     rule). The header cache is an optimisation only: nothing
     may depend on it for correctness.
+  - **A reader's unforeseen failure holds the file, never the run.** A
+    number read from a file is bounded by its exponent and digit count
+    before any arithmetic (`openephys.rate_problem`: 1e-6 to 1e12 Hz, at
+    most 32 digits; `mat5.MAX_NUMEL` = 2^48-1 elements, `MAX_TRIALS` =
+    2^31-1). Anything else a reader raises (`cache._UNFORESEEN`; never
+    `OSError`, which stays the transient `unreadable_file`) holds that file
+    with the reader's bad-file code (`cache._BAD_FILE`) and is never written
+    to the header cache.
+  - **A pair has one time zone.** A directory and the one it is judged with
+    must have the same `time_zone` text (two names of one zone are a
+    mismatch too). Otherwise the run of each fails (`pairing.zone_mismatch`,
+    checked in `interpret` before anything is read), nothing is paired or
+    guessed, and `check` reports it.
+  - **A group that wrote only held rows is held.** With an event to add to,
+    a group whose files to write are all held is counted in `groups_held`
+    and reported held; one with some files new or known registers those and
+    holds the rest beside them (counted once, in `groups_registered`).
 - **The breeding colony and IACUC protocols** (`database-design.md` §3.11).
   `breeder_pair`, `litter`, `protocol` and `protocol_species_limit` are
   mutable records in `row_history`; `birth_event.litter_id` refers to
@@ -856,7 +911,12 @@ Key behaviors baked into the class:
   rule: `_at` a zoned datetime, never text; the whole-number columns a whole
   number). Every datetime it is given must be zoned (`CarasLabDB:unzonedTime`);
   a NaN or Inf in a struct sent to jsonb is `CarasLabDB:invalidJson`, never
-  null. **A path is looked up as the database writes it**:
+  null, and a value of several elements in Detail, Inputs or Outputs (a
+  string array, a cell) is `CarasLabDB:scalarExpected`, never left out.
+  A whole number of an integer class (`int64`, `uint64`, ...) is written
+  from its own class, never through a double (`sqlLiteral`: `string(v)`,
+  not `sprintf("%d")`, which prints a large `uint64` in exponent form).
+  **A path is looked up as the database writes it**:
   `lab.fn_normalized_path` (backslashes to `/`, white space at the ends, `//`,
   `.` segments and a trailing `/` removed) is the one definition, applied by
   the `trg_*_normalize_path` triggers; every client lookup by a given path
@@ -941,9 +1001,16 @@ Key behaviors baked into the class:
   it is never "No match"); only a verified match can be recorded; with
   several identical copies the confirmation's answer is "Use this copy";
   the file is looked at again (exists, same size and modification time
-  as when it was hashed) before anything is written; the confirmation and
+  as when it was hashed) before anything is written, and that look is
+  repeated after the person confirms; the modification time kept as "when
+  it was hashed" is the one taken before the read, and a read during which
+  the size or modification time changed is refused (`changedWhileRead`); the
+  confirmation and
   the summary say that only the database's record changes, never the
-  file. `fileChecksum(ProgressFcn=)` reports bytes read per chunk. Ctrl+? lists the shortcuts. Its settings persist
+  file. In the tag editor the Delete key removes only a tag selected in the
+  list (the Remove button also takes the typed one). `fileChecksum(ProgressFcn=)`
+  reports bytes read per chunk, and a file not read whole to the size it had
+  when the read began is `CarasLabDB:fileReadIncomplete`. Ctrl+? lists the shortcuts. Its settings persist
   through `getpref`/`setpref` (`loadPrefs`/`savePrefs`).
 
 ## The shared client (`+labclient`)
@@ -978,6 +1045,18 @@ Rules a change must keep:
   registered with `TakesUntagged=true` (the toolbox that wrote such records
   says so itself); with none it waits untouched. Private JSON helpers live in
   `+labclient/private`.
+- **A record whose transaction fails for now steps aside.** `Sync.stepsAside`
+  (a deadlock, a serialization failure, a statement cancelled -- SQLSTATE
+  40P01 / 40001 / 57014) puts it
+  back to pending as `waiting: will try again: …`, tried again once another
+  record was sent or after `EdgesRetry`, so it holds up none behind it, and
+  the connection is kept. A server out of reach (`:Unreachable`), a broken
+  connection, `CarasLabDB:transactionInterrupted` (a toolbox's tests of a
+  commit whose answer was lost rely on it) or the database starting up
+  (57P03) keeps the record's place,
+  `DB.lost`, and nothing else is sent. An edges record waits only while an
+  end of its edge is not in the database (`Sync.bothEndsThere`); any other
+  refusal fails it with the database's reason.
 - **The shared-outbox rule.** Two MATLAB processes (of different toolboxes) may
   run over one outbox. A process never claims a record it cannot fully send:
   `Sync.nextIds` skips an event whose tool is not registered here (untouched:
@@ -1149,10 +1228,17 @@ must keep:
   `number_text`), a whole one as a whole number at any size (`exact_number`;
   `72`, not `72.0`; `2.0**53` not `...992.0`), a timestamp with microseconds
   and its offset (`time_text`
-  in R). R's `number_text` decides "reads back" by exact decimal arithmetic
-  (`reads_back`), never with `as.numeric()`, which is not correctly rounded
-  and accepts texts PostgreSQL reads as the neighbouring double; a tie is
-  written with 17 digits. A Python `datetime` without a zone is refused (`unzonedTime`), also
+  in R). R's `number_text` writes the digits itself from the double's exact
+  expansion (`exact_digits`, never `sprintf`, which is not exact on Windows)
+  and decides "reads back" by exact decimal arithmetic (`reads_back`), never
+  with `as.numeric()`, which is not correctly rounded and accepts texts
+  PostgreSQL reads as the neighbouring double; a text exactly half-way
+  between two doubles is never used (the next length is: `1e23` is sent as
+  `9.999999999999999e+22`), and a bit64 `integer64` is sent as its own
+  digits, also inside JSON. An `add_*` argument with a default (a flag, or a
+  choice such as `sex` or `kind`) given as None / NaN / NULL / NA takes that
+  default (Python leaves the column out; R uses `flag_or` / `text_or`),
+  never an explicit NULL and never a refusal. A Python `datetime` without a zone is refused (`unzonedTime`), also
   in a JSON value, as is a numpy `datetime64`; text
   is not a timestamp argument. JSON is encoded by the clients' own encoders
   (`json_encode`), which keep every digit; `JsonText` / `json_text` send

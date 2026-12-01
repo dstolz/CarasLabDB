@@ -39,7 +39,7 @@ class Tags:
 
         Retired tags are left out unless include_retired=True.
         """
-        extra = [] if include_retired else [("retired_at IS NULL", [])]
+        extra = [] if V.flag_or(include_retired, False) else [("retired_at IS NULL", [])]
         return self._select_from("tag", {"namespace": V.as_text(namespace, "namespace")},
                                  order_by="namespace, value", where=extra)
 
@@ -71,11 +71,11 @@ class Tags:
             if value not in allowed:
                 raise V.invalid(f"{what} must be one of: {', '.join(allowed)} (got '{value}').")
         kinds = V.applies_to(applies_to)
-        names = ["namespace", "mutability", "cardinality", "open_vocabulary", "applies_to"]
-        placeholders = ["%s", "%s", "%s", "%s", "%s::text[]"]
-        params: list = [namespace, mutability, cardinality,
-                        V.as_bool(open_vocabulary, "open_vocabulary"), kinds]
-        for name, value in (("description", V.as_text(description, "description")),
+        names = ["namespace", "mutability", "cardinality", "applies_to"]
+        placeholders = ["%s", "%s", "%s", "%s::text[]"]
+        params: list = [namespace, mutability, cardinality, kinds]
+        for name, value in (("open_vocabulary", V.as_bool(open_vocabulary, "open_vocabulary")),
+                            ("description", V.as_text(description, "description")),
                             ("created_by", self._by(created_by, "created_by"))):
             if value is not None:
                 names.append(name)
@@ -167,9 +167,9 @@ class Tags:
             "WHERE tag = %s", [tag])
         if not found:
             raise CarasLabDBError("tagNotFound", f"No registered tag {tag}.")
-        if found[0]["is_retired"] != bool(unretire):
+        if found[0]["is_retired"] != V.flag_or(unretire, False):
             return      # already in the requested state
-        self._update("tag", {"retired_at": None if unretire else _now()}, "tag", tag)
+        self._update("tag", {"retired_at": None if V.flag_or(unretire, False) else _now()}, "tag", tag)
 
     # ------------------------------------------------------------------
     # Tags on rows
@@ -258,7 +258,7 @@ class Tags:
         pk = V.ENTITY_PK[V.check_kind(kind)]
         where = f" WHERE x.entity_kind = %s AND x.{pk} = %s"
         params = [kind, V.as_text(entity_id, "entity_id")]
-        if history:
+        if V.flag_or(history, False):
             return self._fetch(
                 "SELECT x.assignment_id, x.tag, "
                 "CASE WHEN t.namespace = 'tag' THEN t.value ELSE t.tag END AS display_tag, "

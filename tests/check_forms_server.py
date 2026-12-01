@@ -214,6 +214,107 @@ with socket.create_connection(httpd.server_address[:2], timeout=30) as sock:
 check(reply.split(b"\r\n", 1)[0].split()[1:2] == [b"400"],
       "a negative Content-Length is not refused with 400: %r" % reply[:200])
 
+
+# Signing in again ends the session the browser's cookie named: its
+# connection is closed (not left open until its idle limit), but not under a
+# request of it that is still running, which ends normally. A sign-in that
+# fails leaves the session alone.
+def jar_token(cookies):
+    return next(c.value for c in cookies if c.name == app.cookie_name)
+
+
+def member_backends():
+    return sql("SELECT count(*) FROM pg_stat_activity WHERE usename = %s", (member,))[0][0]
+
+
+def until(cond, seconds=10.0):
+    end = time.monotonic() + seconds
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.05)
+    return cond()
+
+
+check(member_backends() == 1, "one sign-in left %d connections" % member_backends())
+old_token = jar_token(jar)
+old_session = app.sessions.peek(old_token)
+old_jar = http.cookiejar.CookieJar()
+old_jar.set_cookie(next(c for c in jar if c.name == app.cookie_name))
+old_client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(old_jar))
+real_rows, in_read, release_read = app.rows, threading.Event(), threading.Event()
+
+
+def held_rows(conn, q, params=()):
+    if q is server.SQL_FORMS and conn is old_session.conn:
+        in_read.set()
+        release_read.wait(30)
+    return real_rows(conn, q, params)
+
+
+held = {}
+app.rows = held_rows
+try:
+    reader_thread = threading.Thread(
+        target=lambda: held.update(r=call("GET", "/api/forms", client=old_client)),
+        name="old-session-read")
+    reader_thread.start()
+    check(in_read.wait(30), "the old session's read did not start")
+    status, out, _ = call("POST", "/api/login", {"login": member, "password": "wrong"})
+    check(status == 401 and app.sessions.peek(old_token) is old_session,
+          "a failed sign-in ended the session: %s %r" % (status, out))
+    status, out, _ = call("POST", "/api/login", {"login": reader, "password": password})
+    check(status == 403 and app.sessions.peek(old_token) is old_session,
+          "a refused sign-in ended the session: %s %r" % (status, out))
+    status, out, _ = call("POST", "/api/login", {"login": member, "password": password})
+    check(status == 200 and jar_token(jar) != old_token,
+          "signing in again failed: %s %r" % (status, out))
+    check(app.sessions.peek(old_token) is None and old_session.ended
+          and not old_session.conn.closed,
+          "the old session lives on, or its connection was closed under its running request")
+finally:
+    release_read.set()
+    reader_thread.join(60)
+    app.rows = real_rows
+status, out, _ = held["r"]
+check(status == 200 and "forms" in out, "the old session's running request failed: %s %r"
+      % (status, out))
+check(until(lambda: old_session.conn.closed and member_backends() == 1),
+      "signing in again left %d connections of the login" % member_backends())
+status, out, _ = call("GET", "/api/forms", client=old_client)
+check(status == 401 and out.get("signed_out"), "the replaced session's cookie is accepted: %s %r"
+      % (status, out))
+status, out, _ = call("GET", "/api/session")
+check(out.get("signed_in") and out.get("login") == member, "the new session is not signed in: %r"
+      % out)
+
+# Failed sign-ins pause a login, but only a burst of them: once the pause has
+# passed since the last failure, the count starts again, so one wrong
+# password per pause does not keep the member out. Old counts are dropped.
+clock = [1000.0]
+fstore = server.SessionStore(60.0, 3600.0)
+fstore.clock = lambda: clock[0]
+LIMIT, PAUSE = server.FAILED_LOGIN_LIMIT, server.FAILED_LOGIN_PAUSE
+for _ in range(LIMIT):
+    check(fstore.check_failures("fx"), "a sign-in was refused before the limit")
+    fstore.record_failure("fx", True)
+    clock[0] += 1.0
+check(not fstore.check_failures("fx"), "the limit of failed sign-ins does not pause the login")
+clock[0] += PAUSE
+for i in range(2 * LIMIT):     # a trickle: one failure per pause
+    check(fstore.check_failures("fx"), "after the pause, a sign-in is refused (%d)" % i)
+    fstore.record_failure("fx", True)
+    clock[0] += 1.0
+    check(fstore.check_failures("fx"), "one failure after the pause paused the login again")
+    clock[0] += PAUSE
+for _ in range(LIMIT):          # a burst after the pause pauses it again
+    fstore.record_failure("fx", True)
+check(not fstore.check_failures("fx"), "a new burst of failures does not pause the login")
+fstore.record_failure("fy", True)
+clock[0] += PAUSE
+fstore.record_failure("fz", True)
+check(set(fstore._failures) == {"fz"}, "old failure counts are kept: %r" % fstore._failures)
+fstore.record_failure("fz", False)
+check(fstore._failures == {}, "a sign-in does not clear its failures")
+
 # --------------------------------------------------------------------------
 # What the page needs while the server cannot be reached: every answer
 # states the browser's session (login, seconds left), and the service worker
@@ -261,7 +362,11 @@ def worker_manifest(text):
     check(text.count(head) == 1 and server.WORKER_MANIFEST_SLOT not in text,
           "the worker is served without its manifest written in")
     rest = text.split(head, 1)[1]
-    return json.loads(rest[:rest.index(b";\n")].decode("ascii"))
+    # The line ends in ";\n" or, in a checkout with CRLF endings, ";\r\n";
+    # the manifest's JSON (hex digests) has no ";" of its own.
+    m = re.match(rb"(\{[^;]*\});\r?\n", rest)
+    check(m is not None, "the worker's manifest line is not as written: %r" % rest[:200])
+    return json.loads(m.group(1).decode("ascii"))
 
 
 manifest = worker_manifest(sw)
@@ -1423,6 +1528,27 @@ out = ok("POST", "/api/entry/submit", dict(entry1, event_id=eid, session_label="
                                            values=dict(fvalues, **{remark: "-3"}), note="-0.25"))
 check(out["outcome"] == "inserted", "a text that is a plain negative number is refused: %r" % out)
 check_csv(p1, "after the entries a spreadsheet would run")
+
+# A correction sends a session time the person did not change as api/entries
+# gave it (forms.js occurredText), never as the minute its input shows: the
+# server takes that text, and the corrected entry keeps the instant exactly.
+ue, uc = str(uuid.uuid4()), str(uuid.uuid4())
+ok("POST", "/api/entry/submit", dict(entry1, event_id=ue, session_label="exact " + tag,
+                                     occurred_at="2026-11-16T05:30:15.123456-05:00",
+                                     values=fvalues, note=None))
+given = [e for e in ok("GET", "/api/entries?subject_form=" + sf1)["entries"]
+         if str(e["event_id"]) == ue]
+check(len(given) == 1 and given[0]["occurred_at"] == "2026-11-16T10:30:15.123456+00:00",
+      "api/entries does not give the session time as the page sends it back: %r" % given)
+correction = dict(entry1, event_id=uc, supersedes=ue, session_label="exact " + tag,
+                  occurred_at=given[0]["occurred_at"], values=fvalues, note=None)
+out = ok("POST", "/api/entry/submit", correction)
+check(out["outcome"] == "inserted", "a correction with the time as given is refused: %r" % out)
+check(sql("SELECT a.occurred_at = b.occurred_at FROM lab.event a, lab.event b "
+          "WHERE a.event_id = %s AND b.event_id = %s", (ue, uc))[0][0],
+      "a correction that left the session time alone moved it")
+check(ok("POST", "/api/entry/submit", correction)["outcome"] == "existing",
+      "the correction sent again is not 'existing'")
 
 # Sign-out ends the session, and its answer states none.
 status, out, hdrs = call("POST", "/api/logout", {})

@@ -105,7 +105,8 @@ from_bits <- function(bits) {
 }
 
 test_that("a number's text is one a correctly rounding reader takes back", {
-  skip_if_not(exact_printf(), "sprintf does not print exact expansions on this platform")
+  # The digits are the package's own, so this holds on every platform; R's
+  # sprintf on Windows does not print every double exactly (2^70 below).
   # Each text was checked with Python's float(), which rounds correctly, to
   # read back as the double with these bits. For the first seven R's
   # as.numeric() also takes a 16-digit text back as that double, which a
@@ -135,10 +136,40 @@ test_that("a number's text is one a correctly rounding reader takes back", {
     "4011666666666666" = "4.35",
     "3f0a36e2eb1c432d" = "5e-05",
     "430c6bf526340004" = "1000000000000000.5",
-    "0000000000000001" = "4.94065645841247e-324",
-    "3ff0000000000001" = "1.0000000000000002")
+    "3ff0000000000001" = "1.0000000000000002",
+    # The subnormals have fewer digits, and their shortest texts are shorter.
+    "0000000000000001" = "5e-324",
+    "0000000000000003" = "1.5e-323",
+    "00000000000007e8" = "1e-320",
+    "000fffffffffffff" = "2.225073858507201e-308",
+    "0010000000000001" = "2.225073858507202e-308",
+    # Where R's sprintf on Windows is wrong: it prints 2^70 as
+    # 1180591620717411303444, gets most long expansions ("%.*f") wrong in
+    # their last digits, and rounds some 16- and 17-digit texts wrongly.
+    "4450000000000000" = "1.1805916207174113e+21",
+    "3fb999999999999a" = "0.1",
+    "3fc8f5c28f5c28f6" = "0.195",
+    "7fe0000000000000" = "8.98846567431158e+307",
+    "4340000000000001" = "9007199254740994",
+    "0059865a0a1fb43b" = "5.6794590577103515e-307",
+    "4324a42f43d27c0d" = "2905011221249542.5",
+    "080cb401a0506098" = "6.791464827523362e-270",
+    "764d45296457abc6" = "7.2006447960023764e+261",
+    # Powers of two (2^-24, 2^89): the nearest 16-digit text lies on the
+    # dense side below and misses; the one above reads back.
+    "3e70000000000000" = "5.960464477539063e-08",
+    "4580000000000000" = "6.189700196426902e+26")
   for (bits in names(cases)) expect_equal(number_text(from_bits(bits)), cases[[bits]])
   expect_identical(from_bits("4051f9999999999a"), 71.9)
+  expect_equal(number_text(-0), "-0")
+  expect_equal(number_text(-71.9), "-71.9")
+  expect_equal(number_text(2^70), "1.1805916207174113e+21")
+  # The exact expansions the decision rests on, worked out without sprintf.
+  expect_equal(paste(exact_digits(2^70, 70), collapse = ""), "1180591620717411303424")
+  # 0.1 times 10^57 (57 = 53 - its binary exponent, -4).
+  expect_equal(paste(exact_digits(0.1, -4), collapse = ""),
+               "100000000000000005551115123125782702118158340454101562500")
+  expect_equal(paste(whole_digits(2^54), collapse = ""), "18014398509481984")
   # A whole number is written without a fraction or an exponent.
   expect_equal(number_text(72), "72")
   expect_equal(number_text(-3e15), "-3000000000000000")
@@ -192,6 +223,16 @@ test_that("a list is encoded as JSON with every digit", {
   expect_equal(json_encode(list()), "[]")
   expect_equal(json_encode(setNames(list(), character())), "{}")
   expect_equal(json_encode(list(a = NA, b = c(1, NA))), '{"a": null, "b": [1, null]}')
+  expect_equal(json_encode(list(gain = 0.195, w = 71.9)), '{"gain": 0.195, "w": 71.9}')
+  # A bit64 integer64 (RPostgres's bigint, so bit64 is always installed with
+  # this package) keeps every digit; as.numeric() would round it.
+  big <- bit64::as.integer64("9007199254740993")
+  expect_equal(json_encode(big), "9007199254740993")
+  expect_equal(json_encode(list(n = big, v = bit64::as.integer64(c("-9223372036854775807", NA)),
+                                none = bit64::NA_integer64_, one = I(big))),
+               paste0('{"n": 9007199254740993, "v": [-9223372036854775807, null], ',
+                      '"none": null, "one": [9007199254740993]}'))
+  expect_equal(bind_value(list(id = big))$text, '{"id": 9007199254740993}')
   expect_equal(json_encode(list(t = as.POSIXct("2026-07-02 14:00:00", tz = "UTC") + 0.5)),
                '{"t": "2026-07-02T14:00:00.500000+00:00"}')
   expect_equal(json_encode(list(inner = json_text('{"x": 1.50}'))), '{"inner": {"x": 1.50}}')
@@ -257,6 +298,13 @@ test_that("a flag that is not given takes its default", {
   expect_identical(flag_or(c(a = TRUE), "flag", FALSE), TRUE)
   expect_caras(flag_or("yes", "flag", TRUE), "invalidValue")
   expect_caras(flag_or(c(TRUE, FALSE), "flag", TRUE), "invalidValue")
+  # A text argument with a default (add_subject's sex, add_project_artifact's
+  # kind) in the same way.
+  for (missing in list(NULL, NA, NA_character_)) {
+    expect_identical(text_or(missing, "sex", "U"), "U")
+  }
+  expect_identical(text_or(c(a = "F"), "sex", "U"), "F")
+  expect_caras(text_or(1, "sex", "U"), "invalidValue")
 })
 
 test_that("a column named by the caller is held to its kind", {
