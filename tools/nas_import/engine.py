@@ -96,6 +96,7 @@ from .database import (RESULT_COUNTERS, ArtifactFact, Database, Directory, Event
 from .interpret import interpret
 from .layouts._common import unstorable_reason
 from .model import TOOL_NAME, DirectorySpec, Group, GroupFile, Interpretation, Listing
+from .pairing import zone_mismatch
 
 VERSION = "1.1"           # 1.1: Intan split formats, the openephys layout
 CHUNK = 4 * 1024 * 1024
@@ -212,13 +213,29 @@ def two_partners(namers: list[Directory], target: Directory) -> str:
 
 
 def pairing_problems(every: list[Directory]) -> list[str]:
-    """The sentences of :func:`two_partners` for every directory more than one names."""
+    """The sentences of :func:`two_partners` for every directory more than one names, and
+    of :func:`.pairing.zone_mismatch` for every directory that is not ``off`` and would be
+    judged with a partner of another time zone (its runs fail)."""
     by_id = {d.id: d for d in every}
     out = []
     for target in every:
         namers = [d for d in every if d.pair_with == target.id and d.mode != "off"]
         if len(namers) > 1:
             out.append(two_partners(namers, by_id[target.id]))
+    seen = set()
+    for d in every:
+        if d.mode == "off":
+            continue
+        try:
+            _spec_of, partners = pair_specs(d, every)
+        except ListingFailed:
+            continue                                # told above (two_partners)
+        for p, _pspec in partners:
+            namer, target = (d, p) if d.pair_with == p.id else (p, d)
+            why = zone_mismatch(namer.name, namer.time_zone, target.name, target.time_zone)
+            if why is not None and (namer.id, target.id) not in seen:
+                seen.add((namer.id, target.id))
+                out.append(why)
     return out
 
 
@@ -1146,7 +1163,10 @@ def register_group(db: Database, run_id: int, s: Sighting, gp: GroupPlan,
                 hold = (hold[0], hold[1] + "; it is not a copy of that session's files. A "
                         "person relabels or moves that session, then scans and applies")
                 by_bytes = True
-        if hold is not None or (host is None and file_holds):
+        # A group whose every open file is held writes only held rows: held, not
+        # registered -- also when it has an event to add to (its own, or a copy's).
+        # With some files new or known it is registered, and the rest held beside them.
+        if hold is not None or (file_holds and (host is None or not (new or known))):
             for f in gp.open:
                 if f.path not in file_holds and hold is not None:
                     reason = _mark(hold[1], readings[f.path].checksum) if by_bytes else hold[1]

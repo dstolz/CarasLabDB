@@ -331,7 +331,8 @@ data. It has nine parts:
   (a directory `failed` or `unreachable`, or a report that could not be
   written) / 2 (usage, connection, missing privilege); `check` is its
   monitor and only reads: exit 1 when a directory is overdue, two overlap,
-  more than one directory that is not `off` names the same `pair_with`, or a
+  more than one directory that is not `off` names the same `pair_with`, a
+  directory that is not `off` is paired with one of another `time_zone`, or a
   due directory's root was not given with `--root` (it also prints how many
   groups wait for a recording whose directory is not in `register` mode; that
   does not change the exit code); `scan` / `apply` are the reviewed path:
@@ -703,6 +704,23 @@ records:
     profiled), and its data files a line in `engine.is_data_file` (the copy
     rule). The header cache is an optimisation only: nothing
     may depend on it for correctness.
+  - **A reader's unforeseen failure holds the file, never the run.** A
+    number read from a file is bounded by its exponent and digit count
+    before any arithmetic (`openephys.rate_problem`: 1e-6 to 1e12 Hz, at
+    most 32 digits; `mat5.MAX_NUMEL` = 2^48-1 elements, `MAX_TRIALS` =
+    2^31-1). Anything else a reader raises (`cache._UNFORESEEN`; never
+    `OSError`, which stays the transient `unreadable_file`) holds that file
+    with the reader's bad-file code (`cache._BAD_FILE`) and is never written
+    to the header cache.
+  - **A pair has one time zone.** A directory and the one it is judged with
+    must have the same `time_zone` text (two names of one zone are a
+    mismatch too). Otherwise the run of each fails (`pairing.zone_mismatch`,
+    checked in `interpret` before anything is read), nothing is paired or
+    guessed, and `check` reports it.
+  - **A group that wrote only held rows is held.** With an event to add to,
+    a group whose files to write are all held is counted in `groups_held`
+    and reported held; one with some files new or known registers those and
+    holds the rest beside them (counted once, in `groups_registered`).
 - **The breeding colony and IACUC protocols** (`database-design.md` §3.11).
   `breeder_pair`, `litter`, `protocol` and `protocol_species_limit` are
   mutable records in `row_history`; `birth_event.litter_id` refers to

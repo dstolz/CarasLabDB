@@ -12,7 +12,8 @@ Checks before anything is read (ValueError): directories that are equal or
 nested; a spec with ``pair_with`` or ``paired_by`` whose partner's listing
 is not passed, or whose partner does not name it back -- interpreting an
 ePsych directory without the recordings it pairs with would register its
-sessions unpaired.
+sessions unpaired; two paired directories whose time zones differ
+(:func:`.pairing.zone_mismatch`).
 
 Stages:
 
@@ -54,7 +55,7 @@ from .layouts import get_layout
 from .model import (Group, HeldItem, Hold, Interpretation, Listing, Override, ReportedItem,
                     with_hold)
 from .names import ascii_fold
-from .pairing import apply_pairing
+from .pairing import apply_pairing, zone_mismatch
 from .subjects import resolve_subjects
 
 
@@ -78,6 +79,10 @@ def _check_directories(listings: Sequence[Listing]) -> None:
             if other.paired_by != s.path:
                 raise ValueError("%s:%s pairs with %s, but that directory's paired_by is %r"
                                  % (s.root, s.path, s.pair_with, other.paired_by))
+            why = zone_mismatch("%s:%s" % (s.root, s.path), s.time_zone,
+                                "%s:%s" % (other.root, other.path), other.time_zone)
+            if why is not None:
+                raise ValueError(why)
         if s.paired_by is not None:
             other = by_dir.get((s.root, s.paired_by))
             if other is None:
