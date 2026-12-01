@@ -518,6 +518,13 @@ def test_get_entity_tags(seed):
                 entity_id=seed["subject"])["row_count"] == 0
     with pytest.raises(Exception, match="entity kind"):
         call("get_entity_tags", entity_kind="person", entity_id=seed["sep"])
+    # A malformed uuid is refused first, as get_variables does, never sent
+    # to the database as a cast error; a upper-case uuid is the same entity.
+    for kind in ("event", "artifact", "session", "project"):
+        with pytest.raises(Exception, match="not one"):
+            call("get_entity_tags", entity_kind=kind, entity_id="G-0421")
+    assert call("get_entity_tags", entity_kind="event",
+                entity_id=seed["sep"].upper())["row_count"] == 1
 
 
 def test_writes_are_refused(seed):

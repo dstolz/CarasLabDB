@@ -115,6 +115,7 @@ def register(app):
         page (null when nothing is left); `limit` (max 1000) caps each page.
         """
         pk = db.tag_pk(entity_kind)
+        entity_id = db.entity_id_value(entity_kind, entity_id)
         if include_history:
             return db.select_from(
                 "lab.tag_assignment",
