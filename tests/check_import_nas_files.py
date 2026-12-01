@@ -3547,17 +3547,19 @@ def a_pairing_of_two_time_zones_fails_both_searches_and_check_tells_it():
     s = w.subject()
     rec = recording(w, s, "260307_101800")
     beh = session(w, s, "260307T101500")
-    conn.execute("UPDATE lab.scan_directory SET time_zone = 'US/Eastern' "
+    # A zone every server knows: an alias such as US/Eastern is not in every tzdata
+    # (two names of one zone are judged in check_nas_import_parsing.py, without a database).
+    conn.execute("UPDATE lab.scan_directory SET time_zone = 'America/Chicago' "
                  "WHERE scan_directory_id = %s", (i,))
     for d in (i, e):
         code, out = w.run(d)
         last = w.last(d)
-        check(code == 1 and last["outcome"] == "failed" and "US/Eastern" in last["message"]
+        check(code == 1 and last["outcome"] == "failed" and "America/Chicago" in last["message"]
               and ZONE in last["message"] and I in last["message"] and E in last["message"],
               "a run of directory %d: %d %s / %s" % (d, code, out, last["message"]))
     check(not w.memory() and not w.artifacts(), "a failed run wrote memory rows or artifacts")
     code, out = tool("check")
-    check(code == 1 and "PROBLEM %d %s:%s (time zone US/Eastern) pairs with %d %s:%s (time zone %s)"
+    check(code == 1 and "PROBLEM %d %s:%s (time zone America/Chicago) pairs with %d %s:%s (time zone %s)"
           % (i, w.name, I, e, w.name, E, ZONE) in out, "check: %d %s" % (code, out))
     code, out, plan = scan(w, i, e)
     check(code == 1 and sorted(r["directory"] for r in plan_of(plan) if r["type"] == "failed")
