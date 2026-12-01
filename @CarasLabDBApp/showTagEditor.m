@@ -159,7 +159,7 @@ function showTagEditor(obj, kind, entityId)
         elseif key == "r" && ctrl
             reload();
         elseif key == "delete"
-            onRemove();
+            onRemove(true);
         end
     end
 
@@ -334,14 +334,21 @@ function showTagEditor(obj, kind, entityId)
         apply(op, tag);
     end
 
-    function onRemove()
-        %ONREMOVE Remove the tag selected in the list (else the one in the controls).
+    function onRemove(fromKey)
+        %ONREMOVE Remove the tag selected in the list (the button: else the one in
+        %   the controls; the Delete key: only the one selected in the list).
+        if nargin < 1
+            fromKey = false;
+        end
         if showHistory
             return
         end
         sel = tbl.Selection;
         if ~isempty(sel) && ~isempty(curTags) && sel(1) <= numel(curTags)
             tag = curTags(sel(1));
+        elseif fromKey
+            uialert(f, "Select a tag in the list first.", "Remove tag");
+            return
         else
             try
                 tag = currentTag();

@@ -397,6 +397,30 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             end
         end
 
+        function deleteKeyNeverRemovesTheTypedTag(tc)
+            % The Delete key acts only on a tag selected in the list: a tag
+            % typed in the Value box (then Enter, focus on a button) is not
+            % removed by it, and nothing is written. The Remove button keeps
+            % its behaviour (removeWithoutSelectionUsesTheTypedTag).
+            db = tc.Fx.Db;
+            w = tc.Fx.makeWorld("gui-delkey", 1);
+            aid = w.ArtifactIds(1);
+            db.addTag("artifact", aid, ["topic:keep", "topic:other"]);
+            before = tc.currentTags("artifact", aid);
+            obs = tc.withEditor(@() tc.App.showTagEditor("artifact", aid), @(ed, obs) local_del(tc, ed, obs));
+            tc.verifyEmpty(obs("selection"), "nothing was selected in the list");
+            tc.verifyEqual(tc.currentTags("artifact", aid), before, "the typed tag was not removed");
+
+            function local_del(tc, ed, obs)
+                tc.typeIn(ed.Value, "topic:keep");
+                obs("selection") = ed.Table.Selection;
+                setappdata(groot, "TagGuiTests_alerts", []);
+                TagGuiTests.key(ed.Fig, "delete", {});
+                tc.dismissAlert(ed.Fig);
+                tc.pressOn(ed.Close);
+            end
+        end
+
         function editorKeyboardShortcuts(tc)
             % Section 9: Ctrl+Enter, Ctrl+S, Delete, Ctrl+R, Ctrl+?, Esc.
             db = tc.Fx.Db;
@@ -2027,6 +2051,38 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
                 obs("shownNotes") = strjoin(string(p.Notes.Value), newline);
                 obs("people") = reshape(string(p.People.Data.Person), 1, []);
                 obs("roles") = reshape(string(p.People.Data.Role), 1, []);
+                TagGuiTests.key(f, "escape", {});
+            end
+        end
+
+        function aLinkStoredWithoutASchemeCanStillBeCorrected(tc)
+            % A link stored through the API with a location that has no
+            % scheme can have its title corrected in the editor: the scheme
+            % is asked of a link added or whose location or kind changes.
+            db = tc.Fx.Db;
+            w = tc.Fx.makeWorld("gui-schemeless", 0);
+            db.addProjectArtifact(ProjectId=w.ProjectId, Title="Old title", Kind="url", ...
+                Uri="docs.google.com/x");
+            m = tc.mainParts();
+            tc.chooseTab("projects");
+            tc.selectRow("projects", w.ProjectId);
+            obs = tc.withWindow("Project ", ...
+                @() TagGuiTests.key(m.Fig, "d", {'control'}, char(4)), ...
+                @(f, obs) local_fix(tc, f, obs));
+            tc.verifyEqual(obs("titleAfter"), "New title", "the title was corrected");
+            tc.verifyEqual(obs("uriAfter"), "docs.google.com/x", "the location was left as stored");
+
+            function local_fix(tc, f, obs)
+                p = TagGuiTests.projectParts(f);
+                links = @() db.getProjectArtifacts(ProjectId=w.ProjectId);
+                tc.chooseIn(p.Links, [1 1]);
+                tc.typeIn(p.Title, "New title");
+                setappdata(groot, "TagGuiTests_confirms", []);
+                setappdata(groot, "TagGuiTests_confirmAnswer", 'Save');
+                tc.pressOn(p.SaveLink);
+                obs("titleAfter") = string(links().title);
+                obs("uriAfter") = string(links().uri);
+                setappdata(groot, "TagGuiTests_confirmAnswer", []);
                 TagGuiTests.key(f, "escape", {});
             end
         end

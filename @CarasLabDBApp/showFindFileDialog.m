@@ -542,14 +542,19 @@ function nRecorded = showFindFileDialog(obj, artifactIds, findings, opts)
             current = paths(i);
             try
                 readTick(0, true);
+                before = dir(char(paths(i)));
+                if ~isscalar(before) || double(before.bytes) ~= sizes(i)
+                    error("CarasLabDBApp:changedWhileRead", "it changed while it was read");
+                end
                 h = CarasLabDB.fileChecksum(paths(i), Algo=algo, ...
                     ProgressFcn=@(b) readTick(b, false));
                 after = dir(char(paths(i)));
-                if ~isscalar(after) || double(after.bytes) ~= sizes(i)
+                if ~isscalar(after) || double(after.bytes) ~= sizes(i) ...
+                        || after.datenum ~= before.datenum
                     error("CarasLabDBApp:changedWhileRead", "it changed while it was read");
                 end
                 hashes(char(need(j))) = struct("Hash", h, ...
-                    "At", datetime("now", "TimeZone", "local"), "Stamp", after.datenum);
+                    "At", datetime("now", "TimeZone", "local"), "Stamp", before.datenum);
                 if ismember(h, sumsOf(char(algo)))
                     hitsSoFar = hitsSoFar + 1;
                 end
@@ -927,6 +932,24 @@ function nRecorded = showFindFileDialog(obj, artifactIds, findings, opts)
         answer = uiconfirm(f, question, titleText, "Options", {char(okText), 'Cancel'}, ...
             "DefaultOption", 2, "CancelOption", 2);
         if string(answer) ~= okText
+            return
+        end
+
+        % Looked at again after the answer: minutes may have passed.
+        why = local_stillThere(row);
+        if strlength(why) > 0
+            for jj = find([rows.T] == row.T & ismember([rows.Kind], ["hit", "inplace"]) & ~[rows.Done])
+                if rows(jj).Abs == row.Abs
+                    rows(jj).Kind = "stale";
+                    rows(jj).Label = "Changed since checked";
+                    rows(jj).State = "This file " + why + " since it was checked. Nothing " + ...
+                        "was changed. Search again to check it again.";
+                end
+            end
+            showRows();
+            uialert(f, "The file at " + row.Abs + " " + why + " since it was checked, so " + ...
+                "it cannot be used as it is. Nothing was changed. Search again to check it again.", ...
+                "File changed since it was checked");
             return
         end
 
@@ -1533,8 +1556,8 @@ end
 function [goneSince, lastSeen] = local_history(db, id)
     %LOCAL_HISTORY When the file's checks stopped finding it, and when one last did.
     %   From the checks of the file (every row describing it), newest
-    %   first: GONESINCE is the oldest of the latest unbroken run of checks
-    %   that did not find it, LASTSEEN the 'ok' check before that run. NaT
+    %   first: GONESINCE is the oldest 'missing' check of the latest unbroken run of
+    %   checks that did not find it ('ok'), LASTSEEN the 'ok' check before that run. NaT
     %   for what the history does not say.
     goneSince = NaT("TimeZone", "local");
     lastSeen = NaT("TimeZone", "local");
@@ -1552,8 +1575,13 @@ function [goneSince, lastSeen] = local_history(db, id)
     while k <= numel(status) && status(k) ~= "ok"
         k = k + 1;
     end
-    if k > 1
-        goneSince = at(k - 1);
+    % Only a 'missing' check says the file was not there ('mismatch' found
+    % it, an error could not look): the oldest of those in the run.
+    for m = k - 1:-1:1
+        if status(m) == "missing"
+            goneSince = at(m);
+            break
+        end
     end
     if k <= numel(status)
         lastSeen = at(k);
@@ -1733,6 +1761,9 @@ function t = local_time(col)
     if isempty(t.TimeZone)
         t.TimeZone = "local";
     end
+    % The driver may hand a timestamptz back zoned (UTC): the same instant,
+    % read on this computer's clock, so a date and a time taken from it are local.
+    t.TimeZone = "local";
 end
 
 function pos = local_center(w, h)

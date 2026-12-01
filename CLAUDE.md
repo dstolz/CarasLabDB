@@ -963,9 +963,16 @@ Key behaviors baked into the class:
   it is never "No match"); only a verified match can be recorded; with
   several identical copies the confirmation's answer is "Use this copy";
   the file is looked at again (exists, same size and modification time
-  as when it was hashed) before anything is written; the confirmation and
+  as when it was hashed) before anything is written, and that look is
+  repeated after the person confirms; the modification time kept as "when
+  it was hashed" is the one taken before the read, and a read during which
+  the size or modification time changed is refused (`changedWhileRead`); the
+  confirmation and
   the summary say that only the database's record changes, never the
-  file. `fileChecksum(ProgressFcn=)` reports bytes read per chunk. Ctrl+? lists the shortcuts. Its settings persist
+  file. In the tag editor the Delete key removes only a tag selected in the
+  list (the Remove button also takes the typed one). `fileChecksum(ProgressFcn=)`
+  reports bytes read per chunk, and a file not read whole to the size it had
+  when the read began is `CarasLabDB:fileReadIncomplete`. Ctrl+? lists the shortcuts. Its settings persist
   through `getpref`/`setpref` (`loadPrefs`/`savePrefs`).
 
 ## The shared client (`+labclient`)
