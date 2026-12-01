@@ -757,7 +757,8 @@ class Events:
             # until it is added: it is reported again, so a caller that lost
             # the answer to that send can still add it later. An input is left
             # out while the event has no edge to it; a "replaces" row while it
-            # has no 'replaced' disposition naming the output's row.
+            # has no 'replaced' disposition naming a version of the output's
+            # row (a correction of the event since gives the file a new row).
             if inputs:
                 have = set(self._fetch(
                     f"SELECT artifact_id::text AS artifact_id FROM {self._t('event_input')} "
@@ -771,7 +772,9 @@ class Events:
                 if output_id is None or not self._fetch(
                         f"SELECT 1 AS recorded FROM {self._t('artifact_disposition')} "
                         "WHERE artifact_id = %s::uuid AND disposition = 'replaced' "
-                        "AND successor_artifact_id = %s::uuid", [replaced, output_id]):
+                        "AND successor_artifact_id IN "
+                        f"(SELECT {self._t('fn_artifact_versions')}(%s::uuid))",
+                        [replaced, output_id]):
                     out["skipped_replaces"].append(replaced)
             return out
 

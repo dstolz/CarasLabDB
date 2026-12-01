@@ -79,7 +79,9 @@ function out = recordEvent(obj, eventType, opts)
 %   sends it. A column ending in _at takes a datetime, never text (which the
 %   session's zone would read), and n_channels, trials_completed, size_bytes
 %   and storage_root_id a whole number (CarasLabDB:invalidValue): the
-%   database would round 64.6 to 65 without a word.
+%   database would round 64.6 to 65 without a word. A column takes one
+%   value: a string array, cell array or other array of more than one
+%   element in Detail, Inputs or Outputs is refused (CarasLabDB:scalarExpected).
 %
 %   Inputs is a struct array with fields artifact_id and, optionally, role.
 %   Outputs is a struct array with fields storage_root_id, relative_path
@@ -151,6 +153,7 @@ function out = recordEvent(obj, eventType, opts)
     detail = struct();
     for f = reshape(string(fieldnames(opts.Detail)), 1, [])
         v = opts.Detail.(char(f));
+        local_requireOne(v, "Detail." + f);
         local_requireZone(v, "Detail." + f);
         v = CarasLabDB.pColumnValue(f, v, "Detail");   % a time zoned, a count whole
         detail = obj.pSet(detail, f, v);
@@ -168,6 +171,7 @@ function out = recordEvent(obj, eventType, opts)
         end
         e = struct("artifact_id", obj.pCheckUuid(string(in.artifact_id), "Inputs.artifact_id"));
         if isfield(in, "role")
+            local_requireOne(in.role, "Inputs.role");
             e = obj.pSet(e, "role", string(in.role));
         end
         inputs{k} = e;
@@ -191,6 +195,7 @@ function out = recordEvent(obj, eventType, opts)
         a = struct();
         for f = reshape(string(fieldnames(o)), 1, [])
             v = o.(char(f));
+            local_requireOne(v, "Outputs." + f);
             if ischar(v)
                 v = string(v);
             end
@@ -250,6 +255,23 @@ function local_onlyFields(s, allowed, what)
     if ~isempty(bad)
         error("CarasLabDB:invalidValue", "%s cannot set %s (allowed: %s).", ...
             what, strjoin(bad, ", "), strjoin(allowed, ", "));
+    end
+end
+
+function local_requireOne(v, what)
+%LOCAL_REQUIREONE Refuse several values where a column takes one (CarasLabDB:scalarExpected).
+%   A string array of more than one element is "not given" to pIsProvided,
+%   so pSet would leave the column out without a word. A struct (jsonb), a
+%   containers.Map or dictionary, JSON text (CarasLabDB.jsonText), a char
+%   row and an empty value ("not given") are not lists of values.
+    if isempty(v) || isstruct(v) || isa(v, "CarasLabDBJson") || ...
+            isa(v, "containers.Map") || isa(v, "dictionary") || (ischar(v) && isrow(v))
+        return
+    end
+    if ~isscalar(v)
+        error("CarasLabDB:scalarExpected", ...
+            "%s must be scalar: one value, not a %s of size %s. Nothing was written.", ...
+            what, class(v), mat2str(size(v)));
     end
 end
 

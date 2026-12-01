@@ -198,6 +198,53 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyEmpty(conn.Log, "nothing is sent for a record that fails its checks");
         end
 
+        function recordEventRefusesSeveralValuesForOneColumn(tc)
+            % A string or cell array where a column takes one value is
+            % refused before anything is sent: it was once left out of the
+            % INSERT without a word (the columns stored NULL).
+            [db, conn] = ClientApiTests.recordingDb();
+            t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
+            ok = ClientApiTests.goodArgs(t);
+            out1 = ok.Outputs;
+            out1.role = ["lfp", "spikes"];
+            out2 = ok.Outputs;
+            out2.format = {'mat', 'bin'};
+            in1 = ok.Inputs;
+            in1.role = ["raw", "lfp"];
+            cases = {
+                setfield(ok, "Detail", struct("pipeline_name", "p", ...
+                    "status", ["succeeded", "failed"], "code_version", ["v1", "v2"]))
+                setfield(ok, "Detail", struct("pipeline_name", "p", "code_version", {{'v1', 'v2'}}))
+                setfield(ok, "Detail", struct("pipeline_name", ["p", "q"]))
+                setfield(ok, "Outputs", out1)
+                setfield(ok, "Outputs", out2)
+                setfield(ok, "Inputs", in1)
+                };
+            for i = 1:numel(cases)
+                args = namedargs2cell(cases{i});
+                tc.verifyError(@() db.recordEvent("analysis", args{:}), ...
+                    "CarasLabDB:scalarExpected", "case " + i);
+            end
+            tc.verifyEmpty(conn.Log, "nothing is sent for a record that fails its checks");
+
+            % What is not a list still passes: a char row, a struct for a
+            % jsonb column (with an array in it), JSON text, an empty value.
+            conn.Results("RETURNING event_id") = table(ClientApiTests.EventId, 'VariableNames', {'event_id'});
+            conn.Results("RETURNING artifact_id") = table(ClientApiTests.OutputId, 'VariableNames', {'artifact_id'});
+            fine = ok;
+            fine.Detail = struct("pipeline_name", 'test/run', "code_version", [], ...
+                "parameters", struct("th", [9 3]), ...
+                "environment", CarasLabDB.jsonText('{"os": "linux"}'), "status", 'succeeded');
+            args = namedargs2cell(fine);
+            out = db.recordEvent("analysis", args{:});
+            tc.verifyEqual(out.Outcome, "inserted");
+            row = conn.Log(find(contains(conn.Log, "INSERT INTO lab.analysis_event"), 1));
+            tc.verifySubstring(row, "'test/run'");
+            tc.verifySubstring(row, "'{""th"":[9,3]}'::jsonb");
+            tc.verifySubstring(row, "'{""os"": ""linux""}'::jsonb");
+            tc.verifyFalse(contains(row, "code_version"), "an empty value is not given");
+        end
+
         function recordEventHusbandryChecksItsColumns(tc)
             [db, conn] = ClientApiTests.recordingDb();
             t = datetime(2026, 11, 14, 9, 0, 0, "TimeZone", "UTC");
@@ -295,7 +342,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
             tc.verifyFalse(any(contains(conn.Log, "INSERT")), "nothing is written again");
             asked = conn.Log(find(contains(conn.Log, "AS recorded"), 1));
             tc.verifySubstring(asked, "'" + old + "'");
-            tc.verifySubstring(asked, "'" + ClientApiTests.OutputId + "'");
+            tc.verifySubstring(asked, "successor_artifact_id IN (SELECT lab.fn_artifact_versions('" + ...
+                ClientApiTests.OutputId + "'::uuid))", "any version of the output's row");
 
             % Once the edge is there and the replacement recorded, nothing is left out.
             conn.Results("FROM lab.event_input") = table(ClientApiTests.InputId, 'VariableNames', {'artifact_id'});
@@ -807,6 +855,26 @@ classdef (SharedTestFixtures = {LabScratchDb}) ClientApiTests < matlab.unittest.
                 "'duplicate_active_path' AND subject = " + ...
                 LabScratchDb.quote(string(fx.RootId) + ":" + v1.Path));
             tc.verifyEqual(height(dup), 0, "one present file at the path");
+        end
+
+        function recordEventSentAgainAfterACorrectionKnowsTheReplacedFile(tc)
+            % The 'replaced' disposition names the output's row at the time;
+            % once the event is corrected the file's current row is a new
+            % row of its correction chain. Sent again, the record still
+            % finds the disposition and reports nothing left out.
+            db = tc.requireDb();
+            fx = tc.Fx;
+            w = fx.makeWorld("rrfix", 1);
+            [a1, v1] = ClientApiTests.analysisRecord(fx, w);
+            db.recordEvent("analysis", a1{:});
+            [a2, v2] = ClientApiTests.analysisRecord(fx, w, Path=v1.Path, Replaces=v1.OutputId);
+            first = db.recordEvent("analysis", a2{:});
+            tc.verifyEmpty(first.SkippedReplaces);
+            db.supersedeEvent(v2.EventId, DetailOverrides=struct("code_version", "v2"));
+            again = db.recordEvent("analysis", a2{:});
+            tc.verifyEqual(again.Outcome, "existing");
+            tc.verifyNotEqual(again.OutputIds, v2.OutputId, "the file's row of the corrected event");
+            tc.verifyEmpty(again.SkippedReplaces, "the replaced file was recorded");
         end
 
         function statementTimeoutStopsALongStatement(tc)

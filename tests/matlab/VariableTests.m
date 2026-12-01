@@ -124,6 +124,10 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
                 "lab.fn_set_variable('subject', 'S-1', 'housing', p_text => 'pair', p_units => NULL"
                 @() db.setVariable("event", id, "count", int32(-3))
                 "p_number => -3, "
+                @() db.setVariable("event", id, "count", int64(2^53) + int64(1))
+                "p_number => 9007199254740993, "
+                @() db.setVariable("event", id, "count", intmax('uint64'))
+                "p_number => 18446744073709551615, "
                 @() db.unsetVariable("session", id, "Probe Depth", Note="wrong probe")
                 "lab.fn_unset_variable('session', '" + id + "', 'probe depth', 'wrong probe', " + me + ")"
                 @() db.defineVariable("Weight at Surgery", Units="g", AppliesTo=["subject", "event"])
@@ -431,6 +435,37 @@ classdef (SharedTestFixtures = {LabScratchDb}) VariableTests < matlab.unittest.T
 
             function local_note(bytesRead)
                 seen(end+1) = bytesRead;
+            end
+        end
+
+        function fileChecksumRefusesAFileNotReadAsItWas(tc)
+            % The bytes read must be the file's size when the reading began:
+            % a file that changes under the read (here it grows after the
+            % first chunk; a share that drops reads short the same way) has
+            % no checksum, never the hash of what happened to be read.
+            tc.assumeTrue(usejava('jvm'), "fileChecksum needs the JVM");
+            folder = tc.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture).Folder;
+            n = 8 * 2^20 + 5;
+            big = VariableTests.writeBytes(fullfile(folder, "grows.bin"), uint8(mod(0:n-1, 251)));
+            tc.verifyError(@() CarasLabDB.fileChecksum(big, ProgressFcn=@local_grow), ...
+                "CarasLabDB:fileReadIncomplete");
+            listing = dir(big);
+            tc.verifyEqual(listing.bytes, n + 3, "the file did grow during the read");
+            % Read again, unchanged now: its checksum, and every byte counted.
+            counted = zeros(1, 0);
+            tc.verifyEqual(strlength(CarasLabDB.fileChecksum(big, ProgressFcn=@local_count)), 64);
+            tc.verifyEqual(counted(end), n + 3);
+
+            function local_grow(bytesRead)
+                if bytesRead == 8 * 2^20
+                    fid = fopen(big, "a");
+                    assert(fid > 0, "could not open %s to append to it", big);
+                    fwrite(fid, uint8([1 2 3]), "uint8");
+                    fclose(fid);
+                end
+            end
+            function local_count(bytesRead)
+                counted(end+1) = bytesRead;
             end
         end
 

@@ -1119,6 +1119,37 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagTests < matlab.unittest.TestCa
             end
         end
 
+        function wholeNumbersKeepEveryDigit(tc)
+            % An integer class is written from its own digits, never through
+            % a double (which holds whole numbers exactly only up to 2^53);
+            % a double is written as before.
+            tc.verifyEqual(CarasLabDB.sqlLiteral(int64(2^53) + int64(1)), "9007199254740993");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(intmax('int64')), "9223372036854775807");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(intmin('int64')), "-9223372036854775808");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(intmax('uint64')), "18446744073709551615");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(int8(-7)), "-7");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(uint16(65535)), "65535");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(72), "72");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(-3), "-3");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(2^53), "9007199254740992");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(71.9), "71.9");
+            tc.verifyEqual(CarasLabDB.sqlLiteral(0.1 + 0.2), "0.30000000000000004");
+            tc.verifyError(@() CarasLabDB.sqlLiteral(int64([1 2])), "CarasLabDB:scalarExpected");
+        end
+
+        function anInsertOfNoColumnsTakesTheDefaults(tc)
+            % addProbe() with nothing given: every column its default, sent
+            % as DEFAULT VALUES ("() VALUES ()" is not SQL).
+            [db, conn] = TagTests.recordingDb();
+            conn.Results("RETURNING probe_id") = table("p-1", 'VariableNames', {'probe_id'});
+            tc.verifyEqual(db.addProbe(), "p-1");
+            tc.assertSize(conn.Log, [1 1]);
+            tc.verifyEqual(conn.Log(1), "INSERT INTO lab.probe DEFAULT VALUES RETURNING probe_id;");
+            conn.clearLog();
+            db.addProbe(Model="NP 1.0");
+            tc.verifyEqual(conn.Log(1), "INSERT INTO lab.probe (model) VALUES ('NP 1.0') RETURNING probe_id;");
+        end
+
         function constructionChecks(tc)
             % The schema name, the schema version and the identity are
             % checked when the object is built.

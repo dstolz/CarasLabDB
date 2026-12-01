@@ -1866,3 +1866,27 @@ test_that("the demo script runs", {
   output <- utils::capture.output(source(demo, local = new.env()))
   expect_true(any(grepl("demo finished for subject G-", output, fixed = TRUE)))
 })
+
+test_that("record_event sent again after a correction still knows the replaced file", {
+  # The disposition names the output's row at the time; after the event is
+  # corrected the file's current row is a new one of its correction chain,
+  # and the 'replaced' row is still recorded: not reported as skipped.
+  skip_without_db()
+  w <- new_world()
+  db <- w$db
+  path <- paste0(w$subject, "/s1/corrected.mat")
+  old_file <- send_record(w, new_id(), sha("before"),
+                          outputs = list(list(storage_root_id = w$root, relative_path = path,
+                                              checksum = sha("c v1"))))$output_ids
+  event <- new_id()
+  digest <- sha("replacing run")
+  files <- list(list(storage_root_id = w$root, relative_path = path, checksum = sha("c v2"),
+                     replaces = old_file))
+  first <- send_record(w, event, digest, outputs = files)
+  expect_equal(first$skipped_replaces, character())
+  db$supersede_event(event, detail_overrides = list(code_version = "v2"))
+  again <- send_record(w, event, digest, outputs = files)
+  expect_equal(again$outcome, "existing")
+  expect_false(identical(again$output_ids, first$output_ids))     # the corrected row
+  expect_equal(again$skipped_replaces, character())
+})

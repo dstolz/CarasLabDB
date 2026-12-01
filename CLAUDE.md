@@ -873,7 +873,12 @@ Key behaviors baked into the class:
   rule: `_at` a zoned datetime, never text; the whole-number columns a whole
   number). Every datetime it is given must be zoned (`CarasLabDB:unzonedTime`);
   a NaN or Inf in a struct sent to jsonb is `CarasLabDB:invalidJson`, never
-  null. **A path is looked up as the database writes it**:
+  null, and a value of several elements in Detail, Inputs or Outputs (a
+  string array, a cell) is `CarasLabDB:scalarExpected`, never left out.
+  A whole number of an integer class (`int64`, `uint64`, ...) is written
+  from its own class, never through a double (`sqlLiteral`: `string(v)`,
+  not `sprintf("%d")`, which prints a large `uint64` in exponent form).
+  **A path is looked up as the database writes it**:
   `lab.fn_normalized_path` (backslashes to `/`, white space at the ends, `//`,
   `.` segments and a trailing `/` removed) is the one definition, applied by
   the `trg_*_normalize_path` triggers; every client lookup by a given path

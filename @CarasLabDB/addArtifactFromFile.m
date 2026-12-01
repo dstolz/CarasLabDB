@@ -88,6 +88,14 @@ function [artifactId, info] = addArtifactFromFile(obj, filePath, opts)
     end
 
     checksum = CarasLabDB.fileChecksum(fileAbs, Algo="sha256");
+    % fileChecksum read the file whole, as it was when its reading began; it
+    % must be the size registered, not one the file had a moment before.
+    listing = dir(char(fileAbs));
+    if ~isscalar(listing) || listing.bytes ~= sizeBytes
+        error("CarasLabDB:fileReadIncomplete", ...
+            "%s changed while it was read (it had %d bytes before). Nothing was written.", ...
+            fileAbs, sizeBytes);
+    end
 
     info = struct("checksum", checksum, "checksum_algo", "sha256", ...
         "size_bytes", sizeBytes, "relative_path", relativePath);
