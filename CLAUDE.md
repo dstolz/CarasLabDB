@@ -287,7 +287,10 @@ data. It has nine parts:
   database into a NEW database, checked against the manifest),
   `check_schema_drift.py` (the deployed database's `pg_dump --schema-only`,
   privileges included, against `schema.sql` + `grants.sql` installed in a
-  scratch database it creates and drops, never one that existed; a grant to
+  scratch database it creates and drops, never one that existed; line
+  endings are not compared (a CR before an LF is ignored, also inside
+  function bodies), so a database installed from a CRLF checkout equals one
+  from an LF checkout; a grant to
   a role the repository's grants do not name is deployment-specific and must
   be listed in `--expected-grants`; exit 0 / 1 differs, report in
   `--report-dir` / 2; `--status-dir` writes `schema_drift.json`,
