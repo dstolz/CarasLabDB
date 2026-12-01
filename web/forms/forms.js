@@ -405,7 +405,7 @@
     await refreshOutboxCount();
     return item;
   }
-  let flushing = false, retryTimer = null, retryDelay = 15000;
+  let flushing = false, flushRun = null, retryTimer = null, retryDelay = 15000;
   // A send that has had no answer after this long is given up, as when the
   // server cannot be reached (the item stays, and is sent again: the
   // database recognises it by its id), so that it does not hold the outbox
@@ -414,8 +414,14 @@
   const SEND_TIMEOUT_MS = 180000;
   // Send what is waiting, oldest first. QUIET is the id of an item whose
   // result the caller reports itself; every other result is reported here.
-  async function flush(quiet) {
-    if (flushing || !S.session) return { sent: 0, waiting: 0, results: {} };
+  // One send at a time: a call made while one runs sends nothing itself
+  // (flushRun is the one running, for a caller that reports what was sent).
+  function flush(quiet) {
+    if (flushing || !S.session) return Promise.resolve({ sent: 0, waiting: 0, results: {} });
+    flushRun = flushOnce(quiet);
+    return flushRun;
+  }
+  async function flushOnce(quiet) {
     flushing = true;
     const results = {};
     let subjectSent = false; // an entry of the subject shown (not QUIET's): its card's latest weight is read again
@@ -3222,7 +3228,14 @@
     search.addEventListener("blur", () => setTimeout(() => { $("subject-results").hidden = true; }, 150));
     $("btn-send-now").addEventListener("click", async () => {
       if (S.online === false) await askSession();
-      const r = await flush(); toast(r && r.sent ? `${r.sent} sent.` : "Nothing could be sent now.");
+      // A send may be on its way already (the server's answer just above
+      // starts one, and so does the retry timer): what it sends is what this
+      // press sent, so it is waited for and counted, never "nothing".
+      let sent = 0;
+      if (flushing && flushRun) { try { sent += (await flushRun).sent; } catch (e) { /* reported by that send */ } }
+      const r = await flush();
+      sent += r && r.sent ? r.sent : 0;
+      toast(sent ? `${sent} sent.` : "Nothing could be sent now.");
     });
     $("btn-download-json").addEventListener("click", () => downloadOutbox("json"));
     $("btn-download-csv").addEventListener("click", () => downloadOutbox("csv"));
