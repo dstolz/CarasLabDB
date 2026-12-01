@@ -247,6 +247,25 @@ def prune(directory, db, keep_days):
     return removed
 
 
+def fsync_file(path):
+    """Flush the file at PATH to the disk (it is opened for writing: Windows
+    refuses to sync a file opened read-only)."""
+    with open(path, "r+b") as handle:
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def fsync_directory(path):
+    """Flush a folder's entries (a rename) to the disk, where the platform allows."""
+    if os.name == "nt":
+        return                    # Windows cannot open a directory to sync it
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def backup(pg, args):
     directory, db = args.backup_dir, args.dbname
     if not os.access(directory, os.W_OK):
@@ -286,6 +305,7 @@ def backup(pg, args):
                 raise Fail("pg_dump of %s failed: %s" % (db, stderr_of(result)))
             if not os.path.isfile(staged["dump"]) or os.path.getsize(staged["dump"]) == 0:
                 raise Fail("pg_dump of %s produced an empty file" % db)
+            fsync_file(staged["dump"])    # on the disk before it is read back and moved in
 
             # 3. Manifest, in the same snapshot: the rows the dump holds.
             result = pg.run("psql", psql_args + ["-v", "snapshot=" + snapshot],
@@ -302,6 +322,8 @@ def backup(pg, args):
             schema_version = manifest.split("\n", 1)[0].split("|", 1)[1]
             with open(staged["manifest"], "w", encoding="utf-8", newline="\n") as out:
                 out.write(manifest)
+                out.flush()
+                os.fsync(out.fileno())
         finally:
             # The snapshot is no longer needed.
             if holder.returncode is None:
@@ -324,6 +346,7 @@ def backup(pg, args):
         if result.returncode != 0:
             raise Fail("pg_dumpall --globals-only failed (it needs a superuser; a login that "
                        "is not one can use --no-role-passwords): %s" % stderr_of(result))
+        fsync_file(staged["globals.sql"])
         with open(staged["globals.sql"], "rb") as src:
             roles = src.read()
         if not re.search(rb"(?m)^CREATE ROLE ", roles):
@@ -335,6 +358,7 @@ def backup(pg, args):
         final = {ext: os.path.join(directory, "%s.%s" % (base, ext)) for ext in SET_EXTENSIONS}
         for ext in SET_EXTENSIONS:
             os.replace(staged[ext], final[ext])
+        fsync_directory(directory)
 
         # 7. Second copy on other storage, verified byte for byte.
         if args.copy_to:
@@ -342,12 +366,14 @@ def backup(pg, args):
             for ext in SET_EXTENSIONS:
                 staged_copy = os.path.join(copy_work, os.path.basename(final[ext]))
                 shutil.copyfile(final[ext], staged_copy)
+                fsync_file(staged_copy)   # on the disk, not only in the cache, before comparing
                 if not filecmp.cmp(final[ext], staged_copy, shallow=False):
                     raise Fail("copy of %s to %s does not match"
                                % (os.path.basename(final[ext]), args.copy_to))
             for ext in SET_EXTENSIONS:
                 name = os.path.basename(final[ext])
                 os.replace(os.path.join(copy_work, name), os.path.join(args.copy_to, name))
+            fsync_directory(args.copy_to)
     finally:
         shutil.rmtree(work, ignore_errors=True)
         if copy_work:
