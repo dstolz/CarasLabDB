@@ -272,32 +272,128 @@ only_names <- function(x, allowed, what) {
 # the nearest decimal of. PostgreSQL, which rounds correctly, would then
 # store the neighbouring double. With 17 significant digits there is nothing
 # to decide: they always identify one double.
+#
+# The digits are the package's own, worked out from the double's exact
+# expansion (exact_digits), never sprintf's: the C library's printf is not
+# exact everywhere (R on Windows prints 2^70 as 1180591620717411303444 and
+# rounds some 16- and 17-digit texts wrongly).
 number_text <- function(x) {
-  if (x == floor(x) && abs(x) < 2^53) return(sprintf("%.0f", x))
-  if (exact_printf()) {
-    for (digits in 15:16) {
-      text <- sprintf("%.*g", digits, x)
+  sign <- if (x < 0 || (x == 0 && 1 / x < 0)) "-" else ""
+  value <- abs(x)
+  if (value == floor(value) && value < 2^53) {
+    return(paste0(sign, paste(whole_digits(value), collapse = "")))
+  }
+  exponent <- binary_exponent(value)
+  places <- max(0, 53 - exponent)
+  expansion <- exact_digits(value, exponent)
+  # A normal double is identified by at most 17 digits, and when 15 or
+  # fewer do, its rounding to 15 is those digits with zeros after. A
+  # subnormal one has fewer binary digits, so fewer decimal ones may do.
+  first <- if (value >= 2^-1022) 15L else 1L
+  # At a power of two the doubles below are twice as dense as above, so the
+  # nearest text may miss where the one above it reads back.
+  edge <- value == 2^exponent && exponent > -1022
+  for (digits in first:16) {
+    text <- paste0(sign, rounded_text(expansion, places, digits))
+    if (reads_back(text, x)) return(text)
+    if (edge) {
+      text <- paste0(sign, rounded_text(expansion, places, digits, up = TRUE))
       if (reads_back(text, x)) return(text)
     }
   }
-  sprintf("%.17g", x)
+  paste0(sign, rounded_text(expansion, places, 17L))
 }
 
-# Whether this platform's sprintf prints a double's decimal expansion
-# exactly, which reads_back relies on. Where it does not, number_text falls
-# back to 17 significant digits for every fraction.
-exact_printf <- local({
-  known <- NULL
-  function() {
-    if (is.null(known)) {
-      known <<- identical(sprintf("%.55f", 0.1),
-                          "0.1000000000000000055511151231257827021181583404541015625") &&
-        identical(sprintf("%.0f", 2^70), "1180591620717411303424") &&
-        identical(sprintf("%.17g", 0.1 + 0.2), "0.30000000000000004")
-    }
-    known
+# The exponent e of a positive finite double, 2^e <= value < 2^(e + 1),
+# but at least -1022: below it (the subnormals) the spacing stays 2^-1074.
+binary_exponent <- function(value) {
+  exponent <- floor(log2(value))
+  if (2^exponent > value) exponent <- exponent - 1
+  if (exponent < 1023 && 2^(exponent + 1) <= value) exponent <- exponent + 1
+  max(exponent, -1022)
+}
+
+# The decimal digits of a whole number below 2^54 held in a double, exactly:
+# it is split into two halves below 2^27, which as.integer() and the
+# printing of an integer give exactly.
+whole_digits <- function(m) {
+  high <- floor(m / 2^27)
+  low <- m - high * 2^27
+  int_digits <- function(n) as.integer(strsplit(as.character(as.integer(n)), "", fixed = TRUE)[[1]])
+  big_times(big_add(big_times(int_digits(high), 2^27), int_digits(low)), 1)
+}
+
+# A whole number given as a vector of decimal digits times a whole K below
+# 2^31, without leading zeros. Every intermediate stays far below 2^53, so
+# the double arithmetic is exact.
+big_times <- function(a, k) {
+  v <- as.numeric(a) * k
+  while (any(v > 9)) {
+    carry <- floor(v / 10)
+    v <- c(0, v - 10 * carry) + c(carry, 0)
   }
-})
+  digits <- as.integer(v)
+  first <- which(digits != 0L)
+  if (length(first)) digits[first[1]:length(digits)] else 0L
+}
+
+# NUMBER times 10^places as decimal digits, exactly, where NUMBER is a
+# non-negative whole multiple of 2^(exponent - 53) below 2^1024 and places
+# is max(0, 53 - exponent). NUMBER = m * 2^(exponent - 53) with a whole m
+# below 2^54, so the digits are those of m * 5^(53 - exponent), or of
+# m * 2^(exponent - 53) for an exponent above 53: built with big_times, so
+# nothing depends on how the platform prints a double.
+exact_digits <- function(number, exponent) {
+  shift <- 53 - exponent
+  half <- shift %/% 2
+  # In two steps, since 2^1075 is not a double; scaling by a power of two is
+  # exact while the result stays a normal double, which it does here.
+  digits <- whole_digits(number * 2^half * 2^(shift - half))
+  factor <- if (shift > 0) 5 else 2
+  step <- if (shift > 0) 13 else 30                # 5^13 and 2^30 are below 2^31
+  times <- abs(shift)
+  while (times > 0) {
+    n <- min(times, step)
+    digits <- big_times(digits, factor^n)
+    times <- times - n
+  }
+  digits
+}
+
+# A positive double, given as its EXPANSION (exact_digits) and PLACES,
+# rounded to DIGITS significant digits, half to even, and written as C's
+# printf("%.*g") writes it: positional when the leading digit's power of
+# ten is from -4 to DIGITS - 1, else with an exponent of at least two
+# digits; no trailing zeros and no point without a fraction. UP rounds
+# away from zero instead (the next decimal above when any digit is cut).
+rounded_text <- function(expansion, places, digits, up = FALSE) {
+  power <- length(expansion) - 1L - places        # of the leading digit
+  kept <- expansion[seq_len(min(digits, length(expansion)))]
+  if (length(expansion) > digits) {
+    rest <- expansion[(digits + 1L):length(expansion)]
+    if (if (up) any(rest != 0L) else
+          rest[1] > 5L || (rest[1] == 5L && (any(rest[-1] != 0L) || kept[digits] %% 2L == 1L))) {
+      kept <- big_add(kept, c(integer(digits - 1L), 1L))
+      if (kept[1] == 0L) {
+        kept <- kept[-1]
+      } else {
+        kept <- kept[seq_len(digits)]              # 99..9 became 100..0
+        power <- power + 1L
+      }
+    }
+  }
+  nonzero <- which(kept != 0L)
+  kept <- kept[seq_len(max(1L, nonzero))]
+  text <- paste(kept, collapse = "")
+  if (power < -4L || power >= digits) {
+    if (length(kept) > 1L) text <- paste0(substr(text, 1L, 1L), ".", substring(text, 2L))
+    return(paste0(text, "e", if (power < 0L) "-" else "+",
+                  if (abs(power) < 10L) "0" else "", as.character(as.integer(abs(power)))))
+  }
+  if (power < 0L) return(paste0("0.", strrep("0", -power - 1L), text))
+  if (length(kept) <= power + 1L) return(paste0(text, strrep("0", power + 1L - length(kept))))
+  paste0(substr(text, 1L, power + 1L), ".", substring(text, power + 2L))
+}
 
 # Sum of two non-negative whole numbers given as vectors of decimal digits.
 big_add <- function(a, b) {
@@ -320,7 +416,7 @@ big_compare <- function(a, b) {
   if (length(first)) sign(difference[first[1]]) else 0L
 }
 
-# Whether the decimal TEXT (as sprintf("%.*g") writes it) is nearer to the
+# Whether the decimal TEXT (as rounded_text writes it) is nearer to the
 # double X than to either of X's neighbours, so that a correctly rounding
 # reader -- PostgreSQL -- gets X from it. Exact: X and its neighbours are
 # written out in full (a double is a finite decimal), and 2 * TEXT is
@@ -329,10 +425,7 @@ big_compare <- function(a, b) {
 reads_back <- function(text, x) {
   value <- abs(x)
   if (!is.finite(value) || value == 0) return(FALSE)
-  exponent <- floor(log2(value))
-  if (2^exponent > value) exponent <- exponent - 1
-  if (exponent < 1023 && 2^(exponent + 1) <= value) exponent <- exponent + 1
-  exponent <- max(exponent, -1022)              # below it the spacing stays 2^-1074
+  exponent <- binary_exponent(value)
   spacing <- 2^(exponent - 52)
   above <- value + spacing
   # Just below a power of two the doubles are twice as dense.
@@ -341,10 +434,7 @@ reads_back <- function(text, x) {
   # Every one of the three is a whole multiple of 2^(exponent - 53), which
   # has this many decimal places.
   places <- max(0, 53 - exponent)
-  digits_of <- function(number) {
-    printed <- sub(".", "", sprintf("%.*f", places, number), fixed = TRUE)
-    as.integer(strsplit(printed, "", fixed = TRUE)[[1]])
-  }
+  digits_of <- function(number) exact_digits(number, exponent)
   parts <- regmatches(text, regexec("^-?([0-9]+)(?:\\.([0-9]+))?(?:e([+-][0-9]+))?$", text,
                                     perl = TRUE))[[1]]
   if (length(parts) != 4L) return(FALSE)
@@ -413,6 +503,12 @@ json_string <- function(s) {
 }
 
 json_atom <- function(x) {
+  # Before is.numeric(), which is TRUE for it: as.numeric() would round a
+  # bit64 integer64 to a double. bit64's as.character() writes every digit.
+  if (inherits(x, "integer64")) {
+    text <- as.character(x)
+    return(if (is.na(text)) "null" else text)
+  }
   if (is.na(x)) {
     if (is.numeric(x) && is.nan(x)) {
       caras_stop("invalidJson", "NaN cannot be written as JSON.")

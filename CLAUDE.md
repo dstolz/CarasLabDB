@@ -1190,10 +1190,17 @@ must keep:
   `number_text`), a whole one as a whole number at any size (`exact_number`;
   `72`, not `72.0`; `2.0**53` not `...992.0`), a timestamp with microseconds
   and its offset (`time_text`
-  in R). R's `number_text` decides "reads back" by exact decimal arithmetic
-  (`reads_back`), never with `as.numeric()`, which is not correctly rounded
-  and accepts texts PostgreSQL reads as the neighbouring double; a tie is
-  written with 17 digits. A Python `datetime` without a zone is refused (`unzonedTime`), also
+  in R). R's `number_text` writes the digits itself from the double's exact
+  expansion (`exact_digits`, never `sprintf`, which is not exact on Windows)
+  and decides "reads back" by exact decimal arithmetic (`reads_back`), never
+  with `as.numeric()`, which is not correctly rounded and accepts texts
+  PostgreSQL reads as the neighbouring double; a text exactly half-way
+  between two doubles is never used (the next length is: `1e23` is sent as
+  `9.999999999999999e+22`), and a bit64 `integer64` is sent as its own
+  digits, also inside JSON. An `add_*` argument with a default (a flag, or a
+  choice such as `sex` or `kind`) given as None / NaN / NULL / NA takes that
+  default (Python leaves the column out; R uses `flag_or` / `text_or`),
+  never an explicit NULL and never a refusal. A Python `datetime` without a zone is refused (`unzonedTime`), also
   in a JSON value, as is a numpy `datetime64`; text
   is not a timestamp argument. JSON is encoded by the clients' own encoders
   (`json_encode`), which keep every digit; `JsonText` / `json_text` send
