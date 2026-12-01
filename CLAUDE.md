@@ -1000,6 +1000,18 @@ Rules a change must keep:
   registered with `TakesUntagged=true` (the toolbox that wrote such records
   says so itself); with none it waits untouched. Private JSON helpers live in
   `+labclient/private`.
+- **A record whose transaction fails for now steps aside.** `Sync.stepsAside`
+  (a deadlock, a serialization failure, a statement cancelled -- SQLSTATE
+  40P01 / 40001 / 57014) puts it
+  back to pending as `waiting: will try again: …`, tried again once another
+  record was sent or after `EdgesRetry`, so it holds up none behind it, and
+  the connection is kept. A server out of reach (`:Unreachable`), a broken
+  connection, `CarasLabDB:transactionInterrupted` (a toolbox's tests of a
+  commit whose answer was lost rely on it) or the database starting up
+  (57P03) keeps the record's place,
+  `DB.lost`, and nothing else is sent. An edges record waits only while an
+  end of its edge is not in the database (`Sync.bothEndsThere`); any other
+  refusal fails it with the database's reason.
 - **The shared-outbox rule.** Two MATLAB processes (of different toolboxes) may
   run over one outbox. A process never claims a record it cannot fully send:
   `Sync.nextIds` skips an event whose tool is not registered here (untouched:

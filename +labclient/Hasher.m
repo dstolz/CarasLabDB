@@ -59,12 +59,16 @@ classdef Hasher
 
         function job = start(it, key)
             %start  Hash item IT's file in a separate process; KEY names the job (bundle id and output number).
+            %   Each start has a token of its own in the names of its files
+            %   (KEY.TOKEN.sha256): a process of an earlier start of KEY (a
+            %   capture replaced since, its job cleared while the process
+            %   still ran) writes a result this job never reads.
             folder = labclient.Hasher.folder();
-            out = string(fullfile(folder, key + ".sha256"));
-            tmp = string(fullfile(folder, key + ".partial"));
-            log = string(fullfile(folder, key + ".log"));
-            if isfile(out); delete(out); end
-            job = struct("key", key, "path", it.path, "bytes", it.bytes, "mtime", it.mtime, ...
+            token = string(strrep(labclient.Bundles.newId(), "-", ""));
+            out = string(fullfile(folder, key + "." + token + ".sha256"));
+            tmp = string(fullfile(folder, key + "." + token + ".partial"));
+            log = string(fullfile(folder, key + "." + token + ".log"));
+            job = struct("key", key, "token", token, "path", it.path, "bytes", it.bytes, "mtime", it.mtime, ...
                 "out", out, "started_at", labclient.Bundles.now(), "host", labclient.Bundles.host());
             writeJsonFile(fullfile(folder, key + ".job.json"), job);
             pb = java.lang.ProcessBuilder(labclient.Hasher.command());
@@ -75,7 +79,7 @@ classdef Hasher
             pb.redirectErrorStream(true);
             pb.redirectOutput(java.io.File(char(log)));
             p = pb.start();
-            labclient.Hasher.processes(key, p);
+            labclient.Hasher.processes(out, p);   % by its result's name: one entry per start
         end
 
         function [h, state] = poll(job)
@@ -92,7 +96,7 @@ classdef Hasher
                 end
                 return
             end
-            p = labclient.Hasher.processes(job.key);
+            p = labclient.Hasher.processes(job.out);
             if ~isempty(p)
                 if p.isAlive()
                     state = "running";
@@ -186,6 +190,7 @@ classdef Hasher
                     end
                     job.out = string(job.out); job.key = string(job.key);
                     job.started_at = string(job.started_at);
+                    labclient.Hasher.dropOtherResults(key, job.out);   % a replaced capture's process may have written one
                     [h, state] = labclient.Hasher.poll(job);
                     switch state
                         case "done"
@@ -223,6 +228,22 @@ classdef Hasher
                 end
             end
             b.record.outputs = o;
+        end
+
+        function dropOtherResults(key, out)
+            %dropOtherResults  Delete the results of job KEY written by another start than the one writing OUT.
+            %   Never read (each start reads only its own, by its token), and
+            %   cleaned up here; clearJobs deletes the rest with the job.
+            [~, nm, ext] = fileparts(string(out));
+            mine = nm + ext;
+            d = dir(fullfile(labclient.Hasher.folder(), key + ".*.sha256"));
+            for k = 1:numel(d)
+                if string(d(k).name) == mine; continue; end
+                try
+                    delete(fullfile(d(k).folder, d(k).name));
+                catch
+                end
+            end
         end
 
         function d = folder()

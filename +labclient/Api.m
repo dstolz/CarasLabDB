@@ -78,6 +78,17 @@ classdef Api
     %        SubjectCache.tags and .variables give back from the file;
     %        labclient.Tags (the tag syntax and the filter grammar, on tags
     %        held here).
+    %     9  Roots.locate keeps the case of a path's parts that are not on
+    %        disk (it gave them in lower case on Windows). A record whose
+    %        transaction fails for now (a deadlock, a serialization failure,
+    %        a statement cancelled) steps aside instead of holding up the
+    %        records behind it; the database starting up is tried again, not
+    %        failed. An edge refused for another reason than a file still to
+    %        come fails its edges record. A record sent again whose files
+    %        carry no ids is never a copy of its own event. FakeBackend:
+    %        dispositions and fileDisposition give "no successor" as a
+    %        missing string, as the database does; recordEvent refuses two
+    %        outputs that are one file; a Fail entry may name an EventId.
     %
     %   The version is about what toolboxes call. The format of a record
     %   (labclient.Bundles.Format) and the schema of the database
@@ -86,7 +97,7 @@ classdef Api
     %   See also labclient.Bundles, labclient.Sync, labclient.CarasBackend.
 
     properties (Constant)
-        Version = 8   % see the list above when this changes, and add to it
+        Version = 9   % see the list above when this changes, and add to it
     end
 
     methods (Static)

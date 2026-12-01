@@ -43,6 +43,9 @@ classdef Roots
                 why = "no storage roots are mapped on this computer";
                 return
             end
+            % matched in lower case on Windows, but REL is cut from FILE as it was
+            % spelled: a part that is not on disk (any more) keeps its case
+            given = labclient.Roots.slashed(file);
             f = labclient.Roots.normal(file);
             best = 0;
             for k = 1:numel(s.Roots)
@@ -51,7 +54,7 @@ classdef Roots
                 if labclient.Roots.startsWithFolder(f, p) && strlength(p) > best
                     best = strlength(p);
                     root = s.Roots(k).Name;
-                    rel = extractAfter(f, strlength(p));
+                    rel = extractAfter(given, strlength(p));
                 end
             end
             if root == ""
@@ -177,12 +180,18 @@ classdef Roots
     methods (Static, Access = private)
         function p = normal(p)
             %normal  P with forward slashes, no trailing slash, and lower case on Windows.
-            p = strtrim(string(p));
-            p = replace(p, "\", "/");
-            p = regexprep(p, '/+$', '');
+            %   slashed(P) in lower case: the two have the same length, character for character.
+            p = labclient.Roots.slashed(p);
             if ispc
                 p = lower(p);
             end
+        end
+
+        function p = slashed(p)
+            %slashed  P with forward slashes and no trailing slash, in the case it was given.
+            p = strtrim(string(p));
+            p = replace(p, "\", "/");
+            p = regexprep(p, '/+$', '');
         end
 
         function tf = startsWithFolder(f, p)

@@ -29,7 +29,8 @@ classdef (Abstract) Backend < handle
     %                                %   is_current and is_retracted (lab.event_version)
     %     T = b.verifications(id)    % the checks of artifact ID, newest first (status, verified_at, ...)
     %     T = b.dispositions(id)     % what became of artifact ID's file, newest first: the rows recorded
-    %                                %   against that artifact (disposition, successor_artifact_id,
+    %                                %   against that artifact (disposition, successor_artifact_id --
+    %                                %   a missing string for none, as the driver reads a NULL --
     %                                %   occurred_at as a datetime, ...)
     %     T = b.fileDisposition(id)  % the newest disposition of artifact ID's FILE (root, path, checksum),
     %                                %   whichever row of it it was recorded against: no row or one, the

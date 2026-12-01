@@ -37,11 +37,15 @@ classdef FakeBackend < labclient.Backend
     %   lab.artifact_active, or with ActiveOnly=false as lab.artifact_version.
     %   A disposition belongs to the file (root, path, checksum), whichever
     %   row of it it was recorded against: fileDisposition, PresentOnly and
-    %   the disposition policy read it so. Fail makes the next
+    %   the disposition policy read it so; dispositions and fileDisposition
+    %   give "no successor" as the database's driver does, a missing string.
+    %   recordEvent refuses two outputs that are one file (root and path,
+    %   as the database writes the path), CarasLabDB:invalidValue. Fail makes the next
     %   call of a method fail: struct("Method", "recordEvent", "Identifier",
     %   "CarasLabDB:transactionInterrupted", "Message", "...", "AfterWrite",
     %   false); AfterWrite true writes first and then fails, as a commit
-    %   whose answer was lost.
+    %   whose answer was lost. An entry with a field EventId fails only the
+    %   call about that event (recordEvent, addEventInput).
     %
     %   Event types: analysis, recording, behavior and husbandry (Detail
     %   measure, weight_g, water_ml, health_status). Every type but analysis
@@ -90,7 +94,7 @@ classdef FakeBackend < labclient.Backend
         VariableLabels table = table(strings(0, 1), strings(0, 1), 'VariableNames', {'variable', 'label'})
         Tags table = table(strings(0, 1), strings(0, 1), strings(0, 1), NaT(0, 1, "TimeZone", "UTC"), ...
             'VariableNames', {'entity_kind', 'entity_id', 'tag', 'applied_at'})
-        Fail struct = struct("Method", {}, "Identifier", {}, "Message", {}, "AfterWrite", {})
+        Fail struct = struct("Method", {}, "Identifier", {}, "Message", {}, "AfterWrite", {})   % (optional field EventId)
         DispositionTimes (1,1) logical = true   % false: dispositions come back with no occurred_at, as a backend that gives none
         Verifications table = table(strings(0, 1), strings(0, 1), NaT(0, 1, "TimeZone", "UTC"), ...
             'VariableNames', {'artifact_id', 'status', 'verified_at'})
@@ -270,7 +274,7 @@ classdef FakeBackend < labclient.Backend
 
         function out = recordEvent(obj, req)
             obj.requireOpen("recordEvent");
-            obj.maybeFail("recordEvent", false);
+            obj.maybeFail("recordEvent", false, req.EventId);
             if isempty(req.OccurredAt.TimeZone)
                 error("CarasLabDB:unzonedTime", "OccurredAt has no time zone (fake).");
             end
@@ -309,6 +313,13 @@ classdef FakeBackend < labclient.Backend
                     error("labclient:Refused", "water_ml must not be negative (fake check)");
                 end
             end
+            % as CarasLabDB.recordEvent: two outputs that are one file (root and path) are refused,
+            % as given before anything else, and as the database writes the paths for a new event
+            where = strings(1, numel(req.Outputs));
+            for j = 1:numel(req.Outputs)
+                where(j) = string(req.Outputs(j).storage_root_id) + ":" + string(req.Outputs(j).relative_path);
+            end
+            labclient.FakeBackend.refuseOneFileTwice(where);
             out = struct("EventId", req.EventId, "Outcome", "existing", "OutputIds", strings(0, 1), ...
                 "Unchanged", false(0, 1), "SkippedInputs", strings(0, 1), "SkippedReplaces", strings(0, 1));
             k = find(string({obj.Events.event_id}) == req.EventId, 1);
@@ -361,6 +372,12 @@ classdef FakeBackend < labclient.Backend
             end
             jsondecode(char(req.AttributesJson));   % refused as the database would, when it is no JSON
             n = numel(req.Outputs);
+            stored = strings(1, n);
+            for j = 1:n
+                stored(j) = string(req.Outputs(j).storage_root_id) + ":" + ...
+                    labclient.FakeBackend.normalizedPath(req.Outputs(j).relative_path);
+            end
+            labclient.FakeBackend.refuseOneFileTwice(stored);
             ids = strings(n, 1);
             unchanged = false(n, 1);
             newRows = obj.Artifacts([], :);
@@ -435,7 +452,7 @@ classdef FakeBackend < labclient.Backend
             out.Unchanged = unchanged;
             out.SkippedInputs = skipped;
             out.SkippedReplaces = skippedRep;
-            obj.maybeFail("recordEvent", true);
+            obj.maybeFail("recordEvent", true, req.EventId);
         end
 
         function T = eventRows(obj, filters)
@@ -471,6 +488,7 @@ classdef FakeBackend < labclient.Backend
         function T = dispositions(obj, artifactId)
             obj.requireOpen("dispositions");
             T = flipud(obj.Dispositions(obj.Dispositions.artifact_id == string(artifactId), :));   % newest first
+            T = labclient.FakeBackend.asRead(T);
             if ~obj.DispositionTimes; T.occurred_at = []; end
         end
 
@@ -488,7 +506,7 @@ classdef FakeBackend < labclient.Backend
                 & obj.Artifacts.checksum == obj.Artifacts.checksum(k));
             j = find(ismember(obj.Dispositions.artifact_id, rows), 1, "last");   % the newest
             if isempty(j); return; end
-            T = obj.Dispositions(j, :);
+            T = labclient.FakeBackend.asRead(obj.Dispositions(j, :));
             T.disposed_artifact_id = T.artifact_id;
             T.artifact_id = string(artifactId);
             if ~obj.DispositionTimes; T.occurred_at = []; end
@@ -674,7 +692,7 @@ classdef FakeBackend < labclient.Backend
 
         function tf = addEventInput(obj, eventId, artifactId, role)
             obj.requireOpen("addEventInput");
-            obj.maybeFail("addEventInput", false);
+            obj.maybeFail("addEventInput", false, eventId);
             if ~any(string({obj.Events.event_id}) == eventId) || ~any(obj.Artifacts.artifact_id == artifactId)
                 error("labclient:Refused", "event_input violates a foreign key (fake): %s, %s", eventId, artifactId);
             end
@@ -689,10 +707,17 @@ classdef FakeBackend < labclient.Backend
     end
 
     methods (Access = private)
-        function maybeFail(obj, method, afterWrite)
+        function maybeFail(obj, method, afterWrite, eventId)
             %maybeFail  Fail as the first matching Fail entry says (and drop it).
+            %   An entry with a field EventId that is not "" matches only a
+            %   call about that event (recordEvent's, addEventInput's).
+            if nargin < 4; eventId = ""; end
             for k = 1:numel(obj.Fail)
                 f = obj.Fail(k);
+                if isfield(f, "EventId") && ~isempty(f.EventId) && strlength(string(f.EventId)) > 0 ...
+                        && string(f.EventId) ~= string(eventId)
+                    continue
+                end
                 if string(f.Method) == method && isequal(logical(f.AfterWrite), afterWrite)
                     obj.Fail(k) = [];
                     error(char(f.Identifier), "%s", f.Message);
@@ -709,6 +734,20 @@ classdef FakeBackend < labclient.Backend
     end
 
     methods (Static, Access = private)
+        function T = asRead(T)
+            %asRead  Disposition rows as the database's driver gives them: no successor is a NULL, a missing string.
+            %   Kept as "" here; CarasLabDB.getArtifactDispositions reads a NULL
+            %   uuid as <missing>, which is not equal to "".
+            T.successor_artifact_id(T.successor_artifact_id == "") = string(missing);
+        end
+
+        function refuseOneFileTwice(where)
+            %refuseOneFileTwice  Refuse outputs WHERE ("root:path" each) that name one file more than once, as CarasLabDB.recordEvent does.
+            if numel(unique(where)) < numel(where)
+                error("CarasLabDB:invalidValue", "Outputs names one file (root and path) more than once (fake).");
+            end
+        end
+
         function refusePath(p, constraint)
             %refusePath  Refuse P as lab's path CHECKs refuse a name outside printable ASCII or with < > : " | ? *.
             if labclient.Roots.pathProblem(string(p)) ~= ""

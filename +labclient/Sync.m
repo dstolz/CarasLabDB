@@ -27,7 +27,10 @@ classdef Sync
     %     - CarasLabDB.recordEvent writes it once, in one transaction: sent
     %       again, it is "existing".
     %   A connection that breaks or times out puts the record back to wait
-    %   (labclient.DB.lost); the same id with other content is held (a conflict);
+    %   (labclient.DB.lost); a transaction the database could not finish for
+    %   now (a deadlock, a serialization failure, a statement cancelled) puts
+    %   it back to wait behind the others ("waiting"), so it holds none of them
+    %   up; the same id with other content is held (a conflict);
     %   anything else the database refuses fails, with its reason. Nothing
     %   is renamed, dropped or merged.
     %
@@ -96,7 +99,7 @@ classdef Sync
     properties (Constant)
         Period = 15          % seconds between ticks
         TickWait = 2         % seconds a tick waits for the server at most
-        EdgesRetry = 600     % seconds an edges record waiting for its files steps aside (unless a record was sent since)
+        EdgesRetry = 600     % seconds a record that is "waiting" (an edges record waiting for its files, one whose transaction failed for now) steps aside (unless a record was sent since)
         ReplaceHops = 100    % versions of one file followed from the one a replacement names to the one at the path now
         NeedsSubject = "needs_subject"
         NeedsLogin = "needs_login"       % captured under another login: a person must say "send as me"
@@ -333,7 +336,8 @@ classdef Sync
                         if r.outcome == "none"; break; end
                         if r.outcome == "done"; res.sent = res.sent + 1; end
                         if r.outcome == "pending"; break; end   % the server stopped answering
-                    end   % ("waiting": an edges record whose files are not there yet steps aside)
+                    end   % ("waiting": an edges record whose files are not there yet, or a record whose
+                          % transaction failed for now, steps aside)
                 end
             end
             c = labclient.Outbox.counts();
@@ -493,7 +497,14 @@ classdef Sync
                     reason = "waiting: " + string(ME.message);
                 else
                     [state, reason] = labclient.Sync.classify(ME);
-                    if state == "pending"; labclient.DB.lost(ME.message); end
+                    if state == "pending" && labclient.Sync.stepsAside(ME)
+                        % the database answered, and this record's transaction is to run
+                        % again: it steps aside as a record waiting for its files does (nextIds),
+                        % so one that fails so every time does not hold up the records behind it
+                        reason = "waiting: " + reason;
+                    elseif state == "pending"
+                        labclient.DB.lost(ME.message);   % out of reach: nothing else is tried, nothing reordered
+                    end
                 end
             end
             clear clearClaim
@@ -602,8 +613,9 @@ classdef Sync
                 if b.type == "event" && ~labclient.Sync.hasTool(labclient.Bundles.toolOf(b)); continue; end
                 if any(ismember(b.after, waiting)); continue; end   % after a record still to be sent
                 if startsWith(T.note(k), "waiting")
-                    % its files were not there (edges, files), or a folder's
-                    % raw files are still being hashed (an event): tried
+                    % its files were not there (edges, files), a folder's
+                    % raw files are still being hashed (an event), or its
+                    % transaction failed for now (a deadlock, stepsAside): tried
                     % again once something was sent since, or after EdgesRetry
                     n = labclient.Outbox.note(T.id(k), "pending");
                     at = NaT("TimeZone", "local");
@@ -637,7 +649,7 @@ classdef Sync
                 % A second copy of a recording (or behavior session) already in
                 % the database: its files are copies of that event's, not a
                 % new recording.
-                [cs, S, E, why, from, also, Er] = labclient.Sync.copyOf(be, b.record.outputs);
+                [cs, S, E, why, from, also, Er] = labclient.Sync.copyOf(be, b.record.outputs, ev.event_id);
                 if cs == "ambiguous" || cs == "withdrawn"
                     state = "held";
                     reason = why;
@@ -738,6 +750,10 @@ classdef Sync
 
         function [state, reason] = sendEdges(be, b)
             %sendEdges  Add the input edges of edges record B; what is still missing waits.
+            %   An edge refused while its file (or its event) is not in the
+            %   database waits for it; one refused with both there (a
+            %   provenance cycle, a permission) fails the record, as classify
+            %   says, and is never taken for a file still to come.
             missing = 0;
             for k = 1:numel(b.record.inputs)
                 it = b.record.inputs(k);
@@ -747,6 +763,9 @@ classdef Sync
                     if endsWith(string(ME.identifier), ":Unreachable") || ...
                             any(string(ME.identifier) == labclient.Sync.Transient)
                         rethrow(ME);
+                    end
+                    if labclient.Sync.bothEndsThere(be, b.record.event_id, it.artifact_id)
+                        rethrow(ME);   % refused for another reason than a file to wait for
                     end
                     missing = missing + 1;
                 end
@@ -760,8 +779,20 @@ classdef Sync
             end
         end
 
-        function [state, S, E, why, from, also, Er] = copyOf(be, items)
+        function tf = bothEndsThere(be, eventId, artifactId)
+            %bothEndsThere  True when the database has event EVENTID and artifact ARTIFACTID, in any version.
+            %   What an edge between them needs of its foreign keys: refused
+            %   with both there, it was refused for something else.
+            tf = height(be.artifacts(struct("ArtifactId", string(artifactId), "ActiveOnly", false))) > 0 && ...
+                height(be.eventRows(struct("EventId", string(eventId), "ActiveOnly", false))) > 0;
+        end
+
+        function [state, S, E, why, from, also, Er] = copyOf(be, items, eventId)
             %copyOf  Whether the raw files ITEMS are, by their SHA-256, the files of one event already in the database.
+            %   EVENTID is the id of the record ITEMS are the outputs of: its
+            %   own files (a record sent again after its first send was
+            %   written, whose files have no id of their own in the record
+            %   and so got the database's) are not a copy of anything.
             %   STATE "copy": each is a raw file of event E (session S; FROM
             %   the artifact each copies; ER the event's row): byte for byte
             %   the same raw files are the same recording, wherever they were
@@ -775,6 +806,8 @@ classdef Sync
             %   files of (a settings file can be the same in two recordings).
             %   "unhashed": a SHA-256 is not known yet.
             state = "none"; S = ""; E = ""; why = ""; from = strings(1, 0); also = strings(1, 0); Er = table();
+            if nargin < 3; eventId = ""; end
+            eventId = string(eventId);
             if isempty(items); return; end
             items = items(string({items.role}) == "raw");
             if isempty(items); return; end
@@ -790,7 +823,9 @@ classdef Sync
                 evs{k} = strings(1, 0); ids{k} = strings(1, 0); ses{k} = strings(1, 0);
                 if height(A) == 0 || ~all(ismember(["artifact_id" "produced_by_event_id" "session_id"], ...
                         string(A.Properties.VariableNames))); continue; end
-                keep = string(A.artifact_id) ~= string(items(k).artifact_id);   % not the file itself (a record sent again)
+                % not the file itself, nor a file of the record's own event (a record sent again)
+                keep = string(A.artifact_id) ~= string(items(k).artifact_id);
+                if eventId ~= ""; keep = keep & string(A.produced_by_event_id) ~= eventId; end
                 evs{k} = reshape(string(A.produced_by_event_id(keep)), 1, []);
                 ids{k} = reshape(string(A.artifact_id(keep)), 1, []);
                 ses{k} = reshape(string(A.session_id(keep)), 1, []);
@@ -1023,12 +1058,16 @@ classdef Sync
             end
             for k = 1:numel(b.record.dispositions)
                 d = b.record.dispositions(k);
-                succ = d.successor_artifact_id;
+                succ = string(d.successor_artifact_id);
+                if ismissing(succ); succ = ""; end
                 if succ ~= "" && isKey(idOf, char(succ)); succ = string(idOf(char(succ))); end
                 D = be.dispositions(d.artifact_id);
-                if height(D) > 0 && any(string(D.disposition) == d.disposition & ...
-                        string(D.successor_artifact_id) == succ)
-                    continue   % recorded before
+                if height(D) > 0
+                    was = string(D.successor_artifact_id);
+                    was(ismissing(was)) = "";   % no successor: the database gives a NULL, read as a missing string
+                    if any(string(D.disposition) == d.disposition & was == succ)
+                        continue   % recorded before
+                    end
                 end
                 if height(be.artifacts(struct("ArtifactId", d.artifact_id, "ActiveOnly", false))) == 0   % every version
                     state = "pending";
@@ -1448,7 +1487,7 @@ classdef Sync
                         need = "wait";
                         return
                     end
-                    [cs, S, ~, cwhy] = labclient.Sync.copyOf(be, rb.record.outputs);
+                    [cs, S, ~, cwhy] = labclient.Sync.copyOf(be, rb.record.outputs, rb.bundle_id);   % an event record's id is its event's
                     if cs == "ambiguous" || cs == "withdrawn"
                         why = cwhy;
                         return
@@ -1556,10 +1595,17 @@ classdef Sync
 
         function [state, reason] = classify(ME)
             %classify  What a failure means: try again later, hold for a person, or failed.
+            %   Tried again later: the server out of reach or not answering, a
+            %   broken connection, the database starting up (SQLSTATE 57P03),
+            %   and what makes the record's transaction run again
+            %   (stepsAside: a deadlock, a serialization failure, a statement
+            %   cancelled).
             id = string(ME.identifier);
             msg = string(ME.message);
             if endsWith(id, ":Unreachable") || any(id == labclient.Sync.Transient) || ...
-                    contains(lower(msg), ["timeout", "timed out", "canceling statement", "connection"])
+                    labclient.Sync.stepsAside(ME) || ...
+                    contains(lower(msg), ["timeout", "timed out", "canceling statement", "connection", ...
+                    "the database system is starting up"]) || labclient.Sync.sqlState(ME) == "57P03"
                 state = "pending";
                 reason = "will try again: " + msg;
             elseif id == "CarasLabDB:idConflict"
@@ -1569,6 +1615,41 @@ classdef Sync
                 state = "failed";
                 reason = msg;
             end
+        end
+
+        function tf = stepsAside(ME)
+            %stepsAside  True for a failure of this record's transaction that the database answered with, to run again later.
+            %   A deadlock (SQLSTATE 40P01), a serialization failure (40001) and
+            %   a statement cancelled (57014: a statement timeout). The
+            %   connection is fine and the server answers: such a record steps
+            %   aside (sendClaimed), so one that fails so every time does not
+            %   keep the records behind it waiting. A server out of reach, or
+            %   a connection that broke, is not this: nothing is reordered for
+            %   it. Nor is CarasLabDB:transactionInterrupted, which says only
+            %   that a statement failed under the transaction, a lost
+            %   connection among the reasons: it keeps its place and the
+            %   connection is opened again, as a toolbox's own tests of a
+            %   commit whose answer was lost expect.
+            id = string(ME.identifier);
+            msg = lower(string(ME.message));
+            tf = ~endsWith(id, ":Unreachable") && id ~= "CarasLabDB:transactionInterrupted" && ...
+                (contains(msg, ["deadlock detected", "could not serialize access", "canceling statement"]) || ...
+                any(labclient.Sync.sqlState(ME) == ["40P01" "40001" "57014"]));
+        end
+
+        function code = sqlState(ME)
+            %sqlState  The SQLSTATE an error carries, as five characters ("" when it carries none that can be read).
+            %   Read from the end of its identifier (...:40P01) or from its
+            %   message ("SQLSTATE 40P01", "SQL state: 40P01"); the message
+            %   text is what is matched first (classify, stepsAside).
+            code = "";
+            id = char(string(ME.identifier));
+            tok = regexp(id, ':([0-9A-Z]{5})$', 'tokens', 'once');
+            if isempty(tok)
+                tok = regexp(char(string(ME.message)), 'sql\s*state\W{0,3}([0-9a-z]{5})(?![0-9a-z])', ...
+                    'tokens', 'once', 'ignorecase');
+            end
+            if ~isempty(tok); code = upper(string(tok{1})); end
         end
 
         function t = parseTime(txt)
