@@ -233,6 +233,28 @@ second.waits("a publication, then a units change")
 first.commit()
 refused(second.finish(), "is bound to a field of form", "a publication, then a units change")
 
+# Two first writers of one new variable: the second finds it defined only when
+# its INSERT meets the first's row, and still compares its units and type.
+var = "cq first " + tag
+first.execute("SELECT lab.fn_set_variable('project', %s, %s, 1, p_units => 'um')", (project, var))
+second = Second("SELECT lab.fn_set_variable('project', %s, %s, 2, p_units => 'mm')",
+                (project, var))
+second.waits("two first values of a new variable in other units")
+first.commit()
+refused(second.finish(), "is already defined as a number in um; asked for a number in mm",
+        "two first values of a new variable in other units")
+check(one("SELECT string_agg(value || ' ' || units, ',') FROM lab.variable_current "
+          "WHERE variable = %s", (var,)) == "1 um",
+      "a value in mm was stored under a variable defined in um meanwhile")
+
+var = "cq first2 " + tag
+first.execute("SELECT lab.fn_define_variable(%s, 'number', 'um')", (var,))
+second = Second("SELECT lab.fn_define_variable(%s, 'text', 'um')", (var,))
+second.waits("two definitions of a new variable as other types")
+first.commit()
+refused(second.finish(), "is already defined as a number in um; asked for a text in um",
+        "two definitions of a new variable as other types")
+
 
 # ---------------------------------------------------------------------------
 # An entry being corrected takes no other change meanwhile.
@@ -277,6 +299,78 @@ first.commit()
 second.finish()
 check(second.error is not None and second.error.sqlstate == "CLB03",
       "two corrections of one entry: the second is not CLB03: %r" % second.error)
+
+
+# ---------------------------------------------------------------------------
+# A retraction and a correction of one row happen one after the other: a
+# retraction that comes second is refused (the row is superseded); a
+# correction that comes second is allowed and its row is active.
+# ---------------------------------------------------------------------------
+def weighing():
+    eid = one("INSERT INTO lab.event (event_type, subject_id, occurred_at) "
+              "VALUES ('husbandry', %s, now()) RETURNING event_id::text", (subject,))
+    s.execute("INSERT INTO lab.husbandry_event (event_id, measure, weight_g) "
+              "VALUES (%s, 'weight', 61)", (eid,))
+    return eid
+
+
+correct_event = ("WITH e AS (INSERT INTO lab.event (event_id, event_type, subject_id, "
+                 "occurred_at, supersedes) VALUES (%s, 'husbandry', %s, now(), %s) "
+                 "RETURNING event_id) "
+                 "INSERT INTO lab.husbandry_event (event_id, measure, weight_g) "
+                 "SELECT event_id, 'weight', 62 FROM e")
+retract = "SELECT lab.fn_retract(%s, %s, 'entered in error')"
+
+old, new = weighing(), str(uuid.uuid4())
+first.execute(correct_event, (new, subject, old))
+second = Second(retract, ("event", old))
+second.waits("a correction, then a retraction of the corrected event")
+first.commit()
+refused(second.finish(), "has been superseded by " + new,
+        "a correction, then a retraction of the corrected event")
+check(one("SELECT count(*) FROM lab.retraction WHERE event_id = %s", (old,)) == 0
+      and one("SELECT count(*) FROM lab.event_active WHERE event_id = %s", (new,)) == 1,
+      "a retraction of an event was recorded while a correction of it was being written")
+
+old, new = weighing(), str(uuid.uuid4())
+first.execute(retract, ("event", old))
+second = Second(correct_event, (new, subject, old))
+second.waits("a retraction, then a correction of the retracted event")
+first.commit()
+check(second.finish().error is None,
+      "a correction of a retracted event was refused: %s" % second.error)
+check(one("SELECT count(*) FROM lab.retraction WHERE event_id = %s", (old,)) == 1
+      and one("SELECT count(*) FROM lab.event_active WHERE event_id = %s", (new,)) == 1,
+      "the correction of a retracted event is not the active row")
+
+file_event = weighing()
+old = one("INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path, "
+          "checksum) VALUES (%s, %s, %s, %s) RETURNING artifact_id::text",
+          (file_event, root, subject + "/r.csv", "cd" * 32))
+new = str(uuid.uuid4())
+correct_artifact = ("INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, "
+                    "relative_path, checksum, role, supersedes) SELECT %s, produced_by_event_id, "
+                    "storage_root_id, relative_path, checksum, 'derived', artifact_id "
+                    "FROM lab.artifact WHERE artifact_id = %s")
+first.execute(correct_artifact, (new, old))
+second = Second(retract, ("artifact", old))
+second.waits("a correction, then a retraction of the corrected artifact")
+first.commit()
+refused(second.finish(), "has been superseded by " + new,
+        "a correction, then a retraction of the corrected artifact")
+check(one("SELECT count(*) FROM lab.retraction WHERE artifact_id = %s", (old,)) == 0
+      and one("SELECT count(*) FROM lab.artifact_active WHERE artifact_id = %s", (new,)) == 1,
+      "a retraction of an artifact was recorded while a correction of it was being written")
+
+old, new = new, str(uuid.uuid4())
+first.execute(retract, ("artifact", old))
+second = Second(correct_artifact, (new, old))
+second.waits("a retraction, then a correction of the retracted artifact")
+first.commit()
+check(second.finish().error is None,
+      "a correction of a retracted artifact was refused: %s" % second.error)
+check(one("SELECT count(*) FROM lab.artifact_active WHERE artifact_id = %s", (new,)) == 1,
+      "the correction of a retracted artifact is not the active row")
 
 
 # ---------------------------------------------------------------------------

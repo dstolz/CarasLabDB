@@ -177,6 +177,36 @@ SELECT pg_temp.expect_error($q$UPDATE lab.variable_value SET value_num = 1$q$, '
 SELECT pg_temp.expect_error($q$DELETE FROM lab.variable_value$q$, 'permission denied');
 SELECT pg_temp.expect_error($q$DELETE FROM lab.retraction$q$, 'permission denied');
 SELECT pg_temp.expect_error($q$DELETE FROM lab.variable$q$, 'permission denied');
+-- The reserved variable entry note (the note of every form entry) may be
+-- described, but not retired or redefined, although a member may UPDATE
+-- lab.variable: a retired or retyped note would refuse every entry's note.
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.variable SET retired_at = now() WHERE name = 'entry note'$q$,
+    'entry note is reserved');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.variable SET value_type = 'number' WHERE name = 'entry note'$q$,
+    'entry note is reserved');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.variable SET units = 'g' WHERE name = 'entry note'$q$,
+    'entry note is reserved');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.variable SET applies_to = ARRAY['event', 'subject'] WHERE name = 'entry note'$q$,
+    'entry note is reserved');
+UPDATE lab.variable SET label = 'Remarks', description = 'described by a member'
+WHERE name = 'entry note';
+SELECT pg_temp.assert(
+    (SELECT label || '|' || value_type || '|' || (retired_at IS NULL)::text
+       FROM lab.variable WHERE name = 'entry note') = 'Remarks|text|true',
+    'a member may relabel entry note but not retire or retype it');
+-- A subject id or project name a spreadsheet would run as a formula is
+-- refused for a member as for anyone (lab.fn_formula_problem).
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.subject (subject_id, project_id)
+       SELECT '=HYPERLINK("x")', project_id FROM lab.subject WHERE subject_id = 'R1'$q$,
+    'subject id =HYPERLINK\("x"\) starts with "="');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.project (name) VALUES ('@SUM(1)')$q$,
+    'project name @SUM\(1\) starts with "@"');
 
 -- May record what became of a file; the record is permanent and carries the
 -- member's login and person, whatever the member sends.

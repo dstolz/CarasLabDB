@@ -375,7 +375,11 @@ as `artifact_event_mismatch` (§4.2).
 `artifact` rows are immutable, periodic checksum re-verification is recorded here
 (`ok` / `missing` / `mismatch`) instead of mutating the artifact. A `mismatch`
 must carry the `observed_checksum`, since that is the only thing that makes the
-row actionable.
+row actionable. The status must agree with it: `trg_verification_observed`
+refuses an `ok` whose `observed_checksum` is not the artifact row's
+`checksum`, and a `mismatch` whose `observed_checksum` is (compared in lower
+case, as both are stored; the observed checksum is in the row's
+`checksum_algo`). An `ok` may leave it NULL.
 
 **Verification belongs to the file, not to the artifact row.** A correction
 inserts a new artifact row for the same `(storage_root_id, relative_path,
@@ -632,7 +636,12 @@ against a first value or a version written at the same moment.
 | p_text, p_units, p_label, p_description, p_note, p_by)` is the one write
 path: it canonicalises the name, defines the variable on first use (type
 from the value given), refuses units that differ from the definition and a
-retired variable, and appends a `set`. `lab.fn_unset_variable` appends an
+retired variable, and appends a `set`. Two first writers of one new variable
+are compared too: the one whose definition meets the other's row (its
+`INSERT ... ON CONFLICT` waits for that row to commit) compares the value
+type and units it asked for with the definition it found, and is refused when
+they differ, in `lab.fn_define_variable` and `lab.fn_set_variable` alike.
+`lab.fn_unset_variable` appends an
 `unset`; `lab.fn_define_variable` defines without setting; and
 `lab.fn_variable_number` / `lab.fn_variable_text` return one current value
 for use inside an ordinary query. All of them run with the caller's
@@ -675,7 +684,11 @@ others), so values are typed, unit-checked, append-only and login-stamped,
 and a correction carries them forward by `trg_event_carry_variables`. The
 note every entry has is the reserved text variable `entry note`; it can be
 changed later (`lab.fn_set_entry_note`) without a correction, and every
-earlier text stays in the log.
+earlier text stays in the log. Its definition is frozen from the start, for
+everyone, the owner included: `trg_variable_guard` refuses a change of its
+`value_type`, `units`, `applies_to` or `retired_at` (a retired or retyped
+note would refuse every entry's note); its label and description stay
+editable.
 
 **Its tags are ordinary tags on the event** (§3.7). A template version can
 list tags (`definition.tags`) that every entry made on it is given, and the
@@ -702,7 +715,13 @@ an error, for a number with more digits than `numeric` holds;
 `lab.fn_observation_problems`). Text a spreadsheet opening the CSV would run
 as a formula is refused in a value, a choice option, the note and the
 session label (`lab.fn_formula_problem`: a start of `=`, `@`, tab, carriage
-return, or `+` / `-` before anything but a plain number). A field's variable
+return, or `+` / `-` before anything but a plain number). The CSV files also
+carry the subject's id and its project's name as stored, so the same rule
+holds a new or changed `subject.subject_id` (a rename by
+`lab.fn_rename_subject` too) and `project.name`: `trg_subject_formula_guard`
+and `trg_project_formula_guard` (`lab.fn_name_formula_guard`) refuse one the
+function faults, with its reason, never rewriting it; `-12` is a plain number
+and is accepted, `+3` is not (the function accepts no leading `+`). A field's variable
 must still hold what the field says (`trg_variable_guard` keeps it so once
 the version is published); an entry on one that does not is refused
 (`CLB02`), and `observation_invalid` reports one stored before.
@@ -1184,7 +1203,13 @@ clients' default reads) stop returning it, and `event_version` /
 `artifact_version` show it with `is_retracted = true`. `retraction` is
 append-only (one row per retracted row, `uq_retraction_event` /
 `uq_retraction_artifact`), and `trg_retraction_policy` accepts only the
-current version of a row, once. A retraction is permanent; to bring a
+current version of a row, once. It decides that under a transaction-level
+advisory lock per row (`lab.supersedes:<kind>:<id>`) that the insert of a
+correction of the row takes as well (`trg_event_supersede_same_type`;
+`trg_artifact_acyclic`, after the provenance lock), so a retraction and a
+correction of one row happen one after the other: a retraction that comes
+second is refused as superseded, never recorded on a row a correction
+replaced meanwhile, and a correction that comes second is allowed (below). A retraction is permanent; to bring a
 retracted row back, **supersede** it: the successor is an ordinary active
 row. Retracting an event does not retract the files it produced or the
 events that consumed them; `fn_check_integrity()` reports those as
@@ -1251,7 +1276,8 @@ file": the artifact was produced by an event, that event consumed input
 artifacts, each of which was produced by an earlier event, and so on.
 
 `fn_artifact_lineage(artifact_id, 'up'|'down', follow_corrections)` walks it
-with a recursive CTE (depth-guarded for safety).
+with a recursive CTE (depth-guarded for safety). A NULL direction or a NULL
+`follow_corrections` is refused, never read as one of the walks.
 
 **By default it follows corrections.** Provenance edges are immutable, so
 after a correction they still name the superseded rows: an analysis that

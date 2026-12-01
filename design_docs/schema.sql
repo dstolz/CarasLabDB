@@ -1734,6 +1734,12 @@ CREATE TRIGGER trg_artifact_fill_subject
 -- still exist but be unreachable, and per-type counts would not add up. The
 -- partial unique index on supersedes keeps chains linear; this keeps them
 -- type-stable.
+--
+-- It also takes the lock per corrected row that trg_retraction_policy takes
+-- (key 'lab.supersedes:event:<id>'), held to the end of the transaction, so
+-- that a retraction of the row cannot pass its "not superseded" check while
+-- this correction is uncommitted (see lab.fn_retraction_policy). No other
+-- lock is held by an event insert at this point.
 CREATE OR REPLACE FUNCTION lab.fn_supersede_same_type() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE old_type text;
@@ -1741,6 +1747,8 @@ BEGIN
     IF NEW.supersedes IS NULL THEN
         RETURN NEW;
     END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(
+        concat_ws(':', 'lab.supersedes', 'event', NEW.supersedes), 0));
     SELECT event_type INTO old_type FROM lab.event WHERE event_id = NEW.supersedes;
     IF old_type IS DISTINCT FROM NEW.event_type THEN
         RAISE EXCEPTION
@@ -1915,6 +1923,51 @@ CREATE TRIGGER trg_verification_not_future
     BEFORE INSERT ON lab.artifact_verification
     FOR EACH ROW EXECUTE FUNCTION lab.fn_verification_not_future();
 
+-- A check says what it found, and its status must agree with the checksum it
+-- observed: 'ok' means the bytes read have the artifact's recorded checksum,
+-- 'mismatch' that they do not. So an observed_checksum given with 'ok' must
+-- be the artifact row's checksum, and one given with 'mismatch' must not be;
+-- either may be NULL ('ok' recorded without the value, as a client may do).
+-- The observed checksum is in the algorithm of the artifact row
+-- (checksum_algo), as every writer computes it. The trigger name sorts after
+-- trg_verification_normalize, so the comparison sees the lower-cased text,
+-- as lab.artifact stores it. A row naming no artifact is left to the foreign
+-- key.
+CREATE OR REPLACE FUNCTION lab.fn_verification_observed() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_checksum text;
+BEGIN
+    IF NEW.observed_checksum IS NULL OR NEW.status NOT IN ('ok', 'mismatch') THEN
+        RETURN NEW;
+    END IF;
+    SELECT a.checksum INTO v_checksum FROM lab.artifact a WHERE a.artifact_id = NEW.artifact_id;
+    IF NOT FOUND THEN
+        RETURN NEW;
+    END IF;
+    IF NEW.status = 'ok' AND NEW.observed_checksum <> v_checksum THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'check_violation',
+            MESSAGE = format('a check of artifact %s with status ok observed checksum %s, but the '
+                             'artifact''s checksum is %s', NEW.artifact_id,
+                             NEW.observed_checksum, v_checksum),
+            HINT    = 'Other bytes than the ones registered are a mismatch.';
+    END IF;
+    IF NEW.status = 'mismatch' AND NEW.observed_checksum = v_checksum THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'check_violation',
+            MESSAGE = format('a check of artifact %s with status mismatch observed checksum %s, '
+                             'which is the artifact''s checksum', NEW.artifact_id,
+                             NEW.observed_checksum),
+            HINT    = 'The bytes registered are ok.';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_verification_observed
+    BEFORE INSERT ON lab.artifact_verification
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_verification_observed();
+
 -- The provenance graph must stay acyclic. An event that consumes an artifact
 -- derived from its own output (most simply, the artifact it produced) makes
 -- fn_artifact_lineage walk the loop to its depth cap and report a long,
@@ -1940,6 +1993,16 @@ CREATE TRIGGER trg_verification_not_future
 -- the transaction, so two concurrent transactions cannot each add one half of
 -- a loop. Edges and corrections are written in short transactions (one event
 -- and its inputs, or one correction and its files).
+--
+-- An artifact correction then takes the lock per corrected row that
+-- trg_retraction_policy takes (key 'lab.supersedes:artifact:<id>'), so that
+-- a retraction of the row cannot pass its "not superseded" check while the
+-- correction is uncommitted (see lab.fn_retraction_policy). The order is
+-- always: an event correction's row lock, this provenance lock, an artifact
+-- correction's row lock, the file lock of trg_artifact_unique_active (which
+-- fires after this trigger: BEFORE triggers fire in name order). A
+-- retraction takes its row lock and nothing after it, so a correction and a
+-- retraction never wait for each other in a circle.
 CREATE OR REPLACE FUNCTION lab.fn_forbid_provenance_cycle() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -1950,6 +2013,8 @@ BEGIN
             RETURN NEW;
         END IF;
         PERFORM pg_advisory_xact_lock(hashtextextended('lab.event_input', 0));
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.supersedes', 'artifact', NEW.supersedes), 0));
         v_producer := lab.fn_event_current(NEW.produced_by_event_id);
         IF EXISTS (SELECT 1
                    FROM lab.fn_artifact_lineage(NEW.supersedes, 'down', true) l
@@ -2409,6 +2474,56 @@ BEGIN
 END;
 $$;
 
+-- A subject id and a project name are written as they are stored into the
+-- cells of the forms' CSV files (web/forms/csv_export.py), so they are held
+-- to the spreadsheet-formula rule of the entries' text, lab.fn_formula_problem:
+-- a new or changed one that a spreadsheet would run as a formula is refused
+-- with that function's reason, never rewritten. A plain number (-12) is
+-- accepted, as that rule accepts it. A rename (lab.fn_rename_subject)
+-- updates lab.subject, so it is held to this too. lab.fn_formula_problem is
+-- defined further down; a PL/pgSQL body finds it when it runs.
+CREATE OR REPLACE FUNCTION lab.fn_name_formula_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_what    text;
+    v_value   text;
+    v_old     text;
+    v_problem text;
+BEGIN
+    IF TG_TABLE_SCHEMA = 'lab' AND TG_TABLE_NAME = 'subject' THEN
+        v_what  := 'subject id';
+        v_value := NEW.subject_id;
+        v_old   := CASE WHEN TG_OP = 'UPDATE' THEN OLD.subject_id END;
+    ELSIF TG_TABLE_SCHEMA = 'lab' AND TG_TABLE_NAME = 'project' THEN
+        v_what  := 'project name';
+        v_value := NEW.name;
+        v_old   := CASE WHEN TG_OP = 'UPDATE' THEN OLD.name END;
+    ELSE
+        RAISE EXCEPTION 'lab.fn_name_formula_guard is not defined for table %.%',
+            TG_TABLE_SCHEMA, TG_TABLE_NAME;
+    END IF;
+    IF TG_OP = 'UPDATE' AND v_value IS NOT DISTINCT FROM v_old THEN
+        RETURN NEW;
+    END IF;
+    v_problem := lab.fn_formula_problem(v_value);
+    IF v_problem IS NOT NULL THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'check_violation',
+            MESSAGE = format('%s %s %s', v_what, v_value, v_problem),
+            HINT    = 'Such a name is copied into the cells of the forms'' CSV files.';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_subject_formula_guard
+    BEFORE INSERT OR UPDATE OF subject_id ON lab.subject
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_name_formula_guard();
+
+CREATE TRIGGER trg_project_formula_guard
+    BEFORE INSERT OR UPDATE OF name ON lab.project
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_name_formula_guard();
+
 CREATE TRIGGER trg_subject_id_guard
     BEFORE UPDATE ON lab.subject
     FOR EACH ROW EXECUTE FUNCTION lab.fn_subject_id_guard();
@@ -2462,6 +2577,13 @@ CREATE TRIGGER trg_variable_normalize
 -- per variable that trg_variable_value_policy, lab.fn_set_variable and
 -- trg_form_version_policy take shared: one happens after the other, and the
 -- one that comes second sees what the first committed.
+--
+-- The reserved variable 'entry note' (the note every form entry has,
+-- written by lab.fn_record_observation and lab.fn_set_entry_note) is frozen
+-- from the start, like the reserved tag namespace 'tag': its value type,
+-- units, applies_to and retired_at never change, whoever asks (the owner
+-- too: a retired or retyped note would make every entry with a note fail).
+-- Its label and description stay editable.
 CREATE OR REPLACE FUNCTION lab.fn_variable_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -2474,6 +2596,17 @@ BEGIN
             HINT    = 'Retire it (set retired_at) and define the new variable instead.';
     END IF;
     NEW.units := nullif(btrim(NEW.units), '');
+    IF OLD.name = 'entry note'
+       AND (NEW.value_type IS DISTINCT FROM OLD.value_type
+            OR NEW.units IS DISTINCT FROM OLD.units
+            OR NEW.applies_to IS DISTINCT FROM OLD.applies_to
+            OR NEW.retired_at IS DISTINCT FROM OLD.retired_at) THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'check_violation',
+            MESSAGE = 'variable entry note is reserved for the note every form entry has: its '
+                      'value type, units, applies_to and retired_at cannot change',
+            HINT    = 'Only its label and description may be edited.';
+    END IF;
     IF NEW.value_type IS DISTINCT FROM OLD.value_type
        OR NEW.units IS DISTINCT FROM OLD.units
        OR NOT (NEW.applies_to @> OLD.applies_to) THEN
@@ -2800,11 +2933,22 @@ CREATE TRIGGER trg_observation_event_policy
 -- Only the current version of a row can be retracted, and only once: a
 -- superseded row is already inactive, and retracting it would say nothing
 -- about the correction that replaced it.
+--
+-- The check must hold against a correction written meanwhile, so it is made
+-- under a lock per row (key 'lab.supersedes:<kind>:<id>', held to the end of
+-- the transaction) that the insert of a correction of the row takes too
+-- (trg_event_supersede_same_type, trg_artifact_acyclic): the retraction and
+-- the correction happen one after the other, and the one that comes second
+-- sees what the first committed. A retraction that comes second is refused
+-- here; a correction that comes second is allowed, and its row is the
+-- current, active version (superseding a retracted row restores it).
 CREATE OR REPLACE FUNCTION lab.fn_retraction_policy() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_next uuid;
 BEGIN
     IF NEW.entity_kind = 'event' AND NEW.event_id IS NOT NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.supersedes', 'event', NEW.event_id), 0));
         SELECT s.event_id INTO v_next FROM lab.event s WHERE s.supersedes = NEW.event_id;
         IF v_next IS NOT NULL THEN
             RAISE EXCEPTION USING
@@ -2815,6 +2959,8 @@ BEGIN
             RAISE EXCEPTION 'event % is already retracted', NEW.event_id;
         END IF;
     ELSIF NEW.entity_kind = 'artifact' AND NEW.artifact_id IS NOT NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.supersedes', 'artifact', NEW.artifact_id), 0));
         SELECT s.artifact_id INTO v_next FROM lab.artifact s WHERE s.supersedes = NEW.artifact_id;
         IF v_next IS NOT NULL THEN
             RAISE EXCEPTION USING
@@ -4038,8 +4184,13 @@ CREATE OR REPLACE FUNCTION lab.fn_artifact_lineage(
 -- whenever it appears in a join.
 LANGUAGE plpgsql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    IF p_direction NOT IN ('up','down') THEN
+    -- NULL is refused, not read as one of the walks (NULL NOT IN (...) is
+    -- NULL, which IF takes as false).
+    IF p_direction IS NULL OR p_direction NOT IN ('up','down') THEN
         RAISE EXCEPTION 'direction must be ''up'' or ''down'', got %', p_direction;
+    END IF;
+    IF p_follow_corrections IS NULL THEN
+        RAISE EXCEPTION 'follow_corrections must be true or false, got NULL';
     END IF;
 
     IF p_direction = 'up' AND p_follow_corrections THEN
@@ -4473,22 +4624,28 @@ BEGIN
                       'spaces and starting with a letter, at most 63 characters: probe depth';
     END IF;
     SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = v_name;
-    IF FOUND THEN
-        IF v_var.value_type IS DISTINCT FROM p_value_type
-           OR v_var.units IS DISTINCT FROM v_units THEN
-            RAISE EXCEPTION USING
-                MESSAGE = format('variable %s is already defined as a %s in %s; asked for a %s in %s',
-                                 v_name, v_var.value_type, coalesce(v_var.units, 'no units'),
-                                 coalesce(p_value_type, 'NULL'), coalesce(v_units, 'no units')),
-                HINT    = 'Use the existing definition, or define a variable with another name.';
+    IF NOT FOUND THEN
+        INSERT INTO lab.variable (name, label, description, units, value_type, applies_to, created_by)
+        VALUES (v_name, p_label, p_description, v_units, p_value_type,
+                coalesce(p_applies_to, ARRAY['event','artifact','subject','session','project']),
+                coalesce(p_by, lab.fn_current_person()))
+        ON CONFLICT (name) DO NOTHING;
+        IF FOUND THEN
+            RETURN v_name;
         END IF;
-        RETURN v_name;
+        -- Another transaction defined it between the SELECT and the INSERT
+        -- (the INSERT waited for it to commit): what it defined is compared
+        -- like any existing definition, never taken unseen.
+        SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = v_name;
     END IF;
-    INSERT INTO lab.variable (name, label, description, units, value_type, applies_to, created_by)
-    VALUES (v_name, p_label, p_description, v_units, p_value_type,
-            coalesce(p_applies_to, ARRAY['event','artifact','subject','session','project']),
-            coalesce(p_by, lab.fn_current_person()))
-    ON CONFLICT (name) DO NOTHING;
+    IF v_var.value_type IS DISTINCT FROM p_value_type
+       OR v_var.units IS DISTINCT FROM v_units THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('variable %s is already defined as a %s in %s; asked for a %s in %s',
+                             v_name, v_var.value_type, coalesce(v_var.units, 'no units'),
+                             coalesce(p_value_type, 'NULL'), coalesce(v_units, 'no units')),
+            HINT    = 'Use the existing definition, or define a variable with another name.';
+    END IF;
     RETURN v_name;
 END;
 $$;
@@ -4558,21 +4715,23 @@ BEGIN
         concat_ws(':', 'lab.variable_definition', v_name), 0));
     SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = v_name;
     IF NOT FOUND THEN
+        -- A first writer defines it. Another may have defined it meanwhile:
+        -- lab.fn_define_variable then compares the value type and units
+        -- asked for with that definition, and so does the check below.
         PERFORM lab.fn_define_variable(
             v_name, CASE WHEN p_number IS NOT NULL THEN 'number' ELSE 'text' END,
             v_units, p_label, p_description, NULL, p_by);
         SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = v_name;
-    ELSE
-        IF v_var.retired_at IS NOT NULL THEN
-            RAISE EXCEPTION 'variable % was retired at % and takes no new values',
-                v_name, v_var.retired_at;
-        END IF;
-        IF v_units IS NOT NULL AND v_units IS DISTINCT FROM v_var.units THEN
-            RAISE EXCEPTION USING
-                MESSAGE = format('variable %s is recorded in %s, not in %s',
-                                 v_name, coalesce(v_var.units, 'no units'), v_units),
-                HINT    = 'Convert the value, or define a separate variable for the other units.';
-        END IF;
+    END IF;
+    IF v_var.retired_at IS NOT NULL THEN
+        RAISE EXCEPTION 'variable % was retired at % and takes no new values',
+            v_name, v_var.retired_at;
+    END IF;
+    IF v_units IS NOT NULL AND v_units IS DISTINCT FROM v_var.units THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('variable %s is recorded in %s, not in %s',
+                             v_name, coalesce(v_var.units, 'no units'), v_units),
+            HINT    = 'Convert the value, or define a separate variable for the other units.';
     END IF;
     IF v_var.value_type = 'number' AND p_number IS NULL THEN
         RAISE EXCEPTION 'variable % holds a number; pass p_number', v_name;

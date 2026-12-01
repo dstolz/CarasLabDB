@@ -637,6 +637,47 @@ SELECT pg_temp.assert(
     'rename recorded in row_history for subject and session');
 
 -- ---------------------------------------------------------------------------
+-- A subject id or project name is a CSV cell: the spreadsheet-formula rule
+-- ---------------------------------------------------------------------------
+-- The forms' CSV files carry both as stored, so a new or changed one that
+-- lab.fn_formula_problem faults is refused with its reason, a rename too; a
+-- plain number is not a formula.
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.subject (subject_id, project_id)
+       VALUES ('=1+1', '00000000-0000-0000-0000-0000000000b1')$q$,
+    'subject id =1\+1 starts with "=", which a spreadsheet opening the CSV would run as a formula');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.subject (subject_id, project_id)
+       VALUES ('@cmd', '00000000-0000-0000-0000-0000000000b1')$q$,
+    'starts with "@"');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.subject (subject_id, project_id)
+       VALUES (E'\tG9', '00000000-0000-0000-0000-0000000000b1')$q$,
+    'starts with a tab');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.subject (subject_id, project_id)
+       VALUES ('-G9', '00000000-0000-0000-0000-0000000000b1')$q$,
+    'starts with "-" and is not a plain number');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('G2', '+G2')$q$,
+    'subject id \+G2 starts with "\+" and is not a plain number');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.project (name) VALUES ('=cmd|''/c calc''!A1')$q$,
+    'project name =cmd');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.project SET name = '-2+3' WHERE project_id = '00000000-0000-0000-0000-0000000000b1'$q$,
+    'project name -2\+3 starts with "-"');
+SAVEPOINT formula_names;
+INSERT INTO lab.subject (subject_id, project_id)
+VALUES ('-12', '00000000-0000-0000-0000-0000000000b1'), ('G=1', '00000000-0000-0000-0000-0000000000b1');
+INSERT INTO lab.project (name) VALUES ('-3'), ('p @ lab');
+UPDATE lab.project SET description = 'a name already stored is not judged again'
+WHERE project_id = '00000000-0000-0000-0000-0000000000b1';
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.subject WHERE subject_id IN ('-12', 'G=1')) = 2
+    AND (SELECT count(*) FROM lab.project WHERE name IN ('-3', 'p @ lab')) = 2,
+    'a plain number, and "=" or "@" after the first character, are accepted as names');
+ROLLBACK TO SAVEPOINT formula_names;
+
+-- ---------------------------------------------------------------------------
 -- Append-only tables reject UPDATE, DELETE and TRUNCATE (findings 5, 6)
 -- ---------------------------------------------------------------------------
 -- Placed after the fixtures above so every table listed holds rows: a
@@ -756,6 +797,13 @@ SELECT pg_temp.assert(
     = '00000000-0000-0000-0000-0000000000e7|'
       || (SELECT artifact_id FROM lab.artifact_active WHERE relative_path = 'G1/s1/raw.dat'),
     'following corrections, lineage up from f2 names current e7 and the current raw row');
+-- NULL is not a direction, nor a choice of walk: refused, never read as one.
+SELECT pg_temp.expect_error(
+    $q$SELECT * FROM lab.fn_artifact_lineage('00000000-0000-0000-0000-0000000000f2', NULL)$q$,
+    'direction must be ''up'' or ''down''');
+SELECT pg_temp.expect_error(
+    $q$SELECT * FROM lab.fn_artifact_lineage('00000000-0000-0000-0000-0000000000f2', 'down', NULL)$q$,
+    'follow_corrections must be true or false');
 -- A correction must not close a loop in the resolved graph: e7 (the current
 -- version of the recording) cannot consume f2, which derives from it.
 SELECT pg_temp.expect_error(
@@ -823,6 +871,28 @@ SELECT pg_temp.expect_error(
        VALUES ('00000000-0000-0000-0000-0000000000f7', 'ok',
                clock_timestamp() + interval '6 minutes')$q$,
     'is in the future');
+-- A check's status agrees with the checksum it observed: 'ok' with another
+-- checksum than the artifact's, or 'mismatch' with the artifact's own, is a
+-- contradiction (compared after lower-casing, as the artifact stores it).
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.artifact_verification (artifact_id, status, observed_checksum)
+       VALUES ('00000000-0000-0000-0000-0000000000f7', 'ok', repeat('cd', 32))$q$,
+    'with status ok observed checksum c');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.artifact_verification (artifact_id, status, observed_checksum)
+       VALUES ('00000000-0000-0000-0000-0000000000f7', 'mismatch', upper(repeat('ab', 32)))$q$,
+    'with status mismatch observed checksum a.*which is the artifact''s checksum');
+SAVEPOINT verification_observed;
+INSERT INTO lab.artifact_verification (artifact_id, status, observed_checksum) VALUES
+    ('00000000-0000-0000-0000-0000000000f7', 'ok', ' ' || upper(repeat('ab', 32))),
+    ('00000000-0000-0000-0000-0000000000f7', 'ok', NULL),
+    ('00000000-0000-0000-0000-0000000000f7', 'mismatch', repeat('cd', 32)),
+    ('00000000-0000-0000-0000-0000000000f7', 'missing', NULL);
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.artifact_verification
+      WHERE artifact_id = '00000000-0000-0000-0000-0000000000f7') = 5,
+    'ok with the artifact''s checksum (any case) or none, mismatch with another, missing: accepted');
+ROLLBACK TO SAVEPOINT verification_observed;
 
 -- ---------------------------------------------------------------------------
 -- The login is stamped by the database
@@ -1491,6 +1561,27 @@ SELECT pg_temp.assert(
     (SELECT value_type || '|' || array_to_string(applies_to, ',') FROM lab.variable
       WHERE name = 'entry note') = 'text|event',
     'entry note is a seeded text variable for events');
+-- It is reserved: retired or redefined, every entry's note would be refused.
+-- The owner (this script) is held to that as well; label and description
+-- stay editable. (tests/roles_test.sql: the same for a member.)
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.variable SET retired_at = now() WHERE name = 'entry note'$q$,
+    'variable entry note is reserved for the note every form entry has');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.variable SET value_type = 'number' WHERE name = 'entry note'$q$,
+    'entry note is reserved');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.variable SET units = 'words' WHERE name = 'entry note'$q$,
+    'entry note is reserved');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.variable SET applies_to = ARRAY['subject'] WHERE name = 'entry note'$q$,
+    'entry note is reserved');
+UPDATE lab.variable SET units = '  ', description = 'The note on a form entry.'
+WHERE name = 'entry note';
+SELECT pg_temp.assert(
+    (SELECT description FROM lab.variable WHERE name = 'entry note') = 'The note on a form entry.'
+    AND (SELECT units FROM lab.variable WHERE name = 'entry note') IS NULL,
+    'the description of entry note may change (blank units are no units)');
 
 -- Number text is accepted only in the one form numeric gives back unchanged.
 SELECT pg_temp.assert(

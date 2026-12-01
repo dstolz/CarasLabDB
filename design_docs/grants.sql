@@ -142,7 +142,8 @@ REVOKE INSERT ON lab.scan_file_latest, lab.scan_held, lab.scan_directory_status 
 -- variable definitions (variable), which any member may extend, describe and
 -- retire; trg_tag_namespace_guard, trg_tag_guard and trg_variable_guard stop
 -- a namespace's policy drifting once it is in use, a tag or variable being
--- renamed, and a variable's units or type changing once it has values. Every UPDATE is recorded in lab.row_history with the
+-- renamed, a variable's units or type changing once it has values, and the
+-- reserved variable 'entry note' being retired or redefined. Every UPDATE is recorded in lab.row_history with the
 -- login that made it. The reference tables (person, species, probe,
 -- storage_root, vocabularies) stay owner-only: lab.person in particular is
 -- what recorded_by / created_by / applied_by point at, so a member who could

@@ -371,6 +371,11 @@ records:
   `lab.fn_retract('event'|'artifact', id, reason)` appends a `retraction`
   row; the row stays, leaves the `*_active` views, and superseding it later
   restores it (the successor is active). Not a substitute for a correction.
+  `trg_retraction_policy` decides under an advisory lock per row
+  (`lab.supersedes:<kind>:<id>`) that a correction's insert takes too
+  (`trg_event_supersede_same_type`; `trg_artifact_acyclic`, after the
+  provenance lock and before `trg_artifact_unique_active`'s file lock), so a
+  retraction never passes while a correction of the row is uncommitted.
 - **File disposition** records what became of a registered file:
   `lab.artifact_disposition` (`replaced` / `moved` / `deleted` / `restored`,
   with a successor row for a move, and for a replacement when it is
@@ -415,7 +420,8 @@ records:
   follow_corrections := true)` therefore resolves every node to its current
   version by default (`fn_event_current` / `fn_artifact_current`,
   `fn_event_versions` / `fn_artifact_versions`); pass `false` for the rows as
-  recorded. `'up'` and `'down'` walk one graph: a retracted row is walked
+  recorded (a NULL direction or NULL `follow_corrections` raises).
+  `'up'` and `'down'` walk one graph: a retracted row is walked
   through and returned in both directions (never pruned, so nothing beyond
   it is hidden), and the result does not mark it. The graph stays acyclic:
   `trg_event_input_acyclic` checks each edge, `trg_artifact_acyclic` each
@@ -426,7 +432,10 @@ records:
   its (root, path, checksum) across every row describing it, so a correction
   does not lose a failed check; "latest" is `verified_at` (when the check was
   made), and `trg_verification_not_future` refuses a `verified_at` more than
-  five minutes ahead of the database's clock. `trg_artifact_matches_event` requires an
+  five minutes ahead of the database's clock; `trg_verification_observed`
+  refuses an `ok` whose `observed_checksum` is not the artifact row's
+  checksum and a `mismatch` whose `observed_checksum` is (NULL is allowed
+  for `ok`). `trg_artifact_matches_event` requires an
   artifact's subject/session to agree with its producing event's.
 - **File and folder names are printable ASCII.** The five path CHECKs
   (`session`, `artifact`, `project_artifact`, `scan_directory`,
@@ -514,7 +523,10 @@ records:
   excepted). An entry is an `observation` event (`observation_event`: subject
   form, template, version, free `session_label`) whose field values are
   **variables on the event** and whose note is the reserved variable
-  `entry note` (changed later by `fn_set_entry_note`, no correction).
+  `entry note` (changed later by `fn_set_entry_note`, no correction; its
+  definition is frozen for everyone, the owner included: `trg_variable_guard`
+  refuses a change of its `value_type`, `units`, `applies_to` or
+  `retired_at`, while label and description stay editable).
   **`lab.fn_record_observation` is the write path**: idempotent by
   client-minted id plus `attributes.client_digest` (same id and digest is
   `existing`, checked before validation; otherwise SQLSTATE `CLB01`), value
@@ -527,6 +539,11 @@ records:
   value, an option, the note and the session label: `lab.fn_formula_problem`
   is the one rule (a start of `=`, `@`, tab, CR, or `+`/`-` not followed to
   the end by a plain number by `fn_form_number_ok`), never a rewrite. A
+  subject id and a project name are held to the same rule
+  (`trg_subject_formula_guard` / `trg_project_formula_guard`,
+  `lab.fn_name_formula_guard`), a rename by `fn_rename_subject` too: they
+  reach the forms CSV's cells, so `=x`, `@x` and `+3` are refused with the
+  function's reason, `-12` is not. A
   correction locks the entry it corrects, the lock `fn_set_entry_note` /
   `fn_set_entry_tags` take before deciding the entry is current.
   `observation_active` and `fn_subject_project_columns` are the
