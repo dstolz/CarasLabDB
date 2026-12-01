@@ -247,7 +247,8 @@
   // and answers 401 signed_out, so nothing is recorded under a login the
   // page does not show. TIMEOUTMS (optional) gives up on an answer after
   // that long, as if the server could not be reached; it is used only where
-  // asking again is harmless (the session, sign-out).
+  // asking again is harmless (the session, sign-out, and the outbox's sends,
+  // which the database recognises by the entry's id).
   async function api(method, path, body, as, timeoutMs) {
     const opts = { method, credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } };
     if (method === "POST") {
@@ -353,6 +354,26 @@
   }
   async function obPut(item) { if (!OB.db) { OB.mem.set(item.id, item); return; } await obTx("readwrite", (st) => { st.put(item); }); }
   async function obDelete(id) { if (!OB.db) { OB.mem.delete(id); return; } await obTx("readwrite", (st) => { st.delete(id); }); }
+  // Write ITEM back (REMOVE: delete it) only if the outbox still holds it as
+  // it was read: not discarded since, nor replaced by an item of the same id
+  // with another place or content (one imported after a discard). Read and
+  // written in one transaction; true when done.
+  function obIfStill(item, remove) {
+    const same = (cur) => !!cur && cur.seq === item.seq && contentOf(cur) === contentOf(item);
+    if (!OB.db) {
+      if (!same(OB.mem.get(item.id))) return Promise.resolve(false);
+      if (remove) OB.mem.delete(item.id); else OB.mem.set(item.id, item);
+      return Promise.resolve(true);
+    }
+    return obTx("readwrite", (st) => new Promise((res) => {
+      const r = st.get(item.id);
+      r.onsuccess = () => {
+        if (!same(r.result)) { res(false); return; }
+        if (remove) st.delete(item.id); else st.put(item);
+        res(true);
+      };
+    }));
+  }
   async function obInit() {
     OB.db = await obOpen();
     if (!OB.db) {
@@ -385,6 +406,12 @@
     return item;
   }
   let flushing = false, retryTimer = null, retryDelay = 15000;
+  // A send that has had no answer after this long is given up, as when the
+  // server cannot be reached (the item stays, and is sent again: the
+  // database recognises it by its id), so that it does not hold the outbox
+  // lock. Well above what the server allows a request: several statements of
+  // up to 30 s each (server.py STATEMENT_TIMEOUT_MS) and the CSV file.
+  const SEND_TIMEOUT_MS = 180000;
   // Send what is waiting, oldest first. QUIET is the id of an item whose
   // result the caller reports itself; every other result is reported here.
   async function flush(quiet) {
@@ -399,8 +426,8 @@
         if (!S.session || item.login !== S.session.login || item.state === "attention" || item.state === "held") continue;
         const path = item.kind === "entry" ? "api/entry/submit" : "api/entry/note";
         try {
-          const out = await api("POST", path, item.payload, item.login);
-          await obDelete(item.id);
+          const out = await api("POST", path, item.payload, item.login, SEND_TIMEOUT_MS);
+          await obIfStill(item, true);
           sent++;
           if (item.id !== quiet && item.kind === "entry" && S.subject && item.summary && item.summary.subject_id === S.subject.subject.subject_id) subjectSent = true;
           results[item.id] = out;
@@ -408,13 +435,13 @@
         } catch (e) {
           if (e instanceof NetError || (e instanceof ApiError && (e.status === 401 || e.status >= 500))) {
             item.state = "waiting"; item.attempts++; item.last_error = e.message;
-            await obPut(item);
-            waiting++;
+            // (not written back if it was discarded while it was being sent)
+            if (await obIfStill(item, false)) waiting++;
             break; // keep the order: later items wait for this one
           }
           item.state = "attention"; item.attempts++; item.last_error = e.message;
           item.problems = (e.data && e.data.problems) || null;
-          await obPut(item);
+          await obIfStill(item, false);
         }
       }
       return { sent, waiting, results };
@@ -765,16 +792,24 @@
     }
   }
 
+  // Only the latest pick is shown: an answer to an earlier one (boot's
+  // reopening of the last subject, a quick second pick) that arrives later
+  // is dropped, as is a form selection made before the latest pick's answer.
+  let pickSeq = 0;
   async function pickSubject(id) {
+    const my = ++pickSeq;
     $("subject-results").hidden = true;
     $("subject-search").value = id;
     let r;
     try {
       r = await readThrough("api/subject" + q({ subject: id }), "subject:" + id);
     } catch (e) {
+      if (my !== pickSeq) return;
       toast(e instanceof NetError ? `The server cannot be reached, and ${id} has not been opened in this browser while it could be, so it cannot be used offline.` : e.message, "error");
       return;
     }
+    if (my !== pickSeq) return;
+    ++sfSeq;
     S.subject = r.data; S.subjectAt = r.at; S.subjectKept = r.kept;
     lsSet("caraslab-forms-subject", id);
     S.sfId = null; S.ctx = null; S.edit = null; S.typedWeight = null; S.unsavedForm = false;
@@ -806,8 +841,10 @@
   // may be older than what is shown).
   async function reloadSubject() {
     if (!S.subject) return;
+    const my = pickSeq, id = S.subject.subject.subject_id;
     try {
-      const r = await fetchAndKeep("api/subject" + q({ subject: S.subject.subject.subject_id }), "subject:" + S.subject.subject.subject_id);
+      const r = await fetchAndKeep("api/subject" + q({ subject: id }), "subject:" + id);
+      if (my !== pickSeq || !S.subject || S.subject.subject.subject_id !== id) return; // another subject picked since
       S.subject = r.data; S.subjectAt = r.at; S.subjectKept = false;
       renderSubject(); paintOffline();
     } catch (e) { /* keep */ }
@@ -1116,16 +1153,22 @@
   }
 
   // ----------------------------------------------------- the entry form
+  // Only the latest selection is shown (and none made before the latest
+  // pickSubject's answer): a later-arriving answer to an earlier one is dropped.
+  let sfSeq = 0;
   async function selectSubjectForm(id) {
+    const my = ++sfSeq;
     S.sfId = id;
     if (S.subject) lsSet("caraslab-forms-sf:" + S.subject.subject.subject_id, id);
     renderSubject();
     try {
       const r = await readThrough("api/context" + q({ subject_form: id }), "context:" + id);
+      if (my !== sfSeq) return;
       // a kept copy older than what is shown does not replace it
       if (!(r.kept && S.ctx && String(S.ctx.subject_form.subject_form_id) === id && S.ctxAt > r.at)) { S.ctx = r.data; S.ctxAt = r.at; S.ctxKept = r.kept; }
       if (!r.kept && S.subject && S.subject.subject.subject_id === S.ctx.subject.subject_id) S.subject.latest_weight = S.ctx.latest_weight;
     } catch (e) {
+      if (my !== sfSeq) return;
       if (!(e instanceof NetError)) toast(e.message, "error");
       if (!S.ctx || String(S.ctx.subject_form.subject_form_id) !== id) {
         if (e instanceof NetError) {
@@ -1204,8 +1247,17 @@
 
   function currentOccurredDate() {
     const inp = document.getElementById("f-occurred");
-    if (inp && inp.value) { const d = new Date(inp.value); if (!isNaN(d)) return d; }
+    if (inp && inp.value) { const d = new Date(inp.dataset.stored && inp.value === inp.dataset.shown ? inp.dataset.stored : inp.value); if (!isNaN(d)) return d; }
     return new Date();
+  }
+  // The session time to send, from the input INP: in a correction, the
+  // entry's time as the server gave it while the input still shows it as it
+  // was filled in (not moved to the minute, nor to another hour in a
+  // repeated one); otherwise the minute in the input, in UTC. INP's value
+  // must be a valid date and time (saveEntry checks it first).
+  function occurredText(inp) {
+    if (inp.dataset.stored && inp.value === inp.dataset.shown) return inp.dataset.stored;
+    return new Date(inp.value).toISOString();
   }
 
   function renderHeaderCard(def) {
@@ -1290,8 +1342,12 @@
       get = () => input.value; set = (v) => { input.value = v || ""; };
     } else if (f.widget === "datetime") {
       input = el("input", { type: "datetime-local", id: idBase });
-      get = () => (input.value ? withOffset(input.value) : "");
-      set = (v) => { const d = v ? new Date(v) : null; input.value = d && !isNaN(d) ? localInputValue(d) : ""; };
+      // A value set here (a correction's) is given back as the text stored
+      // while the input still shows it as it was set: only a value changed
+      // is written from the input (to the minute, in this browser's zone).
+      let stored = null, shownAs = null;
+      get = () => (stored !== null && input.value === shownAs ? stored : (input.value ? withOffset(input.value) : ""));
+      set = (v) => { const d = v ? new Date(v) : null; input.value = d && !isNaN(d) ? localInputValue(d) : ""; stored = input.value ? v : null; shownAs = input.value; };
     } else if (usesList(f)) {
       input = el("select", { id: idBase }, el("option", { value: "", text: "—" }), ...(f.options || []).map((o) => el("option", { value: o.value, text: o.label || o.value })));
       get = () => input.value; set = (v) => { input.value = v || ""; };
@@ -1333,6 +1389,8 @@
     let labelEdited = false;
     const now = ed.mode === "correct" ? new Date(ed.entry.occurred_at) : new Date();
     occurred.value = localInputValue(now);
+    // a correction sends the entry's time as the server gave it unless it is changed here (occurredText)
+    if (ed.mode === "correct" && !isNaN(now)) { occurred.dataset.stored = ed.entry.occurred_at; occurred.dataset.shown = occurred.value; }
     label.value = ed.mode === "correct" ? ed.entry.session_label : defaultLabel(occurred.value);
     labelEdited = ed.mode === "correct";
     const dupMsg = el("div", { class: "msg warn" }), labelMsg = el("div", { class: "msg" });
@@ -1457,7 +1515,7 @@
 
     const sf = S.ctx.subject_form;
     const payload = {
-      event_id: uuid(), subject_form_id: String(sf.subject_form_id), occurred_at: new Date(occurred.value).toISOString(),
+      event_id: uuid(), subject_form_id: String(sf.subject_form_id), occurred_at: occurredText(occurred),
       session_label: lab, values, note: noteText.trim() ? noteText : null,
       supersedes: ed.mode === "correct" ? String(ed.entry.event_id) : null,
       entered_at: new Date().toISOString(),
@@ -1469,7 +1527,8 @@
     // The tags chosen, when the picker was there to choose from. Without
     // the list the entry gets its form's own tags (a correction: its entry's).
     if (tagField.ctl) { tagField.ctl.say(""); payload.tags = tagField.ctl.get(); }
-    // occurred_at is sent in UTC ("Z"); the minute the user picked is that instant.
+    // occurred_at is sent in UTC ("Z"); the minute the user picked is that
+    // instant (a correction's untouched time: as the server gave it, occurredText).
     saveBtn.disabled = true;
     status.textContent = "Saving…";
     try {
@@ -1500,7 +1559,9 @@
       status.textContent = "";
       const out = (res && res.results[payload.event_id]) || {};
       const saved = ed.mode === "correct" ? "Correction saved" : "Saved";
-      if (out.outcome === "existing") toast(saved + " (the database already had it).");
+      // not sent by this save: sent by another send of the outbox, or discarded on the Unsent tab
+      if (!out.outcome) toast("The entry is no longer waiting in this browser: it was sent (it is then in the list of entries) or discarded.", "warn");
+      else if (out.outcome === "existing") toast(saved + " (the database already had it).");
       else if (out.csv && (out.csv.status === "pending" || out.csv.status === "conflict")) toast(saved + ". The subject's CSV file could not be updated (" + (out.csv.message || out.csv.status) + "); the server will try again.", "warn");
       else toast(saved + ".");
       await selectSubjectForm(S.sfId);
@@ -2375,6 +2436,20 @@
   }
 
   // ------------------------------------------------------------- outbox UI
+  // Discard IT. Never while it is being sent: a send in progress (in any tab)
+  // holds the outbox lock, which this waits for. A send that failed leaves
+  // the item, which is then discarded; one that reached the database took it
+  // out of the outbox, and that is said: it is recorded, not discarded.
+  async function discardItem(it) {
+    if (!navigator.locks && flushing) { toast("This browser is sending the outbox right now; try again in a moment.", "warn"); return; }
+    const run = () => obIfStill(it, true);
+    let done;
+    try { done = navigator.locks ? await navigator.locks.request("caraslab-forms-outbox", run) : await run(); }
+    catch (e) { toast("Not discarded: " + e.message, "error"); return; }
+    await refreshOutboxCount();
+    if (!done) toast("Not discarded: it is no longer in the outbox as shown. It was sent to the database meanwhile (it is recorded; withdraw it from the entry list if it should not stand), or another tab discarded or changed it.", "warn");
+  }
+
   function renderOutbox(items) {
     const list = clear($("outbox-list"));
     const heldMine = items.filter((i) => i.state === "held" && S.session && i.login === S.session.login);
@@ -2399,7 +2474,7 @@
         el("td", { text: [it.summary.subject_id, it.summary.form, it.summary.session_label].filter(Boolean).join(" · ") }),
         el("td", { class: "small", text: it.login + (mine ? "" : " (sent when this login signs in)") }),
         state,
-        el("td", null, el("button", { type: "button", class: "danger", onclick: async () => { if (await confirmDialog("Discard this unsent item?", "It has not reached the database. Download a copy first if you may need it.", "Discard")) { await obDelete(it.id); refreshOutboxCount(); } }, text: "Discard" }))));
+        el("td", null, el("button", { type: "button", class: "danger", onclick: async () => { if (await confirmDialog("Discard this unsent item?", "It has not reached the database. Download a copy first if you may need it.", "Discard")) await discardItem(it); }, text: "Discard" }))));
     }
     list.appendChild(el("div", { class: "table-wrap" }, el("table", null,
       el("thead", null, el("tr", null, el("th", { text: "Made" }), el("th", { text: "What" }), el("th", { text: "Subject · form · session" }), el("th", { text: "Login" }), el("th", { text: "State" }), el("th", { text: "" }))), tbody)));
@@ -2436,6 +2511,10 @@
   const uuidOk = (v) => typeof v === "string" && UUID_RE.test(v);
   // a time as this page writes one (Date.toISOString), and a real one
   const stampOk = (v) => typeof v === "string" && STAMP_RE.test(v) && !isNaN(Date.parse(v)) && new Date(v).toISOString() === v;
+  // a correction's session time left as the server gave it (occurredText):
+  // Python's isoformat of a UTC time, to the second or the microsecond
+  const SERVER_STAMP_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{6})?\+00:00$/;
+  const occurredOk = (v) => stampOk(v) || (typeof v === "string" && SERVER_STAMP_RE.test(v) && !isNaN(Date.parse(v)));
   const textOrNull = (v) => v === null || typeof v === "string";
   const wholeFrom = (v, n) => Number.isSafeInteger(v) && v >= n;
   const loginOk = (v) => typeof v === "string" && v.length > 0 && new TextEncoder().encode(v).length <= 63 && !/[\u0000-\u001f\u007f]/.test(v);
@@ -2468,7 +2547,7 @@
       if (!uuidOk(pl.event_id)) p.push("event_id is not an id");
       else if (it.id !== pl.event_id) p.push("its id is not the event_id of its payload");
       if (!uuidOk(pl.subject_form_id)) p.push("subject_form_id is not an id");
-      if (!stampOk(pl.occurred_at)) p.push("occurred_at is not a time written as this page writes one");
+      if (!(pl.supersedes ? occurredOk(pl.occurred_at) : stampOk(pl.occurred_at))) p.push("occurred_at is not a time written as this page writes one");
       if (typeof pl.session_label !== "string" || !pl.session_label) p.push("session_label is not text");
       if (!isPlain(pl.values)) p.push("values is not a JSON object");
       else for (const [k, v] of Object.entries(pl.values)) {

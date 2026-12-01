@@ -147,7 +147,17 @@ data. It has nine parts:
   login than the cookie's session (a sign-in in another tab) is 401
   `signed_out` with nothing done, so nothing is recorded under a login the
   page does not show. Only a lost connection (closed, or SQLSTATE class 08)
-  signs a member out; a timeout or deadlock is a retryable 503. JSON bodies
+  signs a member out; a timeout or deadlock is a retryable 503. A successful
+  sign-in ends the session the request's cookie named (`SessionStore.remove`,
+  as sign-out); a session's connection is never closed under a request that
+  holds its lock (`Session.close` defers it to `with_conn`). Failed sign-ins
+  pause a login after `FAILED_LOGIN_LIMIT` within `FAILED_LOGIN_PAUSE` of
+  each other; once the pause has passed the count starts again. The outbox's
+  sends have a timeout (`SEND_TIMEOUT_MS`) and take the network-error path;
+  Discard and `flush` hold one lock (`caraslab-forms-outbox`) and write back
+  an item only if it is still there unchanged (`obIfStill`). A correction
+  sends a datetime value or session time the person did not change as the
+  text the server gave. JSON bodies
   refuse fractional numbers, since every
   value travels as the text typed. After each change `csv_export.py`
   regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`,
