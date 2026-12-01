@@ -1,0 +1,1716 @@
+#!/usr/bin/env python3
+"""Drive the forms page (web/forms/) in a headless browser, end to end.
+
+tests/check_forms_server.py checks the server through its API; this check
+loads forms.html / forms.js / forms.css in a real browser and uses the page
+as a person does. Run it as a superuser (it creates two throw-away member
+logins) against a database that has schema.sql and grants.sql applied and
+that this check may write to (it commits rows; use a throw-away database):
+
+    createdb lab_formspage
+    psql -X -q -d lab_formspage -f design_docs/schema.sql -f design_docs/grants.sql
+    PGDATABASE=lab_formspage python tests/check_forms_page.py
+
+It needs psycopg and Playwright with a Chromium browser:
+
+    pip install psycopg[binary] playwright
+    playwright install chromium        (or use an installed browser: --channel msedge)
+
+The connection is the PG* environment's. The server must ask the member
+logins for their password (scram-sha-256 or md5 in pg_hba.conf, not trust):
+with trust a wrong password signs in, and the sign-in check fails.
+
+The check starts web/forms/server.py as a process of its own on a free port
+of 127.0.0.1 (--insecure-cookie, a temporary CSV root), makes two member
+logins in lab_rw with person rows, a project, subjects and templates (all
+under a random tag, so a run does not see the rows of an earlier one), and
+drives the page in the browser, which is always headless unless --visible is
+given. Every check prints one line (ok / FAIL / SKIP), and the last line is
+"check_forms_page: OK (...)" or "check_forms_page: FAILED (...)"; the exit
+code is 0 only when nothing failed, 2 when the check could not start. The
+server is always stopped and the logins dropped.
+
+Assertions read what the database stores back as text with SQL, what the
+page shows, and (where the claim is about what is sent) the request bodies.
+What it covers: sign-in and sign-out; the template builder; an entry with
+every field type, and its CSV; the refusals (1e3, text a spreadsheet would
+run as a formula); tags; the baseline weight and a change made elsewhere
+meanwhile; the weight colours at 85% and 80%; the plot; the keyboard
+shortcuts; Discard and other writers of the outbox while a send is on its
+way; an answer that arrives after a later pick; a send that never answers
+(the page's clock is moved, not waited for); a correction that leaves a
+stored time as it is; a sign-in in another tab; the page with the server
+unreachable (the service worker, the stated end of the sign-in, one send
+after reconnection); Send now; Import (JSON); a CSV file locked as Excel
+locks it (Windows only); the network dropping and coming back; and that the
+browser's console and the server's log stay clean (no script error, no CSP
+violation, no traceback).
+
+It does not look at the layout, and not at what only a second program shows
+(MATLAB's getEvents(Tags=), the husbandry grid): design_docs/testing-locally.md
+§4.1 keeps those for a person.
+
+Options:
+  --only a,b          run only these checks (setup always runs)
+  --channel NAME      an installed browser instead of Playwright's Chromium
+                      (msedge, chrome)
+  --visible           show the browser's windows (default: headless)
+  --forms-js FILE     serve FILE in place of forms.js (a negative control: e.g.
+                      the forms.js before a change); service workers are
+                      blocked then, so the offline checks are skipped
+  --work-dir DIR      keep the server's log, the CSV files and the downloads
+                      in DIR (default: a temporary folder, removed after a
+                      run without a failure)
+  --verbose           the time of each check, and tracebacks
+"""
+import argparse
+import csv
+import datetime as dt
+import decimal
+import glob
+import http.cookiejar
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+try:
+    import psycopg
+    from playwright.sync_api import expect, sync_playwright
+except ImportError as e:
+    sys.stderr.write("check_forms_page: %s. It needs psycopg and Playwright: pip install "
+                     "\"psycopg[binary]\" playwright, then: playwright install chromium\n" % e)
+    sys.exit(2)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+ZONE = "America/New_York"
+BASE = ""          # the server's address, set by main() once its port is chosen
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class Skip(Exception):
+    pass
+
+
+def check(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def port_open(port):
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+# ===========================================================================
+# The forms server: a process of its own, so that it can be stopped and
+# started again under the page (the offline checks). Its connection is the
+# PG* environment's, which is also the login it rewrites waiting CSV files as.
+# ===========================================================================
+class Server:
+    def __init__(self, port, csv_root, log_path):
+        self.port, self.csv_root, self.log_path = port, csv_root, log_path
+        self.proc = None
+        self.log = None
+
+    def start(self):
+        if port_open(self.port):
+            raise RuntimeError("port %d is in use" % self.port)
+        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        self.log = open(self.log_path, "a", encoding="utf-8")
+        self.log.write("\n===== start %s =====\n" % dt.datetime.now().isoformat())
+        self.log.flush()
+        self.proc = subprocess.Popen(
+            [sys.executable, os.path.join(REPO, "web", "forms", "server.py"), "--port", str(self.port),
+             "--csv-root", self.csv_root, "--insecure-cookie"],
+            env=env, stdout=self.log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            creationflags=NOWIN)
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            if self.proc.poll() is not None:
+                raise RuntimeError("the forms server exited; see %s" % self.log_path)
+            try:
+                with urllib.request.urlopen(BASE + "api/session", timeout=2) as r:
+                    if r.status == 200:
+                        return
+            except Exception:
+                time.sleep(0.2)
+        raise RuntimeError("the forms server did not answer; see %s" % self.log_path)
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+        end = time.monotonic() + 10
+        while port_open(self.port) and time.monotonic() < end:
+            time.sleep(0.1)
+        if self.log:
+            self.log.close()
+            self.log = None
+
+
+# ===========================================================================
+# A client of the server's API, for setup (as a member, through the server)
+# ===========================================================================
+class Api:
+    def __init__(self, login, password):
+        self.login, self.password = login, password
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+
+    def call(self, method, path, body=None):
+        h = {"X-CarasLab-Forms": "1", "Origin": BASE.rstrip("/"), "Content-Type": "application/json",
+             "X-CarasLab-Login": urllib.parse.quote(self.login, safe="")}
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(BASE + path, data=data, method=method, headers=h)
+        try:
+            with self.opener.open(req, timeout=30) as r:
+                return r.status, json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode() or "null")
+
+    def ok(self, method, path, body=None):
+        st, out = self.call(method, path, body)
+        check(st == 200, "setup: %s %s answered %s: %r" % (method, path, st, out))
+        return out
+
+    def sign_in(self):
+        self.ok("POST", "api/login", {"login": self.login, "password": self.password})
+
+    def entry(self, sf, occurred, values, note=None, label=None, supersedes=None, tags=None):
+        body = {"event_id": str(uuid.uuid4()), "subject_form_id": sf, "occurred_at": occurred,
+                "session_label": label or occurred[:16].replace("T", " "), "values": values, "note": note,
+                "supersedes": supersedes,
+                "entered_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")}
+        if tags is not None:
+            body["tags"] = tags
+        out = self.ok("POST", "api/entry/submit", body)
+        check(out["outcome"] in ("recorded", "existing", "corrected") or out["outcome"], "setup entry: %r" % out)
+        return body["event_id"]
+
+
+DEF_ALL = {"format": 1, "header": [{"item": "project"}, {"item": "latest_weight"}, {"item": "last_entry"}],
+           "sections": [{"fields": [
+               {"widget": "number", "variable": "fp volume", "label": "Volume", "units": "ml", "min": "0"},
+               {"widget": "integer", "variable": "fp count", "label": "Count"},
+               {"widget": "text", "variable": "fp remark", "label": "Remark"},
+               {"widget": "longtext", "variable": "fp story", "label": "Story"},
+               {"widget": "choice", "variable": "fp grade", "label": "Grade",
+                "options": [{"value": "a"}, {"value": "b"}, {"value": "c"}]},
+               {"widget": "yesno", "variable": "fp ok", "label": "OK"},
+               {"widget": "date", "variable": "fp day", "label": "Day"},
+               {"widget": "time", "variable": "fp clock", "label": "Clock"},
+               {"widget": "datetime", "variable": "fp moment", "label": "Moment"}]}],
+           "tags": ["tag:fp_formtag"]}
+DEF_WEIGHT = {"format": 1, "header": [{"item": "latest_weight"}],
+              "sections": [{"fields": [{"widget": "number", "variable": "fp body weight", "label": "Body weight",
+                                        "units": "g", "body_weight": True}]}]}
+DEF_SECOND = {"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "fp other",
+                                                      "label": "Other"}]}]}
+DEF_PLOT = {"format": 1, "sections": [{"fields": [
+    {"widget": "number", "variable": "fp level", "label": "Level", "units": "ml"},
+    {"widget": "yesno", "variable": "fp flag", "label": "Flag"}]}]}
+
+# Pages: in the browser, before the page's own script. Records every toast
+# the page shows (one element, overwritten) and every CSP violation.
+INIT_JS = r"""
+window.__toasts = [];
+document.addEventListener("securitypolicyviolation", (e) => {
+  console.error("CSP-VIOLATION " + e.violatedDirective + " " + e.blockedURI);
+});
+document.addEventListener("DOMContentLoaded", () => {
+  const t = document.getElementById("toast");
+  if (!t) return;
+  new MutationObserver(() => {
+    const s = t.textContent;
+    if (!t.hidden && s && window.__toasts[window.__toasts.length - 1] !== s) window.__toasts.push(s);
+  }).observe(t, { childList: true, characterData: true, subtree: true, attributes: true });
+});
+"""
+
+OUTBOX_JS = r"""
+async () => {
+  const db = await new Promise((res, rej) => { const r = indexedDB.open("caraslab-forms", 1); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const items = await new Promise((res) => { const r = db.transaction("outbox").objectStore("outbox").getAll(); r.onsuccess = () => res(r.result); });
+  db.close(); return items;
+}"""
+CONTEXT_STORE_JS = r"""
+async () => {
+  const db = await new Promise((res, rej) => { const r = indexedDB.open("caraslab-forms-context", 1); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const items = await new Promise((res) => { const r = db.transaction("context").objectStore("context").getAll(); r.onsuccess = () => res(r.result); });
+  db.close(); return items.map((x) => x.key);
+}"""
+# Another writer of the outbox that does not take the outbox lock (a tab of a
+# browser without Web Locks): DELETE or PUT an item directly.
+OUTBOX_WRITE_JS = r"""
+async ([op, item]) => {
+  const db = await new Promise((res, rej) => { const r = indexedDB.open("caraslab-forms", 1); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  await new Promise((res, rej) => { const tx = db.transaction("outbox", "readwrite"); const st = tx.objectStore("outbox");
+    if (op === "delete") st.delete(item.id); else st.put(item); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+  db.close(); return true;
+}"""
+# A POST from the page, with the page's cookie, as the page would send it.
+POST_JS = r"""
+async ([path, body, login]) => {
+  const r = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json",
+    "X-CarasLab-Forms": "1", "X-CarasLab-Login": encodeURIComponent(login) }, body: JSON.stringify(body) });
+  let data = null; try { data = await r.json(); } catch (e) {}
+  return { status: r.status, data };
+}"""
+GET_JS = r"""
+async (path) => { const r = await fetch(path, { credentials: "same-origin" }); return { status: r.status, data: await r.json() }; }"""
+
+
+# ===========================================================================
+# The run
+# ===========================================================================
+class Run:
+    def __init__(self, args):
+        self.args = args
+        self.tag = secrets.token_hex(3)
+        self.A = "fp_a_" + self.tag
+        self.B = "fp_b_" + self.tag
+        self.PW = "pw-" + secrets.token_hex(8)
+        self.run_dir = args.work_dir
+        self.hw = "fp_hw_" + self.tag          # the tag the tag check makes
+        self.console = []          # (page label, type, text)
+        self.results = []          # (status, name, why)
+        self.server = None
+        self.db = None
+        self.subjects = {}
+
+    # ---------------------------------------------------------------- db
+    def sql(self, q, params=()):
+        cur = self.db.execute(q, params)
+        return cur.fetchall() if cur.description else None
+
+    def entries_of(self, sid):
+        return self.sql("SELECT event_id::text, occurred_at::text, field_values, note, tags, recorded_login, "
+                        "supersedes::text, session_label FROM lab.observation_active WHERE subject_id = %s "
+                        "ORDER BY occurred_at, event_id", (sid,))
+
+    def connections(self, login):
+        return self.sql("SELECT count(*) FROM pg_stat_activity WHERE usename = %s", (login,))[0][0]
+
+    def drop_logins(self):
+        """The two member logins, once the server (their connections) is stopped.
+        Their rows stay, under the names: this is a throw-away database."""
+        db = self.db
+        if db is None or db.closed:
+            return
+        for login in (self.A, self.B):
+            try:
+                db.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = %s", (login,))
+                db.execute('DROP ROLE IF EXISTS "%s"' % login)
+            except psycopg.Error as e:
+                print("     note: login %s was not dropped: %s" % (login, " ".join(str(e).split())), flush=True)
+        db.close()
+
+    # ---------------------------------------------------------------- setup
+    def form(self, name):
+        """The template's name in the database: a run has templates of its own."""
+        return "%s %s" % (name, self.tag)
+
+    def setup(self):
+        self.db = psycopg.connect(autocommit=True)
+        self.db.execute("SET TimeZone = 'UTC'")
+        for login, name in ((self.A, "FP Alpha"), (self.B, "FP Beta")):
+            self.sql("CREATE ROLE %s LOGIN PASSWORD '%s' IN ROLE lab_rw" % (login, self.PW))
+            self.sql("INSERT INTO lab.person (full_name, db_login) VALUES (%s, %s)", (name + " " + self.tag, login))
+        self.project = "FP project " + self.tag
+        self.project_id = self.sql("INSERT INTO lab.project (name) VALUES (%s) RETURNING project_id::text",
+                                   (self.project,))[0][0]
+        for key in ("A", "B", "Q", "U", "W", "G", "P", "R", "K", "D", "H", "C", "X", "O", "Y", "N", "I", "L", "V"):
+            sid = "FP%s-%s" % (key, self.tag)
+            self.subjects[key] = sid
+            self.sql("INSERT INTO lab.subject (subject_id, project_id, species_code, sex, strain, date_of_birth) "
+                     "VALUES (%s, %s, 'meriones_unguiculatus', 'F', 'wild type', '2026-01-02')",
+                     (sid, self.project_id))
+        S = self.subjects
+        self.sql("SELECT lab.fn_set_variable('subject', %s, 'baseline weight', 70, p_units => 'g')", (S["W"],))
+        self.sql("SELECT lab.fn_set_variable('subject', %s, 'baseline weight', 70)", (S["G"],))
+        self.csv_root = os.path.join(self.run_dir, "csv")
+        self.server = Server(self.args.port, self.csv_root, os.path.join(self.run_dir, "forms_server.log"))
+        self.server.start()
+        api = self.api = Api(self.A, self.PW)
+        api.sign_in()
+        for name, label, d in (("fp all", "FP all types", DEF_ALL), ("fp weight", "FP weight", DEF_WEIGHT),
+                               ("fp second", "FP second", DEF_SECOND), ("fp plot", "FP plot", DEF_PLOT)):
+            probs = api.ok("POST", "api/form/validate", {"definition": d})["problems"]
+            check(not probs, "setup: template %s has problems: %r" % (name, probs))
+            api.ok("POST", "api/form/publish", {"name": self.form(name), "label": label, "definition": d})
+        self.sf = {}
+        for key, form in (("A", "fp all"), ("B", "fp all"), ("Q", "fp all"), ("Q", "fp second"),
+                          ("W", "fp weight"), ("G", "fp weight"), ("P", "fp plot"), ("R", "fp plot"),
+                          ("K", "fp all"), ("D", "fp all"), ("H", "fp all"), ("C", "fp all"), ("X", "fp all"),
+                          ("O", "fp all"), ("Y", "fp all"), ("N", "fp all"), ("I", "fp all"), ("L", "fp all"),
+                          ("V", "fp all")):
+            out = api.ok("POST", "api/subject-form/add", {"subject_id": S[key], "form_name": self.form(form),
+                                                          "project_id": None})
+            self.sf[(key, form)] = str(out["subject_form_id"])
+        # the plot (its own template): subject P has 4 sessions (the 2nd without a level), R has 2
+        P, R = self.sf[("P", "fp plot")], self.sf[("R", "fp plot")]
+        api.entry(P, "2026-11-01T14:00:00Z", {"fp level": "10", "fp flag": "yes"})
+        api.entry(P, "2026-11-02T14:00:00Z", {"fp flag": "no"})
+        api.entry(P, "2026-11-03T14:00:00Z", {"fp level": "12.5"})
+        api.entry(P, "2026-11-04T14:00:00Z", {"fp level": "11", "fp flag": "yes"})
+        api.entry(R, "2026-11-01T15:00:00Z", {"fp level": "20"})
+        api.entry(R, "2026-11-02T15:00:00Z", {"fp level": "30"})
+        # keyboard: an entry with a note
+        api.entry(self.sf[("K", "fp all")], "2026-11-05T14:00:00Z", {"fp volume": "1"}, note="first note", label="K1")
+        # the correction: a session time to the microsecond and a datetime value
+        # with seconds and an offset that is not the browser's
+        self.corr_moment = "2026-11-14T09:30:15-08:00"
+        self.corr_id = api.entry(self.sf[("C", "fp all")], "2026-11-14T14:30:15.123456Z",
+                                 {"fp volume": "5", "fp moment": self.corr_moment}, note="orig note", label="C1")
+
+    # ---------------------------------------------------------------- browser
+    def context(self, sw=False, clock=False):
+        opts = dict(timezone_id=ZONE, locale="en-US", base_url=BASE,
+                    service_workers="allow" if (sw and not self.args.forms_js) else "block")
+        ctx = self.browser.new_context(**opts)
+        ctx.set_default_timeout(15000)
+        ctx.add_init_script(script=INIT_JS)
+        if self.args.forms_js:
+            body = open(self.args.forms_js, "rb").read()
+            ctx.route("**/forms.js", lambda r: r.fulfill(status=200, body=body,
+                                                         content_type="text/javascript; charset=utf-8"))
+        self._clock = clock
+        return ctx
+
+    def page(self, ctx, label):
+        p = ctx.new_page()
+        if self._clock:
+            p.clock.install()
+        p.on("console", lambda m: self.console.append((label, m.type, m.text)) if m.type in ("error", "warning") else None)
+        p.on("pageerror", lambda e: self.console.append((label, "pageerror", str(e))))
+        p.on("dialog", lambda d: d.accept())
+        return p
+
+    def close(self, ctx):
+        # requests a route still holds (the page may have given up on them) are dropped quietly
+        for p in ctx.pages:
+            try:
+                p.unroute_all(behavior="ignoreErrors")
+            except Exception:
+                pass
+        ctx.close()
+
+    def sign_in(self, page, login, goto=True):
+        if goto:
+            page.goto(BASE)
+        page.locator("#login-form").wait_for(state="visible")
+        page.fill("#login-name", login)
+        page.fill("#login-pass", self.PW)
+        page.click("#login-form button[type=submit]")
+        page.locator("#tabs").wait_for(state="visible")
+        expect(page.locator("#who")).to_contain_text(login)
+
+    def open_subject(self, page, key):
+        sid = self.subjects[key]
+        page.keyboard.press("Alt+1")
+        page.keyboard.press("Control+k")
+        page.fill("#subject-search", sid)
+        item = page.locator("#subject-results li").filter(has=page.get_by_text(sid, exact=True))
+        item.first.wait_for(state="visible")
+        item.first.click()
+        expect(page.locator("#subject-card h2")).to_have_text(sid)
+        return sid
+
+    def fill_in(self, page, label):
+        """Select the subject form whose template has LABEL (unless the page
+        selects it itself: a subject's only form is opened when the subject
+        is), and wait until its form, plot and entries are drawn."""
+        card = page.locator("#subject-card .sf").filter(has=page.locator(".title", has_text=label))
+        card.first.wait_for()
+        page.wait_for_timeout(300)
+        if "selected" not in (card.first.get_attribute("class") or ""):
+            card.get_by_role("button", name="Fill in").click()
+        expect(page.locator("#entry-panel h2")).to_contain_text(label)
+        page.locator("#history-panel h2").wait_for(state="visible")
+        page.wait_for_function("() => !document.querySelector('#plot-area.loading')")
+
+    def toasts(self, page):
+        return page.evaluate("window.__toasts || []")
+
+    def wait_toast(self, page, text, timeout=15000):
+        try:
+            page.wait_for_function("(t) => (window.__toasts || []).some((x) => x.includes(t))", arg=text,
+                                   timeout=timeout)
+        except Exception:
+            raise AssertionError("the page did not say %r; it said %r" % (text, self.toasts(page)))
+
+    def outbox(self, page):
+        return page.evaluate(OUTBOX_JS)
+
+    def wait_until(self, fn, what, timeout=10.0, page=None):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if fn():
+                return
+            if page is not None:
+                page.wait_for_timeout(100)
+            else:
+                time.sleep(0.1)
+        check(fn(), what)
+
+    def submits(self, page):
+        """Collect the bodies of api/entry/submit requests the page sends."""
+        bodies = []
+        page.on("request", lambda r: bodies.append(json.loads(r.post_data)) if r.method == "POST"
+                and r.url.endswith("/api/entry/submit") else None)
+        return bodies
+
+    def csv_of(self, sid):
+        files = glob.glob(os.path.join(self.csv_root, "**", sid + ".csv"), recursive=True)
+        check(files, "no CSV file for %s under %s" % (sid, self.csv_root))
+        with open(files[0], newline="", encoding="utf-8-sig") as fh:
+            return list(csv.reader(fh))
+
+    # ==================================================================
+    # Checks
+    # ==================================================================
+    def c_signin_signout(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "signin")
+            p.goto(BASE)
+            p.locator("#login-form").wait_for(state="visible")
+            p.fill("#login-name", self.A)
+            p.fill("#login-pass", "wrong-" + self.PW)
+            p.click("#login-form button[type=submit]")
+            expect(p.locator("#login-error")).to_contain_text("not right")
+            check(p.locator("#tabs").is_hidden(), "the tabs show after a wrong password")
+            before = self.connections(self.A)
+            self.sign_in(p, self.A, goto=False)
+            self.wait_until(lambda: self.connections(self.A) == before + 1,
+                            "a sign-in did not open one connection as the member", page=p)
+            p.click("#btn-logout")
+            p.locator("#login-form").wait_for(state="visible")
+            check(p.locator("#tabs").is_hidden(), "the tabs still show after signing out")
+            keys = p.evaluate(CONTEXT_STORE_JS)
+            check(keys == [], "after signing out, the context store still holds %r" % keys)
+            s = p.evaluate(GET_JS, "api/session")
+            check(s["data"].get("signed_in") is False, "the server still has a session after sign-out: %r" % s)
+            self.wait_until(lambda: self.connections(self.A) == before,
+                            "the member's connection stays open after sign-out", page=p)
+        finally:
+            self.close(ctx)
+
+    def c_builder_publish(self):
+        name = "fp built " + self.tag
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "builder")
+            self.sign_in(p, self.A)
+            p.keyboard.press("Alt+2")
+            p.get_by_role("button", name="New template").click()
+            b = p.locator("#builder")
+            b.get_by_placeholder("daily check", exact=True).fill(name)
+            b.get_by_placeholder("Daily check", exact=True).fill("FP built")
+            fields = b.locator(".builder-section .builder-field")
+            f0 = fields.nth(0)
+            f0.get_by_placeholder("variable name, e.g. probe depth").fill("fp built depth")
+            f0.get_by_placeholder("e.g. um, g").fill("um")
+            f0.get_by_placeholder("minimum").fill("0")
+            b.get_by_role("button", name="+ Field").click()
+            fields.nth(1).locator("select").first.select_option("choice")
+            fields.nth(1).get_by_placeholder("variable name, e.g. probe depth").fill("fp built side")
+            fields.nth(1).get_by_placeholder("One option per line: value, or value | label").fill("left\nright")
+            b.get_by_role("button", name="+ Field").click()
+            fields.nth(2).locator("select").first.select_option("yesno")
+            fields.nth(2).get_by_placeholder("variable name, e.g. probe depth").fill("fp built done")
+            fields.nth(2).get_by_label("Required").check()
+            b.get_by_role("button", name="+ Variable").click()
+            top = b.locator(".card").filter(has=p.get_by_role("heading", name="Top of the form"))
+            top.get_by_placeholder("variable name, e.g. probe depth").fill("baseline weight")
+            p.locator("body").click(position={"x": 5, "y": 5})
+            expect(p.locator("#builder-problems")).to_contain_text("No problems", timeout=15000)
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Published %s version 1" % name)
+            rows = self.sql("SELECT version, definition FROM lab.form_version WHERE form_name = %s", (name,))
+            check(len(rows) == 1 and rows[0][0] == 1, "the database has %r for the template" % rows)
+            d = rows[0][1]
+            fl = d["sections"][0]["fields"]
+            check([f["widget"] for f in fl] == ["number", "choice", "yesno"], "fields stored: %r" % fl)
+            check(fl[0].get("units") == "um" and fl[0].get("min") == "0", "number field stored as %r" % fl[0])
+            check([o["value"] for o in fl[1]["options"]] == ["left", "right"], "choice stored as %r" % fl[1])
+            check(fl[2].get("required") is True, "the yes/no field is not required: %r" % fl[2])
+            check({"variable": "baseline weight", "source": "subject"} in d.get("header", []),
+                  "the subject variable is not at the top of the form: %r" % d.get("header"))
+            self.built = name
+        finally:
+            self.close(ctx)
+
+    def c_add_subject_form_ui(self):
+        name = getattr(self, "built", None)
+        if not name:
+            raise Skip("the builder check did not publish its template")
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "addform")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "U")
+            expect(p.locator("#subject-card")).to_contain_text("no forms yet")
+            sel = p.locator('#subject-card select[aria-label="Template"]')
+            expect(sel.locator('option[value="%s"]' % name)).to_have_count(1)
+            sel.select_option(name)
+            p.locator("#subject-card").get_by_role("button", name="Add", exact=True).click()
+            expect(p.locator("#entry-panel h2")).to_contain_text("FP built")
+            rows = self.sql("SELECT form_name, form_version, project_id::text FROM lab.subject_form WHERE subject_id = %s", (sid,))
+            check(rows == [(name, 1, self.project_id)], "subject form stored as %r" % rows)
+        finally:
+            self.close(ctx)
+
+    def c_entry_field_types(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "entry")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "A")
+            self.fill_in(p, "FP all types")
+            bodies = self.submits(p)
+            p.fill("#f-occurred", "2026-11-20T10:15")
+            p.fill("#f-0", "1.50")
+            p.fill("#f-1", "12")
+            p.fill("#f-2", "plain text")
+            p.fill("#f-3", "line1\nline2")
+            p.locator("#f-4 input[value=b]").check()
+            p.locator("#f-5 input[value=yes]").check()
+            p.fill("#f-6", "2026-11-14")
+            p.fill("#f-7", "09:30")
+            p.fill("#f-8", "2026-11-14T09:30")
+            p.fill("#f-note", "a note")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Saved.")
+            check(len(bodies) == 1, "%d submits for one save" % len(bodies))
+            vals = bodies[0]["values"]
+            check(all(isinstance(v, str) for v in vals.values()), "a value was sent as a JSON number: %r" % vals)
+            rows = self.entries_of(sid)
+            check(len(rows) == 1, "the database has %d entries" % len(rows))
+            _, occ, fv, note, tags, login, _, label = rows[0]
+            want = {"fp volume": "1.50", "fp count": "12", "fp remark": "plain text", "fp story": "line1\nline2",
+                    "fp grade": "b", "fp ok": "yes", "fp day": "2026-11-14", "fp clock": "09:30",
+                    "fp moment": "2026-11-14T09:30-05:00"}
+            check(fv == want, "stored values %r, expected %r" % (fv, want))
+            check(occ == "2026-11-20 15:15:00+00", "session time stored as %s" % occ)
+            check(label == "2026-11-20 10:15", "session label stored as %r" % label)
+            check(note == "a note" and tags == ["tag:fp_formtag"] and login == self.A,
+                  "note/tags/login stored as %r / %r / %r" % (note, tags, login))
+            expect(p.locator("#history-panel tbody tr")).to_have_count(1)
+            expect(p.locator("#outbox-count")).to_have_text("0")
+        finally:
+            self.close(ctx)
+
+    def c_csv_written(self):
+        sid = self.subjects["A"]
+        if not self.entries_of(sid):
+            raise Skip("no entry was made (entry_field_types failed)")
+        rows = self.csv_of(sid)
+        head = rows[0]
+        check(len(rows) == 2, "the CSV has %d data rows: %r" % (len(rows) - 1, rows))
+        cols = {h: i for i, h in enumerate(head)}
+        vol = [c for c in head if c.lower().startswith("volume") or "fp volume" in c.lower()]
+        check(vol, "no volume column in %r" % head)
+        check(rows[1][cols[vol[0]]] == "1.50", "the CSV has %r for the volume, not 1.50" % rows[1][cols[vol[0]]])
+        check("line1\nline2" in rows[1], "the several-line text is not in the CSV row: %r" % rows[1])
+
+    def c_number_1e3_refused(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "1e3")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "A")
+            self.fill_in(p, "FP all types")
+            n0 = len(self.entries_of(sid))
+            bodies = self.submits(p)
+            p.fill("#f-0", "1e3")
+            p.press("#f-0", "Tab")
+            msg = p.locator(".field", has=p.locator("#f-0")).locator(".msg")
+            expect(msg).to_contain_text('"1e3" is not a plain decimal number')
+            p.keyboard.press("Control+s")
+            expect(p.locator("#entry-panel .entry-actions")).to_contain_text("Fix the marked fields")
+            p.wait_for_timeout(800)
+            check(not bodies, "an entry with 1e3 was sent")
+            check(len(self.entries_of(sid)) == n0, "an entry was stored")
+            check(p.input_value("#f-0") == "1e3", "the typed value was not kept")
+        finally:
+            self.close(ctx)
+
+    def c_formula_refused(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "formula")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "A")
+            self.fill_in(p, "FP all types")
+            n0 = len(self.entries_of(sid))
+            bodies = self.submits(p)
+            p.fill("#f-0", "3")
+            p.fill("#f-2", "=1+2")
+            p.press("#f-2", "Tab")
+            msg = p.locator(".field", has=p.locator("#f-2")).locator(".msg")
+            expect(msg).to_contain_text('starts with "="')
+            p.fill("#f-label", "@x")
+            expect(p.locator(".field", has=p.locator("#f-label"))).to_contain_text('starts with "@"')
+            p.fill("#f-note", "+abc")
+            p.keyboard.press("Control+s")
+            expect(p.locator("#entry-panel .entry-actions")).to_contain_text("Fix the marked fields")
+            p.wait_for_timeout(500)
+            check(not bodies, "an entry with formula-like text was sent")
+            # the database refuses it whatever the page does
+            body = {"event_id": str(uuid.uuid4()), "subject_form_id": self.sf[("A", "fp all")],
+                    "occurred_at": "2026-11-21T10:00:00.000Z", "session_label": "F1",
+                    "values": {"fp remark": "=1+2"}, "note": None, "supersedes": None,
+                    "entered_at": "2026-11-21T10:00:00.000Z"}
+            r = p.evaluate(POST_JS, ["api/entry/submit", body, self.A])
+            check(r["status"] in (400, 409, 422) and "formula" in json.dumps(r["data"]),
+                  "the server took formula-like text: %r" % r)
+            check(len(self.entries_of(sid)) == n0, "formula-like text was stored")
+            # -12 is a plain number and is not refused as text
+            p.fill("#f-2", "-12")
+            p.fill("#f-label", "F2")
+            p.fill("#f-note", "")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Saved.")
+            rows = [r for r in self.entries_of(sid) if r[7] == "F2"]
+            check(len(rows) == 1 and rows[0][2].get("fp remark") == "-12", "-12 stored as %r" % rows)
+        finally:
+            self.close(ctx)
+
+    def c_tags(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "tags")
+            self.sign_in(p, self.A)
+            # a new tag is made on the Templates tab: a spelling that would fit is offered, never applied
+            p.keyboard.press("Alt+2")
+            hw, typed = self.hw, "Fp Hw " + self.tag
+            box = p.get_by_placeholder("new tag, e.g. hardware_issue")
+            box.fill(typed)
+            card = p.locator(".card").filter(has=p.get_by_role("heading", name="Tags", exact=True))
+            expect(card.locator(".msg")).to_contain_text("is not a tag")
+            check(box.input_value() == typed, "the typed tag was rewritten")
+            card.get_by_role("button", name="Use " + hw).click()
+            check(box.input_value() == hw, "Use %s did not put it in the box" % hw)
+            card.get_by_role("button", name="Add tag").click()
+            self.wait_toast(p, "Tag %s added." % hw)
+            check(self.sql("SELECT count(*) FROM lab.tag WHERE tag = %s", ("tag:" + hw,))[0][0] == 1, "tag not stored")
+            # the entry's picker never makes a tag
+            sid = self.open_subject(p, "A")
+            self.fill_in(p, "FP all types")
+            expect(p.locator("#entry-panel .tag-chips .locked")).to_contain_text("fp_formtag")
+            bodies = self.submits(p)
+            tagbox = p.locator("#f-tags")
+            tagbox.click()
+            tagbox.fill("fp_nonexist_" + self.tag)
+            expect(p.locator("#entry-panel .tag-picker .results")).to_contain_text("No existing tag matches")
+            tagbox.press("Enter")
+            expect(p.locator("#entry-panel .tag-chips .chip")).to_have_count(1)  # the form's own only
+            tagbox.fill(hw[:-1])
+            expect(p.locator("#entry-panel .tag-picker .results li.active")).to_contain_text(hw)
+            tagbox.press("Enter")
+            expect(p.locator("#entry-panel .tag-chips .chip:not(.locked)")).to_have_text([hw + "×"])
+            p.fill("#f-0", "4")
+            p.fill("#f-label", "T1")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Saved.")
+            check(bodies and bodies[-1].get("tags") == ["tag:" + hw], "tags sent: %r" % (bodies and bodies[-1].get("tags")))
+            row = [r for r in self.entries_of(sid) if r[7] == "T1"]
+            check(len(row) == 1 and row[0][4] == ["tag:fp_formtag", "tag:" + hw], "entry tags stored: %r" % row)
+            check(self.sql("SELECT count(*) FROM lab.tag WHERE tag LIKE 'tag:fp_nonexist%%'")[0][0] == 0,
+                  "the picker made a tag")
+            # the database refuses an unregistered tag on an entry
+            body = {"event_id": str(uuid.uuid4()), "subject_form_id": self.sf[("A", "fp all")],
+                    "occurred_at": "2026-11-22T10:00:00.000Z", "session_label": "T2", "values": {},
+                    "note": None, "supersedes": None, "entered_at": "2026-11-22T10:00:00.000Z",
+                    "tags": ["tag:fp_made_by_post_" + self.tag]}
+            r = p.evaluate(POST_JS, ["api/entry/submit", body, self.A])
+            check(r["status"] != 200, "an entry with an unregistered tag was taken: %r" % r)
+            check(self.sql("SELECT count(*) FROM lab.tag WHERE tag = %s", ("tag:fp_made_by_post_" + self.tag,))[0][0] == 0,
+                  "an entry's tag list made a tag")
+            # Tags on the row: take one off without a correction
+            tr = p.locator("#history-panel tbody tr").filter(has=p.locator(".tag-cell", has_text=hw))
+            tr.get_by_role("button", name="Tags").click()
+            dlg = p.locator("#dialog")
+            dlg.get_by_role("button", name="Remove tag " + hw).click()
+            dlg.get_by_role("button", name="Save").click()
+            self.wait_toast(p, "Tags saved.")
+            row = [r for r in self.entries_of(sid) if r[7] == "T1"]
+            check(row[0][4] == ["tag:fp_formtag"], "tags after the change: %r" % row[0][4])
+            check(row[0][6] is None, "changing the tags made a correction")
+        finally:
+            self.close(ctx)
+
+    def c_baseline_409(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "baseline")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "W")
+            expect(p.locator("#subject-card .baseline-line")).to_contain_text("70 g")
+            p.locator("#subject-card").get_by_role("button", name="Change…").click()
+            dlg = p.locator("#dialog")
+            value = dlg.locator("input").first
+            msg = dlg.locator(".error.small")
+            value.fill("1e3")
+            dlg.get_by_role("button", name="Set baseline").click()
+            expect(msg).to_contain_text("not a plain decimal number")
+            value.fill("0")
+            dlg.get_by_role("button", name="Set baseline").click()
+            expect(msg).to_contain_text("must be more than 0")
+            # someone else sets it while the dialog is open
+            self.sql("SELECT lab.fn_set_variable('subject', %s, 'baseline weight', 71)", (sid,))
+            value.fill("68.40")
+            dlg.locator("input").nth(1).fill("after restriction")
+            with p.expect_response(lambda r: r.url.endswith("/api/baseline") and r.request.method == "POST") as ri:
+                value.press("Enter")
+            check(ri.value.status == 409, "a stale baseline change was answered %s" % ri.value.status)
+            expect(msg).to_contain_text("has changed since")
+            expect(dlg).to_contain_text("Now: 71 g")
+            cur = self.sql("SELECT value FROM lab.variable_current WHERE entity_kind = 'subject' AND entity_id = %s "
+                           "AND variable = 'baseline weight'", (sid,))
+            check(cur == [("71",)], "the stale change was written: %r" % cur)
+            dlg.get_by_role("button", name="Set baseline").click()
+            self.wait_toast(p, "set to 68.40 g")
+            cur = self.sql("SELECT value, note FROM lab.variable_current WHERE entity_kind = 'subject' AND entity_id = %s "
+                           "AND variable = 'baseline weight'", (sid,))
+            check(cur == [("68.40", "after restriction")], "baseline stored as %r" % cur)
+            expect(p.locator("#subject-card .baseline-line")).to_contain_text("68.40 g")
+        finally:
+            self.close(ctx)
+
+    def c_weight_colours(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "weight")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "G")
+            expect(p.locator("#entry-panel h2")).to_contain_text("FP weight")
+            card, line = p.locator("#subject-card"), p.locator("#weight-line")
+            # (a baseline of 70 g: "baseline weight" is defined in g by the first subject that set it)
+            cases = [("59.5", "ok", "85.0% of baseline"), ("59.49", "low", "84.99% of baseline"),
+                     ("59.4999", "low", "84.9999% of baseline"), ("56.01", "low", "80.01% of baseline"),
+                     ("56", "critical", "80.0% of baseline"), ("55.99", "critical", "80.0% of baseline"),
+                     ("1e3", "none", "none recorded"), ("", "none", "none recorded")]
+            seen = []
+            for value, band, text in cases:
+                p.fill("#f-0", value)
+                expect(line).to_contain_text(text)
+                cls = card.get_attribute("class") or ""
+                got = "critical" if "weight-critical" in cls else "low" if "weight-low" in cls else "ok" if "%" in line.inner_text() else "none"
+                seen.append((value, got))
+                check(got == band, "%s g against a baseline of 70 g: the card is %s, not %s (%s)"
+                      % (value, got, band, line.inner_text()))
+            expect(line).to_contain_text("none recorded")
+            p.fill("#f-0", "55")
+            expect(line).to_contain_text("78.6% of baseline")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Saved.")
+            p.reload()
+            expect(p.locator("#subject-card h2")).to_have_text(sid)
+            expect(p.locator("#weight-line")).to_contain_text("78.6% of baseline")
+            check("weight-critical" in (p.locator("#subject-card").get_attribute("class") or ""),
+                  "the card is not red after a reload with 55 g on record")
+            expect(p.locator("#entry-panel .header-card")).to_contain_text("55 g · 78.6% of baseline 70 g")
+        finally:
+            self.close(ctx)
+
+    def c_plot(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "plot")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "P")
+            self.fill_in(p, "FP plot")
+            area = p.locator("#plot-area")
+            area.locator("svg").wait_for()
+            self_line = area.locator("path.plot-line.self")
+            expect(self_line).to_have_count(1)
+            d = self_line.get_attribute("d")
+            check(d.count("M") == 2 and d.count("L") == 1,
+                  "the line over sessions 1, (gap), 3, 4 is %r: a gap must not be joined" % d)
+            expect(area.locator("circle.plot-dot.self")).to_have_count(3)
+            p.locator("#plot-mean").check()
+            p.locator("#plot-all").check()
+            expect(area.locator("path.plot-line.other")).to_have_count(1)
+            p.locator("#plot-values summary").click()
+            table = p.locator("#plot-table table")
+            expect(table.locator("tbody tr")).to_have_count(4)
+            heads = table.locator("thead th").all_inner_texts()
+            rows = [r.locator("td").all_inner_texts() for r in table.locator("tbody tr").all()]
+            hi = {h: i for i, h in enumerate(heads)}
+            own = [r[3] for r in rows]
+            check(own == ["10", "", "12.5", "11"], "this subject's values in the table: %r" % own)
+            mi = [i for i, h in enumerate(heads) if h.startswith("Mean")][0]
+            ni = hi["Subjects in the mean"]
+            check(decimal.Decimal(rows[0][mi]) == 15 and rows[0][ni] == "2",
+                  "mean at session 1 is %r of n=%r; by hand (10 + 20) / 2 = 15, n = 2" % (rows[0][mi], rows[0][ni]))
+            check(decimal.Decimal(rows[1][mi]) == 30 and rows[1][ni] == "1",
+                  "mean at session 2 is %r of n=%r; by hand 30, n = 1" % (rows[1][mi], rows[1][ni]))
+            ticks = area.locator("text.plot-tick").all_text_contents()
+            check("n" in ticks and "2" in ticks, "n is not shown under the axis: %r" % ticks)
+            # the readout, from the keyboard
+            area.locator("svg").focus()
+            p.keyboard.press("ArrowRight")
+            expect(area.locator(".plot-tip .tip-head")).to_have_text("Session 4")
+            p.keyboard.press("ArrowLeft")
+            expect(area.locator(".plot-tip .tip-head")).to_have_text("Session 3")
+            expect(area.locator(".plot-tip")).to_contain_text("12.5 ml")
+            # a yes/no field: dots, and no comparison
+            p.select_option("#plot-var", "fp flag")
+            expect(p.locator("#plot-compare")).to_be_hidden()
+            expect(area.locator("path.plot-line.self")).to_have_count(0)
+            expect(area.locator("circle.plot-dot.self")).to_have_count(3)
+            p.select_option("#plot-var", "fp level")
+            expect(area.locator("path.plot-line.self")).to_have_count(1)
+            # save another entry: the plot gains a session
+            p.fill("#f-occurred", "2026-11-06T09:00")
+            p.fill("#f-0", "13")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Saved.")
+            expect(area.locator("circle.plot-dot.self")).to_have_count(4)
+            # withdraw the first entry: it is gone, the later sessions move down one
+            first = p.locator("#history-panel tbody tr").filter(has_text="2026-11-01")
+            first.get_by_role("button", name="Withdraw").click()
+            p.locator("#dialog input").fill("entered on the wrong day")
+            p.locator("#dialog").get_by_role("button", name="Withdraw").click()
+            self.wait_toast(p, "Entry withdrawn.")
+            expect(area.locator("circle.plot-dot.self")).to_have_count(3)
+            if p.locator("#plot-values").get_attribute("open") is None:
+                p.locator("#plot-values summary").click()
+            expect(p.locator("#plot-table table tbody tr")).to_have_count(4)
+            rows = [r.locator("td").all_inner_texts() for r in p.locator("#plot-table table tbody tr").all()]
+            own = [r[3] for r in rows]
+            check(own == ["", "12.5", "11", "13"], "after withdrawing session 1 the values are %r" % own)
+            # Alt+P from elsewhere goes to the plot
+            p.locator("#subject-search").focus()
+            p.keyboard.press("Alt+p")
+            p.wait_for_function("() => document.activeElement && document.activeElement.id === 'plot-var'")
+            # fold it: it stays folded after a reload
+            p.locator("#plot-card > summary").click()
+            # the <details> toggle event, which stores the choice, is queued: let it run
+            p.wait_for_function("() => localStorage.getItem('caraslab-forms-plot-open') === '0'", timeout=5000)
+            p.reload()
+            p.locator("#plot-card").wait_for(state="attached")
+            check(p.locator("#plot-card").get_attribute("open") is None, "the folded plot opened again after a reload")
+        finally:
+            self.close(ctx)
+
+    def c_keyboard_shortcuts(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "keys")
+            self.sign_in(p, self.A)
+            p.keyboard.press("Control+Shift+Slash")
+            expect(p.locator("#dialog")).to_contain_text("Keyboard shortcuts")
+            p.keyboard.press("Escape")
+            expect(p.locator("#dialog")).not_to_be_visible()
+            for key, view in (("Alt+2", "templates"), ("Alt+3", "outbox"), ("Alt+1", "enter")):
+                p.keyboard.press(key)
+                expect(p.locator("#view-" + view)).to_be_visible()
+            p.locator("#btn-theme").focus()
+            p.keyboard.press("Control+k")
+            p.wait_for_function("() => document.activeElement.id === 'subject-search'")
+            with p.expect_file_chooser(timeout=5000):
+                p.keyboard.press("Control+o")
+            expect(p.locator("#view-outbox")).to_be_visible()
+            sid = self.open_subject(p, "K")
+            self.fill_in(p, "FP all types")
+            p.locator("#history-panel tbody tr").first.focus()
+            p.keyboard.press("Control+e")
+            dlg = p.locator("#dialog")
+            ta = dlg.locator("textarea")
+            expect(ta).to_have_value("first note")
+            ta.fill("second note")
+            ta.press("Control+Enter")
+            self.wait_toast(p, "Note saved.")
+            check(self.entries_of(sid)[0][3] == "second note", "note stored as %r" % self.entries_of(sid)[0][3])
+            p.locator("#history-panel tbody tr").first.get_by_role("button", name="history").click()
+            expect(dlg).to_contain_text("first note")
+            expect(dlg).to_contain_text("second note")
+            p.keyboard.press("Escape")
+            rows = self.csv_of(sid)
+            check(any("second note" in r for r in rows[1:]), "the CSV does not have the new note: %r" % rows)
+        finally:
+            self.close(ctx)
+
+    # ---------------------------------------------------------- item 1
+    def _held_send(self, p, sid):
+        """Open SID's form, hold api/entry/submit, save; returns (held routes, item)."""
+        held = []
+        p.route("**/api/entry/submit", lambda r: held.append(r))
+        self.open_subject(p, sid)
+        self.fill_in(p, "FP all types")
+        p.fill("#f-0", "2")
+        p.fill("#f-label", "held-" + secrets.token_hex(2))
+        p.keyboard.press("Control+s")
+        self.wait_until(lambda: len(held) == 1, "the save did not send", page=p)
+        items = self.outbox(p)
+        check(len(items) == 1, "the outbox has %d items during the send" % len(items))
+        return held, items[0]
+
+    def _discard_from_unsent(self, p):
+        p.keyboard.press("Alt+3")
+        row = p.locator("#outbox-list tbody tr")
+        expect(row).to_have_count(1)
+        row.get_by_role("button", name="Discard").click()
+        p.locator("#dialog").get_by_role("button", name="Discard").click()
+
+    def c_discard_while_send_fails(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "discard-fail")
+            self.sign_in(p, self.A)
+            held, item = self._held_send(p, "D")
+            self._discard_from_unsent(p)
+            p.wait_for_timeout(1000)
+            check(len(self.outbox(p)) == 1, "Discard took the item out while it was being sent")
+            held[0].abort("connectionrefused")
+            expect(p.locator("#outbox-count")).to_have_text("0")
+            p.wait_for_timeout(2000)
+            left = self.outbox(p)
+            check(left == [], "the discarded item came back into the outbox: %r" % [(i["id"], i["state"]) for i in left])
+            expect(p.locator("#outbox-count")).to_have_text("0")
+            expect(p.locator("#outbox-list")).to_contain_text("Nothing is waiting")
+            check(self.sql("SELECT count(*) FROM lab.event WHERE event_id = %s", (item["id"],))[0][0] == 0,
+                  "the discarded entry is in the database")
+        finally:
+            self.close(ctx)
+
+    def c_discard_while_send_succeeds(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "discard-ok")
+            self.sign_in(p, self.A)
+            held, item = self._held_send(p, "D")
+            self._discard_from_unsent(p)
+            p.wait_for_timeout(1000)
+            check(len(self.outbox(p)) == 1, "Discard took the item out while it was being sent")
+            held[0].continue_()
+            self.wait_toast(p, "Not discarded: it is no longer in the outbox as shown. It was sent to the database")
+            if self.args.verbose:
+                p.wait_for_timeout(1000)
+                print("     toasts: %r; shown now: %r" % (self.toasts(p), p.locator("#toast").inner_text()), flush=True)
+            check(self.outbox(p) == [], "the outbox still holds the item")
+            expect(p.locator("#outbox-count")).to_have_text("0")
+            check(self.sql("SELECT count(*) FROM lab.event WHERE event_id = %s", (item["id"],))[0][0] == 1,
+                  "the entry that reached the server is not in the database once")
+        finally:
+            self.close(ctx)
+
+    def c_failed_send_keeps_removal(self):
+        """An item removed by another writer during a send that then fails is not written back."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "removed-during-send")
+            self.sign_in(p, self.A)
+            held, item = self._held_send(p, "D")
+            p.evaluate(OUTBOX_WRITE_JS, ["delete", item])
+            held[0].abort("connectionrefused")
+            p.wait_for_timeout(2000)
+            left = self.outbox(p)
+            check(left == [], "a failed send wrote back an item removed meanwhile: %r" % [(i["id"], i["state"]) for i in left])
+            expect(p.locator("#outbox-count")).to_have_text("0")
+        finally:
+            self.close(ctx)
+
+    def c_sent_keeps_replacement(self):
+        """An item replaced (same id, another place) during a send that succeeds is not deleted by it."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "replaced-during-send")
+            self.sign_in(p, self.A)
+            held, item = self._held_send(p, "D")
+            other = dict(item, seq=item["seq"] + 1000)
+            p.evaluate(OUTBOX_WRITE_JS, ["put", other])
+            held[0].continue_()
+            p.wait_for_timeout(1500)
+            left = self.outbox(p)
+            check(len(left) == 1 and left[0]["seq"] == other["seq"],
+                  "the send's result deleted an item replaced during the send: outbox %r" % [(i["id"], i["seq"]) for i in left])
+            p.evaluate(OUTBOX_WRITE_JS, ["delete", item])  # tidy
+        finally:
+            self.close(ctx)
+
+    # ---------------------------------------------------------- item 2
+    def c_stale_subject_answer(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "stale-subject")
+            self.sign_in(p, self.A)
+            SA, SB = self.subjects["A"], self.subjects["B"]
+            held = []
+
+            def route(r):
+                u = urllib.parse.urlsplit(r.request.url)
+                if u.path.endswith("/api/subject") and urllib.parse.parse_qs(u.query).get("subject") == [SA]:
+                    held.append(r)
+                else:
+                    r.continue_()
+            p.route(re.compile(r"/api/subject\?"), route)
+            p.keyboard.press("Control+k")
+            p.fill("#subject-search", SA)
+            p.locator("#subject-results li").filter(has=p.get_by_text(SA, exact=True)).first.click()
+            self.wait_until(lambda: len(held) == 1, "the pick of A was not asked for", page=p)
+            self.open_subject(p, "B")
+            expect(p.locator("#entry-panel h2")).to_contain_text("FP all types")
+            with p.expect_response(lambda r: "/api/subject?" in r.url and SA in r.url):
+                held[0].continue_()
+            p.wait_for_timeout(1000)
+            got = p.locator("#subject-card h2").inner_text()
+            check(got == SB, "the late answer for %s replaced the subject picked after it: the card shows %s" % (SA, got))
+            check(p.input_value("#subject-search") == SB, "the search box shows %r" % p.input_value("#subject-search"))
+            ctx_subject = p.evaluate(GET_JS, "api/session")  # page still usable
+            check(ctx_subject["status"] == 200, "the page cannot ask the server")
+        finally:
+            self.close(ctx)
+
+    def c_stale_subject_form_answer(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "stale-sf")
+            self.sign_in(p, self.A)
+            sf1 = self.sf[("Q", "fp all")]
+            held = []
+
+            def route(r):
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(r.request.url).query)
+                (held.append(r) if q.get("subject_form") == [sf1] else r.continue_())
+            p.route(re.compile(r"/api/context\?"), route)
+            self.open_subject(p, "Q")
+            expect(p.locator("#subject-card .sf")).to_have_count(2)
+
+            def card(label):
+                return p.locator("#subject-card .sf").filter(has=p.locator(".title", has_text=label))
+            card("FP all types").get_by_role("button", name="Fill in").click()
+            self.wait_until(lambda: len(held) == 1, "the first form was not asked for", page=p)
+            card("FP second").get_by_role("button", name="Fill in").click()
+            expect(p.locator("#entry-panel h2")).to_contain_text("FP second")
+            with p.expect_response(lambda r: "/api/context?" in r.url and sf1 in r.url):
+                held[0].continue_()
+            p.wait_for_timeout(1000)
+            got = p.locator("#entry-panel h2").inner_text()
+            check("FP second" in got, "the late answer for the first form replaced the second: the form shows %r" % got)
+            check("FP second" in p.locator("#subject-card .sf.selected .title").inner_text(),
+                  "the selected form is not the second")
+            labels = p.locator("#entry-panel .flabel").all_inner_texts()
+            check(any(t.startswith("Other") for t in labels), "the fields shown are not the second form's: %r" % labels)
+        finally:
+            self.close(ctx)
+
+    # ---------------------------------------------------------- item 3
+    def c_send_hang_timeout(self):
+        ctx = self.context(clock=True)
+        try:
+            p = self.page(ctx, "hang")
+            self.sign_in(p, self.A)
+            sid = self.subjects["H"]
+            held, item = self._held_send(p, "H")
+            expect(p.locator("#entry-panel .entry-actions")).to_contain_text("Saving")
+            p.wait_for_timeout(500)
+            check(p.evaluate("navigator.locks.query().then((q) => q.held.length)") == 1,
+                  "the outbox lock is not held during the send")
+            # the page's clock (Playwright's, installed before the page loaded)
+            # runs on as well; a few seconds have passed since the send began
+            p.clock.fast_forward("02:45")
+            p.wait_for_timeout(500)
+            check(self.outbox(p)[0].get("attempts", 0) == 0, "the send was given up before 180 s")
+            check(p.evaluate("navigator.locks.query().then((q) => q.held.length)") == 1,
+                  "the outbox lock was given up before 180 s")
+            p.clock.fast_forward("00:20")
+            self.wait_toast(p, "The server could not be reached. The entry is kept in this browser", timeout=5000)
+            items = self.outbox(p)
+            check(len(items) == 1 and items[0]["state"] == "waiting" and items[0]["attempts"] == 1,
+                  "after the timeout the outbox is %r" % [(i["state"], i["attempts"], i["last_error"]) for i in items])
+            check(p.evaluate("navigator.locks.query().then((q) => q.held.length)") == 0,
+                  "the outbox lock is still held after the timeout")
+            check(p.locator("#f-0").input_value() == "", "the form was not cleared for the next entry")
+            p.unroute("**/api/entry/submit")
+            try:
+                held[0].abort()
+            except Exception:
+                pass
+            p.keyboard.press("Alt+3")
+            expect(p.locator("#outbox-list")).to_contain_text("waiting (unreachable)")
+            p.get_by_role("button", name="Send now").click()
+            expect(p.locator("#outbox-count")).to_have_text("0")
+            rows = self.entries_of(sid)
+            check(len(rows) == 1 and rows[0][0] == item["id"], "after Send now the database has %r" % rows)
+            if self.args.verbose:
+                print("     toasts: %r" % self.toasts(p), flush=True)
+        finally:
+            self.close(ctx)
+
+    # ---------------------------------------------------------- item 4
+    def c_correction_keeps_stored_times(self):
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "correct")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "C")
+            self.fill_in(p, "FP all types")
+            served = p.evaluate(GET_JS, "api/entries?subject_form=" + self.sf[("C", "fp all")])["data"]["entries"][0]
+            old = self.entries_of(sid)
+            check(len(old) == 1, "setup: %r" % old)
+            bodies = self.submits(p)
+            p.locator("#history-panel tbody tr").first.get_by_role("button", name="Correct").click()
+            expect(p.locator("#entry-panel h2")).to_contain_text("Correct the entry of C1")
+            expect(p.locator("#f-0")).to_have_value("5")
+            p.fill("#f-0", "6")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Correction saved")
+            check(len(bodies) == 1, "%d submits" % len(bodies))
+            b = bodies[0]
+            wrong = []
+            if b["occurred_at"] != served["occurred_at"]:
+                wrong.append("the session time sent is %r, not the text the server gave, %r" % (b["occurred_at"], served["occurred_at"]))
+            if b["values"].get("fp moment") != self.corr_moment:
+                wrong.append("the untouched datetime value was sent as %r, not as stored, %r" % (b["values"].get("fp moment"), self.corr_moment))
+            check(not wrong, "; ".join(wrong))
+            check(b["supersedes"] == self.corr_id and b["session_label"] == "C1", "correction body %r" % b)
+            new = self.entries_of(sid)
+            check(len(new) == 1 and new[0][6] == self.corr_id, "after the correction: %r" % new)
+            check(new[0][1] == old[0][1], "the session time changed from %s to %s" % (old[0][1], new[0][1]))
+            check(new[0][2] == {"fp volume": "6", "fp moment": self.corr_moment},
+                  "the corrected entry stores %r" % new[0][2])
+            check(new[0][3] == "orig note", "the note became %r" % new[0][3])
+            rows = self.csv_of(sid)
+            check(len(rows) == 2 and "6" in rows[1], "the CSV does not show the correction: %r" % rows)
+        finally:
+            self.close(ctx)
+
+    # ---------------------------------------------------------- item 5
+    def c_other_tab_signin(self):
+        ctx = self.context()
+        try:
+            p2 = self.page(ctx, "tab2")
+            p2.goto(BASE)
+            p2.locator("#login-form").wait_for(state="visible")
+            p1 = self.page(ctx, "tab1")
+            self.sign_in(p1, self.A)
+            sid = self.open_subject(p1, "X")
+            self.fill_in(p1, "FP all types")
+            old_token = [c for c in ctx.cookies() if c["name"] == "caraslab-forms"][0]["value"]
+            check(self.connections(self.A) >= 1, "no connection for the member")
+            a_before = self.connections(self.A)
+            self.sign_in(p2, self.B, goto=False)
+            new_token = [c for c in ctx.cookies() if c["name"] == "caraslab-forms"][0]["value"]
+            check(new_token != old_token, "the cookie did not change")
+            # the earlier session is ended: its connection is closed, its cookie no longer works
+            self.wait_until(lambda: self.connections(self.A) == a_before - 1,
+                            "the earlier session's connection stays open (%d)" % self.connections(self.A), page=p1)
+            rq = self.pw.request.new_context(base_url=BASE, extra_http_headers={"Cookie": "caraslab-forms=" + old_token})
+            try:
+                st = rq.get("api/session").json()
+            finally:
+                rq.dispose()
+            check(st.get("signed_in") is False, "the earlier session's cookie still works: %r" % st)
+            # tab 1 still shows A and saves
+            p1.fill("#f-0", "9")
+            p1.fill("#f-label", "X1")
+            with p1.expect_response(lambda r: r.url.endswith("/api/entry/submit")) as ri:
+                p1.keyboard.press("Control+s")
+            r = ri.value
+            check(r.status == 401 and r.json().get("signed_out") is True, "answered %s %r" % (r.status, r.json()))
+            check(r.request.headers.get("x-caraslab-login") == urllib.parse.quote(self.A), "the POST named %r" % r.request.headers.get("x-caraslab-login"))
+            p1.locator("#login-form").wait_for(state="visible")
+            expect(p1.locator("#login-error")).to_contain_text("signed in again since this page did")
+            check(self.entries_of(sid) == [], "something was recorded: %r" % self.entries_of(sid))
+            check(self.sql("SELECT count(*) FROM lab.event WHERE recorded_login = %s", (self.B,))[0][0] == 0,
+                  "an event was recorded under the login the page did not show")
+            items = self.outbox(p1)
+            check(len(items) == 1 and items[0]["login"] == self.A and items[0]["state"] == "waiting",
+                  "the entry is not waiting for its author: %r" % [(i["login"], i["state"]) for i in items])
+            # its author signs in again in tab 1: it is sent, once, as A
+            self.sign_in(p1, self.A, goto=False)
+            expect(p1.locator("#outbox-count")).to_have_text("0")
+            rows = self.entries_of(sid)
+            check(len(rows) == 1 and rows[0][5] == self.A, "after signing in again: %r" % rows)
+        finally:
+            self.close(ctx)
+
+    # ---------------------------------------------------------- item 6
+    OFFLINE_STEPS = ("offline_page_loads", "offline_entry_kept", "offline_stated_end", "offline_entry_sent_once",
+                     "offline_resend_idempotent", "offline_signout_reload")
+
+    def c_offline(self):
+        """Reports each step itself (OFFLINE_STEPS)."""
+        if self.args.forms_js:
+            raise Skip("service workers are blocked with --forms-js")
+        steps = iter(self.OFFLINE_STEPS)
+        cur = [next(steps)]
+
+        def passed():
+            self.report("ok", cur[0])
+            cur[0] = next(steps, None)
+        try:
+            self._offline_steps(passed)
+        except Exception as e:
+            why = " ".join(str(e).split())[:600]
+            if not isinstance(e, AssertionError):
+                why = "%s: %s" % (type(e).__name__, why)
+            self.report("FAIL", cur[0], why)
+            for n in steps:
+                self.report("SKIP", n, "not reached: %s failed" % cur[0])
+        return "reported"
+
+    def _offline_steps(self, passed):
+        ctx = self.context(sw=True, clock=True)
+        sid = self.subjects["O"]
+        try:
+            p = self.page(ctx, "offline")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "O")
+            self.fill_in(p, "FP all types")
+            p.wait_for_function("() => navigator.serviceWorker.controller !== null", timeout=20000)
+            self.wait_until(lambda: p.evaluate("() => caches.keys().then((k) => k.some((n) => n.startsWith('caraslab-forms-page-')))"),
+                            "the service worker kept no copy of the page", timeout=20, page=p)
+            p.keyboard.press("Alt+3")
+            expect(p.locator("#worker-note")).to_contain_text("This page is kept in this browser")
+            p.keyboard.press("Alt+1")
+            # --- the page loads with the server unreachable
+            self.server.stop()
+            p.reload()
+            ban = p.locator("#offline")
+            expect(ban).to_be_visible()
+            expect(ban).to_contain_text("New entries are kept in this browser, as %s, until" % self.A)
+            expect(ban).to_contain_text("This page is the copy kept in this browser")
+            expect(p.locator("#subject-card h2")).to_have_text(sid)
+            expect(p.locator("#entry-panel")).to_contain_text("Offline: this form is as read in this browser at")
+            passed()
+            # --- an entry made offline is kept for the stated login
+            p.fill("#f-0", "7")
+            p.fill("#f-label", "O1")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Kept in this browser (offline)")
+            items = self.outbox(p)
+            check(len(items) == 1 and items[0]["login"] == self.A and items[0]["state"] == "waiting",
+                  "outbox %r" % items)
+            kept = items[0]
+            passed()
+            # --- after the stated end: refused, the form keeps what was typed
+            rec = p.evaluate("""async () => { const db = await new Promise((res) => { const r = indexedDB.open("caraslab-forms-context", 1); r.onsuccess = () => res(r.result); });
+                return await new Promise((res) => { const r = db.transaction("context").objectStore("context").get("session"); r.onsuccess = () => res(r.result); }); }""")
+            check(rec and rec["login"] == self.A, "the kept statement is %r" % rec)
+            left_ms = rec["expires_at"] - p.evaluate("Date.now()")
+            check(1700e3 < left_ms <= 1800e3, "the stated end is %d ms away; the idle limit is 30 min" % left_ms)
+            p.fill("#f-0", "8")
+            p.fill("#f-label", "O2")
+            p.clock.fast_forward(int(left_ms) + 2000)
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Your sign-in ended at")
+            check(p.input_value("#f-0") == "8", "the form did not keep the typed value")
+            check(len(self.outbox(p)) == 1, "an entry was kept after the stated end of the sign-in")
+            expect(ban).to_contain_text("ended at")
+            passed()
+            # --- the server comes back (its sessions are gone): sign in, sent once
+            self.server.start()
+            p.keyboard.press("Alt+3")
+            p.get_by_role("button", name="Send now").click()
+            p.locator("#login-form").wait_for(state="visible")
+            expect(p.locator("#login-error")).to_contain_text("Your sign-in has ended")
+            self.sign_in(p, self.A, goto=False)
+            expect(p.locator("#outbox-count")).to_have_text("0", timeout=20000)
+            rows = self.entries_of(sid)
+            check(len(rows) == 1 and rows[0][0] == kept["id"] and rows[0][2] == {"fp volume": "7"},
+                  "after reconnection the database has %r" % rows)
+            passed()
+            # --- sending it again is idempotent
+            r = p.evaluate(POST_JS, ["api/entry/submit", kept["payload"], self.A])
+            check(r["status"] == 200 and r["data"]["outcome"] == "existing", "a resend was answered %r" % r)
+            check(len(self.entries_of(sid)) == 1 and self.sql(
+                "SELECT count(*) FROM lab.event WHERE event_id = %s", (kept["id"],))[0][0] == 1, "a resend made a second event")
+            passed()
+            # --- sign out, server down, reload: not signed in, nothing kept
+            p.keyboard.press("Alt+1")
+            p.click("#btn-logout")
+            p.locator("#login-form").wait_for(state="visible")
+            keys = p.evaluate(CONTEXT_STORE_JS)
+            check(keys == [], "after signing out the context store holds %r" % keys)
+            self.server.stop()
+            p.reload()
+            p.locator("#login-form").wait_for(state="visible")
+            check(p.locator("#tabs").is_hidden(), "signed in after a sign-out and a reload offline")
+            expect(p.locator("#login-error")).to_contain_text("cannot be reached")
+            passed()
+        finally:
+            self.close(ctx)
+            if not self.server.proc:
+                self.server.start()
+
+    def c_offline_stated_login(self):
+        if self.args.forms_js:
+            raise Skip("not with --forms-js")
+        ctx = self.context()
+        try:
+            p2 = self.page(ctx, "stated-2")
+            p2.goto(BASE)
+            p2.locator("#login-form").wait_for(state="visible")
+            p1 = self.page(ctx, "stated-1")
+            self.sign_in(p1, self.A)
+            self.open_subject(p1, "Y")
+            self.fill_in(p1, "FP all types")
+            self.sign_in(p2, self.B, goto=False)
+            self.server.stop()
+            try:
+                p1.keyboard.press("Control+k")
+                p1.fill("#subject-search", "zz")
+                expect(p1.locator("#net")).to_have_text("Server unreachable")
+                p1.fill("#f-0", "5")
+                p1.fill("#f-label", "Y1")
+                p1.keyboard.press("Control+s")
+                self.wait_toast(p1, "that is now %s" % self.B)
+                check(self.outbox(p1) == [], "an entry was kept for a login other than the one last stated")
+                check(p1.input_value("#f-0") == "5", "the form did not keep the typed value")
+            finally:
+                self.server.start()
+        finally:
+            self.close(ctx)
+
+    def c_send_now_after_network_error(self):
+        """One save whose send cannot reach the server, then Send now: the
+        entry is sent, and the page must not say that nothing could be sent."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "send-now")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "N")
+            self.fill_in(p, "FP all types")
+            p.route("**/api/entry/submit", lambda r: r.abort("connectionrefused"))
+            p.fill("#f-0", "3")
+            p.fill("#f-label", "N1")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "The server could not be reached")
+            p.unroute("**/api/entry/submit")
+            p.keyboard.press("Alt+3")
+            expect(p.locator("#outbox-count")).to_have_text("1")
+            n = len(self.toasts(p))
+            p.get_by_role("button", name="Send now").click()
+            expect(p.locator("#outbox-count")).to_have_text("0")
+            p.wait_for_timeout(1000)
+            rows = self.entries_of(sid)
+            check(len(rows) == 1, "Send now did not send the entry: %r" % rows)
+            said = self.toasts(p)[n:]
+            check("Nothing could be sent now." not in said,
+                  "Send now sent the entry (it is in the database, the outbox is empty) but the page said %r" % said)
+        finally:
+            self.close(ctx)
+
+    def c_import_json(self):
+        ctx = self.context()
+        dl = os.path.join(self.run_dir, "downloads")
+        os.makedirs(dl, exist_ok=True)
+        try:
+            p = self.page(ctx, "import")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "I")
+            self.fill_in(p, "FP all types")
+            p.route("**/api/entry/submit", lambda r: r.abort("connectionrefused"))
+            p.fill("#f-0", "4.20")
+            p.fill("#f-label", "I1")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "The server could not be reached")
+            p.unroute("**/api/entry/submit")
+            p.keyboard.press("Alt+3")
+            with p.expect_download() as d:
+                p.get_by_role("button", name="Download (JSON)").click()
+            path = os.path.join(dl, "outbox.json")
+            d.value.save_as(path)
+            doc = json.load(open(path, encoding="utf-8"))
+            check(doc["format"] == "caraslab-forms-outbox/1" and len(doc["items"]) == 1, "download: %r" % doc)
+            self._discard_from_unsent(p)
+            expect(p.locator("#outbox-count")).to_have_text("0")
+
+            def imp(file):
+                with p.expect_file_chooser() as fc:
+                    p.keyboard.press("Control+o")
+                fc.value.set_files(file)
+                dlg = p.locator("#dialog")
+                expect(dlg).to_be_visible()
+                expect(dlg.locator("h2")).to_have_text("Import from " + os.path.basename(file))
+                t = " ".join(dlg.inner_text().split())
+                dlg.get_by_role("button", name="Close").click()
+                expect(dlg).to_be_hidden()
+                return t
+            t = imp(path)
+            check(re.search(r"Added 1\b", t), "first import: %r" % t)
+            items = self.outbox(p)
+            check(len(items) == 1 and items[0]["state"] == "held", "after the import: %r" % [(i["state"]) for i in items])
+            expect(p.locator("#outbox-list")).to_contain_text("imported")
+            p.get_by_role("button", name="Send now").click()
+            p.wait_for_timeout(1000)
+            check(self.entries_of(sid) == [] and len(self.outbox(p)) == 1, "Send now sent an imported (held) entry")
+            t = imp(path)
+            check(re.search(r"Added 0\b", t) and re.search(r"Unchanged 1\b", t), "second import: %r" % t)
+            doc["items"][0]["payload"]["values"]["fp volume"] = "4.30"
+            path2 = os.path.join(dl, "outbox_edited.json")
+            json.dump(doc, open(path2, "w", encoding="utf-8"))
+            t = imp(path2)
+            check(re.search(r"Refused 1\b", t) and "other content; it is not written over" in t, "edited import: %r" % t)
+            items = self.outbox(p)
+            check(len(items) == 1 and items[0]["payload"]["values"]["fp volume"] == "4.20",
+                  "the edited file wrote over the item: %r" % [i["payload"]["values"] for i in items])
+            p.get_by_role("button", name="Check and send imported (1)…").click()
+            dlg = p.locator("#dialog")
+            expect(dlg).to_contain_text("Subject %s" % sid)
+            expect(dlg).to_contain_text("Volume: 4.20")
+            dlg.get_by_role("button", name="Send 1").click()
+            self.wait_toast(p, "1 of 1 sent")
+            rows = self.entries_of(sid)
+            check(len(rows) == 1 and rows[0][2].get("fp volume") == "4.20", "after Send: %r" % rows)
+        finally:
+            self.close(ctx)
+
+    def c_csv_locked(self):
+        """The subject's CSV file locked as Excel locks it: the page says it is waiting; the server rewrites it later."""
+        if os.name != "nt":
+            raise Skip("only Windows locks an open file against being replaced")
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        ctx = self.context()
+        h = None
+        try:
+            p = self.page(ctx, "csv-lock")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "L")
+            self.fill_in(p, "FP all types")
+            p.fill("#f-0", "1")
+            p.fill("#f-label", "L1")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Saved.")
+            path = glob.glob(os.path.join(self.csv_root, "**", sid + ".csv"), recursive=True)[0]
+            # GENERIC_READ, share read only (no write, no delete), OPEN_EXISTING
+            h = k32.CreateFileW(path, 0x80000000, 0x1, None, 3, 0, None)
+            check(h not in (None, wintypes.HANDLE(-1).value), "could not lock the CSV file")
+            p.fill("#f-0", "2")
+            p.fill("#f-label", "L2")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "could not be updated")
+            check(len(self.csv_of(sid)) == 2, "the locked file was written")
+            k32.CloseHandle(h)
+            h = None
+            self.wait_until(lambda: len(self.csv_of(sid)) == 3,
+                            "the CSV was not rewritten within 75 s of being closed", timeout=75)
+        finally:
+            if h:
+                k32.CloseHandle(h)
+            self.close(ctx)
+
+    def c_network_back_autosend(self):
+        """The browser's network drops (the server keeps running, so the
+        sign-in holds): a save is kept; when the network is back the page
+        sends it by itself, once."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "network")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "V")
+            self.fill_in(p, "FP all types")
+            ctx.set_offline(True)
+            p.fill("#f-0", "6")
+            p.fill("#f-label", "V1")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "The server could not be reached")
+            expect(p.locator("#outbox-count")).to_have_text("1")
+            expect(p.locator("#net")).to_have_text("Server unreachable")
+            check(self.entries_of(sid) == [], "stored while offline")
+            ctx.set_offline(False)
+            expect(p.locator("#outbox-count")).to_have_text("0", timeout=20000)
+            rows = self.entries_of(sid)
+            check(len(rows) == 1 and rows[0][2] == {"fp volume": "6"}, "after the network came back: %r" % rows)
+        finally:
+            self.close(ctx)
+
+    def c_console_selftest(self):
+        """The console check is able to fail: a style attribute set on the
+        page breaks its CSP (style-src 'self'), and the violation is caught."""
+        n = len(self.console)
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "csp-selftest")
+            p.goto(BASE)
+            p.locator("#login-form").wait_for(state="visible")
+            p.evaluate("() => { const s = document.createElement('style'); s.textContent = 'body{}'; document.head.appendChild(s); }")
+            p.wait_for_timeout(500)
+        finally:
+            self.close(ctx)
+        caught = [c for c in self.console[n:] if "CSP" in c[2] or "Content Security Policy" in c[2]]
+        del self.console[n:]
+        check(caught, "an inline style (a CSP violation) was not seen on the console")
+
+    def c_integrity(self):
+        rows = self.sql("SELECT severity, check_name, subject, detail FROM lab.fn_check_integrity() "
+                        "WHERE check_name = 'observation_invalid'")
+        check(not rows, "fn_check_integrity: %r" % rows[:3])
+
+    def c_console_clean(self):
+        # "Failed to load resource" is the browser's line for every answer of
+        # 4xx/5xx and every request that could not connect (the checks make
+        # many on purpose); the SW warning is Playwright's, where this script
+        # blocks service workers. Anything else -- a script error, a CSP
+        # violation, a warning of the page -- fails.
+        bad = [c for c in self.console if not c[2].startswith("Failed to load resource")
+               and "Service Worker registration blocked by Playwright" not in c[2]]
+        check(not bad, "console: %s" % "; ".join("[%s %s] %s" % c for c in bad[:8]))
+
+    def c_server_log_clean(self):
+        """No traceback in the server's log. A browser that went away while
+        the server answered is one plain line there, not a failure."""
+        with open(self.server.log_path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        blocks = [b for b in re.split(r"\n(?=\[[0-9T:-]+\] |-{20,})", text) if "Traceback" in b]
+        check(not blocks, "the forms server logged a traceback: %s"
+              % (" ".join(blocks[0].split())[:700] if blocks else ""))
+
+    CHECKS = [
+        ("signin_signout", "c_signin_signout"),
+        ("builder_publish", "c_builder_publish"),
+        ("add_subject_form_ui", "c_add_subject_form_ui"),
+        ("entry_field_types", "c_entry_field_types"),
+        ("csv_written", "c_csv_written"),
+        ("number_1e3_refused", "c_number_1e3_refused"),
+        ("formula_refused", "c_formula_refused"),
+        ("tags", "c_tags"),
+        ("baseline_stale_409", "c_baseline_409"),
+        ("weight_colours", "c_weight_colours"),
+        ("plot", "c_plot"),
+        ("keyboard_shortcuts", "c_keyboard_shortcuts"),
+        ("discard_while_send_fails", "c_discard_while_send_fails"),
+        ("discard_while_send_succeeds", "c_discard_while_send_succeeds"),
+        ("failed_send_keeps_removal", "c_failed_send_keeps_removal"),
+        ("sent_keeps_replacement", "c_sent_keeps_replacement"),
+        ("stale_subject_answer", "c_stale_subject_answer"),
+        ("stale_subject_form_answer", "c_stale_subject_form_answer"),
+        ("send_hang_timeout", "c_send_hang_timeout"),
+        ("correction_keeps_stored_times", "c_correction_keeps_stored_times"),
+        ("other_tab_signin", "c_other_tab_signin"),
+        ("offline", "c_offline"),
+        ("offline_stated_login", "c_offline_stated_login"),
+        ("send_now_after_network_error", "c_send_now_after_network_error"),
+        ("import_json", "c_import_json"),
+        ("csv_locked", "c_csv_locked"),
+        ("network_back_autosend", "c_network_back_autosend"),
+        ("integrity_no_observation_invalid", "c_integrity"),
+        ("console_selftest_catches_csp", "c_console_selftest"),
+        ("console_clean", "c_console_clean"),
+        ("server_log_clean", "c_server_log_clean"),
+    ]
+
+    def report(self, status, name, why=""):
+        self.results.append((status, name, why))
+        line = {"ok": "ok   %s" % name, "FAIL": "FAIL %s: %s" % (name, why), "SKIP": "SKIP %s: %s" % (name, why)}[status]
+        print(line, flush=True)
+
+    def run_checks(self):
+        only = set(self.args.only.split(",")) if self.args.only else None
+        with sync_playwright() as pw:
+            self.pw = pw
+            self.browser = pw.chromium.launch(channel=self.args.channel or None,
+                                              headless=not self.args.visible)
+            try:
+                for name, meth in self.CHECKS:
+                    if only and name not in only:
+                        continue
+                    t0 = time.monotonic()
+                    try:
+                        if getattr(self, meth)() != "reported":
+                            self.report("ok", name)
+                    except Skip as e:
+                        self.report("SKIP", name, str(e))
+                    except AssertionError as e:
+                        self.report("FAIL", name, " ".join(str(e).split())[:600])
+                    except Exception as e:
+                        self.report("FAIL", name, "%s: %s" % (type(e).__name__, " ".join(str(e).split())[:500]))
+                        if self.args.verbose:
+                            traceback.print_exc()
+                    if self.args.verbose:
+                        print("     (%.1f s)" % (time.monotonic() - t0), flush=True)
+            finally:
+                self.browser.close()
+
+
+def main():
+    global BASE
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--only", default="")
+    ap.add_argument("--channel", default="")
+    ap.add_argument("--visible", action="store_true")
+    ap.add_argument("--forms-js", default="")
+    ap.add_argument("--work-dir", default="")
+    ap.add_argument("--verbose", action="store_true")
+    args = ap.parse_args()
+    known = [name for name, _ in Run.CHECKS]
+    unknown = [n for n in args.only.split(",") if n and n not in known]
+    if unknown:
+        ap.error("no check named %s; the checks are: %s" % (", ".join(unknown), ", ".join(known)))
+    # a request a route held, and the page gave up on, leaves Playwright a
+    # pending task that asyncio reports when it is collected: not a result
+    logging.getLogger("asyncio").setLevel(logging.CRITICAL)
+    if args.forms_js:
+        args.forms_js = os.path.abspath(args.forms_js)
+    temporary = not args.work_dir
+    args.work_dir = os.path.abspath(args.work_dir) if args.work_dir else tempfile.mkdtemp(prefix="forms-page-check-")
+    os.makedirs(args.work_dir, exist_ok=True)
+    args.port = free_port()
+    BASE = "http://127.0.0.1:%d/" % args.port
+    run = Run(args)
+    started = False
+    try:
+        try:
+            run.setup()
+            started = True
+        except Exception as e:
+            print("FAIL setup: %s: %s" % (type(e).__name__, " ".join(str(e).split())[:600]), flush=True)
+            if args.verbose:
+                traceback.print_exc()
+        else:
+            run.run_checks()
+    finally:
+        if run.server:
+            run.server.stop()
+        run.drop_logins()
+    n = {k: sum(1 for r in run.results if r[0] == k) for k in ("ok", "FAIL", "SKIP")}
+    counts = "%d ok, %d failed, %d skipped" % (n["ok"], n["FAIL"], n["SKIP"])
+    if args.forms_js:
+        counts += "; forms.js: " + args.forms_js
+    if started and not n["FAIL"]:
+        if temporary:
+            shutil.rmtree(args.work_dir, ignore_errors=True)
+        print("check_forms_page: OK (%s)" % counts, flush=True)
+        sys.exit(0)
+    print("check_forms_page: FAILED (%s); the server's log and the CSV files are in %s"
+          % (counts if started else "it could not start", args.work_dir), flush=True)
+    sys.exit(1 if started else 2)
+
+
+if __name__ == "__main__":
+    main()

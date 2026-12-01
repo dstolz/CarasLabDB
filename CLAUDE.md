@@ -1354,7 +1354,9 @@ Python client's tests against its own database (`python/tests`; a skipped
 test fails the step). The `r-client` job installs `r/caraslabdb` with
 RPostgres and runs its tests against a PostgreSQL 16 service
 (`tests/run_r_client_tests.R`, which fails on a failed or skipped test and
-on a warning no test expects). The
+on a warning no test expects). The `forms-page` job drives the forms page in
+a headless browser (`tests/check_forms_page.py`, Playwright's Chromium)
+against a PostgreSQL 16 service. The
 `matlab` job runs
 `tests/matlab/` in MATLAB R2024b, R2025a and the latest release on Linux
 (`matlab-actions`, free for a public repository) against a PostgreSQL
@@ -1434,9 +1436,20 @@ to exercise the code:
   <dir> --insecure-cookie` (the `lab-forms` launch config), then sign in on
   `http://127.0.0.1:8779/` with a login in `lab_rw`. End to end:
   `PGDATABASE=lab_forms python tests/check_forms_server.py` on a database
-  with `schema.sql` and `grants.sql`, as a superuser. Nothing in CI drives
-  the page in a browser; `design_docs/testing-locally.md` §4.1 is the manual
-  checklist.
+  with `schema.sql` and `grants.sql`, as a superuser.
+- **Forms page, in a browser**: `PGDATABASE=lab_formspage python
+  tests/check_forms_page.py [--channel msedge] [--only a,b] [--forms-js F]
+  [--work-dir D] [--visible]` on a database of its own with `schema.sql`
+  and `grants.sql`, as a superuser, on a server that asks the member logins
+  for their password (not `trust`). It needs psycopg and Playwright
+  (`playwright install chromium`, or an installed browser with `--channel`).
+  It starts `server.py` as a process of its own on a free port and uses the
+  page as a person does, headless unless `--visible`; each check prints one
+  line and the last line is `check_forms_page: OK (...)`. A change to the
+  page's behaviour gets a check there, and `--forms-js <the file before the
+  change>` is the negative control: the new check must fail with it.
+  Layout, and what only MATLAB shows, stay with the manual checklist,
+  `design_docs/testing-locally.md` §4.1.
 - **MCP server**: `cd mcp-server && pip install -e .[test] && python -m pytest
   tests` (set `CARASLABDB_TEST_DB` to a scratch database to include the
   integration tests)

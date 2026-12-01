@@ -292,6 +292,8 @@ members of `lab_rw` and `lab_ro` may do (run as a superuser after
 `grants.sql`), `tests/check_verify_artifacts.py` the
 file verifier, `tests/check_lab_data.py` the live dashboard's export,
 `tests/check_forms_server.py` the forms server and its CSV files,
+`tests/check_forms_page.py` the forms page in a headless browser (it needs
+Playwright),
 `tests/check_nas_import_parsing.py` (no database) and
 `tests/check_import_nas_files.py` (`run`, `check`, `scan` and `apply` end to
 end) the NAS importer, and
