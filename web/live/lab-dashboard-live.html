@@ -1263,7 +1263,10 @@ window.__initDashboard = function(){
     if(n==null) return '—';
     const u=['B','KB','MB','GB','TB','PB']; let i=0,v=n;
     while(v>=1024&&i<u.length-1){v/=1024;i++;}
-    return (v>=100||i===0?v.toFixed(0):v.toFixed(1))+' '+u[i];
+    let t=(v>=100||i===0?v.toFixed(0):v.toFixed(1));
+    // a value just under the next unit rounds up to 1024: show it in that unit instead
+    if(i>0&&i<u.length-1&&Number(t)>=1024){ v/=1024; i++; t=(v>=100?v.toFixed(0):v.toFixed(1)); }
+    return t+' '+u[i];
   }
   function fmtNum(n){ return n==null?'—':n.toLocaleString(); }
   // Every value from the payload goes through esc() on its way into HTML, the
@@ -1373,7 +1376,7 @@ window.__initDashboard = function(){
     return h+`</tbody></table>`;
   }
   // s: seconds, a number or a detail row's text (duration_s)
-  function fmtDur(s){ if(s==null||s==='') return '—'; s=Number(s); if(!Number.isFinite(s)) return '—'; const h=Math.floor(s/3600), m=Math.round((s%3600)/60); return h?`${h}h ${m}m`:`${m}m`; }
+  function fmtDur(s){ if(s==null||s==='') return '—'; s=Number(s); if(!Number.isFinite(s)) return '—'; const t=Math.round(s/60), h=Math.floor(t/60), m=t-h*60; return h?`${h}h ${m}m`:`${m}m`; }
   // session.started_at/ended_at are both nullable, and fmtDur only guards null —
   // an open session would otherwise render "NaNm". Return null for "unknown".
   function sessionDur(s){
@@ -1933,10 +1936,15 @@ window.__initDashboard = function(){
     const subs=(subjectsByProject.get(pr.project_id)||[]).filter(s=>_treeOk.has(s.subject_id)).slice().sort((a,b)=>a.subject_id.localeCompare(b.subject_id));
     const docs=(docsByProject.get(pr.project_id)||[]);
     const hasKids = subs.length || (depth==='full' && docs.length);
+    // the three numbers count one set: the subjects shown, their sessions and their active files
+    // (the project-wide maps count every subject of the project, whatever the tree's filters)
+    const shown=new Set(subs.map(s=>s.subject_id));
+    const nSessions=subs.reduce((n,s)=>n+(sessionCountBySubject.get(s.subject_id)||0),0);
+    const nFiles=D.artifacts.reduce((n,a)=>n+((a.subject_id&&shown.has(a.subject_id)&&isArtifactActive(a))?1:0),0);
     return treeNode({ rowHtml:
       `<span class="tree-label click" data-open-project="${esc(pr.project_id)}">${esc(pr.name)}</span> `+
       `${pr.is_active?'':'<span class="pill superseded">inactive</span>'} `+
-      `<span class="tree-meta">${subs.length} subj · ${sessionCountByProject.get(pr.project_id)||0} sess · ${artifactCountByProject.get(pr.project_id)||0} files</span>`,
+      `<span class="tree-meta">${subs.length} subj · ${nSessions} sess · ${nFiles} files</span>`,
       buildChildren: hasKids ? ()=>{
         const kids=[];
         if(depth==='full' && docs.length) kids.push(treeNode({ rowHtml:`<span class="tree-label">Documents</span> <span class="tree-meta">${docs.length}</span>`, buildChildren:()=>docs.map(docNode) }));
@@ -2213,7 +2221,12 @@ window.__initDashboard = function(){
   }
 
   // ---- CSV: one file, tables stacked as titled sections ----
-  function csvCell(v){ const s=v==null?'':String(v); return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }
+  // A text a spreadsheet would run as a formula (starts with = @ tab CR, or with + or - and is not a plain number,
+  // lab.fn_form_number_ok) gets one apostrophe in front: the rule of lab.fn_formula_problem. Everything else as stored.
+  function formulaLike(s){ const c=s.charAt(0); return c==='='||c==='@'||c==='\t'||c==='\r'||((c==='+'||c==='-')&&!plainNumberText(s)); }
+  // numeric::text never writes a negative zero ("-0", "-0.0"), so those are not plain numbers
+  function plainNumberText(s){ return /^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(s) && !/^-0(\.0+)?$/.test(s); }
+  function csvCell(v){ let s=v==null?'':String(v); if(formulaLike(s)) s="'"+s; return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }
   function tableToCSV(rows){
     if(!rows.length) return '';
     const cols=Object.keys(rows[0]);
@@ -2233,6 +2246,7 @@ window.__initDashboard = function(){
 
   // ---- Excel: SpreadsheetML 2003 workbook, one worksheet per table ----
   function xmlEsc(v){ return String(v==null?'':v).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+  // No formula guard needed: a formula is only the ss:Formula attribute (never written from data); a String cell starting with "=" is text.
   function xlsCell(v, href){ const num=typeof v==='number'&&isFinite(v); const h=href?` ss:HRef="${xmlEsc(href)}"`:''; return `<Cell${h}><Data ss:Type="${num?'Number':'String'}">${xmlEsc(v)}</Data></Cell>`; }
   function xlsSheet(name, rows){
     const safe=name.replace(/[\[\]:*?\/\\]/g,' ').slice(0,31);

@@ -82,7 +82,12 @@ data. It has nine parts:
   (`decShift`), the variable dialog's range is by exact comparison
   (`decCmp`) and its mean `decMean` with n; *% of baseline* is the forms
   page's exact rule (`percentText`: BigInt, g or no units only, never on the
-  other side of 80 or 85). "On NAS", the storage chart and the Integrity
+  other side of 80 or 85). **Exports** write a cell as stored, except that
+  in the CSV a text a spreadsheet would run as a formula (the rule of
+  `lab.fn_formula_problem`: a start of `=`, `@`, tab or CR, or `+`/`-`
+  that is not a plain number by `fn_form_number_ok`) gets one `'` in front
+  (`csvCell`); the workbook's String cells need no guard, since a formula
+  there is only an `ss:Formula` attribute, never written from data. "On NAS", the storage chart and the Integrity
   tiles count present files (`isArtifactPresent`, each file once) and a
   tile lists exactly the rows it counts; Age is calendar days to the
   viewer's date at `NOW` (`ageDays`). A subject page shows each of its
