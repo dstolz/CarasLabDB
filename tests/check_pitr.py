@@ -226,8 +226,16 @@ def switch_and_archive():
 
 def start(data, logname):
     clusters.append(data)
-    run([program("pg_ctl"), "-D", data, "-l", os.path.join(work, logname), "-w", "-t", "120",
-         "start"])
+    # pg_ctl's own output goes to a file, never a pipe: on Windows the server
+    # inherits the pipe, and reading it to its end would wait for the server.
+    ctl_out = os.path.join(work, logname + ".pg_ctl")
+    with open(ctl_out, "wb") as sink:
+        proc = subprocess.run([program("pg_ctl"), "-D", data, "-l", os.path.join(work, logname),
+                               "-w", "-t", "120", "start"], env=dict(BASE_ENV),
+                              stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT)
+    if proc.returncode != 0:
+        with open(ctl_out, encoding="utf-8", errors="replace") as src:
+            fail("pg_ctl start exited %d: %s" % (proc.returncode, src.read()))
 
 
 def stop(data):
@@ -290,7 +298,13 @@ if not refused or "cmd.exe" not in refused:
     fail("a Windows path with %% was not refused: %s" % refused)
 if pitr_lab.conf_value("/a b/it's 100%") != "'/a b/it''s 100%'":
     fail("conf_value does not double a single quote")
-posix = pitr_lab.command_line(["/opt/x y/python3", "/srv/100%/t.py"], ["%p"])
+# command_line quotes by os.name, so the POSIX rule is checked with os.name
+# set to "posix", as the Windows rule above is with "nt" (a pure string rule).
+pitr_lab.os.name = "posix"
+try:
+    posix = pitr_lab.command_line(["/opt/x y/python3", "/srv/100%/t.py"], ["%p"])
+finally:
+    pitr_lab.os.name = real_os_name
 if posix != """'/opt/x y/python3' /srv/100%%/t.py "%p\"""":
     fail("a POSIX command line is %s" % posix)
 
