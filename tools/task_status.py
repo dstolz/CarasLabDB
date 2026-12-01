@@ -123,12 +123,18 @@ def status_document(task, started_at, exit_code, summary, stale_after_hours=None
             or stale_after_hours < 1:
         raise ValueError("stale_after_hours must be a whole number > 0")
     exit_code = int(exit_code)
+    if finished_at is None:
+        finished_at = utc_now()
+    # Both times come from the wall clock, which can step back during a task
+    # (NTP, by hand): a file never says it finished before it started.
+    if iso_utc(finished_at) < iso_utc(started_at):
+        finished_at = started_at
     return {
         "format": FORMAT,
         "task": task,
         "host": host if host is not None else socket.gethostname(),
         "started_at": iso_utc(started_at),
-        "finished_at": iso_utc(finished_at if finished_at is not None else utc_now()),
+        "finished_at": iso_utc(finished_at),
         "exit_code": exit_code,
         "ok": exit_code == 0,
         "summary": one_line(summary),

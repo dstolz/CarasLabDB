@@ -318,7 +318,9 @@ data. It has nine parts:
   are), `task_status.py` (the status files of the scheduled tasks,
   `--status-dir DIR` writes `DIR/<task>.json`, format
   `caraslabdb-task-status/1`, atomically, whatever the outcome; a failure to
-  write one never changes the exit code; `run_task(task, body, argv)` and
+  write one never changes the exit code; `finished_at` is never earlier than
+  `started_at` (the writer clamps it: the wall clock can step back during a
+  task); `run_task(task, body, argv)` and
   `write_status(...)` are its API, `DEFAULT_STALE_HOURS` the task names),
   `import_nas_files.py` with its package `tools/nas_import/` (searches the
   directories listed in `lab.scan_directory` for files not yet registered and
