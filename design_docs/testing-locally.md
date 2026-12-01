@@ -929,21 +929,56 @@ python web\forms\server.py --csv-root C:\temp\forms-csv --insecure-cookie
 # open http://127.0.0.1:8779/ and sign in as dev_member
 ```
 
-Work through it by hand. Nothing in CI drives the page in a browser. Open it
-at `127.0.0.1` or `localhost`: the copy that lets it open while the server is
-down (a service worker) needs HTTPS or one of those, and the page says on its
+**The browser check.** `tests/check_forms_page.py` uses the page as a person
+does, in a headless browser (no window opens), and CI runs it (job
+`forms-page`). It needs psycopg and Playwright, and a database of its own
+with the schema and the grants; it starts a forms server of its own on a
+free port, so the one above need not run. Run it as a superuser: it creates
+two throw-away member logins and drops them at the end.
+
+```powershell
+pip install "psycopg[binary]" playwright
+createdb -U postgres lab_formspage
+psql -U postgres -d lab_formspage -X -q -f design_docs/schema.sql -f design_docs/grants.sql
+$env:PGUSER = "postgres"; $env:PGDATABASE = "lab_formspage"
+python tests\check_forms_page.py --channel msedge
+dropdb -U postgres lab_formspage
+```
+
+`--channel msedge` (or `chrome`) uses the browser that is installed; without
+it the check uses Playwright's own Chromium, which `playwright install
+chromium` downloads once. The PostgreSQL server must ask the member logins
+for their password (`scram-sha-256`, the installer's default, not `trust`):
+with `trust` a wrong password signs in and the first check fails.
+
+**Pass:** one `ok` line per check and, last, `check_forms_page: OK (...)`. On
+Linux and macOS the check of a CSV file locked as Excel locks it is skipped.
+`--only a,b` runs some of the checks, `--visible` shows the browser,
+`--work-dir DIR` keeps the server's log and the CSV files, and `--forms-js
+FILE` serves another `forms.js` (the one from before a change: a new check
+must fail with it).
+
+Each item below says whether the browser check covers it. Work through the
+rest by hand; a covered item is still worth a look after a change to how the
+page is laid out, which the check does not see. Open the page at `127.0.0.1`
+or `localhost`: the copy that lets it open while the server is down (a
+service worker) needs HTTPS or one of those, and the page says on its
 *Unsent* tab when it cannot keep one.
 
-- [ ] Templates → New template: add a number field with units and a
+- [ ] *(browser check)*
+      Templates → New template: add a number field with units and a
       minimum, a choice and a required yes/no; add a subject variable to *Top
       of the form*. *Checks* says there are no problems; Ctrl+S publishes
       version 1.
-- [ ] Enter data: Ctrl+K, find a subject, add the template for it, fill it
+- [ ] *(browser check)*
+      Enter data: Ctrl+K, find a subject, add the template for it, fill it
       in, Ctrl+S. The entry is listed, and
       `C:\temp\forms-csv\<project>\<subject>.csv` has the row, with the
       number exactly as typed (`1350.50`).
-- [ ] Type `1e3` in the number field: it is refused with the reason.
-- [ ] Layout, in a full-width window: numbers, dates, times and yes/no sit
+- [ ] *(browser check)*
+      Type `1e3` in the number field: it is refused with the reason.
+- [ ] *(by hand)*
+      Layout, in a full-width window: numbers, dates, times and yes/no sit
       four to a row in the template's order, one-line text takes two
       columns, several-line text and the note the whole row, and the labels
       and boxes of one row line up. Narrow the window to phone width: one
@@ -951,11 +986,13 @@ down (a service worker) needs HTTPS or one of those, and the page says on its
       button in the row below: the button is chosen although the message
       makes the row taller. On a form longer than the window, Save stays at
       the bottom of the window.
-- [ ] Stop the server, then save an entry. The page says the server cannot
+- [ ] *(browser check, except the wait of two minutes and the CSV)*
+      Stop the server, then save an entry. The page says the server cannot
       be reached and the *Unsent* tab counts 1. Start the server again, and
       within two minutes, or at once with *Send now*, the count drops to 0
       and the entry is in the CSV, once.
-- [ ] Offline (forms.md §7.1, §7.2): the *Unsent* tab says the page is kept
+- [ ] *(browser check, except Ctrl+K while offline)*
+      Offline (forms.md §7.1, §7.2): the *Unsent* tab says the page is kept
       in this browser. Open a subject and its form, stop the server and
       reload: the page opens, signed in, with the banner *Offline … as
       dev_member, until …, Using templates and subjects as of …*, and the
@@ -963,26 +1000,32 @@ down (a service worker) needs HTTPS or one of those, and the page says on its
       among those opened here. Save an entry: it is kept. Start the server
       (its sessions are gone), wait at most a minute: the page asks you to
       sign in; sign in, and the entry is sent.
-- [ ] The end of the sign-in: start the server with `--idle-minutes 1`,
+- [ ] *(browser check, by moving the page's clock to the stated end; the reload by hand)*
+      The end of the sign-in: start the server with `--idle-minutes 1`,
       sign in, open a form, stop the server. An entry saved within the
       minute is kept; one saved after the time the banner gives is refused
       with *Your sign-in ended at …*, and the form keeps what was typed.
       Reload: the page opens on the sign-in, saying the sign-in ended.
-- [ ] Import (forms.md §7.3): with an entry waiting, *Download (JSON)*,
+- [ ] *(browser check)*
+      Import (forms.md §7.3): with an entry waiting, *Download (JSON)*,
       *Discard* it, then Ctrl+O and choose the file: *Added 1*, and the
       entry is *imported*, held; *Send now* does not send it. Import the
       same file again: *Unchanged 1*. Change a value in the file in an
       editor and import it: *Refused 1*, *other content; it is not written
       over*. *Check and send imported* shows the subject form as the
       database has it, with the values; *Send 1* sends it.
-- [ ] Sign out, stop the server, reload: the page opens on the sign-in, not
+- [ ] *(browser check)*
+      Sign out, stop the server, reload: the page opens on the sign-in, not
       signed in, and the browser's IndexedDB (developer tools, Application)
       has nothing under `caraslab-forms-context`.
-- [ ] Correct an entry and change a note (Ctrl+E on the row): the CSV shows
+- [ ] *(browser check)*
+      Correct an entry and change a note (Ctrl+E on the row): the CSV shows
       the current values, and *history* lists both notes.
-- [ ] Open the CSV in Excel and save an entry: the page says the file is
+- [ ] *(browser check on Windows, with the file locked as Excel locks it)*
+      Open the CSV in Excel and save an entry: the page says the file is
       waiting; close Excel and within a minute the file is rewritten.
-- [ ] Tags: Templates → *Tags*: type `Hardware Issue`; it is refused with
+- [ ] *(browser check: the tag list, the picker, saving, taking a tag off the row; the rest by hand)*
+      Tags: Templates → *Tags*: type `Hardware Issue`; it is refused with
       the reason and *Use hardware_issue* is offered; choose it and *Add
       tag*. Edit a template, add an existing tag and a new one under *Tags
       on every entry*, publish, and use *Use vN* on a subject's form. Enter
@@ -993,7 +1036,8 @@ down (a service worker) needs HTTPS or one of those, and the page says on its
       `Tags`. *Tags* on the row takes one off and adds another without a
       correction; *Correct* brings the tags back into the form. In MATLAB,
       `db.getEvents(Tags="hardware_issue")` finds the entry.
-- [ ] Plot: with three or more entries on a form, *Plot over sessions*
+- [ ] *(browser check, except a corrected value)*
+      Plot: with three or more entries on a form, *Plot over sessions*
       draws the number field, one point per entry in order of session time,
       and the point's box shows the value exactly as typed. Save another
       entry: the plot gains a session. Correct a value: the point moves;
@@ -1005,7 +1049,8 @@ down (a service worker) needs HTTPS or one of those, and the page says on its
       comparison is offered. Alt+P goes to the plot from anywhere on the
       page, and ← → read it session by session. Fold the plot, reload: it
       stays folded.
-- [ ] Baseline weight: on a subject with a weight and a baseline, and a
+- [ ] *(browser check: the refusals, a new value with a note, a change made elsewhere meanwhile; the rest by hand)*
+      Baseline weight: on a subject with a weight and a baseline, and a
       form whose top shows *Latest weight*, type a value in a field, then
       *Change…* on the subject's card. The dialog shows the current
       baseline, the latest weight and every earlier value. `1e3` and `0` are
@@ -1015,7 +1060,8 @@ down (a service worker) needs HTTPS or one of those, and the page says on its
       with the note. With the dialog open, set the baseline from MATLAB
       (`setVariable("subject", id, "baseline weight", 70)`), then save in
       the dialog: it refuses and shows `70`.
-- [ ] Weight against the baseline: build a template with a number field in
+- [ ] *(browser check: the colours and percentages at each value, and `55` after a reload; the rest by hand)*
+      Weight against the baseline: build a template with a number field in
       `g` and tick *Body weight* (ticking it on a second field unticks the
       first); add it to a subject whose baseline is `70`. In the weight
       box, type `59.5`: the card shows *85.0% of baseline* and no colour;
@@ -1030,7 +1076,8 @@ down (a service worker) needs HTTPS or one of those, and the page says on its
       (`setVariable("subject", id, "baseline weight", 70)` before anything
       else), the card still colours, and says *the baseline has no units:
       taken as g*.
-- [ ] `checkIntegrity()` in MATLAB (or `SELECT * FROM lab.fn_check_integrity()`)
+- [ ] *(browser check, in SQL)*
+      `checkIntegrity()` in MATLAB (or `SELECT * FROM lab.fn_check_integrity()`)
       reports no `observation_invalid`.
 
 ### 4.2 Project and subject pages
@@ -1099,8 +1146,8 @@ Run top to bottom against `lab_test` before you deploy to a server:
 - [ ] `lab-dashboard.html` renders with no console errors; the Tags filter
       (`#`) narrows the tables; the project and subject pages pass their
       checklist (§4.2).
-- [ ] `check_forms_server.py` prints OK (§1.5), and the forms page passes
-      its checklist (§4.1).
+- [ ] `check_forms_server.py` prints OK (§1.5), `check_forms_page.py`
+      prints OK and the forms page passes the rest of its checklist (§4.1).
 - [ ] `check_nas_import_parsing.py` and `check_import_nas_files.py` print OK
       (§1.5), and the "Scan directories" dialog passes its checklist item
       (§3).

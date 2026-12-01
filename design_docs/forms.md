@@ -885,11 +885,14 @@ PGDATABASE=lab_dev python web/forms/server.py --csv-root /tmp/forms-csv --insecu
 
 `--insecure-cookie` drops the cookie's `Secure` flag so that it works over
 plain `http://localhost`. Never use it behind the proxy. The end-to-end
-check that CI runs:
+checks that CI runs, the first of the server through its API, the second of
+the page in a headless browser (it needs Playwright; each on a database of
+its own):
 
 ```bash
 PGDATABASE=lab_forms python tests/check_forms_server.py
+PGDATABASE=lab_formspage python tests/check_forms_page.py
 ```
 
-For the browser checklist, see [testing-locally.md](testing-locally.md)
-§4.1.
+For how to run the second, and for the checklist of what it leaves to a
+person, see [testing-locally.md](testing-locally.md) §4.1.

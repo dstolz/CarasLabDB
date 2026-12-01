@@ -1130,6 +1130,18 @@ def make_handler(app):
             self.wfile.write(body)
 
         def _api(self, method, path, query):
+            try:
+                self._api_answer(method, path, query)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                # The browser went away (a reload, a closed tab) while it was
+                # being answered. What the request did is done, and a sender
+                # that did not hear of it sends again (the database knows the
+                # entry by its id). Not a failure of the server.
+                _log("%s %s: the browser closed the connection before the answer was sent"
+                     % (method, path))
+                self.close_connection = True
+
+        def _api_answer(self, method, path, query):
             route = ROUTES.get((method, path))
             if route is None:
                 return self._send_json(404, {"error": "Not found."})
@@ -1171,6 +1183,8 @@ def make_handler(app):
                                 [self._set_cookie("", clear=True)])
             except psycopg.Error as exc:
                 self._send_json(*db_error(exc))
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                raise                      # the browser is gone: _api says so
             except Exception:
                 _log("%s %s failed:\n%s" % (method, path, traceback.format_exc()))
                 self._send_json(500, {"error": "The forms server failed; its log has the cause."})

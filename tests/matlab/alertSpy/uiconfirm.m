@@ -10,7 +10,10 @@ function answer = uiconfirm(fig, message, title, varargin)
 %   the timer callback that drives a modal window). Otherwise the real
 %   uiconfirm, whose handle TagGuiTests stores in the groot appdata
 %   "TagGuiTests_realUiconfirm" before this folder is added, is shown and
-%   its answer returned, as without this folder.
+%   its answer returned, as without this folder. When the groot appdata
+%   "TagGuiTests_confirmHook" holds a function handle, it is called first,
+%   with no arguments: what happens while the question is on the screen
+%   (a file that changes before the person answers).
 %
 %   See also TAGGUITESTS, UIALERT (in this folder).
 
@@ -23,6 +26,10 @@ function answer = uiconfirm(fig, message, title, varargin)
     end
     setappdata(groot, "TagGuiTests_confirms", log);
 
+    hook = getappdata(groot, "TagGuiTests_confirmHook");
+    if isa(hook, "function_handle")
+        hook();
+    end
     preset = getappdata(groot, "TagGuiTests_confirmAnswer");
     if ~isempty(preset)
         answer = char(preset);

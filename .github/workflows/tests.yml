@@ -2,7 +2,8 @@
 # and restore, MCP server and Python client checks against every supported
 # PostgreSQL major version (job `tests`, which also runs the point-in-time
 # recovery drill once); the
-# R client with RPostgres (`r-client`); the MATLAB files parsed with Octave
+# R client with RPostgres (`r-client`); the forms page in a headless browser
+# (`forms-page`); the MATLAB files parsed with Octave
 # (`matlab-syntax`); the toolboxes' calls into +labclient (`consumers`); and
 # the MATLAB tests of tests/matlab/ in MATLAB, against a PostgreSQL service
 # (`matlab`; design_docs/testing-locally.md §2.7 is how to run those on a
@@ -281,6 +282,57 @@ jobs:
         env:
           CARASLABDB_TEST_DB: lab_rclient
         run: Rscript tests/run_r_client_tests.R
+
+  # The forms page (web/forms/) used as a person uses it, in a headless
+  # browser: tests/check_forms_server.py, in the `tests` job, checks the
+  # server through its API and loads no page. One PostgreSQL version: what
+  # the page does is the browser's. It creates two throw-away logins, so it
+  # runs as the superuser on a database of its own with the schema and the
+  # grants. The service asks a password of every login (the image's
+  # pg_hba.conf), which the sign-in check needs.
+  forms-page:
+    name: Forms page (browser)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 20
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the psql client, psycopg and Playwright's Chromium
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-client
+          python -m pip install --upgrade pip
+          python -m pip install "psycopg[binary]>=3.1" "playwright==1.65.2"
+          python -m playwright install --with-deps chromium
+
+      - name: Forms page, in a headless browser
+        run: |
+          createdb lab_formspage
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_formspage -f design_docs/schema.sql -f design_docs/grants.sql
+          PGDATABASE=lab_formspage python tests/check_forms_page.py --work-dir "$RUNNER_TEMP/forms-page"
+
+      # What a failed check needs to be understood: the server's log.
+      - name: The forms server's log
+        if: failure()
+        run: cat "$RUNNER_TEMP/forms-page/forms_server.log" || true
 
   # Octave cannot run this code (no string type, datetime, table, Database
   # Toolbox or matlab.unittest). It can parse it, so this is a syntax check

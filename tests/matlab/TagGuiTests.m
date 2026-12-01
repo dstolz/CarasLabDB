@@ -36,7 +36,12 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
 %   uiconfirm records each confirmation and, while the groot appdata
 %   "TagGuiTests_confirmAnswer" holds an option, answers with it instead of
 %   showing the dialog (a uiconfirm cannot be answered from the timer that
-%   drives a modal window); otherwise the real dialog is shown.
+%   drives a modal window); otherwise the real dialog is shown. Two hooks
+%   let a test act at a moment it could not otherwise reach: the function in
+%   "TagGuiTests_confirmHook" is called while a confirmation is "on the
+%   screen", before it is answered, and the folder's uiprogressdlg calls the
+%   one in "TagGuiTests_progressHook" each time the app asks whether Stop
+%   was pressed, which it does in the middle of reading a file.
 %
 %   The user's own CarasLabDBApp preferences are saved before the tests and
 %   restored afterwards; the tests start from the defaults.
@@ -69,9 +74,11 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
 
             setappdata(groot, "TagGuiTests_realUialert", @uialert);
             setappdata(groot, "TagGuiTests_realUiconfirm", @uiconfirm);
+            setappdata(groot, "TagGuiTests_realUiprogressdlg", @uiprogressdlg);
             tc.applyFixture(PathFixture(fullfile(fileparts(mfilename("fullpath")), "alertSpy")));
             tc.addTeardown(@() rmappdata(groot, "TagGuiTests_realUialert"));
             tc.addTeardown(@() rmappdata(groot, "TagGuiTests_realUiconfirm"));
+            tc.addTeardown(@() rmappdata(groot, "TagGuiTests_realUiprogressdlg"));
             tc.applyFixture(SuppressedWarningsFixture("MATLAB:uiautomation:Driver:WarnInHGCallbacks"));
         end
     end
@@ -87,6 +94,8 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
             setappdata(groot, "TagGuiTests_alerts", []);
             setappdata(groot, "TagGuiTests_confirms", []);
             setappdata(groot, "TagGuiTests_confirmAnswer", []);
+            setappdata(groot, "TagGuiTests_confirmHook", []);
+            setappdata(groot, "TagGuiTests_progressHook", []);
             % A window that nothing answers (a modal dialog the test did not
             % expect) would otherwise block the whole run.
             watchdog = timer("StartDelay", TagGuiTests.TimeLimit, ...
@@ -1147,6 +1156,147 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
                 obs("titles") = [strings(1, 0), a.Title];
                 obs("messages") = strjoin([strings(1, 0), a.Message], newline);
                 obs("results") = reshape(string(list.Data.Result), [], 1);
+                obs("confirms") = numel(getappdata(groot, "TagGuiTests_confirms"));
+                TagGuiTests.key(f, "escape", {});
+            end
+        end
+
+        function findFilesLooksAtTheFileAgainAfterTheConfirmation(tc)
+            % The question may stay on the screen for minutes. A file
+            % deleted, or modified (same size, same bytes, another
+            % modification time), while it does is refused once the person
+            % has answered: the question was asked, and nothing is written.
+            db = tc.Fx.Db;
+            fx = tc.Fx;
+            w = fx.makeWorld("gui-late", 0);
+            mount = string(tempname);
+            mkdir(mount);
+            tc.addTeardown(@() rmdir(mount, "s"));
+            tc.addTeardown(@() setappdata(groot, "TagGuiTests_confirmHook", []));
+            base = "mt/" + w.Key;
+            bytesA = uint8(char("deleted while the question was open, " + w.Key));
+            bytesB = uint8(char("touched while the question was open, " + w.Key));
+            TagGuiTests.writeBytes(mount, base + "/x/a.dat", bytesA);
+            TagGuiTests.writeBytes(mount, base + "/x/b.dat", bytesB);
+            add = @(rel, file, n) db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
+                RelativePath=rel, Checksum=CarasLabDB.fileChecksum(file), SizeBytes=n, Role="raw", ...
+                Format="dat", SubjectId=w.SubjectId, SessionId=w.SessionId);
+            fileA = fullfile(mount, "mt", w.Key, "x", "a.dat");
+            fileB = fullfile(mount, "mt", w.Key, "x", "b.dat");
+            aA = add(base + "/a.dat", fileA, numel(bytesA));
+            aB = add(base + "/b.dat", fileB, numel(bytesB));
+            nBefore = fx.scalar("SELECT count(*)::text FROM lab.artifact WHERE subject_id = " + ...
+                LabScratchDb.quote(w.SubjectId));
+
+            obs = tc.withWindow("Find missing files", @() tc.App.showFindFileDialog([aA; aB]), ...
+                @(f, obs) local_steps(f, obs));
+
+            tc.verifyEqual(obs("found"), ["Verified match"; "Verified match"], ...
+                "both files were verified matches when the question was asked");
+            tc.verifyEqual(obs("confirms"), 2, "each question was asked: the first look found the file as it was");
+            tc.verifyTrue(obs("touched"), "the modification time could be set");
+            tc.verifyEqual(obs("titles"), ["File changed since it was checked", ...
+                "File changed since it was checked"]);
+            tc.verifySubstring(obs("messages"), "is no longer there");
+            tc.verifySubstring(obs("messages"), "has changed (it was modified)");
+            tc.verifyEqual(obs("results"), ["Changed since checked"; "Changed since checked"]);
+            tc.verifyEmpty(db.getArtifactDispositions(ArtifactId=aA), "nothing written");
+            tc.verifyEmpty(db.getArtifactDispositions(ArtifactId=aB), "nothing written");
+            tc.verifyEmpty(db.getArtifactVerifications(ArtifactId=aA), "no check recorded");
+            tc.verifyEmpty(db.getArtifactVerifications(ArtifactId=aB), "no check recorded");
+            tc.verifyEqual(fx.scalar("SELECT count(*)::text FROM lab.artifact WHERE subject_id = " + ...
+                LabScratchDb.quote(w.SubjectId)), nBefore, "no row was added for the new place");
+
+            function local_steps(f, obs)
+                list = findall(f, "Type", "uitable");
+                tc.typeIn(findall(f, "Tag", "mount"), char(mount));
+                tc.pressOn(findall(f, "Tag", "search"));
+                record = findall(f, "Tag", "record");
+                rA = find(TagGuiTests.rowsAbout(list.Data, base + "/a.dat"), 1);
+                rB = find(TagGuiTests.rowsAbout(list.Data, base + "/b.dat"), 1);
+                obs("found") = reshape(string(list.Data.Result([rA rB])), [], 1);
+                setappdata(groot, "TagGuiTests_alerts", []);
+                setappdata(groot, "TagGuiTests_confirmAnswer", "Update location");
+                setappdata(groot, "TagGuiTests_confirmHook", @() delete(fileA));
+                tc.chooseIn(list, [rA 1]);
+                tc.pressOn(record);
+                tc.dismissAlert(f);
+                obs("touched") = false;
+                setappdata(groot, "TagGuiTests_confirmHook", @() local_touch(obs));
+                tc.chooseIn(list, [find(TagGuiTests.rowsAbout(list.Data, base + "/b.dat"), 1) 1]);
+                tc.pressOn(record);
+                tc.dismissAlert(f);
+                setappdata(groot, "TagGuiTests_confirmHook", []);
+                setappdata(groot, "TagGuiTests_confirmAnswer", []);
+                a = TagGuiTests.alerts();
+                obs("titles") = [strings(1, 0), a.Title];
+                obs("messages") = strjoin([strings(1, 0), a.Message], newline);
+                obs("results") = reshape(string(list.Data.Result), [], 1);
+                obs("confirms") = numel(getappdata(groot, "TagGuiTests_confirms"));
+                TagGuiTests.key(f, "escape", {});
+            end
+
+            function local_touch(obs)
+                obs("touched") = TagGuiTests.setBack(fileB);
+            end
+        end
+
+        function findFilesDoesNotUseAFileThatChangedWhileItWasRead(tc)
+            % A file modified while its bytes are read (here: its
+            % modification time, the bytes and the size stay) is not a
+            % verified match, whatever its checksum came to: it is a
+            % possible match that says why, and it cannot be recorded.
+            db = tc.Fx.Db;
+            fx = tc.Fx;
+            w = fx.makeWorld("gui-midread", 0);
+            mount = string(tempname);
+            mkdir(mount);
+            tc.addTeardown(@() rmdir(mount, "s"));
+            tc.addTeardown(@() setappdata(groot, "TagGuiTests_progressHook", []));
+            base = "mt/" + w.Key;
+            bytesC = uint8(char("touched while it was read, " + w.Key));
+            TagGuiTests.writeBytes(mount, base + "/x/c.dat", bytesC);
+            fileC = fullfile(mount, "mt", w.Key, "x", "c.dat");
+            aC = db.addArtifact(ProducedByEventId=w.EventId, StorageRootId=fx.RootId, ...
+                RelativePath=base + "/c.dat", Checksum=CarasLabDB.fileChecksum(fileC), ...
+                SizeBytes=numel(bytesC), Role="raw", Format="dat", SubjectId=w.SubjectId, ...
+                SessionId=w.SessionId);
+            % The app asks about Stop once before it looks at the file and
+            % once after each chunk read: the second time is in mid-read.
+            seen = containers.Map({'asked', 'touched'}, {0, false});
+            setappdata(groot, "TagGuiTests_progressHook", @(d) TagGuiTests.touchInMidRead(d, fileC, seen));
+
+            obs = tc.withWindow("Find missing files", @() tc.App.showFindFileDialog(aC), ...
+                @(f, obs) local_steps(f, obs));
+
+            tc.verifyEqual(seen("asked"), 2, "one candidate: asked before the read and after its one chunk");
+            tc.verifyTrue(seen("touched"), "the modification time could be set in mid-read");
+            tc.verifyEqual(obs("result"), "Possible match", "not a verified match");
+            tc.verifySubstring(obs("state"), "its contents could not be read: it changed while it was read");
+            tc.verifySubstring(obs("status"), "1 file(s) could not be read");
+            tc.verifyEqual(obs("alertTitle"), "Not verified", "and it cannot be recorded");
+            tc.verifyEqual(obs("confirms"), 0, "nothing is offered for confirmation");
+            tc.verifyEmpty(db.getArtifactDispositions(ArtifactId=aC), "nothing written");
+            tc.verifyEmpty(db.getArtifactVerifications(ArtifactId=aC), "no check recorded");
+
+            function local_steps(f, obs)
+                list = findall(f, "Type", "uitable");
+                tc.typeIn(findall(f, "Tag", "mount"), char(mount));
+                tc.pressOn(findall(f, "Tag", "search"));
+                setappdata(groot, "TagGuiTests_progressHook", []);
+                status = findall(f, "Tag", "status");
+                obs("status") = string(status.Text);
+                r = find(TagGuiTests.rowsAbout(list.Data, base + "/c.dat"), 1);
+                obs("result") = string(list.Data.Result(r));
+                obs("state") = string(list.Data.("What this means")(r));
+                tc.chooseIn(list, [r 1]);
+                setappdata(groot, "TagGuiTests_alerts", []);
+                setappdata(groot, "TagGuiTests_confirmAnswer", "Update location");
+                tc.pressOn(findall(f, "Tag", "record"));
+                a = TagGuiTests.alerts();
+                obs("alertTitle") = [strings(1, 0), a.Title];
+                tc.dismissAlert(f);
+                setappdata(groot, "TagGuiTests_confirmAnswer", []);
                 obs("confirms") = numel(getappdata(groot, "TagGuiTests_confirms"));
                 TagGuiTests.key(f, "escape", {});
             end
@@ -2500,6 +2650,23 @@ classdef (SharedTestFixtures = {LabScratchDb}) TagGuiTests < matlab.uitest.TestC
         function tf = rowsAbout(D, rel)
             %ROWSABOUT The rows of a find-files result table about the file recorded at REL.
             tf = endsWith(string(D.("Expected at")), ":" + rel);
+        end
+
+        function ok = setBack(file)
+            %SETBACK Set FILE's modification time two minutes back (its bytes and size stay); true if it took.
+            jf = java.io.File(char(file));
+            ok = jf.setLastModified(jf.lastModified() - 120000);
+        end
+
+        function touchInMidRead(dlg, file, seen)
+            %TOUCHINMIDREAD Progress hook: at the second question about Stop of the reading phase, set FILE back.
+            if string(dlg.Title) ~= "Find missing files: reading"
+                return
+            end
+            seen("asked") = seen("asked") + 1;
+            if seen("asked") == 2
+                seen("touched") = TagGuiTests.setBack(file);
+            end
         end
 
         function writeBytes(root, rel, bytes)
