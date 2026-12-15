@@ -349,6 +349,16 @@ Read `design_docs/overview.md` first for the conceptual model, then
 `design_docs/database-design.md` for the table-by-table rationale — both are
 short and are the intended entry point, not just reference material.
 
+**Other repositories** (`design_docs/integrating-external-tools.md`):
+CarasLabDB is never a git submodule, subtree or vendored copy in another
+repository, and is never customized for one: no toolbox-specific table,
+method, option or branch, and `+labclient` names no toolbox. A tool depends
+on the one checkout on the computer's MATLAB path (checking
+`labclient.Api.atLeast(n)`) or on the installed Python / R package, and a
+need it has is met by a general change here. That guide's §7 is the block of
+instructions for a consuming repository's agents; keep it in step with the
+rules here.
+
 **Production target:** a MECM-managed (Microsoft Endpoint Configuration
 Manager) Windows 11 machine used as the lab's server;
 `design_docs/deployment-windows.md` is the primary deployment guide (Linux and
