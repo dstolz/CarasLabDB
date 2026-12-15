@@ -18,6 +18,7 @@ The connection comes from the PG* environment. Needs psycopg (v3). Exits
 non-zero with a message on the first failure; prints
 ``check_schema_concurrency: OK``.
 """
+import json
 import sys
 import threading
 import time
@@ -443,8 +444,6 @@ check(one("""
 # one "existing"; two records naming the same new files, in opposite order,
 # neither deadlock nor collide on the file.
 # ---------------------------------------------------------------------------
-import json
-
 root = one("INSERT INTO lab.storage_root (name) VALUES (%s) RETURNING root_id", ("cq root " + tag,))
 rec = ("SELECT lab.fn_record_event(%s::jsonb, %s)::text")
 
