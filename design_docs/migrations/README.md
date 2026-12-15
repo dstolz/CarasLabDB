@@ -82,13 +82,11 @@ rather than overlook a misnamed script.
    every migration (deployment-windows.md §6, step 4), and it takes back
    what an earlier version of it granted and should no longer be granted:
    the upgraded database keeps every grant otherwise.
-4. Raise the version every client checks to `N`:
-   `CarasLabDB.SchemaVersionExpected` (`@CarasLabDB/CarasLabDB.m`),
-   `SCHEMA_VERSION` (`mcp-server/src/caraslabdb_mcp/db.py`),
-   `SCHEMA_VERSION_EXPECTED` (`python/src/caraslabdb/_base.py`),
-   `schema_version_expected` (`r/caraslabdb/R/client.R`) and
+4. Raise the version the servers here check to `N`:
+   `SCHEMA_VERSION` (`mcp-server/src/caraslabdb_mcp/db.py`) and
    `SCHEMA_VERSION` (`web/forms/server.py`), and the tests that name the
-   version.
+   version. The clients check it too (in CarasLabDB-client): a change they
+   must follow is a separate pull request there, merged with this one.
 5. Run the check, as a PostgreSQL superuser (it creates two scratch
    databases, and `grants.sql` creates roles):
 

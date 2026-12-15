@@ -4051,9 +4051,400 @@ SELECT pg_temp.assert(
     'no row_history row was written for a table outside schema lab');
 
 -- ---------------------------------------------------------------------------
+-- lab.fn_record_event: an event with its detail row, inputs and output files
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION pg_temp.expect_detail(p_sql text, p_state text, p_pattern text DEFAULT '')
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE v_detail text;
+BEGIN
+    BEGIN
+        EXECUTE p_sql;
+    EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS v_detail = PG_EXCEPTION_DETAIL;
+        IF SQLSTATE <> p_state OR SQLERRM !~ p_pattern THEN
+            RAISE EXCEPTION 'ASSERTION FAILED: % raised % "%", expected % /%/',
+                p_sql, SQLSTATE, SQLERRM, p_state, p_pattern;
+        END IF;
+        RETURN v_detail;
+    END;
+    RAISE EXCEPTION 'ASSERTION FAILED: % succeeded, expected an error %', p_sql, p_state;
+END;
+$$;
+
+-- The same, for the statements whose DETAIL nobody reads.
+CREATE FUNCTION pg_temp.expect_state(p_sql text, p_state text, p_pattern text DEFAULT '')
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_temp.expect_detail(p_sql, p_state, p_pattern);
+END;
+$$;
+
+CREATE FUNCTION pg_temp.rec(p_record jsonb, p_digest text, p_skip boolean DEFAULT false)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM lab.fn_record_event(p_record, p_digest, p_skip);
+END;
+$$;
+
+INSERT INTO lab.storage_root (name) VALUES ('nas-record');
+INSERT INTO lab.subject (subject_id, project_id)
+VALUES ('RE1', '00000000-0000-0000-0000-0000000000b1'),
+       ('RE2', '00000000-0000-0000-0000-0000000000b1');
+INSERT INTO lab.session (session_id, subject_id, label, storage_root_id, relative_path)
+VALUES ('00000000-0000-0000-0000-0000000e5e01', 'RE1', 's1',
+        (SELECT root_id FROM lab.storage_root WHERE name = 'nas-record'), 'RE1/s1');
+CREATE TEMP TABLE re_root AS
+SELECT root_id AS id FROM lab.storage_root WHERE name = 'nas-record';
+
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.acquisition_system WHERE code IN ('mabr', 'epsych')) = 2,
+    'MABR and EPsych are seeded acquisition systems');
+
+-- A recording with a raw file, a 20-digit number and a number that is no double.
+CREATE TEMP TABLE re_out AS
+SELECT lab.fn_record_event(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-000000000001", "event_type": "recording",
+    "occurred_at": "2026-11-14T09:30:00.000000-05:00",
+    "session_id": "00000000-0000-0000-0000-0000000e5e01",
+    "attributes": {"client": "schema_test", "big": 12345678901234567890.5},
+    "detail": {"acquisition_system_code": "mabr", "sample_rate_hz": 24414.0625,
+               "duration_s": 12345678901234567890, "n_channels": "64.0",
+               "hardware_config": {"gain": 1.50}},
+    "outputs": [{"storage_root_id": %s, "relative_path": "RE1\\s1\\raw.rhd",
+                 "checksum": "%s", "size_bytes": 4096, "role": "raw", "format": "rhd",
+                 "artifact_id": "ac000000-0000-0000-0000-000000000001"}]} $r$,
+    (SELECT id FROM re_root), repeat('A', 64))::jsonb, repeat('D', 64)) AS r;
+SELECT pg_temp.assert((SELECT r->>'outcome' FROM re_out) = 'inserted'
+    AND (SELECT r->'outputs'->0->>'artifact_id' FROM re_out) = 'ac000000-0000-0000-0000-000000000001'
+    AND (SELECT (r->'outputs'->0->>'unchanged')::boolean FROM re_out) IS FALSE
+    AND (SELECT r->'skipped_inputs' FROM re_out) = '[]'
+    AND (SELECT r->'skipped_replaces' FROM re_out) = '[]',
+    'a first record is inserted and answers its output ids');
+SELECT pg_temp.assert(
+    (SELECT sample_rate_hz::text || '|' || duration_s::text || '|' || n_channels
+            || '|' || acquisition_system_code || '|' || modality || '|' || hardware_config::text
+       FROM lab.recording_event WHERE event_id = 'ec000000-0000-0000-0000-000000000001')
+    = '24414.0625|12345678901234567890|64|mabr|ephys|{"gain": 1.50}',
+    'numbers keep every digit and a column not given takes its default');
+SELECT pg_temp.assert(
+    (SELECT e.subject_id || '|' || (e.attributes->>'client_digest') || '|' || (e.attributes->>'big')
+            || '|' || (e.recorded_login = session_user)
+       FROM lab.event e WHERE e.event_id = 'ec000000-0000-0000-0000-000000000001')
+    = 'RE1|' || repeat('d', 64) || '|12345678901234567890.5|true',
+    'the subject comes from the session, the digest is kept in lower case, the login is stamped');
+SELECT pg_temp.assert(
+    (SELECT a.relative_path || '|' || a.checksum = 'RE1/s1/raw.rhd|' || repeat('a', 64)
+            AND a.subject_id = 'RE1' AND a.session_id = '00000000-0000-0000-0000-0000000e5e01'
+            AND a.produced_by_event_id = 'ec000000-0000-0000-0000-000000000001'
+            AND a.created_login = session_user
+       FROM lab.artifact a WHERE a.artifact_id = 'ac000000-0000-0000-0000-000000000001'),
+    'an output is filed as the database writes it, under the event''s subject and session');
+
+-- Sent again (also with the digest in another case): existing, nothing written.
+SELECT pg_temp.assert((SELECT count(*) FROM lab.event WHERE event_id = 'ec000000-0000-0000-0000-000000000001') = 1
+    AND lab.fn_record_event(format($r$ {
+    "event_id": "EC000000-0000-0000-0000-000000000001", "event_type": "recording",
+    "occurred_at": "2026-11-14T09:30:00.000000-05:00",
+    "session_id": "00000000-0000-0000-0000-0000000e5e01",
+    "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/raw.rhd", "checksum": "%s"}]} $r$,
+    (SELECT id FROM re_root), repeat('a', 64))::jsonb, repeat('d', 64))
+    = jsonb_build_object('event_id', 'ec000000-0000-0000-0000-000000000001', 'outcome', 'existing',
+        'outputs', jsonb_build_array(jsonb_build_object(
+            'artifact_id', 'ac000000-0000-0000-0000-000000000001', 'unchanged', false)),
+        'skipped_inputs', '[]'::jsonb, 'skipped_replaces', '[]'::jsonb)
+    AND (SELECT count(*) FROM lab.event) = (SELECT count(*) FROM lab.event)
+    AND (SELECT count(*) FROM lab.artifact WHERE produced_by_event_id = 'ec000000-0000-0000-0000-000000000001') = 1,
+    'the same record sent again is existing, answers the ids, and writes nothing');
+
+-- CLB01: the id is another record's.
+SELECT pg_temp.expect_state(format($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000001",
+        "event_type": "recording", "occurred_at": "2026-11-14T09:30:00-05:00"}', %L)$q$,
+    repeat('e', 64)), 'CLB01',
+    '^event ec000000-0000-0000-0000-000000000001 is in the database already as a different record');
+SELECT pg_temp.expect_state(format($q$
+    SELECT lab.fn_record_event('{"event_id": "00000000-0000-0000-0000-0000000000e1",
+        "event_type": "recording", "occurred_at": "2026-11-14T09:30:00-05:00"}', %L)$q$,
+    repeat('e', 64)), 'CLB01', 'digest none');
+
+-- An analysis that consumes the raw file, writes a new file, reuses one, and
+-- takes the place of another.
+SELECT pg_temp.rec(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-000000000002", "event_type": "analysis",
+    "occurred_at": "2026-11-14T10:00:00-05:00", "subject_id": "RE1",
+    "detail": {"pipeline_name": "extract", "code_version": "c677202",
+               "parameters": {"threshold": 4.5000000000000001},
+               "started_at": "2026-11-14T10:00:00-05:00", "finished_at": "2026-11-14T10:30:00-05:00",
+               "status": "succeeded"},
+    "inputs": [{"artifact_id": "ac000000-0000-0000-0000-000000000001", "role": "raw"}],
+    "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/spikes.mat", "checksum": "%s",
+                 "artifact_id": "ac000000-0000-0000-0000-000000000002", "role": "spikes"}]} $r$,
+    (SELECT id FROM re_root), repeat('b', 64))::jsonb, repeat('1', 64));
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.event_input WHERE event_id = 'ec000000-0000-0000-0000-000000000002'
+        AND artifact_id = 'ac000000-0000-0000-0000-000000000001' AND role = 'raw') = 1
+    AND (SELECT parameters::text FROM lab.analysis_event
+          WHERE event_id = 'ec000000-0000-0000-0000-000000000002') = '{"threshold": 4.5000000000000001}',
+    'an input edge is written and a jsonb number keeps its digits');
+
+-- The same bytes at the same path again: the row is reused, listed as unchanged.
+CREATE TEMP TABLE re_reuse AS
+SELECT lab.fn_record_event(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-000000000003", "event_type": "analysis",
+    "occurred_at": "2026-11-14T11:00:00-05:00", "subject_id": "RE1",
+    "outputs": [{"storage_root_id": %s, "relative_path": "RE1\\s1\\spikes.mat", "checksum": "%s",
+                 "artifact_id": "ac000000-0000-0000-0000-0000000000ff"}]} $r$,
+    (SELECT id FROM re_root), upper(repeat('b', 64)))::jsonb, repeat('2', 64)) AS r;
+SELECT pg_temp.assert(
+    (SELECT r->'outputs' FROM re_reuse)
+        = '[{"artifact_id": "ac000000-0000-0000-0000-000000000002", "unchanged": true}]'
+    AND (SELECT e.attributes->'unchanged_outputs' FROM lab.event e
+          WHERE e.event_id = 'ec000000-0000-0000-0000-000000000003')
+        = '["ac000000-0000-0000-0000-000000000002"]'
+    AND NOT EXISTS (SELECT 1 FROM lab.artifact WHERE produced_by_event_id = 'ec000000-0000-0000-0000-000000000003'),
+    'a file registered already is reused (paths and checksums as the database writes them) and listed');
+-- ... and sent again it still says so.
+SELECT pg_temp.assert(lab.fn_record_event(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-000000000003", "event_type": "analysis",
+    "occurred_at": "2026-11-14T11:00:00-05:00", "subject_id": "RE1",
+    "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/spikes.mat", "checksum": "%s"}]} $r$,
+    (SELECT id FROM re_root), repeat('b', 64))::jsonb, repeat('2', 64))
+    -> 'outputs' = '[{"artifact_id": "ac000000-0000-0000-0000-000000000002", "unchanged": true}]',
+    'existing reports a reused file as unchanged');
+
+-- Other bytes at the path take its place: the old row is recorded replaced.
+SELECT pg_temp.rec(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-000000000004", "event_type": "analysis",
+    "occurred_at": "2026-11-15T10:00:00-05:00", "subject_id": "RE1",
+    "detail": {"finished_at": "2026-11-15T10:30:00-05:00"},
+    "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/spikes.mat", "checksum": "%s",
+                 "artifact_id": "ac000000-0000-0000-0000-000000000004",
+                 "replaces": "ac000000-0000-0000-0000-000000000002"}]} $r$,
+    (SELECT id FROM re_root), repeat('c', 64))::jsonb, repeat('3', 64));
+SELECT pg_temp.assert(
+    (SELECT d.disposition || '|' || d.successor_artifact_id || '|' || d.occurred_at
+            || '|' || (d.recorded_login = session_user)
+       FROM lab.artifact_disposition d WHERE d.artifact_id = 'ac000000-0000-0000-0000-000000000002')
+    = 'replaced|ac000000-0000-0000-0000-000000000004|' || '2026-11-15T10:30:00-05:00'::timestamptz::text || '|true',
+    'a replaced file is recorded as of the run''s finished_at');
+SELECT pg_temp.assert(lab.fn_record_event(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-000000000004", "event_type": "analysis",
+    "occurred_at": "2026-11-15T10:00:00-05:00", "subject_id": "RE1",
+    "detail": {"finished_at": "2026-11-15T10:30:00-05:00"},
+    "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/spikes.mat", "checksum": "%s",
+                 "replaces": "ac000000-0000-0000-0000-000000000002"}]} $r$,
+    (SELECT id FROM re_root), repeat('c', 64))::jsonb, repeat('3', 64))->'skipped_replaces' = '[]',
+    'a replacement already recorded is not reported again');
+
+-- The same bytes back after a deletion: restored.
+INSERT INTO lab.artifact_disposition (artifact_id, disposition, occurred_at)
+VALUES ('ac000000-0000-0000-0000-000000000004', 'deleted', '2026-11-16 08:00-05');
+SELECT pg_temp.rec(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-000000000005", "event_type": "analysis",
+    "occurred_at": "2026-11-17T10:00:00-05:00", "subject_id": "RE1",
+    "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/spikes.mat", "checksum": "%s"}]} $r$,
+    (SELECT id FROM re_root), repeat('c', 64))::jsonb, repeat('4', 64));
+SELECT pg_temp.assert(
+    (SELECT d.disposition || '|' || d.occurred_at FROM lab.artifact_disposition_latest d
+      WHERE d.artifact_id = 'ac000000-0000-0000-0000-000000000004')
+    = 'restored|' || '2026-11-17T10:00:00-05:00'::timestamptz::text,
+    'a file written again after it was recorded as deleted is restored');
+
+-- Inputs and replacements the database does not have yet.
+SELECT pg_temp.expect_state(format($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000006",
+        "event_type": "analysis", "occurred_at": "2026-11-18T10:00:00-05:00", "subject_id": "RE1",
+        "inputs": [{"artifact_id": "ac000000-0000-0000-0000-0000000000a9"}]}', %L)$q$,
+    repeat('5', 64)), '23503');
+SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.event WHERE event_id = 'ec000000-0000-0000-0000-000000000006'),
+    'a refused record writes nothing');
+SELECT pg_temp.rec(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-000000000006", "event_type": "analysis",
+    "occurred_at": "2026-11-18T10:00:00-05:00", "subject_id": "RE1",
+    "inputs": [{"artifact_id": "ac000000-0000-0000-0000-000000000001"},
+               {"artifact_id": "ac000000-0000-0000-0000-0000000000a9"}],
+    "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/fig.png", "checksum": "%s",
+                 "artifact_id": "ac000000-0000-0000-0000-000000000006",
+                 "replaces": "ac000000-0000-0000-0000-0000000000b9"}]} $r$,
+    (SELECT id FROM re_root), repeat('6', 64))::jsonb, repeat('5', 64), true);
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.event_input WHERE event_id = 'ec000000-0000-0000-0000-000000000006') = 1
+    AND NOT EXISTS (SELECT 1 FROM lab.artifact_disposition
+                     WHERE successor_artifact_id = 'ac000000-0000-0000-0000-000000000006'),
+    'with p_skip_missing what is not there is left out');
+CREATE TEMP TABLE re_again AS
+SELECT lab.fn_record_event(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-000000000006", "event_type": "analysis",
+    "occurred_at": "2026-11-18T10:00:00-05:00", "subject_id": "RE1",
+    "inputs": [{"artifact_id": "ac000000-0000-0000-0000-000000000001"},
+               {"artifact_id": "ac000000-0000-0000-0000-0000000000a9"}],
+    "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/fig.png", "checksum": "%s",
+                 "replaces": "ac000000-0000-0000-0000-0000000000b9"}]} $r$,
+    (SELECT id FROM re_root), repeat('6', 64))::jsonb, repeat('5', 64), true) AS r;
+SELECT pg_temp.assert((SELECT r->>'outcome' FROM re_again) = 'existing'
+    AND (SELECT r->'skipped_inputs' FROM re_again) = '["ac000000-0000-0000-0000-0000000000a9"]'
+    AND (SELECT r->'skipped_replaces' FROM re_again) = '["ac000000-0000-0000-0000-0000000000b9"]',
+    'existing reports again what the first send left out');
+-- Once the input is registered and its edge added, it is no longer reported.
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum)
+VALUES ('ac000000-0000-0000-0000-0000000000a9', 'ec000000-0000-0000-0000-000000000001',
+        (SELECT id FROM re_root), 'RE1/s1/late.rhd', repeat('9', 64));
+INSERT INTO lab.event_input (event_id, artifact_id)
+VALUES ('ec000000-0000-0000-0000-000000000006', 'ac000000-0000-0000-0000-0000000000a9');
+SELECT pg_temp.assert(lab.fn_record_event(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-000000000006", "event_type": "analysis",
+    "occurred_at": "2026-11-18T10:00:00-05:00", "subject_id": "RE1",
+    "inputs": [{"artifact_id": "ac000000-0000-0000-0000-000000000001"},
+               {"artifact_id": "ac000000-0000-0000-0000-0000000000a9"}],
+    "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/fig.png", "checksum": "%s"}]} $r$,
+    (SELECT id FROM re_root), repeat('6', 64))::jsonb, repeat('5', 64))->'skipped_inputs' = '[]',
+    'an input that has its edge now is not reported');
+
+-- CLB04: a file only withdrawn rows describe.
+SELECT lab.fn_retract('artifact', 'ac000000-0000-0000-0000-000000000006', 'entered in error');
+SELECT pg_temp.assert(pg_temp.expect_detail(format($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000007",
+        "event_type": "analysis", "occurred_at": "2026-11-19T10:00:00-05:00", "subject_id": "RE1",
+        "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/fig.png", "checksum": "%s"}]}', %L)$q$,
+    (SELECT id FROM re_root), repeat('6', 64), repeat('7', 64)), 'CLB04', '^outputs\[0\]: no active row describes the file .*which was retracted')
+    LIKE '[{"field": "outputs[0]"%',
+    'a withdrawn file is refused, CLB04, with its reason');
+SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.event WHERE event_id = 'ec000000-0000-0000-0000-000000000007'),
+    'a file withdrawn: nothing was written');
+
+-- CLB02: everything wrong is reported together, before anything is written.
+CREATE TEMP TABLE re_bad AS
+SELECT pg_temp.expect_detail($q$
+    SELECT lab.fn_record_event('{"event_id": "not-a-uuid", "event_type": "analysis",
+        "occurred_at": "2026-11-14T09:30:00", "bogus": 1,
+        "attributes": {"client_digest": "x"},
+        "detail": {"started_at": "2026-11-14 09:30:00", "nope": 1, "status": 3},
+        "inputs": [{"artifact_id": "ac000000-0000-0000-0000-000000000001", "extra": 1},
+                   {"artifact_id": "ac000000-0000-0000-0000-000000000001"}],
+        "outputs": [{"storage_root_id": 1.5, "relative_path": "a\\b", "checksum": "ab", "size_bytes": 0.5},
+                    {"storage_root_id": 1, "relative_path": "a/b", "checksum": "ab", "checksum_algo": "crc"}]}',
+        'xyz')$q$, 'CLB02', '^the record cannot be stored: ') AS detail;
+SELECT pg_temp.assert(
+    (SELECT (SELECT array_agg(p->>'field' ORDER BY p->>'field') FROM jsonb_array_elements(detail::jsonb) p)
+       FROM re_bad)
+    = ARRAY['attributes', 'bogus', 'detail.nope', 'detail.started_at', 'detail.status', 'digest',
+            'event_id', 'inputs[0].extra', 'inputs[1].artifact_id', 'occurred_at',
+            'outputs[0].size_bytes', 'outputs[0].storage_root_id', 'outputs[1].checksum_algo'],
+    'a record with many problems reports them all, by name');
+SELECT pg_temp.assert(
+    (SELECT p->>'problem' FROM re_bad, jsonb_array_elements(detail::jsonb) p WHERE p->>'field' = 'occurred_at')
+    LIKE '%offset%'
+    AND (SELECT p->>'problem' FROM re_bad, jsonb_array_elements(detail::jsonb) p WHERE p->>'field' = 'outputs[0].size_bytes')
+    = 'must be a whole number (got 0.5)',
+    'the problems say what is wrong');
+SELECT pg_temp.expect_state($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000008", "event_type": "recording",
+        "occurred_at": "2026-11-14 09:30:00", "detail": {"n_channels": 64.6}}', repeat('8', 64))$q$,
+    'CLB02', 'occurred_at: must be a date and time that states its offset.*detail.n_channels: must be a whole number \(got 64.6\)');
+SELECT pg_temp.expect_state(format($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000008", "event_type": "behavior",
+        "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "RE1",
+        "outputs": [{"storage_root_id": %1$s, "relative_path": "a\\b", "checksum": "%2$s"},
+                    {"storage_root_id": %1$s, "relative_path": "a//./b", "checksum": "%3$s"}]}', repeat('8', 64))$q$,
+    (SELECT id FROM re_root), repeat('a', 64), repeat('b', 64)),
+    'CLB02', 'outputs\[1\].relative_path: names a file \(root and path\)');
+SELECT pg_temp.expect_state($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000008", "event_type": "behavior",
+        "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "RE1",
+        "detail": {"trials_completed": "12.5"}}', repeat('8', 64))$q$,
+    'CLB02', 'trials_completed: must be a whole number');
+SELECT pg_temp.expect_state($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000008", "event_type": "husbandry",
+        "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "RE1"}', repeat('8', 64))$q$,
+    'CLB02', 'detail.measure: is required');
+SELECT pg_temp.expect_state($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000008", "event_type": "birth",
+        "occurred_at": "2026-11-14T09:30:00-05:00"}', repeat('8', 64))$q$,
+    'CLB02', 'event_type: must be analysis, recording, behavior or husbandry');
+SELECT pg_temp.expect_state($q$
+    SELECT lab.fn_record_event('[1]', repeat('8', 64))$q$, 'CLB02', 'record: must be a JSON object');
+SELECT pg_temp.expect_state($q$
+    SELECT lab.fn_record_event(NULL, repeat('8', 64))$q$, 'CLB02', 'record: must be a JSON object');
+SELECT pg_temp.expect_state($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000008", "event_type": "behavior",
+        "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "RE1"}', 'abc')$q$,
+    'CLB02', 'digest: must be 32 to 128 hexadecimal digits');
+-- JSON null is "not given".
+CREATE TEMP TABLE re_null AS
+SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000008",
+    "event_type": "behavior", "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "RE1",
+    "session_id": null, "notes": null, "detail": {"task": "gap", "performance": "0.8750",
+    "trials_completed": 120, "stage": null}, "inputs": null, "outputs": null}', repeat('8', 64)) AS r;
+SELECT pg_temp.assert((SELECT r->>'outcome' FROM re_null) = 'inserted'
+    AND (SELECT performance::text || '|' || trials_completed FROM lab.behavior_event
+          WHERE event_id = 'ec000000-0000-0000-0000-000000000008') = '0.8750|120',
+    'JSON null members are not given; a number as text keeps its digits');
+
+-- A husbandry record needs an animal; the database's own check says so.
+SELECT pg_temp.expect_state($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000009", "event_type": "husbandry",
+        "occurred_at": "2026-11-14T09:30:00-05:00", "detail": {"measure": "weight", "weight_g": 21.5}}',
+        repeat('9', 64))$q$, '23514', 'event_subject_required_ck');
+CREATE TEMP TABLE re_husb AS
+SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000009",
+    "event_type": "husbandry", "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "RE2",
+    "recorded_at": "2026-11-14T10:00:00Z",
+    "detail": {"measure": "weight", "weight_g": 21.50}}', repeat('9', 64)) AS r;
+SELECT pg_temp.assert((SELECT r->>'outcome' FROM re_husb) = 'inserted'
+    AND (SELECT weight_g::text FROM lab.husbandry_event WHERE event_id = 'ec000000-0000-0000-0000-000000000009') = '21.50'
+    AND (SELECT recorded_at FROM lab.event WHERE event_id = 'ec000000-0000-0000-0000-000000000009')
+        = '2026-11-14T10:00:00Z'::timestamptz,
+    'a husbandry event with its weight is recorded as given');
+
+-- The tables' own checks apply, and a failure leaves nothing behind.
+SELECT pg_temp.expect_state(format($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-00000000000a", "event_type": "analysis",
+        "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "RE1",
+        "detail": {"status": "done"},
+        "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/x.mat", "checksum": "%s"}]}', %L)$q$,
+    (SELECT id FROM re_root), repeat('a', 62) || 'ff', repeat('a', 40)), '23514');
+SELECT pg_temp.expect_state(format($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-00000000000a", "event_type": "analysis",
+        "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "RE1",
+        "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/x.mat", "checksum": "%s", "role": "no such role"}]}', %L)$q$,
+    (SELECT id FROM re_root), repeat('a', 62) || 'ff', repeat('a', 40)), '23503');
+SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.event WHERE event_id = 'ec000000-0000-0000-0000-00000000000a')
+    AND NOT EXISTS (SELECT 1 FROM lab.artifact WHERE relative_path = 'RE1/s1/x.mat'),
+    'a record that fails part way leaves nothing behind');
+-- An output filed under another subject than its event's is the trigger's refusal.
+SELECT pg_temp.expect_state(format($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-00000000000b", "event_type": "analysis",
+        "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "RE1",
+        "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/y.mat", "checksum": "%s", "subject_id": "RE2"}]}', %L)$q$,
+    (SELECT id FROM re_root), repeat('b', 62) || 'ff', repeat('b', 40)), 'P0001', 'artifact is filed under subject');
+-- A path the database cannot store is its own error.
+SELECT pg_temp.expect_state(format($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-00000000000b", "event_type": "analysis",
+        "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "RE1",
+        "outputs": [{"storage_root_id": %s, "relative_path": "RE1/s1/a?b.mat", "checksum": "%s"}]}', %L)$q$,
+    (SELECT id FROM re_root), repeat('b', 62) || 'ff', repeat('b', 40)), '23514', 'artifact_path_ck');
+
+-- A LIMIT 0 probe around the call writes nothing (client metadata probes).
+SELECT * FROM (SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-00000000000c",
+    "event_type": "behavior", "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "RE1"}',
+    repeat('c', 64)) AS r) as temp LIMIT 0;
+SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.event WHERE event_id = 'ec000000-0000-0000-0000-00000000000c'),
+    'a LIMIT 0 probe around lab.fn_record_event writes nothing');
+
+-- Its helpers pin the search path, and the write function is not SECURITY DEFINER.
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'lab'
+        AND p.proname IN ('fn_record_event', 'fn_record_members', 'fn_record_value_check',
+                          'fn_record_file_state')
+        AND NOT p.prosecdef
+        AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']) = 4,
+    'the record-event functions pin search_path and run with the caller''s privileges');
+
+-- ---------------------------------------------------------------------------
 -- Client metadata probes
 -- ---------------------------------------------------------------------------
--- MATLAB's Database Toolbox learns a result's column types by first sending a
+-- A client's database driver (MATLAB's Database Toolbox) learns a result's column types by first sending a
 -- statement as "SELECT * FROM (<statement>) as temp LIMIT 0". Such a probe
 -- around a call of a write function must write nothing.
 CREATE TEMP TABLE probe_before AS

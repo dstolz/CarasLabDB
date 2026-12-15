@@ -6,19 +6,15 @@ to a shared lab server. It complements [`deployment-windows.md`](deployment-wind
 that guide is about *installing* the system; this one is about *proving it works*.
 
 The goal of local testing is a throwaway `lab` database on `localhost` that you
-can create, exercise end-to-end through both the MATLAB class and the GUI, then
+can create, exercise end-to-end, then
 drop — repeatedly — without touching production data. The schema, the
 privileges, the Python tools and the MCP server have
 automated tests (`tests/schema_test.sql`, `tests/roles_test.sql`,
 `tests/check_verify_artifacts.py`, `tests/check_backup_restore.py`,
 `tests/check_lab_data.py`, `tests/check_nas_import_parsing.py`,
 `tests/check_import_nas_files.py`, `mcp-server/tests/`), which CI (`.github/workflows/tests.yml`) runs on
-PostgreSQL 14, 15, 16 and 17. The MATLAB class and GUI have a
-`matlab.unittest` suite in `tests/matlab/` (§2.7), which CI runs on Linux in
-MATLAB R2024b, R2025a and the latest release; beyond it, "testing" them here
-means a disciplined manual walkthrough with explicit pass/fail checks.
-
-Before the first real use of the MATLAB class and GUI, also work through [matlab-first-run-checklist.md](matlab-first-run-checklist.md): CI runs the MATLAB tests on Linux only, and most of the GUI is not covered by any automated test.
+PostgreSQL 14, 15, 16 and 17. The clients and the MATLAB app are tested in
+their own repositories.
 
 The parts this guide covers and how each is tested:
 
@@ -27,14 +23,13 @@ The parts this guide covers and how each is tested:
 | PostgreSQL schema (`design_docs/schema.sql`) | DDL loads; append-only triggers, views, and lineage function behave | — |
 | Privileges (`design_docs/grants.sql`) | Members of `lab_rw` / `lab_ro` can do exactly what they should | — |
 | Tools (`tools/`) | Backup, restore and file verification work against `lab_test`; the NAS importer reads its fixture trees and registers them in a database of its own | — |
-| MATLAB interface (`@CarasLabDB`) + GUI (`@CarasLabDBApp`) | Connect, insert every event type, retrieve, supersede, retract, variables, read-only SQL guard | Yes |
 | Web dashboard (`web/lab-dashboard.html`) | Renders from in-page synthetic data | No |
 
 The read-only MCP server (`mcp-server/`) has its own verification steps — stand
 up `lab_test` with §1 below, then follow `mcp-server/README.md` ("Verify") and
 `design_docs/mcp-server.md` §7.
 
-Commands are **PowerShell** unless the block is labelled `matlab` or `sql`.
+Commands are **PowerShell** unless the block is labelled `sql`.
 
 > Some steps below — starting/restarting the PostgreSQL service, or setting a
 > **machine-wide** `PATH` — need elevated rights. If a command fails with an
@@ -49,12 +44,11 @@ Everything runs on one Windows 11 box:
 
 - **PostgreSQL 14+** installed and the service running (`Get-Service postgresql*`).
 - `psql`, `createdb`, `dropdb`, `pg_dump` on `PATH` (see `deployment-windows.md` §1.1).
-- **MATLAB R2024b+** with **Database Toolbox**.
 - **Python** (optional) if you want to serve the dashboard over HTTP.
 - The repo checked out at a stable path, e.g. `C:\src\CarasLabDB`.
 
 Use a **test-only database name** (`lab_test` below) so you never risk running
-these destructive steps against a real `lab` database. Point MATLAB and the GUI
+these destructive steps against a real `lab` database. Point everything
 at `lab_test` for the whole exercise.
 
 ### 0.1 If `createdb` / `psql` aren't recognized
@@ -231,8 +225,9 @@ The two normalizers are worth knowing about because they *accept* input a
 strict reading of the constraints would reject: a `relative_path` written
 Windows-style as `G-0421\sess01` is stored as `G-0421/sess01`, and an
 upper-case checksum is stored lower-cased. Both need a project/subject fixture
-to demonstrate, so they are exercised in §2 through the MATLAB layer rather
-than with a standalone `psql` command here.
+to demonstrate, so they are exercised by `tests/schema_test.sql` (the
+`lab.fn_record_event` section) rather than with a standalone `psql` command
+here.
 
 The scripted version of these checks, and of most of §1.3, is
 `tests/schema_test.sql`. It runs in one transaction that it rolls back, so it
@@ -253,7 +248,7 @@ psql -U postgres -d lab_test -c "SELECT * FROM lab.fn_check_integrity();"
 
 ### 1.3 Seed a person and verify the append-only invariant (the most important schema test)
 
-First seed one `person` row. The MATLAB and GUI tests in §2–§3 connect *as* this
+First seed one `person` row. A client connects *as* this
 person (`PersonEmail = "test@local"`), so it has to exist; `ON CONFLICT` keeps the
 step safe to re-run:
 
@@ -354,8 +349,8 @@ psql -h localhost -U test_rw -d lab_test -c "UPDATE lab.event SET notes = 'x' WH
 
 **Pass:** the first prints `test@local` (the login is mapped to the person,
 which is what fills `recorded_by` when a client names nobody); the second
-fails with `permission denied for table event`. Use `test_rw` for the MATLAB
-tests below rather than `postgres`.
+fails with `permission denied for table event`. Use `test_rw` for a client
+rather than `postgres`.
 
 The scripted version is `tests/roles_test.sql`: it creates throw-away
 logins in `lab_rw` and `lab_ro`, acts as them, and checks everything a
@@ -554,346 +549,19 @@ throw-away roles and drops everything again. Its run as the owner role (given
 (default `localhost`), so `pg_hba.conf` must accept a password there; it is
 left out with `--pg-exec`.
 
-### 1.6 Test the Python and R clients
+## 2. The clients are tested in CarasLabDB-client
 
-The Python client (`python/`) and the R client (`r/caraslabdb/`) have the
-MATLAB class's methods ([python-r-clients.md](python-r-clients.md)). Three
-checks, the first without a database:
+The MATLAB, Python and R clients are not in this repository, and neither are
+their tests. CarasLabDB-client tests them against a database set up from this
+repository's `schema.sql` and `grants.sql` (it reads them from a checkout
+named by `CARASLABDB_SERVER_DIR`); nothing here needs a client. What this
+repository tests of the client's write path is the database function it calls,
+`lab.fn_record_event` (`tests/schema_test.sql`, `tests/roles_test.sql`,
+`tests/check_schema_concurrency.py`).
 
-```sh
-python tests/check_clients.py          # check_clients: OK (98 methods, in MATLAB, Python and R)
-```
+## 3. The MATLAB app is tested in CarasLabDB-app
 
-It reads the three sources as text and fails when a public method of the
-MATLAB class is missing from the Python or the R client, or takes other
-arguments there. A method added to `@CarasLabDB` therefore has to be added
-to both clients (or listed in that script with the reason it is not).
-
-The clients' own tests write to the database they are given, so each gets a
-scratch database with the schema and the grants, and a superuser login (one
-test creates a throw-away login in `lab_rw` and drops it):
-
-```sh
-createdb lab_pyclient
-psql -X -q -v ON_ERROR_STOP=1 -d lab_pyclient -f design_docs/schema.sql -f design_docs/grants.sql
-pip install -e "python[test]"
-CARASLABDB_TEST_DB=lab_pyclient python -m pytest python/tests
-
-createdb lab_rclient
-psql -X -q -v ON_ERROR_STOP=1 -d lab_rclient -f design_docs/schema.sql -f design_docs/grants.sql
-R CMD INSTALL r/caraslabdb             # needs DBI, RPostgres, R6, jsonlite, digest
-CARASLABDB_TEST_DB=lab_rclient Rscript tests/run_r_client_tests.R
-```
-
-Without `CARASLABDB_TEST_DB` only the tests that need no database run
-(values, tags, names, JSON, checksums). With it, both suites call every
-method: each event type, artifacts and files registered from a path,
-lineage, verifications, dispositions and moves, corrections (values carried
-exactly, inputs, files and tags taken over), `record_event` sent twice,
-tags and their filters, variables, retraction, the husbandry batch, the
-scan-directory methods as the owner and as a member of `lab_rw`, the
-read-only query, and the walkthroughs `examples/caraslabdb_demo.py` and
-`examples/caraslabdb_demo.R`. They compare what was stored as text
-(`weight_g::text`, timestamps to the microsecond, JSON), not what the client
-reads back.
-
-CI runs the Python suite on every PostgreSQL version and the R suite with
-RPostgres on PostgreSQL 16, both on Linux. Neither has been run on Windows
-or macOS: check `add_artifact_from_file` there by hand, as
-[python-r-clients.md](python-r-clients.md) §9 describes. The R tests can also
-run through a connection opened by the RPostgreSQL package
-(`CARASLABDB_TEST_DRIVER=RPostgreSQL`), for a computer without RPostgres;
-CI does not use that.
-
----
-
-## 2. Test the MATLAB interface (`@CarasLabDB`)
-
-### 2.1 Confirm the toolchain
-
-```matlab
-ver                                  % MATLAB >= 24.2 (R2024b)
-license('test','Database_Toolbox')   % 1 = licensed
-exist('postgresql')                  % 2 = native interface present
-```
-
-If `exist('postgresql')` is `0`, install Database Toolbox before continuing —
-the class raises `CarasLabDB:noDatabaseToolbox` at construction without it.
-
-### 2.2 Put the class folders on the path
-
-Add the **repo root** (the parent of `@CarasLabDB`), never the `@`-folder itself:
-
-```matlab
-addpath('C:\src\CarasLabDB');
-% savepath;   % only if you want it to persist; for a test rig you can skip
-```
-
-### 2.3 Connection smoke test
-
-```matlab
-db = CarasLabDB( ...
-    Username     = "test_rw", ...
-    Password     = "test-pw", ...
-    Server       = "localhost", ...
-    Port         = 5432, ...
-    DatabaseName = "lab_test", ...
-    PersonEmail  = "test@local");     % optional: test_rw is mapped to this person (§1.4)
-assert(db.isOpen())
-```
-
-**Pass:** constructs without error and `isOpen()` is true. Common failures and
-what they mean:
-
-- `CarasLabDB:connectionFailed` — wrong server/port/credentials, DB not running,
-  or (on a server) a missing `pg_hba.conf` rule.
-- `CarasLabDB:personNotFound` — no `person` row matches `PersonEmail`; seed one
-  (§1.3 did this) or use `addPerson` / `setPerson`.
-
-### 2.4 End-to-end walkthrough
-
-Run `examples/carasLabDB_demo.m`, editing the connection block at the top to
-point at `localhost` / `lab_test` / `test_rw`. It exercises the full path the
-real system depends on:
-
-1. Reference/lookup rows (`addStorageRoot`, `addProbe`).
-2. Project + members + project artifacts.
-3. Subject and session.
-4. A **recording** event and its raw `artifact`.
-5. An **analysis** event that consumes the raw artifact (`addEventInput`) and
-   produces a spikes artifact — this builds the provenance DAG.
-6. Retrieval via the `get*` methods (defaulting to the `*_active` views).
-7. `artifactLineage(spikesId, Direction="up")` — walks the lineage function.
-8. **Tagging**: `setTag` / `addTag` / `getEntityTags` / `findByTags` and the
-   `Tags=` filter on `getArtifacts` / `getSubjects`.
-9. A **supersede** correction on a husbandry (weight) event, proving append-only
-   corrections work end-to-end; the event's `qc:pass` tag is carried to the
-   correction.
-
-**Pass:** the script runs to completion, the `disp()` outputs show the rows you
-inserted, `lineage` shows the raw file as an ancestor of the spikes file, and the
-supersede prints `weight event … superseded by …`.
-
-### 2.5 Exercise the remaining event types
-
-The demo covers recording, analysis, and husbandry. To test the full surface,
-insert one of **each** event type so every detail table and its
-`(event_id, event_type)` composite-FK path is covered:
-
-```matlab
-db.addBirthEvent(...);      db.addSurgeryEvent(...);
-db.addBehaviorEvent(...);   db.addEndpointEvent(...);
-db.addHistologyEvent(...);  % plus recording/analysis/husbandry from the demo
-```
-
-Fill required Name=Value args per each method's `arguments` block. **Pass:** each
-insert returns an event id and appears in `db.getEvents(SubjectId=...)`.
-
-### 2.6 Verify the read-only SQL guard
-
-The ad-hoc query path must refuse writes. Confirm a `SELECT` works and a write is
-rejected:
-
-```matlab
-n = db.runQuery("SELECT count(*) AS n FROM lab.event_active;");   % works
-% This must error (syntactic guard and/or READ ONLY transaction):
-try
-    db.runReadOnlyQuery("INSERT INTO lab.person(full_name,email) VALUES('x','y@z');");
-    error("guard failed — write was allowed");
-catch ME
-    fprintf("read-only guard rejected write as expected: %s\n", ME.message);
-end
-```
-
-**Pass:** the `SELECT` returns a count; the `INSERT` is rejected.
-
-### 2.7 Automated tests (`tests/matlab`)
-
-The class and the GUI have a `matlab.unittest` suite. `TagTests` covers tag
-syntax, the vocabulary, assigning tags, the tag filters (checked against
-`lab.fn_find_by_tags`), carry-forward on correction, subject rename, argument
-validation, transactions, and `examples/carasLabDB_demo.m`. `VariableTests`
-covers variables, retraction, the person-from-login mapping, the husbandry
-batch and file registration. `ScanDirectoryTests` covers the methods for the
-list of NAS directories searched for new files (`getScanDirectories`,
-`addScanDirectory`, `updateScanDirectory`, `getScanRuns`, `getScanFiles`,
-`canEditScanDirectories`) and the database's refusals reaching the caller.
-`ProtocolTests` covers the breeding colony and protocol methods
-(`getBreederPairs`, `getLitters`, `getProtocols`, `assignProtocol`,
-`withdrawProtocolAssignment`, `getProtocolAssignments`, `getProtocolUsage`).
-`TagGuiTests` drives `CarasLabDBApp`'s browse filters, tag editor, variables
-editor and "Scan directories" dialog (read-only for a member; the owner adds
-and edits a directory) with `matlab.uitest`.
-
-CI runs the whole suite on Linux in MATLAB R2024b, R2025a and the latest
-release (the `matlab` job of `.github/workflows/tests.yml`; its entry point is
-`tests/run_matlab_tests.m`). It does not run on Windows there, so run it once
-on a lab workstation as below.
-
-It does not use `lab_test`. Its shared fixture, `LabScratchDb`, creates a
-database `lab_mtest`, applies `schema.sql` and `grants.sql`, adds a
-non-superuser login in `lab_rw` (so the grants are exercised), and drops all of
-it again afterwards. That needs a login allowed to create databases and roles,
-so the database tests are opt-in:
-
-```matlab
-setenv("CARASLABDB_MTEST_ADMIN", "postgres")                  % CREATEDB + CREATEROLE
-setenv("CARASLABDB_MTEST_ADMIN_PASSWORD", "...")              % unless trust / pgpass
-setenv("CARASLABDB_MTEST_PGBIN", "C:\Program Files\PostgreSQL\16\bin")  % if psql is not on the PATH
-results = runtests("tests/matlab")
-```
-
-On Windows, `tests\Run-MatlabTests.ps1` runs the same tests in a MATLAB on a
-desktop of its own that is never shown, so the windows `TagGuiTests` opens do
-not come over yours (`-Visible` to watch), with a log, a timeout, and a stop
-if a dialog waits for a person:
-
-```powershell
-tests\Run-MatlabTests.ps1 -Admin postgres                       # everything
-tests\Run-MatlabTests.ps1 -Admin postgres TagGuiTests/project*  # some tests
-tests\Run-MatlabTests.ps1                                       # no database
-```
-
-`CARASLABDB_MTEST_HOST` and `CARASLABDB_MTEST_PORT` default to `localhost` and
-`5432`. Use a development server, never the lab's production one; the fixture
-will not touch an existing `lab_mtest` it did not create. Without
-`CARASLABDB_MTEST_ADMIN`, or without Database Toolbox, the database tests are
-reported as Incomplete and only the database-free ones run
-(`runtests("tests/matlab", Tag="NoDatabase")`, which works on any supported
-release). `TagGuiTests` opens and closes the app's windows for about four
-minutes; do not interact with them while it runs. It saves your
-`CarasLabDBApp` preferences first and restores them afterwards. The fixture
-runs `psql`; on Linux it does so without MATLAB's own library path, with no
-pager and with no input, because MATLAB runs commands on a pseudo-terminal.
-
-**Pass:** no failures. The suite cannot press real keys (`matlab.uitest` has
-no key-press gesture), so it tests each shortcut through the window's
-`KeyPressFcn`. Check by hand that Ctrl+T works from the keyboard and, in the
-tag editor, Ctrl+Enter, Ctrl+S, Delete, Ctrl+R, Esc and Ctrl+?, that
-Enter in the editor's Value box moves focus to Add or Set, and that
-Ctrl+Shift+D opens "Scan directories" (and Ctrl+S, Ctrl+N, Ctrl+R and Esc
-work in it).
-
-**The toolboxes that use `+labclient`.** With a checkout of a toolbox that
-records through the package at hand (epsych2, ephys_analysis), check its calls
-against the package as it is here. This needs Python only, no MATLAB:
-
-```bash
-python tests/check_consumers.py --self-test
-python tests/check_consumers.py ../epsych2 ../ephys_analysis
-```
-
-**Pass:** `0 problems` for each. A problem names the toolbox's file and line
-and what does not fit (no such member, a private one, an option the method
-does not declare). A toolbox with no reference at all is a warning: nothing of
-it was checked.
-
-### 2.8 Clean up
-
-```matlab
-delete(db);   % closes the connection this object opened
-```
-
----
-
-## 3. Test the GUI (`@CarasLabDBApp`)
-
-With the class folders already on the path and `lab_test` populated by §2:
-
-```matlab
-app = CarasLabDBApp();          % Option A: opens a login dialog
-% app = CarasLabDBApp(db);      % Option B: reuse an already-open connection
-```
-
-Log in against `localhost` / `lab_test` / `test_rw`, then verify each surface
-(mirrors `examples/carasLabDBApp_demo.m`):
-
-- [ ] Subjects / Sessions / Events / Artifacts tabs populate with the rows §2 inserted.
-- [ ] Quick subject search (substring and regex) filters the table.
-- [ ] Column filters in Exact / Contains / Regex / Range modes work.
-- [ ] "Active only" toggles between `*_active` views and full history (superseded
-      rows appear when unchecked).
-- [ ] "Export → WS" copies the visible table into the base workspace.
-- [ ] "Add Event" opens a type-aware form and inserts.
-- [ ] Select a row → "Edit / Supersede" performs an append-only correction.
-- [ ] The Tags field (e.g. `stage:preprocessed`) filters the table; Ctrl+T on a
-      selected row opens the tag editor.
-- [ ] Ctrl+L on a selected row opens the variables editor; a value set there
-      appears in `lab.variable_current`.
-- [ ] Ctrl+Delete retracts the selected event or artifact (with a reason); it
-      leaves the table while "Active only" is on.
-- [ ] Ctrl+H opens the daily husbandry grid and writes the day's weights in
-      one go; Ctrl+I shows the integrity report.
-- [ ] Ctrl+Shift+P opens the project editor: Save details adds the project
-      (name, protocol IDs, start date, description, notes), then a person
-      with a role and a link can be added to it; the Projects tab lists it,
-      and Ctrl+D on its row opens the same editor.
-- [ ] In the integrity report, a missing file's finding (move a registered
-      file to another folder of its storage root and run
-      `tools/verify_artifacts.py` first): Find files… (Ctrl+F) with the
-      root's folder finds it at its new path; Record… asks, then writes a
-      `moved` disposition, the file's row at its new path and an `ok` check;
-      the finding is gone after the report refreshes. File… (Ctrl+Shift+F)
-      on such a finding opens the disposition dialog for that artifact.
-- [ ] **Missing-file recovery, as a lab member would do it** (the GUI tests
-      in `TagGuiTests` drive every step below except the progress window's
-      Stop and the hand-off from Locate file to the search, which are
-      checked here). Register a file, then move it to another folder of its
-      storage root (and rename it). On the Artifacts tab select it and press
-      Locate file… (Ctrl+O): the window says "Recording not found at its
-      expected location." and shows the file name, animal, session,
-      experiment and original location; Show technical details adds the
-      artifact id and checksum. Find this file (Ctrl+F) opens "Find missing
-      files" with the storage location and the file's old folder filled in;
-      Search finds nothing there when the file moved to a sibling folder
-      ("No match ... Try a wider folder"); Look in folder above (Ctrl+Up),
-      Search: "Verified match". Update location… shows the original and new
-      location and says the file is not moved, renamed, modified or deleted;
-      Update location, then the summary says "File location successfully
-      updated." with the history row's time and login. Close: the
-      file-location window now says the file is at its expected location
-      and that its move was recorded. Check the file's bytes and
-      modification time are unchanged.
-- [ ] Recovery, what must not happen: unplug the network (or give a mount
-      folder that does not exist): Locate file says the storage location
-      cannot be reached, "has NOT been reported missing", and offers no
-      search. Start a search on a large folder and press Stop in the
-      progress window while listing (nothing is read; the results stay as
-      they were) and while reading (the status line starts "Search
-      incomplete: the search was stopped", and a missing file with nothing
-      found says "Search incomplete", not "No match"). Make two identical
-      copies: both rows say "Multiple matches", and the confirmation warns
-      and asks "Use this copy". Edit or delete the found file between the
-      search and Update location: nothing is written and the row says to
-      search again.
-- [ ] Find files with a file-name pattern (e.g. `\.dat$`): only matching
-      names are read; an invalid pattern such as `(` is refused before
-      anything is read. On a large folder the progress window counts folders
-      and files while listing, then fills by bytes read with the file name,
-      time taken and time left; Stop ends the search, and the status line
-      says what was listed, read and found.
-- [ ] "Scan directories…" (Ctrl+Shift+D) lists the directories of
-      `lab.scan_directory` with their schedule. As `test_rw` the top line says
-      the list is read-only and every control that writes is disabled. As the
-      schema owner: New (Ctrl+N), choose a root and a layout, a path, an
-      interval of 1 hour and hours `01:00` to `05:00`, Ctrl+S: the directory is
-      listed in `report` mode and selected. A start such as `25:00` is refused
-      under the form and nothing is written; a path nested in another
-      directory's is refused with the database's message. After a run of
-      `tools/import_nas_files.py` on it, the Runs tab lists the run, "Held
-      files" lists what is held with its reason code, and its root, path,
-      layout and time zone are disabled with a tooltip.
-- [ ] Ctrl+? lists the shortcuts.
-- [ ] "Custom SQL" tab runs a `SELECT`/`WITH` query and **rejects** a write.
-- [ ] Closing the window persists preferences (reopen: fields remembered, password not).
-
-```matlab
-delete(app);
-```
-
-**Pass:** all boxes tick. The GUI is a thin front end over the class, so if §2
-passed, failures here are UI-layer issues (form specs, filter WHERE building),
-not data-layer.
+The desktop app has its own repository and its own tests and walkthrough.
 
 ---
 
@@ -1034,8 +702,8 @@ service worker) needs HTTPS or one of those, and the page says on its
       text that matches no tag adds nothing and says where a tag is made.
       Save: the entry's row shows the tags and the CSV has them under
       `Tags`. *Tags* on the row takes one off and adds another without a
-      correction; *Correct* brings the tags back into the form. In MATLAB,
-      `db.getEvents(Tags="hardware_issue")` finds the entry.
+      correction; *Correct* brings the tags back into the form. A client's tag filter
+      (`hardware_issue`) finds the entry.
 - [ ] *(browser check, except a corrected value)*
       Plot: with three or more entries on a form, *Plot over sessions*
       draws the number field, one point per entry in order of session time,
@@ -1057,8 +725,8 @@ service worker) needs HTTPS or one of those, and the page says on its
       refused with the reason; `68.40` with a note and Enter saves: the card
       and the % of baseline at the top of the form change at once, the
       typed value is still there, and *Change…* again lists `68.40` first,
-      with the note. With the dialog open, set the baseline from MATLAB
-      (`setVariable("subject", id, "baseline weight", 70)`), then save in
+      with the note. With the dialog open, set the baseline from a client
+      (`fn_set_variable('subject', id, 'baseline weight', 70)`), then save in
       the dialog: it refuses and shows `70`.
 - [ ] *(browser check: the colours and percentages at each value, and `55` after a reload; the rest by hand)*
       Weight against the baseline: build a template with a number field in
@@ -1070,14 +738,14 @@ service worker) needs HTTPS or one of those, and the page says on its
       on record. Set the session time before the latest weight on record:
       the card ignores the typed value. Save `55`: the card stays red after
       a reload, and *Latest weight* at the top of the form shows `55 g ·
-      78.6% of baseline`. Record a later weight of `66` in MATLAB's
-      husbandry grid and reopen the subject: the card is no longer coloured.
+      78.6% of baseline`. Record a later weight of `66` as a husbandry
+      event (`lab.fn_record_event`, or the app's grid) and reopen the subject: the card is no longer coloured.
       On a database where `baseline weight` was defined without units
-      (`setVariable("subject", id, "baseline weight", 70)` before anything
-      else), the card still colours, and says *the baseline has no units:
+      (`lab.fn_set_variable('subject', id, 'baseline weight', 70)` before
+      anything else), the card still colours, and says *the baseline has no units:
       taken as g*.
 - [ ] *(browser check, in SQL)*
-      `checkIntegrity()` in MATLAB (or `SELECT * FROM lab.fn_check_integrity()`)
+      `SELECT * FROM lab.fn_check_integrity()`
       reports no `observation_invalid`.
 
 ### 4.2 Project and subject pages
@@ -1128,29 +796,15 @@ Run top to bottom against `lab_test` before you deploy to a server:
       passes on a fresh scratch database (§1.4).
 - [ ] Backup, `--check` and restore succeed, and `check_backup_restore.py` /
       `check_verify_artifacts.py` / `check_lab_data.py` print OK (§1.5).
-- [ ] `check_clients.py` prints OK, and the Python and R clients' tests pass
-      against their scratch databases (§1.6).
-- [ ] MATLAB `ver` / `Database_Toolbox` / `exist('postgresql')` all check out.
-- [ ] `CarasLabDB(...)` connects to `localhost`/`lab_test` and `isOpen()`.
-- [ ] `carasLabDB_demo.m` runs end-to-end; lineage and supersede work.
-- [ ] Every event type inserts and retrieves.
-- [ ] Tags: `setTag` replaces a `stage`, `findByTags` / `Tags=` find it, and a
-      superseded event's correction carries its tags.
-- [ ] Variables: `setVariable` then `getVariables` shows the value, a second
-      `setVariable` updates it (`History=true` shows both), and a superseded
-      event's correction carries its variables; `retractEvent` hides an event
-      from `getEvents`; `checkIntegrity()` returns a table.
-- [ ] `runtests("tests/matlab")` passes with `CARASLABDB_MTEST_ADMIN` set (§2.7).
-- [ ] Read-only SQL guard rejects a write from both the class and the GUI.
-- [ ] `CarasLabDBApp` browses, filters, exports, adds, and supersedes.
+- [ ] `lab.fn_record_event` section of `schema_test.sql` passes, and
+      `check_schema_concurrency.py` prints OK.
 - [ ] `lab-dashboard.html` renders with no console errors; the Tags filter
       (`#`) narrows the tables; the project and subject pages pass their
       checklist (§4.2).
 - [ ] `check_forms_server.py` prints OK (§1.5), `check_forms_page.py`
       prints OK and the forms page passes the rest of its checklist (§4.1).
 - [ ] `check_nas_import_parsing.py` and `check_import_nas_files.py` print OK
-      (§1.5), and the "Scan directories" dialog passes its checklist item
-      (§3).
+      (§1.5).
 
 ---
 
@@ -1175,10 +829,10 @@ substitutions:
    (`deployment-windows.md` §1.2–§1.3), and (for a shared
    server) enable network access — `listen_addresses`, `pg_hba.conf`, firewall —
    per `deployment-windows.md` §1.5.
-2. Point MATLAB and the GUI at the server hostname/IP instead of `localhost`, and
+2. Point the clients and the app at the server hostname/IP instead of `localhost`, and
    each person's own login (see `deployment-windows.md` §1.4).
 
-Re-run the §2.3 connection smoke test and the §2.4 walkthrough (against a
+Connect a client (CarasLabDB-client) and record a test event (against a
 **scratch** subject you can leave in place or supersede) from a researcher
 workstation to confirm network + `pg_hba.conf` work end-to-end. Then seed the real
 `person` and reference rows and hand it to users.

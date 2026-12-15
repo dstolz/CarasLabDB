@@ -10,19 +10,19 @@ sessions does each animal have" — without opening MATLAB or the dashboard.
 and writes are blocked in layers rather than by any single mechanism: no tool
 writes or accepts SQL, the connection is opened read-only at the session
 level, every query runs inside a rolled-back `SET TRANSACTION READ ONLY`
-transaction (same defense pattern as `@CarasLabDB/runReadOnlyQuery.m`), and
+transaction, and
 the server should connect as a login that inherits the `SELECT`-only group
 role `lab_ro` (see [`design_docs/mcp-server.md`](../design_docs/mcp-server.md)
 §2 and §5). On connecting it warns on stderr if its role can write.
 
-It is a fourth, independent interface to the same `lab` schema, alongside
-`@CarasLabDB/` (MATLAB class), `@CarasLabDBApp/` (MATLAB GUI), and `web/`
-(dashboard). It shares no code with those — only the schema and the
+It is an independent, read-only interface to the same `lab` schema, alongside
+`web/` (the dashboards and the forms page) and the clients (CarasLabDB-client).
+It shares no code with those — only the schema and the
 env-var-driven connection convention already used by `web/live/server.py`.
 
 ## What's exposed
 
-Read tools mirroring `@CarasLabDB`'s `get*` method surface:
+Read tools over the schema's tables, views and functions:
 
 - **Reference/lookup**: `get_species`, `get_storage_roots`, `get_probes`,
   `get_pipelines`, `get_event_types`, `get_artifact_roles`,
@@ -180,8 +180,7 @@ To remove it: `claude mcp remove caraslabdb`.
 ## Verify
 
 1. Stand up `lab_test` per `design_docs/testing-locally.md` §1 and seed a
-   bit of data (either the manual steps there, or `examples/carasLabDB_demo.m`
-   via MATLAB).
+   bit of data (the manual steps there).
 2. Smoke-test tools directly with the MCP Inspector before wiring up a full
    conversation:
    ```powershell

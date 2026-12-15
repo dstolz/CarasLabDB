@@ -39,10 +39,10 @@ From launch on (design_docs/migrations/launch/ exists) it checks:
   whose default is the clock (now() and the like). Rows a migration wrote to
   row_history are reported, not compared: a fresh install has none.
 
-The client constants are CarasLabDB.SchemaVersionExpected, the MCP server's
-db.SCHEMA_VERSION, the Python client's SCHEMA_VERSION_EXPECTED, the R
-client's schema_version_expected and the forms server's SCHEMA_VERSION, read
-as text: each must be found exactly once.
+The version constants of this repository are the MCP server's
+db.SCHEMA_VERSION and the forms server's SCHEMA_VERSION, read as text: each
+must be found exactly once. (The clients' constants are in CarasLabDB-client;
+a change they must follow is a pull request there.)
 
 --self-test proves the checker on fixtures in a temporary folder (a launched
 schema frozen with --freeze-launch in a throw-away git repository, a
@@ -93,14 +93,8 @@ DIFF_LINES_SHOWN = 1000
 
 # (what, file relative to the repository, pattern whose group 1 is the version)
 CLIENT_CONSTANTS = (
-    ("CarasLabDB.SchemaVersionExpected (MATLAB class)", "@CarasLabDB/CarasLabDB.m",
-     r"^\s*SchemaVersionExpected\s*=\s*([0-9]+)\b"),
     ("db.SCHEMA_VERSION (MCP server)", "mcp-server/src/caraslabdb_mcp/db.py",
      r"^SCHEMA_VERSION\s*=\s*([0-9]+)\s*$"),
-    ("SCHEMA_VERSION_EXPECTED (Python client)", "python/src/caraslabdb/_base.py",
-     r"^\s*SCHEMA_VERSION_EXPECTED\s*=\s*([0-9]+)\s*$"),
-    ("schema_version_expected (R client)", "r/caraslabdb/R/client.R",
-     r"^\s*schema_version_expected\s*=\s*([0-9]+)\s*,\s*$"),
     ("SCHEMA_VERSION (forms server)", "web/forms/server.py",
      r"^SCHEMA_VERSION\s*=\s*([0-9]+)\s*$"),
 )

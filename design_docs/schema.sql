@@ -27,7 +27,7 @@ CREATE SCHEMA IF NOT EXISTS lab;
 -- One row per applied schema version; the current version is max(version).
 -- This file installs the current version directly; after launch, an existing
 -- database is brought up to date by the scripts in design_docs/migrations/,
--- each of which inserts its own row. Clients (the CarasLabDB MATLAB class, the MCP server)
+-- each of which inserts its own row. Clients (CarasLabDB-client, the MCP server)
 -- read max(version) at connect time and warn when it is not the version they
 -- were written for -- a client with hard-coded column lists can otherwise
 -- return wrong data against a changed schema rather than failing.
@@ -2173,7 +2173,7 @@ CREATE TRIGGER trg_tag_namespace_guard
     FOR EACH ROW EXECUTE FUNCTION lab.fn_tag_namespace_guard();
 
 -- Enforce the namespace policy on every assignment, however it is written
--- (lab.fn_tag, a raw INSERT from psql, MATLAB, the GUI), so all clients share
+-- (lab.fn_tag, a raw INSERT from psql, a client, the app), so all clients share
 -- one semantics. Rejected:
 --   * a tag that is not registered, or (for 'add') is retired;
 --   * an entity kind outside the namespace's applies_to;
@@ -2642,7 +2642,7 @@ CREATE TRIGGER trg_variable_guard
     FOR EACH ROW EXECUTE FUNCTION lab.fn_variable_guard();
 
 -- Enforce the definition on every value row, however it is written
--- (lab.fn_set_variable, a raw INSERT, MATLAB, the GUI). Rejected: a variable
+-- (lab.fn_set_variable, a raw INSERT, a client, the app). Rejected: a variable
 -- that is not defined; an entity kind outside its applies_to; a number where
 -- the variable holds text or the reverse; an 'unset' of a variable the
 -- entity has no current value for. A row whose entity columns do not match
@@ -4451,8 +4451,8 @@ BEGIN
 END;
 $$;
 
--- The single definition of tag-filter semantics, used by the MATLAB getters,
--- the GUI and the MCP server: does entity (p_kind, p_id) carry
+-- The single definition of tag-filter semantics, used by the clients' getters,
+-- the app and the MCP server: does entity (p_kind, p_id) carry
 --   every tag in p_all, at least one tag in p_any, and no tag in p_none?
 -- Each token is canonicalised like a stored tag (so a bare token means
 -- 'tag:<token>'), and 'ns:*' matches any current tag in namespace ns. A NULL
@@ -6109,6 +6109,646 @@ BEGIN
 END;
 $$;
 
+-- ---------------------------------------------------------------------------
+-- Recording an event with its detail row, inputs and output files
+-- ---------------------------------------------------------------------------
+-- lab.fn_record_event is the write path of an analysis, recording, behavior or
+-- husbandry event together with the files it consumed and produced: the
+-- clients (MATLAB, Python, R, and through them every program that records
+-- work while the database may be out of reach) check their arguments, call it
+-- and return its answer; none of its rules about tables is in a client.
+--
+-- p_record is one JSON object (a member that is absent or JSON null is "not
+-- given", the column's default applies):
+--   event_id      uuid, minted by the caller (required)
+--   event_type    analysis | recording | behavior | husbandry (required)
+--   occurred_at   when it happened, a time that states its offset (required)
+--   recorded_at, subject_id, session_id, recorded_by, notes, attributes
+--   detail        {column of lab.<type>_event: value}; the columns are the fixed
+--                 list of the type below, never a caller's key used as a name
+--   inputs        [{artifact_id, role}]
+--   outputs       [{storage_root_id, relative_path, checksum, and optionally
+--                   artifact_id, checksum_algo, size_bytes, role, format,
+--                   subject_id, session_id, attributes, replaces}]
+-- p_digest is 32 to 128 hexadecimal digits, kept in lower case as
+-- attributes.client_digest: the same record always has the same digest and a
+-- different one another. The answer:
+--   {event_id, outcome: inserted | existing,
+--    outputs: [{artifact_id, unchanged}] (in the order given),
+--    skipped_inputs: [uuid], skipped_replaces: [uuid]}
+--
+-- In one transaction, all or nothing:
+--   1. The event's id is looked up under an advisory lock per id, so a second
+--      sender of the same record waits for the first and is told 'existing',
+--      never given a key violation. An event with this digest is this record
+--      sent before: nothing is written and what the first send left out is
+--      reported again (skipped_inputs: inputs the event has no edge to yet;
+--      skipped_replaces: 'replaces' rows with no 'replaced' disposition naming
+--      a version of the output's row), so a sender that lost the first answer
+--      can still add them. An event with another digest, or none, is another
+--      record under that id: CLB01, nothing written.
+--   2. Each output file is looked up by (storage root, path as
+--      lab.fn_normalized_path writes it, checksum). A file registered already
+--      with those bytes keeps its active row (unchanged: true; the event lists
+--      the rows in attributes.unchanged_outputs); one whose rows are all
+--      withdrawn (retracted, or corrected to describe another file) is CLB04,
+--      never reused and never registered a second time.
+--   3. The event and its detail row. 4. Its input edges; with p_skip_missing
+--      an input the database does not have is left out and listed in
+--      skipped_inputs (add it later), otherwise it is the foreign key's error.
+--   5. The new output files, produced by the event; one that names no subject
+--      or session takes the event's as stored, one that names others is
+--      refused by trg_artifact_matches_event.
+--   6. What became of files the outputs took the place of, as of the run's
+--      finished_at (else occurred_at): an output's 'replaces' row is recorded
+--      'replaced' by it (with p_skip_missing a row the database does not have
+--      is listed in skipped_replaces), and a file registered already that had
+--      been recorded as gone is 'restored'.
+--
+-- Errors it raises itself, the reason being the message: CLB01 the id is
+-- another record's; CLB02 the record is not valid, DETAIL a JSON array of
+-- {"field", "problem"} (a time without its offset, a fraction in a
+-- whole-number column, a member that is not one of the lists above, a
+-- reserved attributes key, a duplicate input or output: all of them reported
+-- together, before anything is locked or written); CLB04 an output's file is
+-- registered only by withdrawn rows. The messages begin as follows, and that is
+-- part of the interface (the R client has no SQLSTATE and tells them apart
+-- by it; no other error the function raises begins like one of these):
+--   CLB02 'the record cannot be stored: '
+--   CLB01 'event <uuid> is in the database already as a different record'
+--   CLB04 'outputs[N]: no active row describes the file '
+-- Anything else is the constraint's or
+-- trigger's own error. Array members are named by their position from 0
+-- ('outputs[0].checksum').
+--
+-- Locks, always in this order, so two senders cannot wait for each other in a
+-- circle (and the writers that take the triggers' locks one at a time never
+-- hold one while waiting for these): the event's id; the provenance lock of
+-- trg_event_input_acyclic (when there are inputs); then the file locks of
+-- trg_artifact_unique_active and trg_artifact_disposition_policy for every
+-- file the record names, sorted by key. The triggers take the same locks again
+-- as they fire, which costs nothing. A column holds every digit it is given:
+-- numbers are read from the JSON text, never through a double. SECURITY
+-- INVOKER: it writes with the caller's own privileges (lab_ro is refused at
+-- the first INSERT).
+
+-- One value of a record, held to the kind of its column: o_value is what the
+-- column takes (text, a whole number or number as text exactly as given, a
+-- uuid in lower case, a time as given, an object as it is), o_problem why it
+-- cannot be. A time must state its offset (the session's zone would otherwise
+-- decide what it means); a whole-number column refuses a fraction, never
+-- rounds.
+CREATE OR REPLACE FUNCTION lab.fn_record_value_check(
+    p_kind text, p_value jsonb, OUT o_value jsonb, OUT o_problem text
+) LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_type text := jsonb_typeof(p_value);
+    v_text text := p_value #>> '{}';
+    v_n    numeric;
+    c_num  constant text := '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$';
+BEGIN
+    CASE p_kind
+        WHEN 'text' THEN
+            IF v_type = 'string' THEN o_value := p_value;
+            ELSE o_problem := 'must be text'; END IF;
+        WHEN 'uuid' THEN
+            IF v_type = 'string' AND v_text ~
+                 '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN
+                o_value := to_jsonb(lower(v_text));
+            ELSE o_problem := 'must be a uuid'; END IF;
+        WHEN 'object' THEN
+            IF v_type = 'object' THEN o_value := p_value;
+            ELSE o_problem := 'must be a JSON object'; END IF;
+        WHEN 'array' THEN
+            IF v_type = 'array' THEN o_value := p_value;
+            ELSE o_problem := 'must be a JSON array'; END IF;
+        WHEN 'numeric' THEN
+            IF v_type IN ('number', 'string') AND v_text ~ c_num THEN
+                PERFORM v_text::numeric;
+                o_value := to_jsonb(v_text);
+            ELSE o_problem := 'must be a number (a JSON number, or its digits as text)'; END IF;
+        WHEN 'smallint', 'integer', 'bigint' THEN
+            IF v_type IN ('number', 'string') AND v_text ~ c_num THEN
+                v_n := v_text::numeric;
+                IF v_n <> trunc(v_n) THEN
+                    o_problem := format('must be a whole number (got %s)', v_text);
+                ELSE
+                    o_value := to_jsonb(CASE p_kind
+                                            WHEN 'smallint' THEN v_n::smallint::text
+                                            WHEN 'integer'  THEN v_n::integer::text
+                                            ELSE v_n::bigint::text END);
+                END IF;
+            ELSE o_problem := 'must be a whole number'; END IF;
+        WHEN 'timestamptz' THEN
+            IF v_type <> 'string' THEN
+                o_problem := 'must be a time as text';
+            ELSIF v_text !~ ('^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}'
+                             '(:[0-9]{2}([.][0-9]+)?)?(Z|z|[+-][0-9]{2}(:?[0-9]{2})?)$') THEN
+                o_problem := 'must be a date and time that states its offset from UTC, '
+                             'e.g. 2026-11-14T09:30:00-05:00';
+            ELSE
+                PERFORM v_text::timestamptz;
+                o_value := p_value;
+            END IF;
+        ELSE
+            RAISE EXCEPTION 'lab.fn_record_value_check: unknown kind %', p_kind;
+    END CASE;
+    RETURN;
+EXCEPTION WHEN data_exception THEN
+    o_value := NULL;
+    o_problem := format('is not a valid %s (out of range, or not a real date)', p_kind);
+END;
+$$;
+
+-- The members of one JSON object of a record, checked against a list of
+-- [name, kind, required]: o_clean holds the values that passed (as
+-- lab.fn_record_value_check gives them), o_problems the JSON array of
+-- {"field", "problem"} for the rest. A member that is not in the list is
+-- refused by name; JSON null is "not given".
+CREATE OR REPLACE FUNCTION lab.fn_record_members(
+    p_obj jsonb, p_spec jsonb, p_prefix text, OUT o_clean jsonb, OUT o_problems jsonb
+) LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_pre text := CASE WHEN p_prefix = '' THEN '' ELSE p_prefix || '.' END;
+    v_key text;
+    v_s   jsonb;
+    v_v   jsonb;
+    c     record;
+BEGIN
+    o_clean := '{}'::jsonb;
+    o_problems := '[]'::jsonb;
+    IF p_obj IS NULL OR jsonb_typeof(p_obj) <> 'object' THEN
+        o_problems := jsonb_build_array(jsonb_build_object(
+            'field', CASE WHEN p_prefix = '' THEN 'record' ELSE p_prefix END,
+            'problem', 'must be a JSON object'));
+        RETURN;
+    END IF;
+    FOR v_key IN
+        SELECT j FROM jsonb_object_keys(p_obj) j
+        WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p_spec) e WHERE e->>0 = j)
+        ORDER BY j COLLATE "C"
+    LOOP
+        o_problems := o_problems || jsonb_build_array(jsonb_build_object(
+            'field', v_pre || v_key, 'problem', 'is not a member that is accepted here'));
+    END LOOP;
+    FOR v_s IN SELECT e FROM jsonb_array_elements(p_spec) e LOOP
+        v_v := nullif(p_obj -> (v_s->>0), 'null'::jsonb);
+        IF v_v IS NULL THEN
+            IF (v_s->>2)::boolean THEN
+                o_problems := o_problems || jsonb_build_array(jsonb_build_object(
+                    'field', v_pre || (v_s->>0), 'problem', 'is required'));
+            END IF;
+            CONTINUE;
+        END IF;
+        SELECT k.o_value, k.o_problem INTO c
+        FROM lab.fn_record_value_check(v_s->>1, v_v) k;
+        IF c.o_problem IS NOT NULL THEN
+            o_problems := o_problems || jsonb_build_array(jsonb_build_object(
+                'field', v_pre || (v_s->>0), 'problem', c.o_problem));
+        ELSE
+            o_clean := o_clean || jsonb_build_object(v_s->>0, c.o_value);
+        END IF;
+    END LOOP;
+END;
+$$;
+
+-- The state of the file (storage root, path, checksum) among the artifact
+-- rows: the row in force ('active'), or none ('none'), or the row that stands
+-- for it though it is not ('retracted', 'superseded' by o_superseded_by). The
+-- path is compared as the database writes it. Of several rows the one in
+-- force first, then the newest.
+CREATE OR REPLACE FUNCTION lab.fn_record_file_state(
+    p_root smallint, p_path text, p_checksum text,
+    OUT o_artifact_id uuid, OUT o_state text, OUT o_superseded_by uuid
+) LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    SELECT v.artifact_id,
+           CASE WHEN v.is_current THEN 'active'
+                WHEN v.is_retracted THEN 'retracted' ELSE 'superseded' END,
+           v.superseded_by
+      INTO o_artifact_id, o_state, o_superseded_by
+    FROM lab.artifact_version v
+    WHERE v.storage_root_id = p_root
+      AND v.relative_path = lab.fn_normalized_path(p_path)
+      AND v.checksum = lower(btrim(p_checksum))
+    ORDER BY v.is_current DESC, (v.superseded_by IS NULL) DESC, v.created_at DESC, v.artifact_id
+    LIMIT 1;
+    IF NOT FOUND THEN
+        o_artifact_id := NULL;
+        o_state := 'none';
+        o_superseded_by := NULL;
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lab.fn_record_event(
+    p_record       jsonb,
+    p_digest       text,
+    p_skip_missing boolean DEFAULT false
+) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_skip      boolean := coalesce(p_skip_missing, false);
+    v_problems  jsonb := '[]'::jsonb;
+    v_probs     jsonb;
+    v_top       jsonb;
+    v_dtl       jsonb := '{}'::jsonb;
+    v_ins       jsonb := '[]'::jsonb;      -- the checked inputs
+    v_outs      jsonb := '[]'::jsonb;      -- the checked outputs
+    v_clean     jsonb;
+    v_raw       jsonb;
+    v_spec      jsonb;
+    v_el        jsonb;
+    v_o         jsonb;
+    v_i         integer;
+    v_n         integer;
+    v_digest    text := lower(p_digest);
+    v_id        uuid;
+    v_type      text;
+    v_occurred  timestamptz;
+    v_by        uuid;
+    v_attrs     jsonb;
+    v_seen      text[] := '{}';
+    v_seen_ids  text[] := '{}';
+    v_w         text;
+    v_stored    text;
+    v_unch      jsonb;
+    v_res       jsonb := '[]'::jsonb;
+    v_skip_in   jsonb := '[]'::jsonb;
+    v_skip_rep  jsonb := '[]'::jsonb;
+    v_aids      uuid[];
+    v_same      boolean[];
+    v_aid       uuid;
+    v_state     text;
+    v_next      uuid;
+    v_keys      text[] := '{}';
+    v_key       text;
+    v_r         uuid;
+    v_subject   text;
+    v_session   uuid;
+    v_done_at   timestamptz;
+    v_latest    text;
+    v_present   boolean;
+    v_problem_text text;
+BEGIN
+    -- ---- the record's shape: everything is reported together ---------------
+    SELECT m.o_clean, m.o_problems INTO v_top, v_probs
+    FROM lab.fn_record_members(p_record, '[
+        ["event_id", "uuid", true], ["event_type", "text", true],
+        ["occurred_at", "timestamptz", true], ["recorded_at", "timestamptz", false],
+        ["subject_id", "text", false], ["session_id", "uuid", false],
+        ["recorded_by", "uuid", false], ["notes", "text", false],
+        ["attributes", "object", false], ["detail", "object", false],
+        ["inputs", "array", false], ["outputs", "array", false]]'::jsonb, '') m;
+    v_problems := v_problems || v_probs;
+
+    IF p_digest IS NULL OR v_digest !~ '^[0-9a-f]{32,128}$' THEN
+        v_problems := v_problems || jsonb_build_array(jsonb_build_object(
+            'field', 'digest', 'problem', 'must be 32 to 128 hexadecimal digits'));
+    END IF;
+
+    v_type := v_top->>'event_type';
+    IF v_type IS NOT NULL AND v_type NOT IN ('analysis', 'recording', 'behavior', 'husbandry') THEN
+        v_problems := v_problems || jsonb_build_array(jsonb_build_object(
+            'field', 'event_type',
+            'problem', 'must be analysis, recording, behavior or husbandry'));
+        v_type := NULL;
+    END IF;
+
+    IF v_top ? 'attributes' AND v_top->'attributes' ?| ARRAY['client_digest', 'unchanged_outputs'] THEN
+        v_problems := v_problems || jsonb_build_array(jsonb_build_object(
+            'field', 'attributes',
+            'problem', 'client_digest and unchanged_outputs are set by the database, not given'));
+    END IF;
+
+    -- The detail columns of each type: the one list (name, kind).
+    v_raw := nullif(p_record -> 'detail', 'null'::jsonb);
+    IF v_type IS NOT NULL AND (v_raw IS NULL OR jsonb_typeof(v_raw) = 'object') THEN
+        v_spec := CASE v_type
+            WHEN 'analysis' THEN '[
+                ["pipeline_id", "uuid", false], ["pipeline_name", "text", false],
+                ["code_version", "text", false], ["parameters", "object", false],
+                ["environment", "object", false], ["started_at", "timestamptz", false],
+                ["finished_at", "timestamptz", false], ["status", "text", false]]'
+            WHEN 'recording' THEN '[
+                ["acquisition_system_code", "text", false], ["probe_id", "uuid", false],
+                ["modality", "text", false], ["sample_rate_hz", "numeric", false],
+                ["n_channels", "integer", false], ["duration_s", "numeric", false],
+                ["stimulus_protocol", "text", false], ["hardware_config", "object", false]]'
+            WHEN 'behavior' THEN '[
+                ["task", "text", false], ["paradigm", "text", false], ["stage", "text", false],
+                ["trials_completed", "integer", false], ["performance", "numeric", false],
+                ["reward", "text", false]]'
+            ELSE '[
+                ["measure", "text", true], ["weight_g", "numeric", false],
+                ["water_ml", "numeric", false], ["health_status", "text", false]]'
+            END::jsonb;
+        SELECT m.o_clean, m.o_problems INTO v_dtl, v_probs
+        FROM lab.fn_record_members(coalesce(v_raw, '{}'::jsonb), v_spec, 'detail') m;
+        v_problems := v_problems || v_probs;
+    END IF;
+
+    -- inputs
+    IF jsonb_typeof(v_top->'inputs') = 'array' THEN
+        v_i := 0;
+        FOR v_raw IN SELECT e FROM jsonb_array_elements(v_top->'inputs') e LOOP
+            SELECT m.o_clean, m.o_problems INTO v_clean, v_probs
+            FROM lab.fn_record_members(v_raw,
+                '[["artifact_id", "uuid", true], ["role", "text", false]]'::jsonb,
+                format('inputs[%s]', v_i)) m;
+            v_problems := v_problems || v_probs;
+            IF v_clean ? 'artifact_id' THEN
+                IF v_clean->>'artifact_id' = ANY (v_seen_ids) THEN
+                    v_problems := v_problems || jsonb_build_array(jsonb_build_object(
+                        'field', format('inputs[%s].artifact_id', v_i),
+                        'problem', 'names an artifact the inputs name already'));
+                END IF;
+                v_seen_ids := v_seen_ids || (v_clean->>'artifact_id');
+            END IF;
+            v_ins := v_ins || jsonb_build_array(v_clean);
+            v_i := v_i + 1;
+        END LOOP;
+    END IF;
+
+    -- outputs: a file is named once, by root and path as the database writes it
+    v_seen_ids := '{}';
+    IF jsonb_typeof(v_top->'outputs') = 'array' THEN
+        v_i := 0;
+        FOR v_raw IN SELECT e FROM jsonb_array_elements(v_top->'outputs') e LOOP
+            SELECT m.o_clean, m.o_problems INTO v_clean, v_probs
+            FROM lab.fn_record_members(v_raw, '[
+                ["storage_root_id", "smallint", true], ["relative_path", "text", true],
+                ["checksum", "text", true], ["artifact_id", "uuid", false],
+                ["checksum_algo", "text", false], ["size_bytes", "bigint", false],
+                ["role", "text", false], ["format", "text", false],
+                ["subject_id", "text", false], ["session_id", "uuid", false],
+                ["attributes", "object", false], ["replaces", "uuid", false]]'::jsonb,
+                format('outputs[%s]', v_i)) m;
+            v_problems := v_problems || v_probs;
+            IF v_clean ? 'checksum_algo'
+               AND v_clean->>'checksum_algo' NOT IN ('sha256', 'md5', 'blake3') THEN
+                v_problems := v_problems || jsonb_build_array(jsonb_build_object(
+                    'field', format('outputs[%s].checksum_algo', v_i),
+                    'problem', 'must be sha256, md5 or blake3'));
+            END IF;
+            IF v_clean ? 'storage_root_id' AND v_clean ? 'relative_path' THEN
+                v_w := (v_clean->>'storage_root_id') || ':' ||
+                       lab.fn_normalized_path(v_clean->>'relative_path');
+                IF v_w = ANY (v_seen) THEN
+                    v_problems := v_problems || jsonb_build_array(jsonb_build_object(
+                        'field', format('outputs[%s].relative_path', v_i),
+                        'problem', 'names a file (root and path) the outputs name already'));
+                END IF;
+                v_seen := v_seen || v_w;
+            END IF;
+            IF v_clean ? 'artifact_id' THEN
+                IF v_clean->>'artifact_id' = ANY (v_seen_ids) THEN
+                    v_problems := v_problems || jsonb_build_array(jsonb_build_object(
+                        'field', format('outputs[%s].artifact_id', v_i),
+                        'problem', 'names an artifact the outputs name already'));
+                END IF;
+                v_seen_ids := v_seen_ids || (v_clean->>'artifact_id');
+            END IF;
+            v_outs := v_outs || jsonb_build_array(v_clean);
+            v_i := v_i + 1;
+        END LOOP;
+    END IF;
+
+    IF jsonb_array_length(v_problems) > 0 THEN
+        SELECT string_agg(p->>'field' || ': ' || (p->>'problem'), '; ')
+          INTO v_problem_text FROM jsonb_array_elements(v_problems) p;
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB02',
+            MESSAGE = format('the record cannot be stored: %s', v_problem_text),
+            DETAIL  = v_problems::text;
+    END IF;
+
+    v_id       := (v_top->>'event_id')::uuid;
+    v_occurred := (v_top->>'occurred_at')::timestamptz;
+    v_by       := (v_top->>'recorded_by')::uuid;
+    v_n        := jsonb_array_length(v_outs);
+
+    -- ---- 1. this record sent before, or another record under this id ------
+    -- One sender of an id at a time: the second waits for the first's commit
+    -- and finds the event.
+    PERFORM pg_advisory_xact_lock(hashtextextended(
+        concat_ws(':', 'lab.record_event', v_id), 0));
+
+    SELECT e.attributes->>'client_digest', e.attributes->'unchanged_outputs'
+      INTO v_stored, v_unch
+    FROM lab.event e WHERE e.event_id = v_id;
+    IF FOUND THEN
+        IF v_stored IS DISTINCT FROM v_digest THEN
+            RAISE EXCEPTION USING
+                ERRCODE = 'CLB01',
+                MESSAGE = format('event %s is in the database already as a different record '
+                                 '(digest %s, not %s)',
+                                 v_id, coalesce(v_stored, 'none'), v_digest),
+                HINT    = 'Nothing was written. A record changed after it was sent is a '
+                          'correction: send it with a new event id.';
+        END IF;
+        FOR v_i IN 0 .. v_n - 1 LOOP
+            v_o := v_outs->v_i;
+            SELECT s.o_artifact_id, s.o_state INTO v_aid, v_state
+            FROM lab.fn_record_file_state((v_o->>'storage_root_id')::smallint,
+                                          v_o->>'relative_path', v_o->>'checksum') s;
+            IF v_state <> 'active' THEN
+                v_aid := NULL;
+            END IF;
+            v_res := v_res || jsonb_build_array(jsonb_build_object(
+                'artifact_id', v_aid,
+                'unchanged', v_aid IS NOT NULL AND coalesce(v_unch ? v_aid::text, false)));
+            -- a "replaces" row still not recorded as replaced by the output
+            v_r := (v_o->>'replaces')::uuid;
+            IF v_r IS NOT NULL AND v_r IS DISTINCT FROM v_aid
+               AND NOT (v_aid IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM lab.artifact_disposition d
+                        WHERE d.artifact_id = v_r AND d.disposition = 'replaced'
+                          AND d.successor_artifact_id IN
+                              (SELECT x FROM lab.fn_artifact_versions(v_aid) x))) THEN
+                v_skip_rep := v_skip_rep || jsonb_build_array(v_r);
+            END IF;
+        END LOOP;
+        -- an input the event still has no edge to
+        FOR v_i IN 0 .. jsonb_array_length(v_ins) - 1 LOOP
+            IF NOT EXISTS (SELECT 1 FROM lab.event_input ei
+                           WHERE ei.event_id = v_id
+                             AND ei.artifact_id = (v_ins->v_i->>'artifact_id')::uuid) THEN
+                v_skip_in := v_skip_in || jsonb_build_array(v_ins->v_i->>'artifact_id');
+            END IF;
+        END LOOP;
+        RETURN jsonb_build_object('event_id', v_id, 'outcome', 'existing', 'outputs', v_res,
+                                  'skipped_inputs', v_skip_in, 'skipped_replaces', v_skip_rep);
+    END IF;
+
+    -- ---- locks: provenance, then every file the record names, by key ------
+    IF jsonb_array_length(v_ins) > 0 THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('lab.event_input', 0));
+    END IF;
+    FOR v_i IN 0 .. v_n - 1 LOOP
+        v_o := v_outs->v_i;
+        v_w := concat_ws(':', v_o->>'storage_root_id', lab.fn_normalized_path(v_o->>'relative_path'),
+                         lower(btrim(v_o->>'checksum')));
+        v_keys := v_keys || ('lab.artifact:' || v_w) || ('lab.artifact_disposition:' || v_w);
+        IF v_o ? 'replaces' THEN
+            SELECT 'lab.artifact_disposition:' ||
+                   concat_ws(':', a.storage_root_id, a.relative_path, a.checksum)
+              INTO v_key
+            FROM lab.artifact a WHERE a.artifact_id = (v_o->>'replaces')::uuid;
+            IF v_key IS NOT NULL THEN
+                v_keys := v_keys || v_key;
+            END IF;
+        END IF;
+    END LOOP;
+    FOR v_key IN SELECT d.k FROM (SELECT DISTINCT k FROM unnest(v_keys) k) d ORDER BY d.k COLLATE "C" LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(v_key, 0));
+    END LOOP;
+
+    -- ---- 2. output files registered already -------------------------------
+    v_aids := array_fill(NULL::uuid, ARRAY[v_n]);
+    v_same := array_fill(false, ARRAY[v_n]);
+    FOR v_i IN 0 .. v_n - 1 LOOP
+        v_o := v_outs->v_i;
+        SELECT s.o_artifact_id, s.o_state, s.o_superseded_by INTO v_aid, v_state, v_next
+        FROM lab.fn_record_file_state((v_o->>'storage_root_id')::smallint,
+                                      v_o->>'relative_path', v_o->>'checksum') s;
+        IF v_state = 'active' THEN
+            v_aids[v_i + 1] := v_aid;
+            v_same[v_i + 1] := true;
+        ELSIF v_state <> 'none' THEN
+            v_problem_text := format(
+                'no active row describes the file %s (storage root %s, checksum %s); it is '
+                'registered only by artifact %s, which %s. A withdrawn row is not reused and '
+                'the file cannot be registered a second time',
+                v_o->>'relative_path', v_o->>'storage_root_id', lower(btrim(v_o->>'checksum')),
+                v_aid, CASE v_state WHEN 'retracted' THEN 'was retracted'
+                                    ELSE format('was superseded by artifact %s', v_next) END);
+            RAISE EXCEPTION USING
+                ERRCODE = 'CLB04',
+                MESSAGE = format('outputs[%s]: %s', v_i, v_problem_text),
+                DETAIL  = jsonb_build_array(jsonb_build_object(
+                              'field', format('outputs[%s]', v_i),
+                              'problem', v_problem_text))::text,
+                HINT    = 'To register it again, supersede that row''s current version.';
+        END IF;
+    END LOOP;
+
+    -- ---- 3. the event and its detail row ----------------------------------
+    v_attrs := coalesce(v_top->'attributes', '{}'::jsonb)
+               || jsonb_build_object('client_digest', v_digest);
+    IF true = ANY (v_same) THEN
+        v_attrs := v_attrs || jsonb_build_object('unchanged_outputs',
+            (SELECT jsonb_agg(to_jsonb(a.id::text) ORDER BY a.ord)
+             FROM unnest(v_aids, v_same) WITH ORDINALITY a(id, same, ord) WHERE a.same));
+    END IF;
+    INSERT INTO lab.event (event_id, event_type, subject_id, session_id, occurred_at,
+                           recorded_at, recorded_by, notes, attributes)
+    VALUES (v_id, v_type, v_top->>'subject_id', (v_top->>'session_id')::uuid, v_occurred,
+            coalesce((v_top->>'recorded_at')::timestamptz, now()), v_by,
+            v_top->>'notes', v_attrs);
+
+    -- Static statements: the columns are fixed here, the caller's members only
+    -- give values (a column not given is NULL, or its default where it has one).
+    IF v_type = 'analysis' THEN
+        INSERT INTO lab.analysis_event (event_id, pipeline_id, pipeline_name, code_version,
+                                        parameters, environment, started_at, finished_at, status)
+        SELECT v_id, r.pipeline_id, r.pipeline_name, r.code_version,
+               coalesce(r.parameters, '{}'::jsonb), r.environment, r.started_at,
+               r.finished_at, r.status
+        FROM jsonb_populate_record(NULL::lab.analysis_event, v_dtl) r;
+    ELSIF v_type = 'recording' THEN
+        INSERT INTO lab.recording_event (event_id, acquisition_system_code, probe_id, modality,
+                                         sample_rate_hz, n_channels, duration_s,
+                                         stimulus_protocol, hardware_config)
+        SELECT v_id, r.acquisition_system_code, r.probe_id, coalesce(r.modality, 'ephys'),
+               r.sample_rate_hz, r.n_channels, r.duration_s, r.stimulus_protocol,
+               r.hardware_config
+        FROM jsonb_populate_record(NULL::lab.recording_event, v_dtl) r;
+    ELSIF v_type = 'behavior' THEN
+        INSERT INTO lab.behavior_event (event_id, task, paradigm, stage, trials_completed,
+                                        performance, reward)
+        SELECT v_id, r.task, r.paradigm, r.stage, r.trials_completed, r.performance, r.reward
+        FROM jsonb_populate_record(NULL::lab.behavior_event, v_dtl) r;
+    ELSE
+        INSERT INTO lab.husbandry_event (event_id, measure, weight_g, water_ml, health_status)
+        SELECT v_id, r.measure, r.weight_g, r.water_ml, r.health_status
+        FROM jsonb_populate_record(NULL::lab.husbandry_event, v_dtl) r;
+    END IF;
+
+    -- ---- 4. its input edges ------------------------------------------------
+    FOR v_i IN 0 .. jsonb_array_length(v_ins) - 1 LOOP
+        v_el := v_ins->v_i;
+        v_r := (v_el->>'artifact_id')::uuid;
+        IF v_skip AND NOT EXISTS (SELECT 1 FROM lab.artifact a WHERE a.artifact_id = v_r) THEN
+            v_skip_in := v_skip_in || jsonb_build_array(v_el->>'artifact_id');
+        ELSE
+            INSERT INTO lab.event_input (event_id, artifact_id, role)
+            VALUES (v_id, v_r, v_el->>'role');
+        END IF;
+    END LOOP;
+
+    -- ---- 5. the new output files -------------------------------------------
+    SELECT e.subject_id, e.session_id INTO v_subject, v_session
+    FROM lab.event e WHERE e.event_id = v_id;
+    FOR v_i IN 0 .. v_n - 1 LOOP
+        IF v_same[v_i + 1] THEN
+            CONTINUE;
+        END IF;
+        v_o := v_outs->v_i;
+        INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id,
+                                  relative_path, checksum, checksum_algo, size_bytes, role,
+                                  format, subject_id, session_id, created_by, attributes)
+        VALUES (coalesce((v_o->>'artifact_id')::uuid, gen_random_uuid()), v_id,
+                (v_o->>'storage_root_id')::smallint, v_o->>'relative_path', v_o->>'checksum',
+                coalesce(v_o->>'checksum_algo', 'sha256'), (v_o->>'size_bytes')::bigint,
+                v_o->>'role', v_o->>'format',
+                coalesce(v_o->>'subject_id', v_subject),
+                coalesce((v_o->>'session_id')::uuid, v_session),
+                v_by, coalesce(v_o->'attributes', '{}'::jsonb))
+        RETURNING artifact_id INTO v_aid;
+        v_aids[v_i + 1] := v_aid;
+    END LOOP;
+
+    -- ---- 6. what became of the files the outputs took the place of ---------
+    v_done_at := coalesce((v_dtl->>'finished_at')::timestamptz, v_occurred);
+    FOR v_i IN 0 .. v_n - 1 LOOP
+        v_aid := v_aids[v_i + 1];
+        IF v_same[v_i + 1] THEN
+            -- the same bytes written again: if the file had been recorded as
+            -- gone, it is back
+            SELECT d.disposition INTO v_latest
+            FROM lab.artifact_disposition_latest d WHERE d.artifact_id = v_aid;
+            IF FOUND AND v_latest <> 'restored' THEN
+                INSERT INTO lab.artifact_disposition (artifact_id, disposition, occurred_at,
+                                                      recorded_by)
+                VALUES (v_aid, 'restored', v_done_at, v_by);
+            END IF;
+        END IF;
+    END LOOP;
+    FOR v_i IN 0 .. v_n - 1 LOOP
+        v_aid := v_aids[v_i + 1];
+        v_r := (v_outs->v_i->>'replaces')::uuid;
+        IF v_r IS NULL OR v_r = v_aid THEN
+            CONTINUE;
+        END IF;
+        IF v_skip AND NOT EXISTS (SELECT 1 FROM lab.artifact a WHERE a.artifact_id = v_r) THEN
+            v_skip_rep := v_skip_rep || jsonb_build_array(v_r);
+            CONTINUE;
+        END IF;
+        INSERT INTO lab.artifact_disposition (artifact_id, disposition, successor_artifact_id,
+                                              occurred_at, recorded_by)
+        VALUES (v_r, 'replaced', v_aid, v_done_at, v_by);
+    END LOOP;
+
+    SELECT coalesce(jsonb_agg(jsonb_build_object('artifact_id', a.id, 'unchanged', a.same)
+                              ORDER BY a.ord), '[]'::jsonb)
+      INTO v_res
+    FROM unnest(v_aids, v_same) WITH ORDINALITY a(id, same, ord);
+    RETURN jsonb_build_object('event_id', v_id, 'outcome', 'inserted', 'outputs', v_res,
+                              'skipped_inputs', v_skip_in, 'skipped_replaces', v_skip_rep);
+END;
+$$;
+
 -- Change the note of an entry without correcting it: the note is the entry's
 -- 'entry note' variable, so this appends a value row (the earlier text stays
 -- in the log with who wrote it). A blank note clears it. Text equal to the
@@ -6805,7 +7445,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     UNION ALL
     -- Active corrections that dropped tags: an active event or artifact whose
     -- superseded predecessor has current tags that were never carried onto
-    -- it. The MATLAB class copies the current tags forward when it inserts a
+    -- it. The clients copy the current tags forward when they insert a
     -- correction; this catches corrections made some other way. A tag counts
     -- as carried when the successor has any assignment row for it (it may
     -- since have been removed on purpose) or, in a single-valued namespace,
@@ -7046,7 +7686,8 @@ INSERT INTO lab.artifact_role (code, label) VALUES
 ON CONFLICT (code) DO NOTHING;
 
 INSERT INTO lab.acquisition_system (code, label) VALUES
-    ('intan_rhx','Intan RHX'), ('open_ephys','Open Ephys'), ('tdt_synapse','TDT Synapse')
+    ('intan_rhx','Intan RHX'), ('open_ephys','Open Ephys'), ('tdt_synapse','TDT Synapse'),
+    ('mabr','MABR'), ('epsych','EPsych')
 ON CONFLICT (code) DO NOTHING;
 
 INSERT INTO lab.species (code, common_name) VALUES

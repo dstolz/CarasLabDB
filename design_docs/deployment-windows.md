@@ -12,8 +12,9 @@ The guide covers, end to end:
    `design_docs/schema.sql` and `design_docs/grants.sql` applied by a
    dedicated, non-superuser owner role, one login per lab member, network
    access, TLS (§1).
-2. **The MATLAB interface** (`@CarasLabDB`) and **GUI** (`@CarasLabDBApp`) on
-   each researcher's workstation (§2).
+2. **The clients** (CarasLabDB-client) and **the MATLAB app**
+   (CarasLabDB-app) on each researcher's workstation: not part of this
+   repository (§2).
 3. **The live dashboard** (`web/live/server.py`), started at boot, behind a
    reverse proxy that provides HTTPS and login (§3), and the static demo
    dashboard (§3.5).
@@ -48,7 +49,7 @@ only where noted.
 | Forms server | Python 3 with the `psycopg` package | The lab server, bound to 127.0.0.1 |
 | Reverse proxy | IIS with URL Rewrite and Application Request Routing (ARR) | The lab server |
 | Scheduled jobs | Python 3; the PostgreSQL client programs; `psycopg` for the verifier and the NAS search | The lab server (the verifier and the NAS search on any machine that mounts the NAS) |
-| MATLAB interface + GUI | MATLAB **R2024b+** with **Database Toolbox** | Each researcher workstation |
+| Clients and MATLAB app | See CarasLabDB-client and CarasLabDB-app | Each researcher workstation |
 | Static demo dashboard | Any modern browser | Anywhere |
 
 ### 0.1 Who is who
@@ -62,7 +63,7 @@ whatever you choose consistent.
 | `lab_admin` | login, **not** a superuser, `CREATEROLE` | the lab's database administrator: owns the database and schema, applies migrations, creates and disables logins, renames subjects | owner of `lab` |
 | `lab_rw` | group role, never a login | inherited by every lab member, by the verifier and by the NAS search | read, append, edit the descriptive tables ([`grants.sql`](grants.sql)) |
 | `lab_ro` | group role, never a login | inherited by the dashboard and the MCP server | read only |
-| `jdoe`, ... | one login per lab member, `IN ROLE lab_rw` | that person's MATLAB client and GUI | those of `lab_rw` |
+| `jdoe`, ... | one login per lab member, `IN ROLE lab_rw` | that person's clients and app | those of `lab_rw` |
 | `lab_dashboard` | login, `IN ROLE lab_ro` | the live dashboard | those of `lab_ro` |
 | `lab_mcp` | login, `IN ROLE lab_ro` | the MCP server ([mcp-server.md](mcp-server.md)) | those of `lab_ro` |
 | `lab_forms` | login, `IN ROLE lab_ro` | the forms server's CSV rewrites (§3.6); members enter data under their own logins | those of `lab_ro` |
@@ -215,7 +216,7 @@ Ask the member to change the password at their first connection
 matters: `lab.fn_current_person()` returns the person whose `db_login` is
 the connected login. The database uses it to fill `recorded_by`,
 `created_by`, `verified_by`, `applied_by`, `retracted_by` and `set_by` when
-the client names nobody, and the MATLAB class uses it to resolve the current
+the client names nobody, and the clients use it to resolve the current
 person. Only the administrator can set `db_login`: whoever could set it
 could sign entries as someone else.
 
@@ -337,7 +338,7 @@ certificate.
 
 MATLAB's native `postgresql()` interface does not obviously expose an SSL
 option, so whether it negotiates TLS with a `hostssl`-only server must be
-checked on site before anyone relies on it. With a MATLAB client connected,
+checked on site before anyone relies on it. With a client connected,
 run as the administrator:
 
 ```sql
@@ -351,79 +352,22 @@ under `hostssl`, keep `host` for the workstation subnet and raise it with IT.
 
 ---
 
-## 2. Deploy the MATLAB interface and GUI
+## 2. The clients and the MATLAB app (not deployed from this repository)
 
-### 2.1 Requirements
+This repository is the server only. What the lab's computers run lives in
+other repositories, and nothing here is installed on a workstation:
 
-- **MATLAB R2024b or later** (the code uses `arguments`-block syntax with
-  eager default-value validation; developed on R2025a; the GUI and
-  non-database code were checked on R2024b).
-- **Database Toolbox**: the class connects through the native `postgresql()`
-  interface. No ODBC DSN or JDBC `.jar` configuration is required.
+- **CarasLabDB-client** (<https://github.com/dstolz/CarasLabDB-client>): the
+  MATLAB, Python and R clients. A program uses it as a git submodule, never
+  this repository (its `INTEGRATING.md`).
+- **CarasLabDB-app**: the MATLAB desktop app.
 
-```matlab
-ver                                  % MATLAB version >= 24.2 (R2024b)
-license('test','Database_Toolbox')   % 1 if licensed
-exist('postgresql')                  % 2 if the native interface is available
-```
-
-On a managed workstation MATLAB and its toolboxes may also come through
-Software Center (§9).
-
-### 2.2 Get the code onto the machine and add it to the path
-
-Place the repo somewhere stable, e.g. `C:\src\CarasLabDB`, and add the
-**repo root** (not the `@CarasLabDB` folder) to the MATLAB path:
-
-```matlab
-addpath('C:\src\CarasLabDB');
-savepath;                        % persist across MATLAB sessions
-```
-
-Every workstation must run the version of the class that matches the
-database's schema version (§6).
-
-### 2.3 Connect and smoke-test
-
-Each member connects with **their own** login (§1.4):
-
-```matlab
-db = CarasLabDB( ...
-    Username="jdoe", ...
-    Password=secret, ...
-    Server="labdb.example.edu", ...  % the server's DNS name
-    Port=5432, ...
-    DatabaseName="lab", ...
-    PersonEmail="dstolz@umd.edu");   % optional once the login is mapped to a person
-```
-
-A successful construction opens the connection, sets the session time zone
-to the workstation's, checks the schema version and resolves the current
-person. Errors:
-
-- `CarasLabDB:noDatabaseToolbox`: the toolbox is missing.
-- `CarasLabDB:connectionFailed`: server, port, credentials, or a
-  `pg_hba.conf` / firewall rule.
-- `CarasLabDB:schemaVersionMismatch`: the database is at a different schema
-  version than this copy of the class was written for. Update the class (or
-  the database, §6). `AllowSchemaMismatch=true` connects anyway, with a
-  warning; use it only deliberately.
-- `CarasLabDB:personNotFound`: `PersonEmail` (or `PersonId` / `PersonName`)
-  matches no `lab.person` row.
-
-Then walk through `examples/carasLabDB_demo.m` against a scratch subject.
-
-### 2.4 Launch the GUI
-
-```matlab
-app = CarasLabDBApp();      % opens a login dialog
-app = CarasLabDBApp(db);    % or reuse an open connection
-```
-
-The app stores window geometry, the connection settings (not the password),
-the active-view toggle and SQL history with MATLAB's `setpref`, so each
-user's settings follow their Windows profile. Ctrl+? lists its keyboard
-shortcuts.
+What the server must give them is in §1: a login of their own for each member
+(§1.4), network access (§1.5) and, where required, TLS (§1.6). Each client
+checks the schema version at connect time and refuses a database at another
+version, so the database and the clients move together (§6). Their own
+guides say how to install and run them, and what to do when the connection
+fails (`schemaVersionMismatch`, `personNotFound`, ...).
 
 ---
 
@@ -1355,9 +1299,10 @@ moment of yesterday, a look at an entry you know, then step 6.
 This runbook applies from launch on; until then the schema stays at version
 1 and there are no migrations. A new schema version arrives as a numbered
 script in `design_docs/migrations/` (from `002`)
-together with matching versions of the MATLAB class and the MCP server. The
-MATLAB class refuses to connect to a database at a schema version it was not
-written for, so the database and every client move together.
+together with matching versions of the MCP server and the forms server (the
+clients, in CarasLabDB-client, follow in a pull request of their own). A client
+refuses to connect to a database at a schema version it was not written for,
+so the database and every client move together.
 
 1. **Back up** (§4.1, by hand) and note the set's name.
 2. **Stop the clients.** Announce a window; stop the dashboard task; then, as
@@ -1402,7 +1347,7 @@ written for, so the database and every client move together.
 
    It ends with `roles_test.sql: all assertions passed`.
 6. **Update the clients everywhere**: the repo on the server (dashboard),
-   the MATLAB class on every workstation, and the MCP server wherever it is
+   the clients on every workstation, and the MCP server wherever it is
    installed. Restart the dashboard task and tell the lab.
 
 If step 3 fails, nothing was changed (one transaction); re-run `grants.sql`
@@ -1493,8 +1438,8 @@ text) FROM jdoe;`.
       (`lab.scan_directory_status.last_run_outcome`), and the check task
       exits 0. A login that is only in `lab_rw` is refused by `run` at start
       with exit 2 (§4.4).
-- [ ] MATLAB: `CarasLabDB(...)` constructs without error and `CarasLabDBApp()`
-      connects through its login dialog.
+- [ ] A client (CarasLabDB-client) connects with a member's login and the
+      MATLAB app (CarasLabDB-app) opens through its login dialog.
 
 ---
 

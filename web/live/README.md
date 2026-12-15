@@ -51,7 +51,7 @@ entity and tag by `assignment_id` counts if it is an `add`. The
 re-queries the database.
 
 What the page derives is meant to equal what the database's own views and
-functions return, so the same question gets the same answer in MATLAB, in the
+functions return, so the same question gets the same answer in a client, in the
 MCP server and here:
 
 - **Latest weight** per subject is the forms page's (`design_docs/forms.md`
@@ -87,8 +87,7 @@ MCP server and here:
 - **Age** is the number of calendar days from the date of birth to the
   viewer's own date at the time of the data.
 - **% of baseline** and the **weight alert** follow one rule, the forms
-  page's (`design_docs/forms.md` §2.3) and the MATLAB husbandry grid's
-  (`CarasLabDBApp.weightBand`): the latest weight against the subject's
+  page's (`design_docs/forms.md` §2.3) and the clients' husbandry grid's: the latest weight against the subject's
   current `baseline weight` variable, exactly (the decimal texts as whole
   numbers, BigInt), only in g: a baseline without units is taken as g and
   the page says so; one in kg or any other unit, one stored as text and one

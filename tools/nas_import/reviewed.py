@@ -82,7 +82,7 @@ twice.
 
 Corrections
 -----------
-As ``@CarasLabDB/supersedeEvent.m``: every column is carried forward except
+As the clients make a correction: every column is carried forward except
 those that change (the values stay inside the database; none passes through
 a float), the input edges are copied, each active artifact of the old event
 is superseded by a row for the same file produced by the new event and filed

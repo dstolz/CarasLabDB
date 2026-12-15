@@ -14,8 +14,9 @@ given):
 1. **The PostgreSQL database**: applies `design_docs/schema.sql` and
    `design_docs/grants.sql` to a running Postgres 14+ server. This is the
    actual data store.
-2. **The MATLAB interface** (`@CarasLabDB`) and **GUI** (`@CarasLabDBApp`):
-   the tools researchers use to read and write metadata.
+2. **The clients** (CarasLabDB-client) and **the MATLAB app**
+   (CarasLabDB-app): the tools researchers use to read and write metadata.
+   Not part of this repository (§2).
 3. **The web dashboard** (`web/lab-dashboard.html`): a standalone, static
    visualization page. It runs on synthetic in-page data and does **not** talk
    to the database, so it can be deployed by itself if that is all you need.
@@ -43,13 +44,13 @@ verified in this repository's testing)*.
 | Component | Requires | Where it runs |
 |-----------|----------|---------------|
 | Database  | PostgreSQL 14 or newer | Lab server (or localhost for testing) |
-| MATLAB interface + GUI | MATLAB **R2024b+** with **Database Toolbox** | Each researcher workstation |
+| Clients and MATLAB app | See CarasLabDB-client and CarasLabDB-app | Each researcher workstation |
 | Web dashboard | Any modern browser; Python 3 (optional, only to serve it) | Anywhere |
 | Live dashboard, backups, checks | Python 3; the PostgreSQL client programs; `psycopg` for the verifier | The lab server |
 
-The database and MATLAB pieces can both live on one machine for a single-user
+The database and a client can both live on one machine for a single-user
 or evaluation setup. For lab use, run Postgres on a shared server and point
-each workstation's MATLAB at it over the network.
+each workstation's client at it over the network.
 
 This guide assumes the repo is checked out at `/srv/CarasLabDB` on the server;
 substitute your actual path throughout. The logins it uses are those of
@@ -243,84 +244,15 @@ Restrict the firewall rule and `pg_hba.conf` to trusted subnets; do not expose
 
 ---
 
-## 2. Deploy the MATLAB interface and GUI
+## 2. The clients and the MATLAB app (not deployed from this repository)
 
-### 2.1 Requirements
-
-- **MATLAB R2024b or later** (the code uses `arguments`-block syntax with
-  eager default-value validation; developed on R2025a; the GUI and non-database code were checked on R2024b). The Linux installer places MATLAB
-  under `/usr/local/MATLAB/<release>` (e.g. `R2024b`) by default; launch it with `matlab` (symlink
-  the binary onto your `PATH` if the installer did not: `sudo ln -s
-  /usr/local/MATLAB/R2024b/bin/matlab /usr/local/bin/matlab`).
-- **Database Toolbox**: the class connects via the native `postgresql()`
-  interface. No ODBC DSN or JDBC `.jar` configuration is required.
-
-Confirm both are present in MATLAB:
-
-```matlab
-ver                              % check MATLAB version >= 24.2 (R2024b)
-license('test','Database_Toolbox')   % returns 1 if licensed
-exist('postgresql')              % returns 2 if the native interface is available
-```
-
-If `exist('postgresql')` returns `0`, the Database Toolbox is not installed;
-add it via **Home → Add-Ons → Get Add-Ons** or the MATLAB installer.
-
-### 2.2 Get the code onto the machine and add it to the path
-
-Place the repo somewhere stable, e.g. `/srv/CarasLabDB` or `~/CarasLabDB`. Add
-the **repo root** (not the `@CarasLabDB` folder itself) to the MATLAB path so
-the class folders `@CarasLabDB` and `@CarasLabDBApp` are visible as classes:
-
-```matlab
-addpath('/srv/CarasLabDB');
-savepath;                        % persist across MATLAB sessions
-```
-
-> Add the parent directory of `@CarasLabDB`, never the `@`-folder itself.
-> That is the standard MATLAB class-folder convention.
-
-Note that Linux filesystems are case-sensitive: the class-folder name must be
-exactly `@CarasLabDB` for MATLAB to resolve the `CarasLabDB` class.
-
-### 2.3 Connect and smoke-test
-
-Each member connects with **their own** login (§1.4):
-
-```matlab
-db = CarasLabDB( ...
-    Username="jdoe", ...
-    Password=secret, ...
-    Server="localhost", ...      % or the DB server hostname/IP
-    Port=5432, ...
-    DatabaseName="lab", ...
-    PersonEmail="dstolz@umd.edu");   % optional once the login is mapped to a person
-```
-
-A successful construction opens the connection, checks the schema version
-and resolves the current person. `CarasLabDB:noDatabaseToolbox` means the
-toolbox is missing; `CarasLabDB:connectionFailed` means the server, port,
-credentials, or `pg_hba.conf` rule is wrong; `CarasLabDB:schemaVersionMismatch`
-means this copy of the class does not match the database's schema version
-(update the class; `AllowSchemaMismatch=true` connects anyway with a
-warning).
-
-Then walk through `examples/carasLabDB_demo.m`, which exercises the full flow
-(reference data → subject/session → recording event → artifact → analysis
-event → retrieval → supersede correction) against a live database.
-
-### 2.4 Launch the GUI
-
-```matlab
-app = CarasLabDBApp();      % opens a login dialog
-% or, reusing an already-open connection:
-app = CarasLabDBApp(db);
-```
-
-The GUI is a programmatic `uifigure` app. It persists window geometry, the
-connection (minus password), the active-view toggle, and SQL history between
-sessions via MATLAB preferences (`setpref`, stored under `~/.matlab/`), so
-each user's settings follow their Linux home directory.
+This repository is the server only. The MATLAB, Python and R clients are in
+CarasLabDB-client (<https://github.com/dstolz/CarasLabDB-client>; a program
+uses it as a git submodule, never this repository) and the MATLAB desktop app
+in CarasLabDB-app. Their own guides say how to install and run them. The
+server gives each member a login of their own (§1.4) and network access
+(§1.5); a client refuses a database at a schema version it was not written for
+(§6 of deployment-windows.md), so the database and the clients move together.
 
 ---
 
@@ -431,11 +363,7 @@ Open 443 (not 8778) to the lab subnets in the firewall, as in §1.5.
 - [ ] A member's own login (in `lab_rw`) can `SELECT`/`INSERT`, cannot
       `UPDATE lab.person` or an event, and `SELECT lab.fn_current_person()`
       returns their person.
-- [ ] MATLAB: `ver`, `license('test','Database_Toolbox')`, and
-      `exist('postgresql')` all check out.
-- [ ] `CarasLabDB(...)` constructs without error and
-      `examples/carasLabDB_demo.m` runs against the live DB.
-- [ ] `CarasLabDBApp()` opens and connects through its login dialog.
+- [ ] A client (CarasLabDB-client) connects with a member's login.
 - [ ] `lab-dashboard.html` renders charts in the browser.
 - [ ] (If deployed) `curl -s http://127.0.0.1:8778/api/data` on the server
       returns JSON, not an error object, and the dashboard is reachable from
@@ -604,4 +532,4 @@ exit codes and the first run.
 back up, stop the clients, apply the migration as `lab_admin` with
 `psql -X -v ON_ERROR_STOP=1 -1 -h localhost -U lab_admin -d lab -f
 design_docs/migrations/<script>.sql`, re-run `grants.sql`, check, and update
-the MATLAB class and the MCP server everywhere.
+the clients and the MCP server everywhere.

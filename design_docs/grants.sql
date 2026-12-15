@@ -12,7 +12,7 @@
 --
 -- Two group roles carry all privileges. Neither is a login:
 --
---   lab_rw  Read and write for researchers and their MATLAB client. Every lab
+--   lab_rw  Read and write for researchers and their clients. Every lab
 --           member has a login of their own that inherits it:
 --               CREATE ROLE jdoe LOGIN PASSWORD '...' IN ROLE lab_rw;
 --           so that row_history.changed_by and the *_login columns record who
@@ -136,8 +136,8 @@ REVOKE INSERT ON lab.scan_layout, lab.scan_directory, lab.scan_run,
 -- otherwise hand the scan memory back to every member.
 REVOKE INSERT ON lab.scan_file_latest, lab.scan_held, lab.scan_directory_status FROM lab_rw;
 
--- Edit: the descriptive tables the schema leaves mutable, which the MATLAB
--- class (updateSubject, updateSession) and the GUI editors change in place,
+-- Edit: the descriptive tables the schema leaves mutable, which the clients
+-- (subject and session updates) and the app's editors change in place,
 -- the project tables, the tag vocabulary (tag_namespace, tag) and the
 -- variable definitions (variable), which any member may extend, describe and
 -- retire; trg_tag_namespace_guard, trg_tag_guard and trg_variable_guard stop
@@ -154,8 +154,7 @@ GRANT UPDATE ON lab.session, lab.project, lab.project_member,
 
 -- Remove: only a project's membership and its documents. Who works on a
 -- project and which links it keeps are current-state facts that members
--- maintain themselves (the MATLAB class's removeProjectMember and
--- removeProjectArtifact, and the GUI's project editor); the removed row is
+-- maintain themselves (the clients' project editing); the removed row is
 -- kept in lab.row_history with the login that removed it. Nothing else can be
 -- deleted by a member: not a project, and no row of any log.
 GRANT DELETE ON lab.project_member, lab.project_artifact TO lab_rw;

@@ -18,6 +18,7 @@ The connection comes from the PG* environment. Needs psycopg (v3). Exits
 non-zero with a message on the first failure; prints
 ``check_schema_concurrency: OK``.
 """
+import json
 import sys
 import threading
 import time
@@ -437,6 +438,53 @@ check(one("""
        AND EXISTS (SELECT 1 FROM lab.project_badge WHERE project_id = %s::uuid)""",
           (p2, p2, p2, p2, p1)),
       "badges: the second project's design is not its first attempt no other project has")
+
+# ---------------------------------------------------------------------------
+# lab.fn_record_event: one record sent by two senders at once is one event and
+# one "existing"; two records naming the same new files, in opposite order,
+# neither deadlock nor collide on the file.
+# ---------------------------------------------------------------------------
+root = one("INSERT INTO lab.storage_root (name) VALUES (%s) RETURNING root_id", ("cq root " + tag,))
+rec = ("SELECT lab.fn_record_event(%s::jsonb, %s)::text")
+
+
+def record(event_id, files):
+    return json.dumps({
+        "event_id": event_id, "event_type": "analysis", "subject_id": subject,
+        "occurred_at": "2026-11-14T09:30:00-05:00",
+        "outputs": [{"storage_root_id": root, "relative_path": "cq/%s/%s" % (tag, name),
+                     "checksum": name * 64} for name in files]})
+
+
+ev = str(uuid.uuid4())
+digest = "c" * 64
+first.execute(rec, (record(ev, "ab"), digest))
+second = Second(rec, (record(ev, "ab"), digest))
+second.waits("one record sent by two senders at once")
+first.commit()
+second.finish()
+check(second.error is None, "record_event: the second sender was refused: %s" % second.error)
+check(json.loads(second.result[0])["outcome"] == "existing",
+      "record_event: the second sender of one record is not told existing: %r" % (second.result,))
+check(one("SELECT count(*) FROM lab.event WHERE event_id = %s", (ev,)) == 1
+      and one("SELECT count(*) FROM lab.artifact WHERE produced_by_event_id = %s", (ev,)) == 2,
+      "record_event: one record sent twice at once did not leave one event with its two files")
+
+ev1, ev2 = str(uuid.uuid4()), str(uuid.uuid4())
+first.execute(rec, (record(ev1, "de"), "d" * 64))
+second = Second(rec, (record(ev2, "ed"), "e" * 64))
+second.waits("two records naming the same new files in opposite order")
+first.commit()
+second.finish()
+check(second.error is None,
+      "record_event: two records of the same files at once failed: %s" % second.error)
+out = json.loads(second.result[0])
+check(out["outcome"] == "inserted" and all(o["unchanged"] for o in out["outputs"]),
+      "record_event: the second record did not reuse the files the first registered: %r" % (out,))
+check(one("SELECT count(*) FROM lab.artifact WHERE relative_path IN (%s, %s)",
+          ("cq/%s/d" % tag, "cq/%s/e" % tag)) == 2,
+      "record_event: a file was registered twice")
+
 first.close()
 
 print("check_schema_concurrency: OK")

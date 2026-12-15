@@ -42,9 +42,8 @@ reading an analysis event rather than reverse-engineering a folder.
 |---|---|
 | PostgreSQL database | Append-only event log, artifact index, provenance graph, tag and variable definitions and their value logs, retractions, file dispositions, the list of NAS directories searched for new files with its run log, the breeding colony (pairs, litters), the IACUC protocols with their approved numbers and the log of which animal is on which |
 | NAS storage | Actual data, laid out as `subject/session/...` |
-| MATLAB class (`CarasLabDB`) | Programmatic push/pull between MATLAB and the database, including tagging (`addTag`, `setTag`, `findByTags`, ...), variables (`setVariable`, `getVariables`, ...), retraction (`retractEvent`, `retractArtifact`) and file dispositions (`addArtifactDisposition`) |
-| Python and R clients (`python/`, `r/caraslabdb/`) | The MATLAB class's methods in Python (`db.add_recording_event(...)`, a list of dicts or a pandas DataFrame back) and in R (`db$add_recording_event(...)`, a data frame back), writing through the same paths ([Python and R clients](python-r-clients.md)) |
-| MATLAB GUI (`@CarasLabDBApp`, a `uifigure` app) | Interactive metadata entry and browsing for the lab, with a tag filter, per-row tag (Ctrl+T) and variable (Ctrl+L) editors, retraction, file dispositions (Ctrl+Shift+F), a daily husbandry grid, the integrity report and the list of NAS directories searched for new files (Ctrl+Shift+D) |
+| Clients (CarasLabDB-client: MATLAB, Python, R) | Programmatic push/pull between a program and the database, including tagging, variables, retraction, file dispositions, and recording an event with its files through `lab.fn_record_event`. A program uses the database only through them |
+| MATLAB app (CarasLabDB-app, a `uifigure` app) | Interactive metadata entry and browsing for the lab, with a tag filter, per-row tag (Ctrl+T) and variable (Ctrl+L) editors, retraction, file dispositions (Ctrl+Shift+F), a daily husbandry grid, the integrity report and the list of NAS directories searched for new files (Ctrl+Shift+D) |
 | Web dashboard (`web/lab-dashboard.html`) | Standalone HTML/JS visualization of the data model, rendered from in-page synthetic data with no backend (charts load Chart.js from a CDN) |
 | Live dashboard (`web/live/`) | The same UI backed by the real database through a small `/api/data` server |
 | Forms (`web/forms/`) | A browser page for building data-entry templates and entering one session of one subject on them, under each member's own login, with a CSV file per subject per project kept up to date ([forms.md](forms.md)) |
@@ -68,7 +67,7 @@ flowchart LR
     subgraph Rig
       A[Acquisition<br/>Intan RHX / Open Ephys / TDT Synapse] --> R[(NAS<br/>subject/session)]
     end
-    U[MATLAB GUI / CarasLabDB] -- append events --> DB[(PostgreSQL<br/>event log)]
+    U[Clients and the MATLAB app] -- append events --> DB[(PostgreSQL<br/>event log)]
     U -- register artifacts --> DB
     DB -- pull metadata --> U
     R -- paths + checksums --> DB

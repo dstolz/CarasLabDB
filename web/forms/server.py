@@ -20,7 +20,7 @@ session that signed in (an HttpOnly, SameSite=Strict cookie names it). The
 server keeps no copy of the password; the database client library (libpq)
 keeps it inside that connection, in this process's memory, until the
 connection is closed. So every row an entry writes
-carries the member's own login, as it would from MATLAB, and the database's
+carries the member's own login, as it would from a client, and the database's
 privileges -- not this server -- decide what the member may do. There is
 never a shared writing login. A session ends at sign-out, after
 --idle-minutes without a request, after --max-hours in all, or when its
@@ -528,7 +528,7 @@ WHERE o.event_id = %s
 """
 # The subject's baseline weight (design_docs/forms.md §2.3) is the subject
 # variable 'baseline weight', the one the forms' header, the husbandry grid
-# and labclient.SubjectCache read. Every value it has had is a row of
+# and the clients' subject cache read. Every value it has had is a row of
 # lab.variable_value; the current one is the latest row, by value_id, when
 # that row is a 'set' (as lab.variable_current has it).
 BASELINE_VARIABLE = "baseline weight"

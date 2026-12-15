@@ -1038,11 +1038,11 @@ def register_group(db: Database, run_id: int, s: Sighting, gp: GroupPlan,
                    version: str = VERSION) -> GroupOutcome:
     """Write one group in ONE transaction; only ever adds.
 
-    Reproduces ``@CarasLabDB/recordEvent.m``: an event with the group's
+    Follows the rules of ``lab.fn_record_event``, the clients' write path: an event with the group's
     deterministic id and the same digest is this group, registered before
     (its new files are added to it, the event untouched); a file registered
     already with the same bytes at the same path is reused (``known``). It
-    also reproduces ``labclient.Sync.copyOf``: a group with no event of its
+    also applies the clients' copy rule: a group with no event of its
     own whose every ``raw`` file is, by checksum, a ``raw`` file of exactly
     one active event is a copy of that event's files -- its files are added
     to that event and no event or session is made (a paired ePsych session's
@@ -1266,7 +1266,7 @@ def copy_attributes(g: Group, attributes: dict, host_event: str, copied_from: st
                     version: str) -> dict:
     """A file's attributes when it is added to an event that is not the group's own.
 
-    As ``labclient.Sync.sendCopy`` marks a copy (``copied_from`` when the
+    As the clients mark a copy (``copied_from`` when the
     event has a file with the same bytes, ``copy_of_event``,
     ``copy_recorded_as``), plus what the event of the group would have said
     of where the file came from.

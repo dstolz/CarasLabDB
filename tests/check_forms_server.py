@@ -1375,7 +1375,7 @@ check(ok("GET", "/api/context?subject_form=" + sf1)["subject_variables"]["baseli
 status, out2, _ = call("POST", "/api/baseline", reset)
 check(status == 409 and out2["baseline"]["latest_value_id"] == out["value_id"]
       and baseline_rows() == 2, "a resent baseline was written twice: %s %r" % (status, out2))
-# A baseline cleared elsewhere (MATLAB, SQL) shows as none; the page then
+# A baseline cleared elsewhere (a client, SQL) shows as none; the page then
 # names the 'unset' row, and setting one again works.
 sql("SELECT lab.fn_unset_variable('subject', %s, 'baseline weight')", (subject,))
 bw = ok("GET", "/api/baseline?subject=" + subject)
