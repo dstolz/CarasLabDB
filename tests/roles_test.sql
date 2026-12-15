@@ -609,6 +609,22 @@ SELECT pg_temp.expect_error($q$DELETE FROM lab.observation_event$q$, 'permission
 SELECT pg_temp.expect_error(
     $q$INSERT INTO lab.form_version (form_name, definition) VALUES ('roles check', '{"format": 1}')$q$,
     'definition is not valid');
+-- A member records an event with its files through lab.fn_record_event, under
+-- their own login and person; it needs no privilege beyond lab_rw's.
+SELECT pg_temp.assert(lab.fn_record_event(format($r$ {
+    "event_id": "00000000-0000-0000-0000-0000000000d5", "event_type": "analysis",
+    "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "R1",
+    "detail": {"pipeline_name": "roles", "status": "succeeded"},
+    "outputs": [{"storage_root_id": %s, "relative_path": "R1/roles.mat", "checksum": "%s"}]} $r$,
+    (SELECT root_id FROM lab.storage_root WHERE name = 'nas-roles-test'), repeat('cd', 32))::jsonb,
+    repeat('1', 64))->>'outcome' = 'inserted',
+    'a member may record an event with its files');
+SELECT pg_temp.assert(
+    (SELECT e.recorded_login = 'rt_member' AND e.recorded_by = '00000000-0000-0000-0000-0000000000a1'
+       FROM lab.event e WHERE e.event_id = '00000000-0000-0000-0000-0000000000d5')
+    AND (SELECT a.created_login = 'rt_member' AND a.created_by = '00000000-0000-0000-0000-0000000000a1'
+           FROM lab.artifact a WHERE a.produced_by_event_id = '00000000-0000-0000-0000-0000000000d5'),
+    'a recorded event and its files carry the member''s login and person');
 RESET SESSION AUTHORIZATION;
 
 -- The read-only login reads the forms and entries but writes none of them.
@@ -643,6 +659,15 @@ SELECT pg_temp.expect_error(
     'permission denied');
 SELECT pg_temp.expect_error($q$UPDATE lab.form SET description = 'x'$q$, 'permission denied');
 SELECT pg_temp.expect_error($q$UPDATE lab.subject_form SET notes = 'x'$q$, 'permission denied');
+-- The read-only login cannot write through lab.fn_record_event, and a refused
+-- call leaves nothing: neither a replay of a member's record nor a new one.
+SELECT pg_temp.expect_error($q$
+    SELECT lab.fn_record_event('{"event_id": "00000000-0000-0000-0000-0000000000d6",
+        "event_type": "behavior", "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "R1"}',
+        repeat('2', 64))$q$, 'permission denied');
+SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.event
+                                   WHERE event_id = '00000000-0000-0000-0000-0000000000d6'),
+    'the read-only login recorded no event');
 RESET SESSION AUTHORIZATION;
 
 -- ---------------------------------------------------------------------------
