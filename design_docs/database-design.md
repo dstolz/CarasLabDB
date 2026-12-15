@@ -207,10 +207,8 @@ place (not `project_badge`, see below), and may also remove a membership
 row or a project document (`grants.sql` grants `DELETE` on `project_member`
 and `project_artifact` only; the removed row stays in `row_history` with the
 login that removed it). A project itself is never deleted: one that is
-finished is set `is_active = false`. The MATLAB class has `updateProject`,
-`updateProjectMember`, `removeProjectMember`, `updateProjectArtifact` and
-`removeProjectArtifact` for this, and the GUI's project editor (Add Project,
-or Edit on the Projects tab) is built on them.
+finished is set `is_active = false`. The clients (CarasLabDB-client) have
+methods for this, and the app's project editor is built on them.
 
 **Badges.** A badge is one of 276 480 designs (`design_no`, 0–276 479), each
 a 100 × 100 circle of radius 46 with a dark outline (`#232B35`), drawn by
@@ -436,9 +434,8 @@ apply it, the path CHECKs refuse what it cannot repair (an absolute path, a
 drive letter, a `..` segment, nothing left, white space at the end of the
 last name), and a client that looks a row up by a path it was given compares
 with `lab.fn_normalized_path(<given>)`, never with the text as given (the
-three clients' `recordEvent`, `recordArtifactMove`, and `RelativePath=` of
-`getArtifacts` / `getSessions`; a `PathPrefix=` is a prefix, matched as
-given).
+clients' record, move and by-path reads; a path prefix is a prefix, matched
+as given).
 
 **Names are printable ASCII, and Windows can open them.** Every path CHECK
 (`session`, `artifact`, `project_artifact`, `scan_directory`, `scan_file`)
@@ -448,7 +445,7 @@ several spellings: `é` is one code point or `e` followed by a combining accent
 (macOS writes the second, Windows the first), and case folding differs between
 platforms and between PostgreSQL's collations, so one file could be two rows.
 Such a path is refused, never rewritten: the file is renamed on the NAS. The
-clients hold a record that names one (`labclient.Roots.pathProblem`), and the
+clients hold a record that names one, and the
 NAS importer holds the group and reports the file without a memory row
 (`path_not_storable`; no row can name it).
 
@@ -483,11 +480,10 @@ database is upgraded by the scripts in [`migrations/`](migrations/), each of
 which records its own row, and a fresh install and an upgraded database end
 with identical schemas. The upgrade scripts of the pre-launch numbering are
 archived, untested, in [`migrations/pre-launch/`](migrations/pre-launch/).
-Both clients read
-the version at connect time: the MATLAB class, which writes, refuses to
-connect to a version it was not written for (unless told
-`AllowSchemaMismatch=true`), and the read-only MCP server attaches a warning
-to every result.
+The clients read
+the version at connect time: a client that writes refuses to connect to a
+version it was not written for (unless told otherwise), and the read-only MCP
+server attaches a warning to every result.
 
 All three are append-only (§4).
 
@@ -579,7 +575,7 @@ both keep the default `EXECUTE`, and `lab_ro` is stopped at the `INSERT`.
 
 **Corrections.** Tags belong to a row, so a superseding event or artifact
 starts without its predecessor's tags and would vanish from every tag filter.
-The MATLAB class copies the current tags forward as new `add` rows in the same
+A client copies the current tags forward as new `add` rows in the same
 transaction (retired tags are skipped with a warning); a correction written in
 raw SQL must do the same ([tagging.md](tagging.md) §8), and
 `fn_check_integrity()` reports a miss as `tag_not_carried_forward` (§4.2).
@@ -648,7 +644,7 @@ for use inside an ordinary query. All of them run with the caller's
 privileges, so `lab_ro` is stopped at the `INSERT`.
 
 **Corrections carry variables, in the database.** Unlike tags, which the
-MATLAB class carries, `trg_event_carry_variables` /
+clients carry, `trg_event_carry_variables` /
 `trg_artifact_carry_variables` (`AFTER INSERT`, through
 `lab.fn_carry_variables`) copy the predecessor's current values onto a
 superseding row, keeping each value's `set_at` and `set_by`, so every client
@@ -1017,9 +1013,9 @@ nobody, such as a service login). Where the client names no person,
 `fn_set_variable` / `fn_unset_variable` / `fn_define_variable` do for
 variables); a person the client does name is kept, because entering a record
 on someone's behalf is legitimate and the login column says who typed it.
-The MATLAB class uses the same function to resolve its current person. `recorded_at` and
-`created_at` default to the insert time but may be supplied (the MATLAB class
-exposes `RecordedAt=`), so they are the client's statement, not the
+The clients use the same function to resolve the current person. `recorded_at` and
+`created_at` default to the insert time but may be supplied (a client may
+expose them), so they are the client's statement, not the
 database's.
 
 **Trigger functions pin their `search_path`.** A subject rename (§4.1)
@@ -1254,11 +1250,11 @@ overwritten without a `replaced` disposition, and `disposed_file_found` that
 one recorded as gone was later found intact.
 
 A file that the verifier reports `missing` because it was moved is recorded
-from the MATLAB app (Locate file…, Ctrl+O, on the file; or the integrity
+from the MATLAB app in CarasLabDB-app (Locate file…, or the integrity
 report's Find files…, which opens the same search): it looks for it by size and
 checksum under a mounted storage root (optionally only among files whose
 name matches a regular expression, which is also how a file registered
-without its size is looked for), and `CarasLabDB.recordArtifactMove`
+without its size is looked for), and the client's move-recording method
 writes, in one transaction, the row of the bytes at their new path (a new
 row copying the old one's event, checksum, size, role, format, subject,
 session and attributes, unless one is registered there already), the check
@@ -1436,8 +1432,6 @@ type/idiom substitutions apply.
   applies.
 - [migrations/](migrations/) — upgrade scripts for existing databases, from
   launch on; `pre-launch/` archives the pre-launch ones.
-- `examples/carasLabDB_integration_examples.m` — how to use the MATLAB
-  `CarasLabDB` class from your own code: connecting, filtering, adding events
-  and artifacts, corrections and error handling. It connects through the
-  native `postgresql()` Database Toolbox interface; no JDBC jar or ODBC DSN is
-  involved.
+- [CarasLabDB-client](https://github.com/dstolz/CarasLabDB-client) — the
+  MATLAB, Python and R clients, with their examples; programs connect through
+  it (its `INTEGRATING.md`), never to this repository.

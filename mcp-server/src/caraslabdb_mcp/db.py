@@ -5,7 +5,7 @@ Connection settings come from the standard libpq environment variables
 convention web/live/server.py uses. Read-only is enforced in layers: the
 session's default transaction mode is set to read-only (on the server and in
 the driver), every query additionally runs inside a rolled-back READ ONLY
-transaction (mirroring @CarasLabDB/runReadOnlyQuery.m's defense pattern), and
+transaction (a defense in layers), and
 the role the server connects as should itself hold only SELECT (see
 design_docs/mcp-server.md §5). The first two are settings SQL text could set
 back, which is why no tool takes SQL; the role is the layer nothing sent over

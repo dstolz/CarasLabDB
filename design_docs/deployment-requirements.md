@@ -118,7 +118,7 @@ possible, we need a simple way to request the others:
 |---|---|---|
 | lab admin login | Applies the schema and its upgrades, creates and disables the other logins, performs rare maintenance (e.g. renaming an animal ID) | Owner of database `lab`, **not** a superuser; `CREATEROLE` if permitted |
 | `lab_rw` (group, no login) | Holds the read-write privilege set that every lab member's login inherits | Read and insert on the tables in schema `lab`; update on a small set of descriptive tables (see §3, concern 1) |
-| one login per lab member | Used by that person's MATLAB client to record events | Member of `lab_rw`; no privileges of its own |
+| one login per lab member | Used by that person's clients to record events | Member of `lab_rw`; no privileges of its own |
 | `lab_ro` (group, no login) | Holds the read-only privilege set | Read only |
 | dashboard login, AI-tool login | Used by the live dashboard and by the read-only AI query tool | Members of `lab_ro` |
 | file-verification login | Used by the scheduled job that checks the data files against their checksums | Member of `lab_rw` |
@@ -213,7 +213,7 @@ known; items marked *IT decision* need input before go-live.
 1. **Account privileges.** *(lab; resolved)* The privilege set is one
    script, `design_docs/grants.sql`, which every guide applies. `lab_rw` can
    read, and insert everywhere except the logs only the database writes, and
-   can update only the descriptive tables the MATLAB client edits (`session`,
+   can update only the descriptive tables the clients edit (`session`,
    `project`, `project_member`, `project_artifact`, the tag vocabulary
    `tag_namespace` / `tag`, the variable definitions `variable`, and the
    descriptive columns of `subject`, not its ID); every such edit is recorded
@@ -227,15 +227,15 @@ known; items marked *IT decision* need input before go-live.
    The database itself stamps the connected login on every entry and on
    every edit, whatever the client sends, and maps each login to the lab
    member it belongs to (set by the lab admin only); when the client names
-   no person, the database fills in the login's person, and the MATLAB
-   client takes the current person from the same mapping. Onboarding is a
+   no person, the database fills in the login's person, and the
+   clients take the current person from the same mapping. Onboarding is a
    new login plus that mapping; offboarding disables the login (it is never
    deleted, because its name is in the record). IT's part is the admin
    login, ideally able to create the others, and, if available, campus
    directory authentication for them.
 
 3. **Encryption on the wire is unverified.** *(IT decision, then lab
-   verification)* None of the clients (MATLAB, Python, `psql`) set an
+   verification)* None of the clients (MATLAB, Python, R, `psql`) set an
    SSL/TLS option, so whether traffic is encrypted depends on the server
    configuration and each driver's default. If campus policy requires TLS on
    the database connection, the server needs `ssl = on` with a certificate and
@@ -259,9 +259,9 @@ known; items marked *IT decision* need input before go-live.
    `deployment-windows.md` §6.
 
 6. **Single instance; clients may queue.** *(IT decision)* The database is
-   one instance. The MATLAB class writes directly to it, but a client may
+   one instance. The clients write directly to it, but a client may
    keep what it has to record while the server is down and send it later:
-   the ephys_analysis toolbox does this, and `recordEvent` makes such a late
+   the lab's toolboxes do this, and `lab.fn_record_event` makes such a late
    send safe to repeat. Records a client does not queue cannot be made until
    the server is back, although recordings on the rigs continue unaffected. We do not think this justifies a high-availability
    setup, but IT should tell us the expected recovery time for a VM failure so

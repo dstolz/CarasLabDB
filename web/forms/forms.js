@@ -941,7 +941,7 @@
   // ------------------------------------------------------ baseline weight
   // The subject's baseline weight (design_docs/forms.md §2.3): the subject
   // variable "baseline weight", which the "% of baseline" at the top of a
-  // form, the MATLAB husbandry grid and the rigs read. Setting a new one
+  // form, the clients' husbandry grid and the rigs read. Setting a new one
   // appends a value through lab.fn_set_variable; every earlier one stays in
   // the log with who set it and when. It needs the server (no outbox), and a
   // change names the latest value the dialog showed: the server refuses it
@@ -1057,8 +1057,8 @@
   // a waiting entry. Weights and baselines are compared only in g (never in
   // kg or other units, which are said, not converted; nor a baseline whose
   // variable holds text), a baseline without
-  // units taken as g (as MATLAB's husbandry grid and
-  // labclient.SubjectCache take it, and the card says so), and exactly: on
+  // units taken as g (as the clients' husbandry grid and
+  // subject cache take it, and the card says so), and exactly: on
   // the decimal text, as whole numbers (BigInt), never as JavaScript floats.
   const WEIGHT_LOW = 85n, WEIGHT_CRITICAL = 80n;
   const DEC_RE = /^-?[0-9]+(\.[0-9]+)?$/;
@@ -1102,7 +1102,7 @@
   // (unitless: true, for the page to say so).
   function weightAgainst(value, units, b) {
     if (!b) return { why: "no baseline weight to compare with" };
-    // a variable that holds text is not compared, whatever its text (MATLAB's
+    // a variable that holds text is not compared, whatever its text (the clients'
     // husbandry grid takes only a baseline stored as a number)
     if (b.value_type !== "number") return { why: `the baseline weight ${b.value} is stored as text, not as a number` };
     const unitless = b.units == null || b.units === "";

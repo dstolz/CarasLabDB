@@ -331,7 +331,8 @@ corrections (those rows are edited in place), and follow a renamed subject.
 the views of §6, and `UPDATE lab.variable` for definitions. `lab_ro` may read
 everything; its writes are refused at the `INSERT`.
 
-**MATLAB (`@CarasLabDB`).** All writes go through the functions above;
+**MATLAB (from CarasLabDB-client; the Python and R clients are the same in
+`snake_case`).** All writes go through the functions above;
 `kind` is `"event"`, `"artifact"`, `"subject"`, `"session"` or `"project"`,
 and the value's MATLAB type decides number or text.
 
@@ -357,7 +358,7 @@ db.unsetVariable("session", sid, "probe depth");
 | `updateVariableDefinition(name, Label=, Description=)` | Edit a definition (the database enforces the freeze). |
 | `retireVariable(name)` | Retire (or un-retire) a variable. |
 
-**GUI (`@CarasLabDBApp`).** **Ctrl+L** opens the variables editor for the
+**GUI (the MATLAB app, CarasLabDB-app).** **Ctrl+L** opens the variables editor for the
 selected row: its current values, set and clear them, and the history.
 **Ctrl+?** lists the shortcuts.
 

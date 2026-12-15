@@ -1094,7 +1094,7 @@ def a_copy_whose_session_has_the_folders_label_is_attached_by_run_and_scan_alike
     s = w.subject()
     one = recording(w, s, "260307_101800", blocks=SHORT)
     two = recording(w, s, "260308_101800", blocks=SHORT)
-    # labclient labels its session with the dataset's name: here the NAS folder's.
+    # A client labels its session with the dataset's name: here the NAS folder's.
     ev, sess, _ids = other_client(w, local.root_id, s, one, "%s_260307_101800" % s)
     ev2 = other_client(w, local.root_id, s, two, "%s_260308_101800" % s)[0]
     code, out, plan = scan(w, d)

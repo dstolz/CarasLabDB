@@ -57,7 +57,7 @@ searched.
 | **The run log** | One row when a search starts, one when it ends. | `lab.scan_run`, `lab.scan_run_result` |
 | **The scan memory** | What the tool last saw of each file and what it concluded: `pending`, `registered`, `known`, `held`, `cleared`. | `lab.scan_file`, `lab.scan_file_latest`, `lab.scan_held` |
 | **The tool** | `import_nas_files.py`: `run` (scheduled, unattended), `check` (monitoring), `scan` and `apply` (the reviewed path, §10). | `tools/` |
-| **The dialog** | "Scan directories…" in the MATLAB app (Ctrl+Shift+D): the list, its runs and its held files; editing for a login that may. | `@CarasLabDBApp` |
+| **The dialog** | "Scan directories…" in the MATLAB app (Ctrl+Shift+D): the list, its runs and its held files; editing for a login that may. | CarasLabDB-app |
 | **The MCP tools** | `get_scan_directories`, `get_scan_runs`, `get_scan_files`: the same reads for an agent. | `mcp-server/` |
 
 ## 3. Setting up
@@ -718,7 +718,7 @@ event, a copy attached, or, for `apply`, a correction).
 
 ### 9.2 The dialog
 
-"Scan directories…" in the toolbar of the MATLAB app, or Ctrl+Shift+D, opens
+"Scan directories…" in the toolbar of the MATLAB app (CarasLabDB-app), or Ctrl+Shift+D, opens
 the list. Every member can open it.
 
 - **The list** shows for each directory: root, path, layout, mode, how often

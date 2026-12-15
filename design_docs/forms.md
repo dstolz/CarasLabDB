@@ -197,8 +197,8 @@ tags at all, the entry is sent without a choice and gets the form's own.
 
 A subject's **baseline weight** is the weight its later weights are
 compared with: the *% of baseline* at the top of a form, the flag in
-MATLAB's husbandry grid, and what a rig reads through
-`labclient.SubjectCache`. It is the subject variable `baseline weight`
+the app's husbandry grid, and what a rig reads through the clients' subject
+cache. It is the subject variable `baseline weight`
 ([variables.md](variables.md)), not a field of any form, so it is the same
 for every form and project of the subject.
 
@@ -256,15 +256,15 @@ percentage says the same in words.
   one would put it on the wrong side of 80 or 85 (84.96%, never 85.0% beside
   *below 85%*).
 - Weights and baselines are compared only in `g`; a weight or baseline in
-  `kg` is not converted. A baseline without units is taken as grams, as MATLAB's
-  husbandry grid and `labclient.SubjectCache` take it, and the page says so:
+  `kg` is not converted. A baseline without units is taken as grams, as the clients'
+  husbandry grid and subject cache take it, and the page says so:
   the card with *(the baseline has no units: taken as g)* after the
   percentage, the top of the form with *(no units: taken as g)* after the
   baseline. A baseline in other units, a baseline whose variable holds text
-  (MATLAB's grid takes only a number), or none leaves the card uncoloured,
+  (the app's grid takes only a number), or none leaves the card uncoloured,
   and the line says why (*not compared: …*).
-- MATLAB's daily husbandry grid (Ctrl+H) colours a typed weight by the same
-  rule, with the same colours and percentage (`CarasLabDBApp.weightBand`).
+- The MATLAB app's daily husbandry grid (CarasLabDB-app) colours a typed
+  weight by the same rule, with the same colours and percentage.
   It takes a baseline in `g` or without units, as the page does, never in
   kg.
 

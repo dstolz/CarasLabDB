@@ -9,8 +9,8 @@ This is the user-facing guide. The table-by-table rationale is in
 [database-design.md](database-design.md) §3.7, the DDL in
 [schema.sql](schema.sql) (search for "Tags"), and the client interfaces are
 summarised in [§10](#10-using-tags-from-each-client) below. The syntax rules,
-policy flags and filter grammar are defined here once; the MATLAB class, the
-GUI, the dashboards and the MCP server all follow them.
+policy flags and filter grammar are defined here once; the clients, the
+MATLAB app, the dashboards and the MCP server all follow them.
 
 ---
 
@@ -42,9 +42,9 @@ repaired**:
 | `Probe_Site` as a *namespace name* | rejected (`tag_namespace_name_ck`): namespace names are not normalised |
 
 The regexes are enforced by `CHECK` constraints on `lab.tag` and
-`lab.tag_namespace`, so they hold for every client. The MATLAB class
-(`CarasLabDB.normalizeTag`) and the GUI repeat them locally only to give a
-clearer error before the database would.
+`lab.tag_namespace`, so they hold for every client. The clients
+and the app repeat them locally only to give a clearer error before the
+database would.
 
 `.` and `-` are legal after the first character, so `stage:v2.1` and
 `topic:inferior-colliculus` are fine.
@@ -183,7 +183,7 @@ it and returns the canonical spelling, under the same open/closed rule as
 with the person mapped to the connected login (`lab.fn_current_person()`,
 from `lab.person.db_login`), and `applied_login` always records the login
 itself. A tag's `created_by` in `lab.tag` is not defaulted that way: pass
-`p_by` (or let the MATLAB class do it) if you want it recorded.
+`p_by` (or let a client do it) if you want it recorded.
 
 ## 6. How current tags are derived
 
@@ -287,8 +287,8 @@ tags it had, and its correction is a new row that starts with none, so it would
 drop out of every tag filter the original matched (filters read the active
 rows by default). The correction must therefore be tagged too.
 
-* **The MATLAB class does it for you.** `supersedeEvent`, `supersedeArtifact`,
-  and the add methods when called with `Supersedes=` copy the predecessor's
+* **The clients do it for you** (CarasLabDB-client: MATLAB `supersedeEvent`,
+  `supersedeArtifact`, and the add methods when called with `Supersedes=`) and copy the predecessor's
   current tags onto the successor with new `add` rows (note
   `carried forward from <old id>`), in the **same transaction** as the insert;
   `supersedeEvent` also carries the tags of each file it re-points.
@@ -360,7 +360,8 @@ stands.
 vocabulary, as above. `lab_ro` may read everything but cannot call `fn_tag`
 (its `INSERT` is refused).
 
-**MATLAB (`@CarasLabDB`).** All writes go through `lab.fn_tag`; `kind` is
+**MATLAB (from CarasLabDB-client; the Python and R clients are the same in
+`snake_case`).** All writes go through `lab.fn_tag`; `kind` is
 `"event"`, `"artifact"`, `"subject"`, `"session"` or `"project"`, tags are
 validated locally first (`CarasLabDB:invalidTag`), and the current person is
 recorded in `applied_by`.
@@ -423,7 +424,7 @@ chips in the tables, and a Tags panel on the overview counts them per tag.
 Click a chip to add it to the *Tags* filter; press `#` to focus the field;
 *Reset filters* (`f`) clears it.
 
-**GUI (`@CarasLabDBApp`).** The *Tags* field under the quick search takes the
+**GUI (the MATLAB app, CarasLabDB-app).** The *Tags* field under the quick search takes the
 string grammar of §7 and applies with Enter; it is remembered between sessions.
 **Ctrl+T** (or the toolbar *Tags…* button) opens the tag editor for the
 selected row: current tags, and Add (Ctrl+Enter), Set (Ctrl+S) and Remove

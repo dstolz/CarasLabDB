@@ -3,10 +3,10 @@
 This document describes `mcp-server/`, a [Model Context Protocol](https://modelcontextprotocol.io)
 server that lets an LLM agent (Claude Code, Claude Desktop, or any other MCP
 client) query the `lab` Postgres schema directly during a conversation. It is
-a **fourth, independent interface** to the same schema described in
+an **independent interface** to the same schema described in
 [overview.md](overview.md) and [database-design.md](database-design.md),
-alongside `@CarasLabDB/` (MATLAB class), `@CarasLabDBApp/` (MATLAB GUI), and
-`web/` (dashboard). It shares no code with those — only the schema and the
+alongside `web/` (dashboards, forms) and the clients (CarasLabDB-client). It
+shares no code with those — only the schema and the
 libpq environment-variable connection convention already used by
 `web/live/server.py`.
 
@@ -27,7 +27,7 @@ to a specific dashboard. An LLM agent working in this repo — reviewing a
 schema change, debugging a MATLAB method, or just answering "what recordings
 exist for subject G-0421" — has no way to look at live data without one of
 those. The MCP server closes that gap: it gives the agent typed, read-only
-tools that mirror `@CarasLabDB`'s `get*` method surface, callable directly
+tools over the schema's tables, views and functions, callable directly
 from the conversation.
 
 Write access (event/artifact inserts, supersede corrections) is an
@@ -160,8 +160,7 @@ committed and began its own transaction got a writable one.)
 
 Layer 4 only lands as the first statement of an implicit transaction
 *because* both drivers default to `autocommit=False`; `db.py` asserts that
-(raising `RuntimeError` if `conn.autocommit` is true). This mirrors the
-defense pattern in `@CarasLabDB/runReadOnlyQuery.m`.
+(raising `RuntimeError` if `conn.autocommit` is true).
 
 The integration tests exercise each layer through the server's own
 connection: writes and `lab.fn_tag` refused by the transaction, the session
@@ -304,8 +303,8 @@ interpolate (`table`, `order_by`, filter keys) are allowlist-checked inside
 All tools return the `{"row_count", "limit", "truncated", "rows"}` envelope
 from §2 except `get_event_detail`, which returns a single `dict`. Every
 optional parameter that's left out (or sent as JSON `null`) is simply
-excluded from the `WHERE` clause, matching `@CarasLabDB`'s pattern of
-omitting unset Name=Value args from a query — note this means "don't filter",
+excluded from the `WHERE` clause, as the clients omit
+unset arguments from a query — note this means "don't filter",
 never "where this column IS NULL"; there is no way to ask for the latter
 through these tools. Every list tool also takes `limit: int = 200`.
 
@@ -327,8 +326,8 @@ through these tools. Every list tool also takes `limit: int = 200`.
 ### Corrections: current rows, history, and lineage
 
 `active_only` defaults to `True` everywhere it appears, so queries read the
-`*_active` views (rows neither superseded nor retracted) by default — same
-default as `@CarasLabDB`'s `UseActiveViews`.
+`*_active` views (rows neither superseded nor retracted) by default — the
+same default as the clients'.
 
 With `active_only=False`, `get_events` and `get_artifacts` read
 `lab.event_version` / `lab.artifact_version` rather than the base tables, so
@@ -505,8 +504,7 @@ machine, not something committed to the repo.
 ## 5. Configure
 
 Connection settings come from the standard libpq environment variables — the
-same convention as `web/live/server.py`. (The MATLAB class does not read
-them; it takes its connection settings as arguments.)
+same convention as `web/live/server.py`.
 
 | Variable | Default |
 |---|---|
@@ -610,8 +608,7 @@ there's nothing Claude-specific in the server itself.
 ## 7. Verify
 
 1. Stand up `lab_test` per [testing-locally.md](testing-locally.md) §1 and
-   seed a bit of data (either the manual steps there, or
-   `examples/carasLabDB_demo.m` via MATLAB).
+   seed a bit of data (the manual steps there).
 2. Smoke-test tools directly with the MCP Inspector before wiring up a full
    conversation:
    ```powershell

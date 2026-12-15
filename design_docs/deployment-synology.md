@@ -26,10 +26,10 @@ Manager** (Docker) or **Task Scheduler** instead of `apt`/`dnf`/`systemctl`.
 2. **The live web dashboard** (`web/live/`) — also run as a container, on the
    same Docker network as Postgres, behind a reverse proxy container that
    provides HTTPS and a login.
-3. **The MATLAB interface** (`@CarasLabDB`/`@CarasLabDBApp`) — does **not**
-   run on the NAS. MATLAB isn't available for DSM. Researcher workstations
-   run MATLAB as usual (per [deployment-windows.md](deployment-windows.md) §2
-   or [deployment-linux.md](deployment-linux.md) §2) and connect to the NAS's
+3. **The clients and the MATLAB app** (CarasLabDB-client, CarasLabDB-app) —
+   do **not** run on the NAS, and are not part of this repository.
+   Researcher workstations run them as usual (see
+   [deployment-windows.md](deployment-windows.md) §2) and connect to the NAS's
    Postgres over the network, each with their own login.
 
 The static offline dashboard (`web/lab-dashboard.html`) needs nothing NAS
@@ -45,7 +45,7 @@ you want it hosted there, but any static host works.
 | Database | DSM 7.2+, **Container Manager** package, an x86_64 Synology model | The NAS |
 | Live dashboard + proxy | Same Container Manager stack | The NAS |
 | Backups | Python 3 on the NAS (to run `tools/backup_lab.py`) | The NAS |
-| MATLAB interface + GUI | MATLAB **R2024b+** with **Database Toolbox** | Each researcher workstation |
+| Clients and MATLAB app | See CarasLabDB-client and CarasLabDB-app | Each researcher workstation |
 | Static dashboard | Any modern browser; optionally Web Station | Anywhere |
 
 **Check Docker support before committing to this plan.** Container Manager
@@ -88,11 +88,9 @@ checked out:
 
 ```bash
 # from a workstation with the repo checked out and SSH enabled on the NAS
-rsync -av --exclude='@CarasLabDB' --exclude='@CarasLabDBApp' \
-    ./ admin@nas.local:/volume1/docker/caraslabdb/app/
+rsync -av ./ admin@nas.local:/volume1/docker/caraslabdb/app/
 ```
 
-(The MATLAB class folders aren't needed on the NAS.)
 
 ---
 
@@ -428,8 +426,8 @@ local volume path, which is what `--root` takes.
 - [ ] `psql -h <nas-ip> -U postgres` from a workstation is **refused**.
 - [ ] `https://<nas-name>:8443/` asks for a login and then renders the
       dashboard; port 8778 is not reachable from the LAN.
-- [ ] A workstation's MATLAB can `CarasLabDB(Server="<nas-ip>", ...)` and
-      construct without error.
+- [ ] A workstation's client (CarasLabDB-client) can connect to
+      `<nas-ip>` with a member's login.
 - [ ] DSM firewall rules restrict 5432/8443 to the LAN; neither port is
       forwarded on the router.
 - [ ] The nightly backup task has produced a set in `docker/caraslabdb/backups`

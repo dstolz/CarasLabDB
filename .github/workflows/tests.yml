@@ -141,7 +141,7 @@ jobs:
           psql -X -q -v ON_ERROR_STOP=1 -d lab_forms -f design_docs/schema.sql -f design_docs/grants.sql
           PGDATABASE=lab_forms python tests/check_forms_server.py
 
-      # A skipped test fails the step, as for the Python client: the
+      # A skipped test fails the step: the
       # read-only login's test skips itself when it cannot create or
       # authenticate that login, and the step would still be green.
       - name: MCP server tests (unit and integration)

@@ -683,7 +683,7 @@ class Database:
                         detail: dict) -> None:
         """The correction of event OLD_ID: a new event and detail row that supersede it.
 
-        As ``@CarasLabDB/supersedeEvent.m``: every column is carried forward
+        As the clients make a correction: every column is carried forward
         except those given here. The carried values never leave the database
         (INSERT ... SELECT), so none passes through a float. ATTRIBUTES (JSON
         text) is laid over the old attributes after the keys in DROP are

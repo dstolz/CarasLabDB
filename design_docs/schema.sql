@@ -27,7 +27,7 @@ CREATE SCHEMA IF NOT EXISTS lab;
 -- One row per applied schema version; the current version is max(version).
 -- This file installs the current version directly; after launch, an existing
 -- database is brought up to date by the scripts in design_docs/migrations/,
--- each of which inserts its own row. Clients (the CarasLabDB MATLAB class, the MCP server)
+-- each of which inserts its own row. Clients (CarasLabDB-client, the MCP server)
 -- read max(version) at connect time and warn when it is not the version they
 -- were written for -- a client with hard-coded column lists can otherwise
 -- return wrong data against a changed schema rather than failing.
@@ -2173,7 +2173,7 @@ CREATE TRIGGER trg_tag_namespace_guard
     FOR EACH ROW EXECUTE FUNCTION lab.fn_tag_namespace_guard();
 
 -- Enforce the namespace policy on every assignment, however it is written
--- (lab.fn_tag, a raw INSERT from psql, MATLAB, the GUI), so all clients share
+-- (lab.fn_tag, a raw INSERT from psql, a client, the app), so all clients share
 -- one semantics. Rejected:
 --   * a tag that is not registered, or (for 'add') is retired;
 --   * an entity kind outside the namespace's applies_to;
@@ -2642,7 +2642,7 @@ CREATE TRIGGER trg_variable_guard
     FOR EACH ROW EXECUTE FUNCTION lab.fn_variable_guard();
 
 -- Enforce the definition on every value row, however it is written
--- (lab.fn_set_variable, a raw INSERT, MATLAB, the GUI). Rejected: a variable
+-- (lab.fn_set_variable, a raw INSERT, a client, the app). Rejected: a variable
 -- that is not defined; an entity kind outside its applies_to; a number where
 -- the variable holds text or the reverse; an 'unset' of a variable the
 -- entity has no current value for. A row whose entity columns do not match
@@ -4451,8 +4451,8 @@ BEGIN
 END;
 $$;
 
--- The single definition of tag-filter semantics, used by the MATLAB getters,
--- the GUI and the MCP server: does entity (p_kind, p_id) carry
+-- The single definition of tag-filter semantics, used by the clients' getters,
+-- the app and the MCP server: does entity (p_kind, p_id) carry
 --   every tag in p_all, at least one tag in p_any, and no tag in p_none?
 -- Each token is canonicalised like a stored tag (so a bare token means
 -- 'tag:<token>'), and 'ns:*' matches any current tag in namespace ns. A NULL
@@ -7445,7 +7445,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     UNION ALL
     -- Active corrections that dropped tags: an active event or artifact whose
     -- superseded predecessor has current tags that were never carried onto
-    -- it. The MATLAB class copies the current tags forward when it inserts a
+    -- it. The clients copy the current tags forward when they insert a
     -- correction; this catches corrections made some other way. A tag counts
     -- as carried when the successor has any assignment row for it (it may
     -- since have been removed on purpose) or, in a single-valued namespace,

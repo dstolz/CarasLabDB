@@ -47,7 +47,7 @@ browser's console and the server's log stay clean (no script error, no CSP
 violation, no traceback).
 
 It does not look at the layout, and not at what only a second program shows
-(MATLAB's getEvents(Tags=), the husbandry grid): design_docs/testing-locally.md
+(a client's tag filter, the husbandry grid): design_docs/testing-locally.md
 §4.1 keeps those for a person.
 
 Options:

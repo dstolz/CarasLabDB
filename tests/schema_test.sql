@@ -4444,7 +4444,7 @@ SELECT pg_temp.assert(
 -- ---------------------------------------------------------------------------
 -- Client metadata probes
 -- ---------------------------------------------------------------------------
--- MATLAB's Database Toolbox learns a result's column types by first sending a
+-- A client's database driver (MATLAB's Database Toolbox) learns a result's column types by first sending a
 -- statement as "SELECT * FROM (<statement>) as temp LIMIT 0". Such a probe
 -- around a call of a write function must write nothing.
 CREATE TEMP TABLE probe_before AS

@@ -4,6 +4,15 @@
 
 # CarasLabDB
 
+> **This repository is the server, and it is never a dependency.** Never add
+> it as a git submodule, never put it on a path, never copy it, and never look
+> for it beside a program. A program (ephys_analysis, epsych2, MABR, ...) uses
+> [CarasLabDB-client](https://github.com/dstolz/CarasLabDB-client) as a git
+> submodule (its `INTEGRATING.md` says how). To connect a program to the
+> database, work in that program's repository and in CarasLabDB-client, not
+> here; a schema change the clients must follow is a separate pull request
+> there. The MATLAB app is [CarasLabDB-app](https://github.com/dstolz/CarasLabDB-app).
+
 A metadata and provenance system for the Caras Lab's extracellular
 electrophysiology data. It records **what happened** in the lab — births,
 surgeries, recordings, behavior, analyses — as an append-only event log, and
@@ -34,11 +43,6 @@ reading an analysis event rather than reverse-engineering a folder.
 | Component | Role |
 |---|---|
 | `design_docs/schema.sql` | Canonical PostgreSQL 14+ DDL (schema `lab`) — the single source of truth for the data model |
-| `@CarasLabDB/` | MATLAB class wrapping the database with typed insert/retrieve helpers for every table |
-| `python/` | Python client (package `caraslabdb`): the MATLAB class's methods under `snake_case` names, over psycopg 3 |
-| `r/caraslabdb/` | R client (package `caraslabdb`, an R6 class): the same methods and arguments as the Python client, over DBI and RPostgres |
-| `+labclient/` | The shared MATLAB **client** every lab toolbox (ephys_analysis, EPsych) records through when the database may be out of reach: settings, vault password, storage roots, outbox, sender, lamp, Database window, subject cache |
-| `@CarasLabDBApp/` | MATLAB GUI (programmatic `uifigure` app) for interactive metadata entry and browsing |
 | `web/lab-dashboard.html` | Standalone HTML/JS dashboard visualizing the data model with seeded synthetic data (no backend) |
 | `web/live/` | Live version of the dashboard: same UI, backed by the real database through a small `/api/data` server |
 | `web/forms/` | Browser data entry: build named, reusable form templates and fill them in for one session of one subject, under each member's own login; a CSV file per subject per project is kept up to date |
@@ -101,183 +105,17 @@ The schema is built around an **append-only event log**:
 Read `design_docs/overview.md` first for the conceptual model, then
 `design_docs/database-design.md` for the table-by-table rationale.
 
-## The MATLAB interface
+## The clients and the app
 
-`@CarasLabDB` is a thin, opinionated wrapper over the schema:
-
-- Connects via the **native `postgresql()`** Database Toolbox interface — no
-  ODBC DSN or JDBC `.jar` configuration required.
-- Resolves a **"current person"** at construction (from the login's
-  `lab.person.db_login`, or `PersonEmail=` etc.) and auto-populates the
-  `created_by` / `recorded_by` provenance columns on inserts. A database at a
-  schema version the class was not written for is an error unless
-  `AllowSchemaMismatch=true`.
-- Read helpers default to the `*_active` views; set `UseActiveViews=false`
-  globally or `ActiveOnly=false` per call to see full history.
-- `supersedeEvent` / `supersedeArtifact` implement the correction workflow:
-  carry every column of the old row forward exactly as stored except explicit
-  overrides, set `supersedes`, insert as new. `supersedeEvent` also carries
-  the event's inputs over and re-points the files it produced at the
-  correction, in the same transaction, and copy the tags across.
-  `retractEvent` / `retractArtifact` withdraw a row entered in error.
-- `setTag` / `addTag` / `removeTag` label rows, `findByTags` and the `Tags=` /
-  `AnyTags=` / `NotTags=` options on the `get*` methods filter by them.
-- `setVariable` / `getVariables` / `getVariableValues` / `unsetVariable` set
-  and read variables; `checkIntegrity()` returns the database's integrity
-  report; `addHusbandryBatch` enters a day's weigh-ins in one transaction;
-  `addArtifactFromFile` registers a file, computing its size and SHA-256.
-- `getScanDirectories` / `getScanRuns` / `getScanFiles` read the list of NAS
-  directories searched for new files, its runs and its memory of each file;
-  `addScanDirectory` / `updateScanDirectory` edit the list, for the schema
-  owner or a login granted that (`canEditScanDirectories`).
-
-```matlab
-db  = CarasLabDB(Username="jdoe", Password=secret, ...   % your own login
-                 Server="nas-main.lab", DatabaseName="lab", ...
-                 PersonEmail="dstolz@umd.edu");
-
-% Every subject belongs to a project, so create (or look up) one first.
-pid = db.addProject(Name="Gerbil AC plasticity");
-
-db.addSubject(SubjectId="G-0421", ProjectId=pid, ...
-                    SpeciesCode="meriones_unguiculatus", Sex="M");
-sid = db.addSession(SubjectId="G-0421", Label="2026-07-02_pen1", ...
-                    StorageRootId=1, RelativePath="G-0421/2026-07-02_pen1");
-eid = db.addRecordingEvent(SubjectId="G-0421", SessionId=sid, ...
-                    OccurredAt=datetime("now","TimeZone","local"), ...
-                    AcquisitionSystemCode="intan_rhx", SampleRateHz=30000, ...
-                    NChannels=64, DurationS=1800);
-
-% Checksums are stored as hex of the declared algorithm's exact width
-% (sha256/blake3 = 64 chars, md5 = 32) and normalised to lower case; the
-% database rejects anything else, so a placeholder value will not insert.
-sha = "96856fa7376e06ee8614e194b4ca38a6372e1f7a32861a99b0ab10e680391bd7";
-aid = db.addArtifact(ProducedByEventId=eid, StorageRootId=1, ...
-                    RelativePath="G-0421/2026-07-02_pen1/raw.dat", ...
-                    Checksum=sha, Role="raw", Format="dat", SizeBytes=1.2e10);
-T   = db.getArtifacts(SubjectId="G-0421");
-L   = db.artifactLineage(aid, Direction="up");
-```
-
-The GUI (`@CarasLabDBApp`) is a `uifigure` front end over the same class: search
-and browse projects, subjects, sessions, events and artifacts (including by tag, e.g.
-`stage:raw -qc:fail`); add and correct events; add a project and edit its
-details (protocol IDs, description, notes), who works on it and its links to
-documents and logs (Ctrl+Shift+P, or Edit on the Projects tab); edit a row's tags (Ctrl+T) and
-variables (Ctrl+L); retract a row (Ctrl+Delete); record that a file was replaced,
-moved or deleted (Ctrl+Shift+F); check whether a selected file is where it is
-recorded and, when it is missing, find it by its contents and update its recorded
-location after a confirmation (Locate file…, Ctrl+O: a NAS that is not connected
-or a folder that cannot be read is said as such, never as "missing"); enter the day's husbandry
-for all animals in one grid (Ctrl+H); show the integrity report (Ctrl+I), where
-missing files can be looked for in the same way (Find files…, Ctrl+F); see and, for the owner,
-edit the NAS directories searched for new files, with their held files
-(Scan directories…, Ctrl+Shift+D); run
-vetted read-only custom SQL. Ctrl+? lists the shortcuts. Because the schema is append-only, "editing" an
-event creates a superseding correction rather than mutating in place.
-
-**Requirements:** MATLAB R2024b or later with the Database Toolbox.
-
-### The shared client (`+labclient`)
-
-A toolbox that records work while the server may be switched off or out of
-reach (the lab's ephys pipeline, the EPsych behavior rig) must never wait for
-the database and never fail because of it. `+labclient`, beside `@CarasLabDB`
-at the repository root, is the one client they share, so a computer is set up
-**once**, whichever toolbox records:
-
-| | |
-|---|---|
-| `labclient.Settings`, `Secrets`, `Roots`, `Prefs` | one settings struct (MATLAB preference group `CarasLabDBClient`), the password in MATLAB's vault, the map of storage roots to folders on this computer |
-| `labclient.DB` | the connection and its state (`off`, `connected`, `offline`, `attention`), probed with a bounded timeout first; never an error |
-| `labclient.Bundles`, `Outbox`, `Hasher` | what is recorded, as `caraslabdb-bundle/1` files in `%LOCALAPPDATA%\caraslabdb\client\outbox`, SHA-256 taken in or out of process |
-| `labclient.Sync` | sends the outbox when the server answers (a timer, `flush`), once each: the database keeps every record's id and digest |
-| `labclient.Panel`, `Lamp`, `SubjectAssignDialog` | the Database window, the status-bar lamp, the window for a subject the database does not have |
-| `labclient.SubjectCache` | what the database last said about each subject (endpointed, last and baseline weight), read from a file with no network |
-| `labclient.Backend` / `CarasBackend` / `FakeBackend` | the one seam to `@CarasLabDB`, and an in-memory database for tests |
-| `labclient.Api` | the version of the package's interface, for a toolbox to require the one it needs |
-
-Events of type `analysis`, `recording`, `behavior` and `husbandry` (weights,
-water; `@CarasLabDB/recordEvent`) can be recorded. Things a caller needs to know:
-
-- **Records of no dataset name their subject**: `labclient.Bundles.event(...,
-  SubjectId="G-0421")` is sent for that subject with no session; a subject the
-  database does not have holds the record until a person creates it or
-  assigns another (`Sync.subjectHolds`, `Sync.release`, the subject window).
-- **Tools and hooks.** A record about a dataset *folder* needs the toolbox
-  that made it for reading and writing the folder's session file. A toolbox
-  registers three function handles once (`labclient.Sync.registerTool(name,
-  struct(readSession=, copyOfSession=, assignSubject=))`); its records say
-  `dataset.tool`. The package knows no toolbox by name: a dataset record that
-  names no tool (written before records named their tool) is sent only through
-  the tool that registered with `TakesUntagged=true`, and waits untouched
-  while none has. **The shared-outbox rule:** several MATLABs may run over one
-  outbox; a process never claims a record it cannot fully send, so a record
-  whose tool is not registered in this MATLAB is left untouched for one that
-  has it. Records of no dataset need no hooks: any process sends them.
-- **Replacing an unsent record.** `Outbox.put` of an id that is already there
-  and not sent (to send, held, failed) replaces it (`"replaced"`); one being
-  sent, sent or discarded raises `labclient:Outbox:Claimed`, `:Sent`,
-  `:Discarded` (a sent record is corrected by a new event that supersedes it).
-- **A record the database would refuse is kept, held.** `Outbox.put` asks
-  `labclient.Bundles.problems(b)` what cannot be recorded: no time it
-  happened, a `Detail` field that is not a column of that type of event, an
-  analysis `status` that is none of the three, a husbandry event with no
-  measure, a dataset's `recording_start` that is not time text. Such a
-  record is written all the same, in `held`, with the
-  sentences as its reason and the flag `Outbox.NotSendable`, and `[status,
-  why] = Outbox.put(b)` returns them. Nothing a toolbox recorded is dropped,
-  and what is wrong shows on the lamp at once instead of as a failed record
-  when the database is reached. A corrected record under the same id replaces
-  it. `FakeBackend` refuses the same things, so a toolbox's tests see them.
-- **A replacement file for an event already sent**: `labclient.Bundles.files(
-  EventId=E, Outputs=items)` with each item's `Replaces` the artifact id of
-  the file it takes the place of registers the new bytes at the same path as a
-  file of E and records the old one as replaced. `Replaces` may name any
-  earlier version (the first one, every time the file is saved again): a
-  version replaced since is followed to the one at the path now. When a later
-  save reached the database first, the file sent late is the one recorded as
-  replaced, never the newer bytes.
-- **Files already in the database.** A record whose raw file is, by its
-  SHA-256, a file of a recording or behavior event already there (from either
-  toolbox) is recorded as a copy of that event's file, not as a second event:
-  its other files become that event's too and its inputs that event's
-  inputs. It is held when that event was retracted (or corrected while its
-  files stayed with it), or is another subject's.
-
-**The interface has a version.** `labclient.Api.Version` is a whole number
-that goes up whenever something a toolbox can call, or the meaning of
-something it calls, changes (the class's help lists what each version added).
-A toolbox asks once, where it decides whether the lab database can be used:
-
-```matlab
-ok = exist("labclient.Api", "class") == 8;          % a package from before versions has none
-if ok; [ok, why] = labclient.Api.atLeast(3); end    % WHY says to update the checkout
-```
-
-Tests: `tests/matlab/LabClientTests.m` (the fake backend, no server) and
-`tests/matlab/BackendContractTests.m` (the same assertions against the fake
-backend and against PostgreSQL through `labclient.CarasBackend`, records sent
-with `labclient.Sync`).
-
-**A toolbox's calls are checked from here.** The package and the toolboxes are
-separate repositories, so `python tests/check_consumers.py <checkout> ...`
-reads a toolbox's code and compares every `labclient.` reference with the
-package: the name exists, is usable from outside its class, and takes the
-`Name=Value` options passed. CI runs it on the default branches of epsych2 and
-ephys_analysis for every change here (job `consumers`). It reads text and runs
-nothing; its header lists what it cannot see (a method called on an object the
-package returned, for one).
-
-**Connecting another repository.** CarasLabDB is never a git submodule or a
-copy inside another repository, and it is not customized for any one of them:
-a computer has one checkout (or one installed Python / R package) that every
-tool on it uses, and a need is met by a general change here. How a toolbox,
-pipeline or coding agent depends on it, and how it reads and writes the
-database, is in
-[design_docs/integrating-external-tools.md](design_docs/integrating-external-tools.md),
-with a block of instructions for a consuming repository's `CLAUDE.md` /
-`AGENTS.md`.
+The clients (MATLAB, Python and R) and the MATLAB desktop app are not in this
+repository: they are
+[CarasLabDB-client](https://github.com/dstolz/CarasLabDB-client) and
+CarasLabDB-app. What they rely on here is the schema's functions and views
+(`CLAUDE.md` lists them) and the schema version, which a client checks when it
+connects. A client records an event with its files through one function,
+`lab.fn_record_event`, which is idempotent by the caller's event id and digest
+(`CLAUDE.md`, "Recording an event"), so a program that records work while the
+server is out of reach can send the same record again.
 
 ## Getting started
 
@@ -307,23 +145,9 @@ Playwright),
 `tests/check_nas_import_parsing.py` (no database) and
 `tests/check_import_nas_files.py` (`run`, `check`, `scan` and `apply` end to
 end) the NAS importer, and
-`mcp-server/tests/` the MCP server, `python/tests/` the Python client, and
-`tests/check_clients.py` (no database) that the MATLAB, Python and R clients
-have the same methods and arguments. CI runs them on PostgreSQL 14, 15, 16
-and 17 (`.github/workflows/tests.yml`), and the R client's tests
-(`r/caraslabdb/tests/`, run by `tests/run_r_client_tests.R`) with RPostgres
-on PostgreSQL 16. The MATLAB tests in `tests/matlab/`
-run in CI too, in MATLAB R2024b, R2025a and the latest release on Linux
-against a PostgreSQL service, and locally with `runtests("tests/matlab")`
-(`design_docs/testing-locally.md` §2.7).
-
-CI runs MATLAB on Linux only, and its GUI tests cover the browse filters, the
-tag editor and the variables editor. What that leaves for a person at a
-Windows workstation is listed in
-[design_docs/matlab-first-run-checklist.md](design_docs/matlab-first-run-checklist.md).
-How the Database Toolbox's PostgreSQL connection behaves, and what the class
-does about it, is in
-[design_docs/matlab-database-toolbox-notes.md](design_docs/matlab-database-toolbox-notes.md).
+`mcp-server/tests/` the MCP server. CI runs them on PostgreSQL 14, 15, 16
+and 17 (`.github/workflows/tests.yml`). The clients' and the app's tests are
+in their own repositories.
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -d lab_test -f tests/schema_test.sql
@@ -331,20 +155,9 @@ psql -X -v ON_ERROR_STOP=1 -d lab_test -f tests/roles_test.sql
 cd mcp-server && pip install -e .[test] && CARASLABDB_TEST_DB=lab_test python -m pytest tests
 ```
 
-**Use Python or R:** `pip install -e python` or
-`install.packages("r/caraslabdb", repos = NULL, type = "source")`, then
-`db = CarasLabDB(...)` / `db <- CarasLabDB$new(...)` and the MATLAB class's
-methods in `snake_case` (`db.add_recording_event(subject_id=...)`,
-`db$get_artifacts(tags = "stage:raw")`). The guide is
-[design_docs/python-r-clients.md](design_docs/python-r-clients.md); the
-walkthroughs are `examples/caraslabdb_demo.py` and `examples/caraslabdb_demo.R`.
-
-**Use the MATLAB class:** add the repo root to the MATLAB path (so `@CarasLabDB`
-and `@CarasLabDBApp` are visible as class folders), then adapt
-`examples/carasLabDB_demo.m` — a connect → reference data → subject/session →
-recording event → artifact → analysis event → retrieval → supersede walkthrough.
-It needs a reachable Postgres instance with the schema applied.
-`examples/carasLabDBApp_demo.m` launches the GUI.
+**Use the database from MATLAB, Python or R:** through
+[CarasLabDB-client](https://github.com/dstolz/CarasLabDB-client) (install
+instructions and examples there), never by SQL of your own.
 
 **View the dashboard (synthetic):** serve the `web/` directory statically and
 open `lab-dashboard.html`. It renders entirely from in-page synthetic data — no
@@ -389,7 +202,7 @@ deployment guides schedule all four.
 
 **Register the files already on the NAS:** the administrator lists the NAS
 directories to search, and how often, in `lab.scan_directory` (or in the
-MATLAB app's "Scan directories…" dialog, Ctrl+Shift+D). `tools/import_nas_files.py
+MATLAB app's (CarasLabDB-app) "Scan directories…" dialog, Ctrl+Shift+D). `tools/import_nas_files.py
 run`, scheduled every 15 minutes as the `lab_scanner` login, searches the
 directories that are due, reads only files it has not seen, and registers a
 session, an event and an artifact per file when a group of files has been
@@ -417,9 +230,6 @@ See `design_docs/deployment-requirements.md` for the server-side requirements
 summary written for IT staff (plus the deployment-related design concerns),
 `design_docs/testing-locally.md` for a full local-testing guide,
 `design_docs/mcp-server.md` for the MCP server's design and setup,
-`design_docs/python-r-clients.md` for the Python and R clients,
-`design_docs/integrating-external-tools.md` for connecting another
-repository (a toolbox, a pipeline, a coding agent) to the database,
 `design_docs/deployment-windows.md` for the lab's production deployment (a
 MECM-managed Windows 11 server: roles, TLS, the dashboard behind a reverse
 proxy, scheduled backups and checks, restore and upgrade runbooks), and
@@ -442,25 +252,16 @@ design_docs/         Schema DDL and design documentation
   nas-import.md        NAS import: the list of directories, the schedule, held files
   testing-locally.md   Local testing guide
   mcp-server.md        Read-only MCP server: design and setup
-  python-r-clients.md  Python and R clients: install, naming rule, types, differences
-  integrating-external-tools.md  Other repositories and coding agents: depending on CarasLabDB, reading, writing
   deployment-requirements.md   Server-side requirements summary for IT
   deployment-windows.md        Production deployment (Windows 11, MECM-managed)
   deployment-linux.md
   deployment-synology.md
-@CarasLabDB/         MATLAB class: typed DB interface
-python/              Python client (package caraslabdb): the same interface
-r/caraslabdb/        R client (package caraslabdb): the same interface
-+labclient/          MATLAB shared client: outbox, sender, settings, lamp (see "The shared client")
-@CarasLabDBApp/      MATLAB GUI (uifigure)
 web/                 Standalone dashboard (synthetic data)
   live/                Live dashboard: /api/data server + query
   forms/               Forms: server, page and per-subject CSV export
 mcp-server/          Read-only MCP server (Python): typed query tools for LLM agents
 tools/               Backup, restore, file verification and NAS import (Python)
-examples/            End-to-end demo scripts
 tests/               Schema and role assertions (psql), tool checks (Python)
-  matlab/              MATLAB unit and GUI tests (CI and local)
 CLAUDE.md            Repo conventions for Claude Code / coding agents
 ```
 
