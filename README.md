@@ -269,6 +269,16 @@ ephys_analysis for every change here (job `consumers`). It reads text and runs
 nothing; its header lists what it cannot see (a method called on an object the
 package returned, for one).
 
+**Connecting another repository.** CarasLabDB is never a git submodule or a
+copy inside another repository, and it is not customized for any one of them:
+a computer has one checkout (or one installed Python / R package) that every
+tool on it uses, and a need is met by a general change here. How a toolbox,
+pipeline or coding agent depends on it, and how it reads and writes the
+database, is in
+[design_docs/integrating-external-tools.md](design_docs/integrating-external-tools.md),
+with a block of instructions for a consuming repository's `CLAUDE.md` /
+`AGENTS.md`.
+
 ## Getting started
 
 **Apply the schema and privileges** (for a quick local trial; a real
@@ -408,6 +418,8 @@ summary written for IT staff (plus the deployment-related design concerns),
 `design_docs/testing-locally.md` for a full local-testing guide,
 `design_docs/mcp-server.md` for the MCP server's design and setup,
 `design_docs/python-r-clients.md` for the Python and R clients,
+`design_docs/integrating-external-tools.md` for connecting another
+repository (a toolbox, a pipeline, a coding agent) to the database,
 `design_docs/deployment-windows.md` for the lab's production deployment (a
 MECM-managed Windows 11 server: roles, TLS, the dashboard behind a reverse
 proxy, scheduled backups and checks, restore and upgrade runbooks), and
@@ -431,6 +443,7 @@ design_docs/         Schema DDL and design documentation
   testing-locally.md   Local testing guide
   mcp-server.md        Read-only MCP server: design and setup
   python-r-clients.md  Python and R clients: install, naming rule, types, differences
+  integrating-external-tools.md  Other repositories and coding agents: depending on CarasLabDB, reading, writing
   deployment-requirements.md   Server-side requirements summary for IT
   deployment-windows.md        Production deployment (Windows 11, MECM-managed)
   deployment-linux.md
