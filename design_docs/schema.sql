@@ -828,6 +828,34 @@ CREATE TABLE lab.artifact_disposition (
 );
 
 -- ---------------------------------------------------------------------------
+-- Copies: which registered file a file was copied from
+-- ---------------------------------------------------------------------------
+-- A copy is the same bytes at another place, kept alongside the original
+-- (where a move takes the original away: a 'moved' disposition). Both files
+-- have artifact rows of their own; a row here says that the file of
+-- artifact_id was copied from the file of source_artifact_id. Like a
+-- disposition it belongs to the *files* -- (storage root, relative path,
+-- checksum) -- not to the two rows: a correction of either row describes the
+-- same file. trg_artifact_copy_policy holds it to what a copy is:
+--   * the two rows have the same checksum and checksum algorithm, and are at
+--     different places (another storage root or another path);
+--   * a file is a copy of one file: no second row here for the copy's file;
+--   * no file is, through a chain of copies, a copy of itself.
+-- An append-only log: a copy recorded in error is not undone here (retract
+-- the copy's artifact row if the row itself was entered in error).
+CREATE TABLE lab.artifact_copy (
+    copy_id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    artifact_id        uuid NOT NULL REFERENCES lab.artifact(artifact_id),  -- the copy
+    source_artifact_id uuid NOT NULL REFERENCES lab.artifact(artifact_id),  -- copied from
+    recorded_at        timestamptz NOT NULL DEFAULT now(),
+    recorded_by        uuid REFERENCES lab.person(person_id),
+    note               text,
+    -- Login that inserted the row (trg_artifact_copy_stamp_login).
+    recorded_login     text,
+    CONSTRAINT artifact_copy_not_self_ck CHECK (source_artifact_id <> artifact_id)
+);
+
+-- ---------------------------------------------------------------------------
 -- Tags
 -- ---------------------------------------------------------------------------
 -- Hashtag-style labels on events, artifacts, subjects, sessions and projects,
@@ -1482,6 +1510,9 @@ CREATE INDEX ix_artifact_verification_artifact
 -- Read the same way as the verifications: latest disposition per file.
 CREATE INDEX ix_artifact_disposition_artifact
     ON lab.artifact_disposition (artifact_id, disposition_id DESC);
+-- A file's source, and a file's copies.
+CREATE INDEX ix_artifact_copy_artifact ON lab.artifact_copy (artifact_id);
+CREATE INDEX ix_artifact_copy_source   ON lab.artifact_copy (source_artifact_id);
 
 CREATE INDEX ix_subject_project          ON lab.subject (project_id);
 CREATE INDEX ix_project_member_person    ON lab.project_member (person_id);
@@ -1611,6 +1642,7 @@ BEGIN
     IF TG_TABLE_NAME IN ('artifact_verification', 'maintenance_log',
                          'row_history', 'schema_version', 'tag_assignment',
                          'variable_value', 'retraction', 'artifact_disposition',
+                         'artifact_copy',
                          'scan_run', 'scan_run_result', 'scan_file') THEN
         RAISE EXCEPTION
           '% on %.% is not allowed: this table is an append-only log.',
@@ -1661,6 +1693,7 @@ BEGIN
         'artifact','event_input',
         'artifact_verification','maintenance_log','row_history','schema_version',
         'tag_assignment','variable_value','retraction','artifact_disposition',
+        'artifact_copy',
         'form_version',
         'scan_run','scan_run_result','scan_file',
         'protocol_assignment','protocol_assignment_withdrawal'
@@ -2380,6 +2413,9 @@ BEGIN
     ELSIF TG_TABLE_NAME = 'artifact_disposition' THEN
         NEW.recorded_login := session_user;
         NEW.recorded_by := coalesce(NEW.recorded_by, lab.fn_current_person());
+    ELSIF TG_TABLE_NAME = 'artifact_copy' THEN
+        NEW.recorded_login := session_user;
+        NEW.recorded_by := coalesce(NEW.recorded_by, lab.fn_current_person());
     ELSIF TG_TABLE_NAME = 'variable_value' THEN
         NEW.set_login := session_user;
     ELSIF TG_TABLE_NAME = 'form_version' THEN
@@ -2425,6 +2461,10 @@ CREATE TRIGGER trg_retraction_stamp_login
 
 CREATE TRIGGER trg_artifact_disposition_stamp_login
     BEFORE INSERT ON lab.artifact_disposition
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
+CREATE TRIGGER trg_artifact_copy_stamp_login
+    BEFORE INSERT ON lab.artifact_copy
     FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
 
 CREATE TRIGGER trg_variable_value_stamp_login
@@ -3056,6 +3096,97 @@ $$;
 CREATE TRIGGER trg_artifact_disposition_policy
     BEFORE INSERT ON lab.artifact_disposition
     FOR EACH ROW EXECUTE FUNCTION lab.fn_artifact_disposition_policy();
+
+-- What may be recorded as a copy (see lab.artifact_copy): the same bytes (the
+-- same checksum, by the same algorithm) at another place; a file a copy of
+-- one file only; and no chain of copies that comes back to where it started.
+-- The relation is the files', so "the copy's file" and "the source's file"
+-- are (storage root, relative path, checksum), whichever row describes them.
+-- One lock for every copy record, so two writers cannot each pass the checks
+-- for half of a cycle, or each record a source for the same file: copies are
+-- recorded one at a time, which is rare enough not to matter.
+CREATE OR REPLACE FUNCTION lab.fn_artifact_copy_policy() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_copy   lab.artifact%ROWTYPE;
+    v_source lab.artifact%ROWTYPE;
+    v_prior  uuid;
+    v_loop   boolean;
+BEGIN
+    SELECT * INTO v_copy FROM lab.artifact a WHERE a.artifact_id = NEW.artifact_id;
+    IF NOT FOUND THEN
+        RETURN NEW;     -- the foreign key reports it
+    END IF;
+    SELECT * INTO v_source FROM lab.artifact a WHERE a.artifact_id = NEW.source_artifact_id;
+    IF NOT FOUND THEN
+        RETURN NEW;     -- the foreign key reports it
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('lab.artifact_copy', 0));
+
+    IF v_copy.checksum <> v_source.checksum
+       OR v_copy.checksum_algo <> v_source.checksum_algo THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('artifact %s cannot be a copy of artifact %s: a copy has the same '
+                             'bytes (the same %s checksum)',
+                             NEW.artifact_id, NEW.source_artifact_id, v_source.checksum_algo);
+    END IF;
+    IF v_copy.storage_root_id = v_source.storage_root_id
+       AND v_copy.relative_path = v_source.relative_path THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('artifact %s cannot be a copy of artifact %s: they describe the '
+                             'same file (the same bytes at the same place)',
+                             NEW.artifact_id, NEW.source_artifact_id);
+    END IF;
+
+    SELECT c.source_artifact_id INTO v_prior
+    FROM lab.artifact f
+    JOIN lab.artifact_copy c ON c.artifact_id = f.artifact_id
+    WHERE f.storage_root_id = v_copy.storage_root_id
+      AND f.relative_path   = v_copy.relative_path
+      AND f.checksum        = v_copy.checksum
+    LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('the file of artifact %s is already recorded as a copy of '
+                             'artifact %s', NEW.artifact_id, v_prior);
+    END IF;
+
+    -- Up the chain of sources from the new source, file by file: it must not
+    -- reach the copy's file. Each file has at most one source (above), so
+    -- the walk is a path; the depth bound only guards against a loop that
+    -- rows written before this policy could hold.
+    WITH RECURSIVE up(storage_root_id, relative_path, checksum, depth) AS (
+        SELECT v_source.storage_root_id, v_source.relative_path, v_source.checksum, 0
+        UNION ALL
+        SELECT s.storage_root_id, s.relative_path, s.checksum, up.depth + 1
+        FROM up
+        JOIN lab.artifact f ON f.storage_root_id = up.storage_root_id
+                           AND f.relative_path   = up.relative_path
+                           AND f.checksum        = up.checksum
+        JOIN lab.artifact_copy c ON c.artifact_id = f.artifact_id
+        JOIN lab.artifact s ON s.artifact_id = c.source_artifact_id
+        WHERE up.depth < 10000
+    )
+    SELECT EXISTS (
+        SELECT 1 FROM up
+        WHERE up.storage_root_id = v_copy.storage_root_id
+          AND up.relative_path   = v_copy.relative_path
+          AND up.checksum        = v_copy.checksum)
+    INTO v_loop;
+    IF v_loop THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('artifact %s cannot be a copy of artifact %s: the file of %s is '
+                             'already, through its sources, a copy of the file of %s',
+                             NEW.artifact_id, NEW.source_artifact_id,
+                             NEW.source_artifact_id, NEW.artifact_id);
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_artifact_copy_policy
+    BEFORE INSERT ON lab.artifact_copy
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_artifact_copy_policy();
 
 -- What a row of lab.scan_directory may say, beyond its CHECKs:
 --
@@ -3844,7 +3975,11 @@ CREATE VIEW lab.artifact_present AS
         SELECT 1 FROM lab.artifact_disposition_latest d
         WHERE d.artifact_id = a.artifact_id AND d.disposition <> 'restored');
 
--- Uniform edge list for graph tooling.
+-- Uniform edge list for graph tooling: an event produces an artifact, an
+-- artifact is consumed by an event, and an artifact is a copy of another
+-- (lab.artifact_copy, from the copy to its source, as recorded).
+-- fn_artifact_lineage follows produces and consumes only: a copy is the same
+-- bytes, not a step of the analysis.
 CREATE VIEW lab.provenance_edge AS
     SELECT 'produces'::text AS edge_type,
            'event'::text    AS from_kind, produced_by_event_id AS from_id,
@@ -3854,7 +3989,12 @@ CREATE VIEW lab.provenance_edge AS
     SELECT 'consumes'::text,
            'artifact', artifact_id,
            'event',    event_id
-    FROM lab.event_input;
+    FROM lab.event_input
+    UNION ALL
+    SELECT 'copy_of'::text,
+           'artifact', artifact_id,
+           'artifact', source_artifact_id
+    FROM lab.artifact_copy;
 
 -- Subject dimension enriched with latest active weight + endpoint status.
 CREATE VIEW lab.subject_current AS

@@ -80,10 +80,12 @@ def register(app):
         edge_type: OptText = None,
         limit: int = db.DEFAULT_LIMIT,
     ) -> dict:
-        """List uniform produces/consumes edges from lab.provenance_edge.
+        """List uniform produces/consumes/copy_of edges from lab.provenance_edge.
 
-        edge_type is "produces" (from an event to an artifact) or "consumes"
-        (from an artifact to an event). The view reads the rows exactly as
+        edge_type is "produces" (from an event to an artifact), "consumes"
+        (from an artifact to an event) or "copy_of" (from an artifact to the
+        artifact it is a copy of, lab.artifact_copy: the same bytes at another
+        place; get_artifact_lineage does not follow these). The view reads the rows exactly as
         recorded, superseded and retracted ones included: edges to and from superseded
         events and artifacts are all here, a corrected event and its
         correction each have their own edges, and there is no active_only
