@@ -4961,17 +4961,25 @@ LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
       AND c.variable = lab.fn_canonical_variable(p_name);
 $$;
 
--- Copy the current variables of a superseded event or artifact onto its
--- successor, keeping each value's set_at and set_by: the value was not
--- changed by the correction, so its "last updated" must not move. Called by
--- trg_*_carry_variables; returns the number of values copied.
-CREATE OR REPLACE FUNCTION lab.fn_carry_variables(p_kind text, p_old_id uuid, p_new_id uuid)
+-- Copy the current variables of an event or artifact onto another row of
+-- the same kind, keeping each value's set_at and set_by: the value was not
+-- changed by being carried, so its "last updated" must not move. Called by
+-- trg_*_carry_variables for a correction (the successor is new and has
+-- none), and by the clients when a file is copied or moved (the row of the
+-- file at its new place). With p_skip_existing, a variable the new row
+-- already has a current value for is left as it is, whatever that value:
+-- nothing is overwritten. Returns the number of values copied.
+CREATE OR REPLACE FUNCTION lab.fn_carry_variables(p_kind text, p_old_id uuid, p_new_id uuid,
+                                                  p_skip_existing boolean DEFAULT false)
 RETURNS integer
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_n integer;
 BEGIN
     IF p_kind IS NULL OR p_kind NOT IN ('event', 'artifact') THEN
         RAISE EXCEPTION 'variables are carried forward for events and artifacts only, got %', p_kind;
+    END IF;
+    IF p_skip_existing IS NULL THEN
+        RAISE EXCEPTION 'p_skip_existing must be true or false, not NULL';
     END IF;
     INSERT INTO lab.variable_value (entity_kind, event_id, artifact_id, variable, op,
                                     value_num, value_text, note, set_at, set_by)
@@ -4982,6 +4990,10 @@ BEGIN
            format('carried forward from %s', p_old_id), c.set_at, c.set_by
     FROM lab.variable_current c
     WHERE c.entity_kind = p_kind AND c.entity_id = p_old_id::text
+      AND NOT (p_skip_existing AND EXISTS (
+              SELECT 1 FROM lab.variable_current n
+              WHERE n.entity_kind = p_kind AND n.entity_id = p_new_id::text
+                AND n.variable = c.variable))
     ORDER BY c.value_id;
     GET DIAGNOSTICS v_n = ROW_COUNT;
     RETURN v_n;

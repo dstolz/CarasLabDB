@@ -1634,6 +1634,34 @@ SELECT pg_temp.expect_error('UPDATE lab.artifact_copy SET note = ''x''', 'append
 SELECT pg_temp.expect_error('DELETE FROM lab.artifact_copy', 'append-only log');
 SELECT pg_temp.expect_error('TRUNCATE lab.artifact_copy CASCADE', 'not allowed');
 
+-- fn_carry_variables onto a row that is not a correction (a copy, a move):
+-- p_skip_existing leaves a variable the new row already has as it is.
+SELECT lab.fn_set_variable('artifact', '00000000-0000-0000-0000-000000000ac1', 'carry depth', 120.50,
+                           p_units => 'um');
+SELECT lab.fn_set_variable('artifact', '00000000-0000-0000-0000-000000000ac1', 'carry side',
+                           p_text => 'left');
+SELECT lab.fn_set_variable('artifact', '00000000-0000-0000-0000-000000000ac4', 'carry side',
+                           p_text => 'right');
+SELECT pg_temp.assert(
+    lab.fn_carry_variables('artifact', '00000000-0000-0000-0000-000000000ac1',
+                           '00000000-0000-0000-0000-000000000ac4', p_skip_existing => true) = 1,
+    'with p_skip_existing only the variable the new row lacks is carried');
+SELECT pg_temp.assert(
+    lab.fn_variable_text('artifact', '00000000-0000-0000-0000-000000000ac4', 'carry side') = 'right'
+    AND (SELECT value || '|' || to_char(set_at, 'YYYY') || '|' || note FROM lab.variable_current
+          WHERE entity_kind = 'artifact' AND entity_id = '00000000-0000-0000-0000-000000000ac4'
+            AND variable = 'carry depth')
+        = '120.50|' || to_char(now(), 'YYYY') || '|carried forward from 00000000-0000-0000-0000-000000000ac1',
+    'the existing value is kept; the carried one keeps its digits and is noted');
+SELECT pg_temp.assert(
+    lab.fn_carry_variables('artifact', '00000000-0000-0000-0000-000000000ac1',
+                           '00000000-0000-0000-0000-000000000ac6') = 2,
+    'without it every current value is carried, as for a correction');
+SELECT pg_temp.expect_error($q$
+    SELECT lab.fn_carry_variables('artifact', '00000000-0000-0000-0000-000000000ac1',
+                                  '00000000-0000-0000-0000-000000000ac6', NULL)$q$,
+    'p_skip_existing must be true or false');
+
 SELECT pg_temp.assert(
     EXISTS (SELECT 1 FROM lab.acquisition_system WHERE code = 'tdt_synapse'),
     'TDT Synapse is a seeded acquisition system');

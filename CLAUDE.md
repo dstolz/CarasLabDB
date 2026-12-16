@@ -435,7 +435,12 @@ records:
   requires the same checksum and algorithm at another place, one source per
   file (through any of its rows), and no cycle. `provenance_edge` lists each
   as a `copy_of` edge (copy to source); `fn_artifact_lineage` does not follow
-  them. `recorded_login` / `recorded_by` are stamped like the other logs'.- The mutable tables (reference, project, `subject`, `session`) are edited in
+  them. `recorded_login` / `recorded_by` are stamped like the other logs'.
+  On a copy or a move the clients carry the file's current tags and
+  variables onto its row at the new place, in the same transaction;
+  `lab.fn_carry_variables(kind, old, new, p_skip_existing)` keeps each
+  value's `set_at` / `set_by`, and with `p_skip_existing` leaves a variable
+  the row there already has as it is.- The mutable tables (reference, project, `subject`, `session`) are edited in
   place, and the `fn_log_row_change` triggers record every UPDATE/DELETE in
   `row_history`.
 - Two timestamps per event: `occurred_at` (when it happened) vs. `recorded_at`
@@ -854,7 +859,8 @@ CarasLabDB-client (MATLAB, Python, R) and the MATLAB app read and write only
 through these, found in their source; renaming or changing one is a change
 the clients must follow (a pull request there). Write paths (functions):
 `lab.fn_record_event`, `fn_tag`, `fn_set_variable`, `fn_unset_variable`,
-`fn_define_variable`, `fn_retract`, `fn_assign_protocol`,
+`fn_define_variable`, `fn_carry_variables` (a file's variables onto its row at
+a new place, on a copy or a move), `fn_retract`, `fn_assign_protocol`,
 `fn_withdraw_protocol_assignment`, `fn_record_observation` (forms entries),
 `fn_assign_project_badge` (owner only), `fn_rename_subject` (delegated
 administrators only). Pure helpers they call: `fn_normalized_path`,
