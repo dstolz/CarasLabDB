@@ -45,7 +45,7 @@ data. This repository has these parts (the clients and the app are elsewhere):
   the tag tables (`tag_namespace`, `tag`, `tag_assignment`), the variable
   tables (`variable`, `variable_value`), the form tables (`form`,
   `form_version`, `subject_form`, `observation_event`), `retraction`,
-  `artifact_disposition`, the NAS-search tables (`scan_layout`,
+  `artifact_disposition`, `artifact_copy`, the NAS-search tables (`scan_layout`,
   `scan_directory`, `scan_run`, `scan_run_result`, `scan_file`) and the
   colony and protocol tables (`breeder_pair`, `litter`, `protocol`,
   `protocol_species_limit`, `protocol_assignment`,
@@ -395,8 +395,8 @@ records:
   (`fn_forbid_mutation()`) on `event`, every `*_event` detail table,
   `artifact`, `event_input`, and the logs `artifact_verification`,
   `maintenance_log`, `row_history`, `schema_version`, `tag_assignment`,
-  `variable_value`, `retraction`, `artifact_disposition`, `form_version`,
-  the NAS-search logs `scan_run`, `scan_run_result` and `scan_file`, and the
+  `variable_value`, `retraction`, `artifact_disposition`, `artifact_copy`,
+  `form_version`, the NAS-search logs `scan_run`, `scan_run_result` and `scan_file`, and the
   protocol log `protocol_assignment` with `protocol_assignment_withdrawal`.
   Corrections are made
   by inserting a new row whose `supersedes` column points at the row it
@@ -426,7 +426,16 @@ records:
   disposition only while the file is present and `restored` only while it is
   not. The integrity checks of files (`artifact_verification_failed`,
   `artifact_never_verified`, `duplicate_active_path`) read `artifact_present`,
-  and `tools/verify_artifacts.py` checks only present files.- The mutable tables (reference, project, `subject`, `session`) are edited in
+  and `tools/verify_artifacts.py` checks only present files.
+- **Copies** (`lab.artifact_copy`, `database-design.md` §4.5): an
+  append-only log that the file of `artifact_id` was copied from the file of
+  `source_artifact_id` (both stay present; it is neither a disposition nor a
+  correction). It belongs to the files, like a disposition.
+  `trg_artifact_copy_policy` (one advisory lock for all copy records)
+  requires the same checksum and algorithm at another place, one source per
+  file (through any of its rows), and no cycle. `provenance_edge` lists each
+  as a `copy_of` edge (copy to source); `fn_artifact_lineage` does not follow
+  them. `recorded_login` / `recorded_by` are stamped like the other logs'.- The mutable tables (reference, project, `subject`, `session`) are edited in
   place, and the `fn_log_row_change` triggers record every UPDATE/DELETE in
   `row_history`.
 - Two timestamps per event: `occurred_at` (when it happened) vs. `recorded_at`
@@ -864,7 +873,7 @@ detail tables, `artifact`, `event_input`, `artifact_verification`,
 `project_artifact`, `project_badge`, `person`, `storage_root`, the reference
 tables (`species`, `probe`, `pipeline`, `event_type`, `artifact_role`,
 `acquisition_system`, `scan_layout`), `tag`, `tag_namespace`, `variable`,
-`variable_value`, `tag_assignment`, `retraction`, `litter`, `breeder_pair`,
+`variable_value`, `tag_assignment`, `retraction`, `artifact_copy`, `litter`, `breeder_pair`,
 `protocol`, `protocol_assignment`, `scan_directory`, `scan_run`,
 `scan_run_result`, `scan_file`, `schema_version` (checked at connect time),
 and `row_history`. The mutable tables' column privileges are in `grants.sql`.

@@ -1262,6 +1262,38 @@ just made of it, and the `moved` disposition. When the file moved is not
 known; the app proposes the first check that did not find it, an upper
 bound, and says so in the note.
 
+### 4.5 Copies
+
+A copy is the same bytes at another place, kept alongside the original. It
+is not a move (no disposition: the original stays present) and not a
+correction (no `supersedes`: each file's row is a true record of its own
+file). Each file has its own `artifact` row; `lab.artifact_copy` records
+that the file of `artifact_id` was copied from the file of
+`source_artifact_id`, with `recorded_at`, `recorded_by` / `recorded_login`
+(filled like the other attribution columns) and a `note`. Like a
+disposition, the relation belongs to the files -- (storage root, relative
+path, checksum) -- not to the two rows: a correction of either row
+describes the same file. `trg_artifact_copy_policy` holds it to what a copy
+is, under one advisory lock for all copy records:
+
+- the two rows have the same checksum and checksum algorithm, and are at
+  different places (another storage root or another relative path);
+- a file is a copy of one file: a second record for the copy's file, through
+  any of its rows, is refused;
+- no chain of copies comes back to where it started (a copy of a copy is
+  fine).
+
+The log is append-only. `lab.provenance_edge` lists each record as a
+`copy_of` edge from the copy to its source; `fn_artifact_lineage` does not
+follow them, since a copy is the same bytes, not a step of the analysis.
+
+The MATLAB app's Copy or move files window (CarasLabDB-app) records a copy
+with the client's copy-recording method, which writes in one transaction the
+row of the bytes at the new place (the source row's event, checksum, size,
+role, format, subject, session and attributes, as stored), the check just
+made of it, and the `artifact_copy` row; an existing pair of rows is marked
+with one `artifact_copy` row.
+
 ---
 
 ## 5. Provenance & the lineage query

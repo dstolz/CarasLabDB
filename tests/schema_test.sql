@@ -1543,6 +1543,97 @@ SELECT pg_temp.expect_error('UPDATE lab.artifact_disposition SET note = ''x''', 
 SELECT pg_temp.expect_error('DELETE FROM lab.artifact_disposition', 'append-only log');
 SELECT pg_temp.expect_error('TRUNCATE lab.artifact_disposition CASCADE', 'not allowed');
 
+-- ===========================================================================
+-- Copies (lab.artifact_copy, the copy_of edges of lab.provenance_edge)
+-- ===========================================================================
+-- c1 a file; c2, c3 its bytes at other paths; c4 other bytes; c6 the same
+-- hex under another algorithm.
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path,
+                          checksum, checksum_algo)
+SELECT v.id::uuid, '00000000-0000-0000-0000-0000000009e1',
+       (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), v.path,
+       repeat(v.hex, 32), v.algo
+FROM (VALUES ('00000000-0000-0000-0000-000000000ac1', 'G3/s1/c/src.dat',    '66', 'sha256'),
+             ('00000000-0000-0000-0000-000000000ac2', 'G3/s1/c/copy1.dat',  '66', 'sha256'),
+             ('00000000-0000-0000-0000-000000000ac3', 'G3/s1/c/copy2.dat',  '66', 'sha256'),
+             ('00000000-0000-0000-0000-000000000ac4', 'G3/s1/c/other.dat',  '77', 'sha256'),
+             ('00000000-0000-0000-0000-000000000ac6', 'G3/s1/c/b3.dat',     '66', 'blake3'))
+     AS v(id, path, hex, algo);
+
+INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id, note)
+VALUES ('00000000-0000-0000-0000-000000000ac2', '00000000-0000-0000-0000-000000000ac1', 'backup');
+SELECT pg_temp.assert(
+    (SELECT recorded_login FROM lab.artifact_copy
+      WHERE artifact_id = '00000000-0000-0000-0000-000000000ac2') = session_user,
+    'a copy record carries the login that recorded it');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.provenance_edge
+      WHERE edge_type = 'copy_of' AND from_kind = 'artifact' AND to_kind = 'artifact'
+        AND from_id = '00000000-0000-0000-0000-000000000ac2'
+        AND to_id = '00000000-0000-0000-0000-000000000ac1') = 1,
+    'provenance_edge has the copy, from the copy to its source');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.fn_artifact_lineage('00000000-0000-0000-0000-000000000ac2', 'up'))
+        = (SELECT count(*) FROM lab.fn_artifact_lineage('00000000-0000-0000-0000-000000000ac3', 'up')),
+    'lineage does not follow a copy: a copy is the same bytes, not a step');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.artifact_present
+      WHERE artifact_id IN ('00000000-0000-0000-0000-000000000ac1',
+                            '00000000-0000-0000-0000-000000000ac2')) = 2,
+    'a copy takes nothing away: the source and the copy are both present');
+
+-- Only the same bytes, by the same algorithm, at another place.
+SELECT pg_temp.expect_error($q$
+    INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id)
+    VALUES ('00000000-0000-0000-0000-000000000ac4', '00000000-0000-0000-0000-000000000ac1')$q$,
+    'a copy has the same bytes');
+SELECT pg_temp.expect_error($q$
+    INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id)
+    VALUES ('00000000-0000-0000-0000-000000000ac6', '00000000-0000-0000-0000-000000000ac1')$q$,
+    'a copy has the same bytes');
+SELECT pg_temp.expect_error($q$
+    INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id)
+    VALUES ('00000000-0000-0000-0000-000000000ac1', '00000000-0000-0000-0000-000000000ac1')$q$,
+    'they describe the same file');
+-- A correction of c1 describes c1's file: it is not a copy of it.
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path,
+                          checksum, role, supersedes)
+SELECT '00000000-0000-0000-0000-000000000bc1', produced_by_event_id, storage_root_id,
+       relative_path, checksum, 'derived', artifact_id
+FROM lab.artifact WHERE artifact_id = '00000000-0000-0000-0000-000000000ac1';
+SELECT pg_temp.expect_error($q$
+    INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id)
+    VALUES ('00000000-0000-0000-0000-000000000bc1', '00000000-0000-0000-0000-000000000ac1')$q$,
+    'they describe the same file');
+
+-- A file is a copy of one file, whichever of its rows names it.
+SELECT pg_temp.expect_error($q$
+    INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id)
+    VALUES ('00000000-0000-0000-0000-000000000ac2', '00000000-0000-0000-0000-000000000ac3')$q$,
+    'already recorded as a copy of artifact 00000000-0000-0000-0000-000000000ac1');
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path,
+                          checksum, role, supersedes)
+SELECT '00000000-0000-0000-0000-000000000bc2', produced_by_event_id, storage_root_id,
+       relative_path, checksum, 'derived', artifact_id
+FROM lab.artifact WHERE artifact_id = '00000000-0000-0000-0000-000000000ac2';
+SELECT pg_temp.expect_error($q$
+    INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id)
+    VALUES ('00000000-0000-0000-0000-000000000bc2', '00000000-0000-0000-0000-000000000ac3')$q$,
+    'already recorded as a copy');
+
+-- A copy of a copy is a copy; a chain that comes back to its start is not.
+INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id)
+VALUES ('00000000-0000-0000-0000-000000000ac3', '00000000-0000-0000-0000-000000000bc2');
+SELECT pg_temp.expect_error($q$
+    INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id)
+    VALUES ('00000000-0000-0000-0000-000000000bc1', '00000000-0000-0000-0000-000000000ac3')$q$,
+    'through its sources, a copy of the file of');
+
+-- The log is append-only.
+SELECT pg_temp.expect_error('UPDATE lab.artifact_copy SET note = ''x''', 'append-only log');
+SELECT pg_temp.expect_error('DELETE FROM lab.artifact_copy', 'append-only log');
+SELECT pg_temp.expect_error('TRUNCATE lab.artifact_copy CASCADE', 'not allowed');
+
 SELECT pg_temp.assert(
     EXISTS (SELECT 1 FROM lab.acquisition_system WHERE code = 'tdt_synapse'),
     'TDT Synapse is a seeded acquisition system');

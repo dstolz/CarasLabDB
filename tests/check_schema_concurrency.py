@@ -485,6 +485,32 @@ check(one("SELECT count(*) FROM lab.artifact WHERE relative_path IN (%s, %s)",
           ("cq/%s/d" % tag, "cq/%s/e" % tag)) == 2,
       "record_event: a file was registered twice")
 
+
+# ---------------------------------------------------------------------------
+# Copies: two writers cannot each record half of a cycle (a copy of b while
+# b is recorded a copy of a), nor two sources for one file.
+# ---------------------------------------------------------------------------
+copies = [one("INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path, "
+              "checksum) VALUES (%s, %s, %s, %s) RETURNING artifact_id::text",
+              (event, root, "%s/copy/%s.csv" % (subject, name), "cd" * 32))
+          for name in ("a", "b", "c")]
+copy = "INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id) VALUES (%s, %s)"
+first.execute(copy, (copies[0], copies[1]))
+second = Second(copy, (copies[1], copies[0]))
+second.waits("copy cycle")
+first.commit()
+second.finish()
+refused(second, "through its sources, a copy of the file of", "copy cycle")
+first.execute(copy, (copies[2], copies[0]))
+second = Second(copy, (copies[2], copies[1]))
+second.waits("copy with two sources")
+first.commit()
+second.finish()
+refused(second, "already recorded as a copy of", "copy with two sources")
+check(one("SELECT count(*) FROM lab.artifact_copy WHERE artifact_id = ANY(%s::uuid[])",
+          (copies,)) == 2,
+      "copies: other than the two records the first writer made were kept")
+
 first.close()
 
 print("check_schema_concurrency: OK")
