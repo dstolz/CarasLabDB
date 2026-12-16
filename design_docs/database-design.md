@@ -1294,6 +1294,20 @@ role, format, subject, session and attributes, as stored), the check just
 made of it, and the `artifact_copy` row; an existing pair of rows is marked
 with one `artifact_copy` row.
 
+On a copy and on a move the clients carry the file's current tags and
+variables onto the row at the new place, in the same transaction, so the
+file there is found by the same tag filters and has the same values. Tags
+are added as new `tag_assignment` rows noted "carried forward from <id>";
+variables through `lab.fn_carry_variables`, which keeps each value's
+`set_at` and `set_by`. When the row at the new place was registered already
+and has tags or values of its own, nothing of it is overwritten: a tag it
+has is not added again, a single-valued namespace in which it has another
+tag is left as it is, and with `p_skip_existing` a variable it already has
+keeps its value; the clients report what they did not carry. A retired tag
+cannot be assigned and is not carried (as for a correction). From then on
+the two rows' tags and variables are separate: an edit of one does not
+change the other.
+
 ---
 
 ## 5. Provenance & the lineage query
