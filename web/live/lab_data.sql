@@ -49,8 +49,10 @@
 --     whole seconds. The timestamps inside `detail` objects carry the
 --     session zone's offset; server.py pins that zone to UTC, and PGTZ=UTC
 --     does the same for psql.
---   * recorded_login / created_login are the database logins that inserted
---     the row (NULL only on rows older than pre-launch schema version 4).
+--   * recorded_login / created_login / applied_login / set_login /
+--     retracted_login are the database logins that inserted the row (NULL
+--     only on rows older than pre-launch schema version 4). The dashboard's
+--     server activity page lists the logs with them.
 --   * Variables: `variables` are the definitions (lab.variable, applies_to as
 --     a JSON array); `variableValues` is the whole append-only log
 --     (lab.variable_value) in value_id order, each row naming its entity as
@@ -285,7 +287,7 @@ tag_assignments AS (
                               session_id::text, project_id::text),
         'tag', tag, 'op', op, 'note', note,
         'applied_at', to_char(applied_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-        'applied_by', applied_by
+        'applied_by', applied_by, 'applied_login', applied_login
     ) ORDER BY assignment_id), '[]'::json) AS j
     FROM lab.tag_assignment
 ),

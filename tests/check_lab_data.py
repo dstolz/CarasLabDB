@@ -77,7 +77,7 @@ ROW_KEYS = {
     "tags": {"tag", "namespace", "value", "description", "retired_at", "created_at",
              "created_by"},
     "tagAssignments": {"assignment_id", "entity_kind", "entity_id", "tag", "op", "note",
-                       "applied_at", "applied_by"},
+                       "applied_at", "applied_by", "applied_login"},
     "variables": {"name", "label", "description", "units", "value_type", "applies_to",
                   "retired_at", "created_at", "created_by"},
     "variableValues": {"value_id", "entity_kind", "entity_id", "variable", "op", "value",
@@ -681,6 +681,10 @@ def check_fixture(data, integrity_counts, stored_badges):
             if r["entity_kind"] == "artifact" and r["entity_id"] == a_new[0]["artifact_id"]]
     if [(r["tag"], r["op"]) for r in tags] != [("stage:raw", "add")]:
         bad("the fixture's tag assignment came back as %r" % tags)
+    # the login the database stamped: the fixture's, like its artifact's
+    elif tags[0]["applied_login"] is None or tags[0]["applied_login"] != a_new[0]["created_login"]:
+        bad("the fixture's tag assignment applied_login is %r, its artifact's created_login %r"
+            % (tags[0]["applied_login"], a_new[0]["created_login"]))
 
     # variables: the log in order, each value as the exact text stored
     defs = {v["name"]: v for v in data["variables"]}

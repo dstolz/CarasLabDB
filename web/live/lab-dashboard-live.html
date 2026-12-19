@@ -471,6 +471,25 @@ try{
   .pg-grid2>div{min-width:0;}
   .pg-sec .tl-row{overflow-wrap:anywhere;}
   .btn-page{text-decoration:none;border-color:var(--accent);color:var(--accent);}
+  /* The server activity page (#page=activity): the rows of the append-only
+     logs, searched, filtered and sorted in the page. The dashboard's filters
+     do not apply there, so the whole filter bar is hidden. */
+  body.on-activity .filters{display:none;}
+  .act-controls{display:flex;gap:10px 14px;flex-wrap:wrap;align-items:flex-end;margin:2px 0 12px;}
+  .act-field{display:flex;flex-direction:column;gap:4px;font-size:10.5px;text-transform:uppercase;letter-spacing:.6px;color:var(--text-secondary);font-weight:650;}
+  .act-field input,.act-field select{padding:6px 10px;border:1px solid var(--border-strong);border-radius:7px;font-size:13px;background:var(--bg-card);
+    font-family:inherit;color:var(--text-primary);text-transform:none;letter-spacing:0;font-weight:400;}
+  .act-field input[type="search"]{min-width:250px;}
+  html[data-theme="dark"] .act-field input[type="date"]{color-scheme:dark;}
+  .act-table{max-height:72vh;box-shadow:none;}
+  .act-table table.data tbody td{vertical-align:top;}
+  .act-table td.act-on{white-space:normal;min-width:160px;max-width:380px;overflow-wrap:anywhere;}
+  .act-table td.act-detail{white-space:normal;min-width:220px;max-width:520px;overflow-wrap:anywhere;}
+  .act-table th.sortable:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;}
+  .act-more{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;font-size:12.5px;border-top:1px solid var(--hairline);}
+  .act-note{font-size:12px;color:var(--text-secondary);margin-top:10px;line-height:1.55;max-width:980px;}
+  .recent-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap;}
+  @media (max-width:600px){ .act-field{flex:1 1 100%;} .act-field input[type="search"]{min-width:0;} }
   @media (max-width:920px){ .pg-grid2{grid-template-columns:1fr;} .pg-projects{text-align:left;} .finder input{min-width:180px;} }
   @media (max-width:600px){ .header-actions{flex-wrap:wrap;} .finder{flex:1 1 100%;order:3;} .finder input{width:100%;min-width:0;}
     .vp-field{flex-wrap:wrap;min-width:0;max-width:100%;} .vp-field select{max-width:100%;} .pg-toc{position:static;} }
@@ -797,7 +816,7 @@ try{
       </div>
     </div>
     <div class="card recent-card" id="recent-card">
-      <h3>Recently active</h3>
+      <div class="recent-head"><h3>Recently active</h3><a class="link" href="#page=activity" data-page-kind="activity" data-page-id="" title="Every row of the database’s logs: who wrote it and when; search, filter and sort by user">Server activity →</a></div>
       <div class="card-sub" id="recent-sub">The latest subjects, sessions and form entries in the current selection; a subject opens its page, a session or an entry a quick look</div>
       <div class="recent-grid" id="recent-body"></div>
     </div>
@@ -2376,7 +2395,7 @@ window.__initDashboard = function(){
       {key:'event_type',label:'Type',render:e=>typeBadge(e.event_type)},
       {key:'subject_id',label:'Subject',render:e=>e.subject_id?subjectLink(e.subject_id):'—'},
       {key:'_summary',label:'Summary',sortable:false,render:e=>`<span class="truncate" style="max-width:360px;display:inline-block;vertical-align:bottom">${eventSummary(e)}</span>`},
-      {key:'_by',label:'Recorded by',render:e=>esc(personName(e.recorded_by))},
+      {key:'_by',label:'Recorded by',sortVal:e=>personName(e.recorded_by),render:e=>esc(personName(e.recorded_by))},
       {key:'_state',label:'State',sortVal:e=>eventState(e),render:e=>statePill('event',e)},
       tagCol('event'),
       ...varCol('event')
@@ -3237,8 +3256,8 @@ window.__initDashboard = function(){
   }
 
   // ---- links to pages ---------------------------------------------------------
-  let currentPage = null;               // {kind:'project'|'subject', id} while a page is shown
-  const pageHref = (kind,id) => '#'+new URLSearchParams({page:kind+':'+id}).toString();
+  let currentPage = null;               // {kind:'project'|'subject', id} or {kind:'activity', id:''} while a page is shown
+  const pageHref = (kind,id) => kind==='activity' ? '#page=activity' : '#'+new URLSearchParams({page:kind+':'+id}).toString();
   const pageLink = (kind,id,html,title) =>
     `<a class="link" href="${esc(pageHref(kind,id))}" data-page-kind="${esc(kind)}" data-page-id="${esc(id)}"${title?` title="${esc(title)}"`:''}>${html}</a>`;
   const subjectLink = (sid,html) => pageLink('subject', sid, html==null?`<span class="mono">${esc(sid)}</span>`:html, `Open the page of subject ${sid}`);
@@ -3750,9 +3769,10 @@ window.__initDashboard = function(){
 
   // ---- page state -----------------------------------------------------------
   // the page's own controls; the plot's are also in the URL (see hashState)
-  const PG = {search:{}, sel:{}, plot:{opt:null, axis:'n', all:false, mean:false, wide:false, hl:''}, charts:[], tables:{}};
+  // the server activity page's search, filters and sort (actDefaults, with that page's code)
+  const PG = {search:{}, sel:{}, plot:{opt:null, axis:'n', all:false, mean:false, wide:false, hl:''}, act:null, charts:[], tables:{}};
   function resetPageState(){
-    PG.search={}; PG.sel={}; PG.plot={opt:null, axis:'n', all:false, mean:false, wide:false, hl:''};
+    PG.search={}; PG.sel={}; PG.plot={opt:null, axis:'n', all:false, mean:false, wide:false, hl:''}; PG.act=actDefaults();
     Object.keys(sortState).forEach(k=>{ if(k.startsWith('pg-')) delete sortState[k]; });
   }
   function destroyPageCharts(){ while(PG.charts.length){ try{ PG.charts.pop().destroy(); }catch(e){} } }
@@ -3886,7 +3906,7 @@ window.__initDashboard = function(){
       ...(withSubject?[{key:'subject_id',label:'Subject',render:e=>e.subject_id?subjectLink(e.subject_id):'—'}]:[]),
       sessCol(),
       {key:'_summary',label:'Summary',sortable:false,render:e=>`<span class="truncate" style="max-width:340px;display:inline-block;vertical-align:bottom">${eventSummary(e)}</span>`},
-      {key:'_by',label:'Recorded by',render:e=>esc(personName(e.recorded_by))},
+      {key:'_by',label:'Recorded by',sortVal:e=>personName(e.recorded_by),render:e=>esc(personName(e.recorded_by))},
       {key:'_state',label:'State',sortVal:e=>eventState(e),render:e=>statePill('event',e)},
       tagCol('event'), ...varCol('event')];
     return pageTable(name, evs, cols, e=>[e.subject_id,etName(e.event_type),e.notes,stripTags(eventSummary(e)),JSON.stringify(e.detail||{}),personName(e.recorded_by),tagText('event',e.event_id),varText('event',e.event_id)].join(' '),
@@ -4108,7 +4128,7 @@ window.__initDashboard = function(){
             sortVal:e=>{ const r=currentRow('event',e.event_id,n); return r==null?null:(varByName.get(n)||{}).value_type==='number'?Number(r.value):String(r.value); },
             render:e=>{ const r=currentRow('event',e.event_id,n); return r==null?'<span class="muted">—</span>':`<span class="mono">${esc(r.value)}</span>`; }})),
           {key:'_note',label:'Note',sortable:false,render:e=>{ const r=currentRow('event',e.event_id,'entry note'); return r?`<span class="var-note">${esc(r.value)}</span>`:''; }},
-          {key:'_by',label:'Recorded by',render:e=>esc(personName(e.recorded_by))},
+          {key:'_by',label:'Recorded by',sortVal:e=>personName(e.recorded_by),render:e=>esc(personName(e.recorded_by))},
           {key:'_state',label:'State',sortVal:e=>eventState(e),render:e=>statePill('event',e,{quiet:true})},
           tagCol('event')];
         body+=`<h4>${esc(formLabel(f.form_name))} <span class="muted mono">${esc(f.form_name)}</span> · ${f._unknown?'subject form not in this data':`in ${projectBadge(f.project_id)}${projectLink(f.project_id)} · version ${esc(f.form_version)}${f.retired_at?` · <span class="pill superseded">retired ${esc(fmtDate(f.retired_at))}</span>`:''}`} · ${plural(act.length,'entry','entries')}</h4>`+
@@ -4127,15 +4147,284 @@ window.__initDashboard = function(){
     document.title=`${sid} — ${ORIG_TITLE}`;
   }
 
+  // ---- the server activity page (#page=activity) ---------------------------------
+  // Every row of the append-only logs this data holds -- lab.event,
+  // lab.artifact, lab.tag_assignment, lab.variable_value, lab.retraction,
+  // lab.artifact_disposition -- with the person it names and the database
+  // login that inserted it (stamped by the database, whatever the client
+  // sent), at the time stored with it. Searched, filtered and sorted here, the
+  // table redrawn at each change. The dashboard's filters do not apply, and
+  // superseded and retracted rows are listed like the others: a log is
+  // history. Every value is shown as stored.
+  const ACT_KINDS = [['event','Event','Events'], ['file','File','Files'], ['tag','Tag','Tag changes'],
+    ['variable','Variable','Variable values'], ['retraction','Retraction','Retractions'], ['disposition','File disposition','File dispositions']];
+  const ACT_KIND_ORDER = new Map(ACT_KINDS.map((k,i)=>[k[0],i]));
+  const ACT_KIND_LABEL = new Map(ACT_KINDS.map(k=>[k[0],k[1]]));
+  // the actions in the order they sort; one the page does not know sorts after them
+  const ACT_ACTIONS = {event:['recorded','corrected'], file:['registered','corrected'], tag:['added','removed'],
+    variable:['set','unset'], retraction:['retracted'], disposition:['replaced','moved','deleted','restored']};
+  const ACT_PAGE = 500;                 // rows drawn at a time; "Show more" adds as many again
+  const ACT_SORTS = ['when','user','login','activity','on'];
+  const actDefaults = () => ({q:'', user:'', kind:'', from:'', to:'', sort:'when', dir:'desc', limit:ACT_PAGE});
+  const actCollator = (()=>{ try{ return new Intl.Collator(undefined,{numeric:true, sensitivity:'base'}); }catch(e){ return {compare:(a,b)=>a.localeCompare(b)}; } })();
+  // the person a row names: the name when the person is in this data, else the id as stored
+  const actPersonName = id => id==null ? null : personById.has(id) ? String(personById.get(id).full_name) : String(id);
+  const actCmpId = (a,b) => typeof a==='number' && typeof b==='number' ? a-b : cmpText(String(a),String(b));
+  // What each log's rows show: On and Detail as HTML, and as text for the
+  // search and the On order. Built for a row only when it is drawn, searched
+  // or sorted by On, so a large log costs little until then.
+  const actEntityOn = (kind,id) => `<span class="pill">${esc(kind)}</span> `+
+    (ENTITY_OPEN[kind] && entityKnown(kind,id) ? entityLink(kind,id) : `<span class="mono">${esc(id)}</span>`);
+  const actEntityText = (kind,id) => [kind, ENTITY_OPEN[kind] && entityKnown(kind,id) ? entityLabel(kind,id) : '', id];
+  const actNote = n => n ? ` <span class="var-note">“${esc(n)}”</span>` : '';
+  const actRoot = a => (rootById.get(a.storage_root_id)||{}).name||'';
+  // the summary's text as stored, for the search (its markup and escapes taken out)
+  const actUnesc = h => h.replace(/&(amp|lt|gt|quot|#39);/g, (m,c)=>({amp:'&', lt:'<', gt:'>', quot:'"', '#39':"'"})[c]);
+  const ACT_SPEC = {
+    event: {
+      on: e => typeBadge(e.event_type)+(e.subject_id?' '+subjectLink(e.subject_id):''),
+      onText: e => [etName(e.event_type), e.event_type, e.subject_id],
+      detail: e => `<span class="muted">occurred ${esc(fmtDateTime(e.occurred_at))}</span> · ${eventSummary(e)}`,
+      detailText: e => [actUnesc(stripTags(eventSummary(e))), e.notes, e.session_id && sessionById.has(e.session_id) ? sessionById.get(e.session_id).label : '', e.supersedes]},
+    file: {
+      on: a => `<span class="mono">${esc(a.relative_path)}</span>`,
+      onText: a => [a.relative_path],
+      detail: a => [a.role?`<span class="pill">${esc(a.role)}</span>`:'', a.format?esc(a.format):'', esc(fmtBytes(a.size_bytes)),
+                    actRoot(a)?`<span class="muted">${esc(actRoot(a))}</span>`:'', a.subject_id?subjectLink(a.subject_id):''].filter(Boolean).join(' · '),
+      detailText: a => [a.role, a.format, actRoot(a), a.subject_id, a.checksum, a.supersedes]},
+    tag: {
+      on: r => actEntityOn(r.entity_kind,r.entity_id), onText: r => actEntityText(r.entity_kind,r.entity_id),
+      detail: r => `<span class="mono">${esc(displayTag(String(r.tag)))}</span>${actNote(r.note)}`,
+      detailText: r => [displayTag(String(r.tag)), r.tag, r.note]},
+    variable: {
+      on: r => actEntityOn(r.entity_kind,r.entity_id), onText: r => actEntityText(r.entity_kind,r.entity_id),
+      detail: r => `<b>${esc(varLabel(r.variable))}</b> `+(r.op==='set' ? `<span class="mono">${varValue(r.variable,r)}</span>` : '<span class="pill superseded">unset</span>')+actNote(r.note),
+      detailText: r => [varLabel(r.variable), r.variable, r.op==='set'?varValueText(r.variable,r):'', r.note]},
+    retraction: {
+      on: r => actEntityOn(r.entity_kind,r.entity_id), onText: r => actEntityText(r.entity_kind,r.entity_id),
+      detail: r => esc(r.reason), detailText: r => [r.reason]},
+    disposition: {
+      on: d => actEntityOn('artifact',d.artifact_id), onText: d => actEntityText('artifact',d.artifact_id),
+      detail: d => { const s=d.successor_artifact_id;
+        return `<span class="muted">happened ${esc(fmtDateTime(d.occurred_at))}</span>`+
+          (s ? ` · successor ${artifactById.has(s)?entityLink('artifact',s):`<span class="mono">${esc(s)}</span>`}` : '')+actNote(d.note); },
+      detailText: d => { const s=d.successor_artifact_id; return [s, s && artifactById.has(s) ? artifactById.get(s).relative_path : '', d.note]; }}
+  };
+  const actLower = parts => parts.filter(x=>x!=null && x!=='').join(' ').toLowerCase();
+  const actOnText = r => r.onText!=null ? r.onText : (r.onText=actLower(ACT_SPEC[r.kind].onText(r.src)));
+  const actSearchText = r => r.text!=null ? r.text : (r.text=actLower([ACT_KIND_LABEL.get(r.kind), r.action, r.name, r.person, r.login,
+    actOnText(r), actLower(ACT_SPEC[r.kind].detailText(r.src)), String(r.id)]));
+  let actCache = null;
+  function activityRows(){
+    if(actCache) return actCache;
+    const rows=[];
+    function add(kind, action, src, id, at, person, login, target){
+      const ko=ACT_KIND_ORDER.get(kind), ai=(ACT_ACTIONS[kind]||[]).indexOf(action);
+      person = person==null ? null : String(person);
+      rows.push({kind, action, src, id, at, person, login: login==null ? null : String(login), target,
+        name: actPersonName(person), atKey: tsKey(at), ko, ar: ko*100 + (ai<0 ? 99 : ai)});
+    }
+    D.events.forEach(e=>add('event', e.supersedes?'corrected':'recorded', e, e.event_id, e.recorded_at, e.recorded_by, e.recorded_login, ['event',e.event_id]));
+    D.artifacts.forEach(a=>add('file', a.supersedes?'corrected':'registered', a, a.artifact_id, a.created_at, a.created_by, a.created_login, ['artifact',a.artifact_id]));
+    D.tagAssignments.forEach(r=>add('tag', r.op==='add'?'added':r.op==='remove'?'removed':String(r.op), r, r.assignment_id, r.applied_at, r.applied_by, r.applied_login, [r.entity_kind,r.entity_id]));
+    D.variableValues.forEach(r=>add('variable', r.op==='set'?'set':r.op==='unset'?'unset':String(r.op), r, r.value_id, r.set_at, r.set_by, r.set_login, [r.entity_kind,r.entity_id]));
+    D.retractions.forEach(r=>add('retraction', 'retracted', r, r.retraction_id, r.retracted_at, r.retracted_by, r.retracted_login, [r.entity_kind,r.entity_id]));
+    D.dispositions.forEach(d=>add('disposition', String(d.disposition), d, d.disposition_id, d.recorded_at, d.recorded_by, d.recorded_login, ['artifact',d.artifact_id]));
+    // newest first by the stored time (its fraction to the microsecond), then by log, then by id
+    rows.sort((a,b)=> cmpText(b.atKey,a.atKey) || a.ko-b.ko || actCmpId(b.id,a.id));
+    rows.forEach((r,i)=>{ r.i=i; });
+    // the user and login orders as ranks, so a sort compares numbers
+    const rank = (key, set) => { const u=[...new Set(rows.map(key).filter(k=>k!=null))].sort((a,b)=>actCollator.compare(a,b) || cmpText(a,b));
+      const m=new Map(u.map((k,i)=>[k,i])); rows.forEach(r=>{ const k=key(r); r[set] = k==null ? null : m.get(k); }); };
+    rank(r=>r.name,'pr'); rank(r=>r.login,'lr');
+    actCache = {rows, hasLogin: rows.some(r=>r.login!=null), onRanked:false};
+    return actCache;
+  }
+  // The order of the "On" column, worked out the first time it is asked for.
+  function actRankOn(){
+    const A=activityRows(); if(A.onRanked) return;
+    const u=[...new Set(A.rows.map(actOnText).filter(Boolean))].sort((a,b)=>actCollator.compare(a,b) || cmpText(a,b));
+    const m=new Map(u.map((k,i)=>[k,i])); A.rows.forEach(r=>{ r.or = r.onText ? m.get(r.onText) : null; });
+    A.onRanked=true;
+  }
+  // A sort by one column, then by the next given, then newest first. A row
+  // without a value (no person named, no login) comes last either way.
+  const ACT_FIELDS = {user:['pr','lr'], login:['lr','pr'], activity:['ar'], on:['or']};
+  function actSorted(rows, sort, dir){
+    if(sort==='when' || !ACT_FIELDS[sort]) return dir==='asc' ? rows.reverse() : rows;
+    if(sort==='on') actRankOn();
+    const fs=ACT_FIELDS[sort], s=dir==='asc'?1:-1;
+    return rows.sort((a,b)=>{
+      for(const f of fs){ const x=a[f], y=b[f];
+        if(x!==y){ if(x==null) return 1; if(y==null) return -1; return (x-y)*s; } }
+      return a.i-b.i;
+    });
+  }
+  function actFiltered(){
+    const A=PG.act, words=A.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const u=A.user, person = u.startsWith('p:') ? u.slice(2) : null, login = u.startsWith('l:') ? u.slice(2) : null;
+    return activityRows().rows.filter(r=>{
+      if(A.kind && r.kind!==A.kind) return false;
+      if(u==='none' ? r.person!=null : person!=null ? r.person!==person : login!=null ? r.login!==login : false) return false;
+      if(A.from || A.to){ const d=r.day || (r.day=localDay(r.at)); if(A.from && d<A.from) return false; if(A.to && d>A.to) return false; }
+      if(!words.length) return true;
+      const t=actSearchText(r); return words.every(w=>t.includes(w));
+    });
+  }
+  // the choices of the User select: the people the rows name, then the logins, each with its count
+  function actUserOptions(){
+    const A=activityRows(), people=new Map(), logins=new Map(); let none=0;
+    A.rows.forEach(r=>{
+      if(r.person==null) none++; else { const p=people.get(r.person); if(p) p.n++; else people.set(r.person,{name:r.name, rank:r.pr, n:1}); }
+      if(r.login!=null) logins.set(r.login,(logins.get(r.login)||0)+1);
+    });
+    const opts=[{value:'', label:`All users (${fmtNum(A.rows.length)})`}];
+    const ps=[...people].sort((a,b)=>a[1].rank-b[1].rank || cmpText(a[0],b[0]));
+    if(ps.length) opts.push({group:'People', items:ps.map(([id,p])=>({value:'p:'+id, label:`${p.name} (${fmtNum(p.n)})`}))});
+    if(logins.size) opts.push({group:'Database logins', items:[...logins].sort((a,b)=>actCollator.compare(a[0],b[0]) || cmpText(a[0],b[0]))
+      .map(([l,n])=>({value:'l:'+l, label:`${l} (${fmtNum(n)})`}))});
+    if(none) opts.push({value:'none', label:`No person named (${fmtNum(none)})`});
+    return opts;
+  }
+  const actOptionValues = opts => opts.flatMap(o=>o.items ? o.items.map(i=>i.value) : [o.value]);
+  const actSortChoices = hasLogin => [['when:desc','Newest first'],['when:asc','Oldest first'],['user:asc','User, A–Z'],['user:desc','User, Z–A'],
+    ...(hasLogin?[['login:asc','Login, A–Z'],['login:desc','Login, Z–A']]:[]),['activity:asc','Activity'],['activity:desc','Activity, reversed'],['on:asc','On, A–Z'],['on:desc','On, Z–A']];
+  function renderActivityPage(root){
+    const A=PG.act || (PG.act=actDefaults()), data=activityRows();
+    const userOpts=actUserOptions(), kindN=new Map();
+    data.rows.forEach(r=>kindN.set(r.kind,(kindN.get(r.kind)||0)+1));
+    const opt = (v,l,cur) => `<option value="${esc(v)}"${v===cur?' selected':''}>${esc(l)}</option>`;
+    const userSel = userOpts.map(o=>o.items ? `<optgroup label="${esc(o.group)}">${o.items.map(i=>opt(i.value,i.label,A.user)).join('')}</optgroup>` : opt(o.value,o.label,A.user)).join('');
+    const kindSel = opt('','All activity',A.kind)+ACT_KINDS.filter(k=>kindN.has(k[0])).map(k=>opt(k[0],`${k[2]} (${fmtNum(kindN.get(k[0]))})`,A.kind)).join('');
+    const sortSel = actSortChoices(data.hasLogin).map(([v,l])=>opt(v,l,A.sort+':'+A.dir)).join('');
+    const newest = data.rows.length ? data.rows[0].at : null;
+    SECTIONS.length=0;
+    let h=crumbs([{html:'Server activity'}]);
+    h+=`<div class="card pg-head"><div class="pg-kind">Activity log</div><h2>Server activity</h2>
+      <div class="pg-sub">${plural(data.rows.length,'row','rows')}${newest?` · latest ${esc(fmtDateTime(newest))}`:''} · times in ${esc(VIEW_TZ)}</div>
+      <p class="pg-desc">Every row of the database’s append-only logs in this data — events, files, tag changes, variable values, retractions and file dispositions — with the person it names and the database login that inserted it. The table follows each change of the search, the filters and the sort at once; a column heading sorts by that column. The dashboard’s filters do not apply here, and superseded and retracted rows are listed like the others.</p></div>`;
+    h+=`<section class="card pg-sec" id="pg-sec-activity">
+      <div class="act-controls" role="search">
+        <label class="act-field">Search <input type="search" id="pg-main-search" data-act="q" value="${esc(A.q)}" placeholder="Name, login, subject, path, tag…" autocomplete="off" spellcheck="false" title="Every word must match (/)"></label>
+        <label class="act-field">User <select data-act="user">${userSel}</select></label>
+        <label class="act-field">Activity <select data-act="kind">${kindSel}</select></label>
+        <label class="act-field">From <input type="date" data-act="from" value="${esc(A.from)}"></label>
+        <label class="act-field">To <input type="date" data-act="to" value="${esc(A.to)}"></label>
+        <label class="act-field">Sort <select data-act="sort" id="act-sort">${sortSel}</select></label>
+        <button type="button" class="btn-tree" data-act-reset title="Clear the search and the filters, newest first">Reset</button>
+      </div>
+      <div class="muted pg-meta" id="act-meta" aria-live="polite"></div>
+      <div class="table-wrap pg-table act-table" id="act-table"></div>
+      <p class="act-note"><b>When</b> is the time stored with the row (an event’s <code>recorded_at</code>, a file’s <code>created_at</code>, <code>applied_at</code>, <code>set_at</code>, <code>retracted_at</code>, a disposition’s <code>recorded_at</code>), in ${esc(VIEW_TZ)}. A client may supply these, and a value carried forward to a corrected row keeps the time it was set, so a time is not always the moment of the insert; an event’s occurrence and a disposition’s are in Detail. <b>User</b> is the person the row names; <b>Login</b> is the database login that inserted it, which the database stamps${data.hasLogin?'':' (no row in this data carries one, so the column is not shown)'}. Not listed, as this data holds no log of them: subjects, sessions, projects and the other mutable tables being added or edited (the edits are in <code>lab.row_history</code>), file verifications (only each file’s latest check is here), file copies, NAS searches and protocol assignments.</p>
+    </section>`;
+    root.innerHTML=h;
+    PG.tables.activity=drawActivity;
+    document.title=`Server activity — ${ORIG_TITLE}`;
+  }
+  function drawActivity(){
+    const box=document.getElementById('act-table'); if(!box) return;
+    const A=PG.act, data=activityRows();
+    const rows=actSorted(actFiltered(), A.sort, A.dir);
+    const meta=document.getElementById('act-meta');
+    if(meta){
+      const users=new Set(); rows.forEach(r=>users.add(r.person==null ? (r.login==null ? '' : 'l:'+r.login) : 'p:'+r.person));
+      users.delete('');
+      meta.textContent = (rows.length===data.rows.length ? plural(rows.length,'row','rows') : `${fmtNum(rows.length)} of ${plural(data.rows.length,'row','rows')}`)+
+        ` · ${plural(users.size,'user','users')}`;
+    }
+    const sortSel=document.getElementById('act-sort'); if(sortSel) sortSel.value=A.sort+':'+A.dir;
+    if(!rows.length){ box.innerHTML=`<div class="empty">${data.rows.length?'No activity matches the search and the filters.':'This data holds no activity.'}</div>`; return; }
+    const cols=[['when','When'],['user','User'],...(data.hasLogin?[['login','Login']]:[]),['activity','Activity'],['on','On'],['detail','Detail']];
+    const head=cols.map(([k,l])=>{
+      if(k==='detail') return `<th>${l}</th>`;
+      const on=A.sort===k, arrow=on?(A.dir==='asc'?' ▲':' ▼'):'';
+      return `<th class="sortable" data-act-sort="${k}" tabindex="0" aria-sort="${on?(A.dir==='asc'?'ascending':'descending'):'none'}" title="Sort by ${esc(l.toLowerCase())}">${l}${arrow}</th>`;
+    }).join('');
+    const shown=rows.slice(0,A.limit);
+    const body=shown.map(r=>{
+      const known=ENTITY_OPEN[r.target[0]] && entityKnown(r.target[0],r.target[1]);
+      return `<tr${known?` class="clickable" data-act-kind="${esc(r.target[0])}" data-act-id="${esc(r.target[1])}"`:''}>`+
+        `<td title="${esc(r.at)}">${esc(fmtDateTime(r.at))}</td>`+
+        `<td>${r.name==null?'<span class="muted">—</span>':personById.has(r.person)?esc(r.name):`<span class="mono">${esc(r.name)}</span>`}</td>`+
+        (data.hasLogin?`<td class="mono">${r.login==null?'<span class="muted">—</span>':esc(r.login)}</td>`:'')+
+        `<td><span class="pill">${esc(ACT_KIND_LABEL.get(r.kind))}</span> ${esc(r.action)}</td>`+
+        `<td class="act-on">${ACT_SPEC[r.kind].on(r.src)}</td><td class="act-detail">${ACT_SPEC[r.kind].detail(r.src)}</td></tr>`;
+    }).join('');
+    const rest=rows.length-shown.length;
+    box.innerHTML=`<table class="data"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`+
+      (rest>0?`<div class="act-more"><span class="cap-note" style="margin:0">Showing the first ${fmtNum(shown.length)} of ${fmtNum(rows.length)} rows in this order.</span>`+
+        `<button type="button" class="btn-tree" data-act-more>Show ${fmtNum(Math.min(ACT_PAGE,rest))} more</button></div>`:'');
+  }
+  // a change of the search, a filter or the sort: the table is redrawn at once
+  function actSet(k, v){
+    const A=PG.act || (PG.act=actDefaults());
+    if(k==='sort'){ const [s,d]=String(v).split(':'); if(!ACT_SORTS.includes(s) || A.sort===s && A.dir===d) return; A.sort=s; A.dir=d==='asc'?'asc':'desc'; }
+    else if(['q','user','kind','from','to'].includes(k)){ if(A[k]===v) return; A[k]=v; }
+    else return;
+    A.limit=ACT_PAGE;
+    drawActivity(); syncHash();
+  }
+  function actSortBy(col){
+    const A=PG.act; if(!ACT_SORTS.includes(col)) return;
+    // a column first sorts newest first (When) or A to Z (the others); again, the other way
+    actSet('sort', A.sort===col ? col+':'+(A.dir==='asc'?'desc':'asc') : col+':'+(col==='when'?'desc':'asc'));
+  }
+  function actOpen(kind, id){
+    const fn={project:openProject, subject:openSubject, session:openSession, event:openEvent, artifact:openArtifact}[kind];
+    if(fn && ENTITY_OPEN[kind] && entityKnown(kind,id)) fn(id);
+  }
+  // the page's state in the URL: only what differs from the defaults
+  function actHashParams(p){
+    const A=PG.act; if(!A) return;
+    if(A.q) p.set('aq',A.q);
+    if(A.user) p.set('auser',A.user);
+    if(A.kind) p.set('akind',A.kind);
+    if(A.from) p.set('afrom',A.from);
+    if(A.to) p.set('ato',A.to);
+    if(A.sort!=='when' || A.dir!=='desc') p.set('asort',A.sort+':'+A.dir);
+  }
+  function actFromHash(p){
+    const A=actDefaults(), day=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'')?v:'';
+    A.q=p.get('aq')||'';
+    const u=p.get('auser')||''; if(u && actOptionValues(actUserOptions()).includes(u)) A.user=u;
+    const k=p.get('akind')||''; if(ACT_KIND_ORDER.has(k)) A.kind=k;
+    A.from=day(p.get('afrom')); A.to=day(p.get('ato'));
+    const st=p.get('asort')||''; if(actSortChoices(activityRows().hasLogin).some(c=>c[0]===st)){ const [s,d]=st.split(':'); A.sort=s; A.dir=d; }
+    PG.act=A;
+  }
+  {
+    const root=document.getElementById('entity-page');
+    const onField = ev => { const c=ev.target.closest && ev.target.closest('[data-act]'); if(c && currentPage && currentPage.kind==='activity') actSet(c.dataset.act, c.value); };
+    root.addEventListener('input', onField);
+    root.addEventListener('change', onField);
+    root.addEventListener('click', ev=>{
+      if(!currentPage || currentPage.kind!=='activity') return;
+      let el;
+      if((el=ev.target.closest('[data-act-sort]'))){ actSortBy(el.dataset.actSort); return; }
+      if((el=ev.target.closest('[data-act-more]'))){ PG.act.limit+=ACT_PAGE; drawActivity(); return; }
+      if((el=ev.target.closest('[data-act-reset]'))){ PG.act=actDefaults(); renderPage(); syncHash(); return; }
+      if(ev.target.closest(OPEN_SEL) || ev.target.closest('a[href]')) return;   // a link in the row opens what it names
+      const tr=ev.target.closest('tr[data-act-kind]'); if(tr) actOpen(tr.dataset.actKind, tr.dataset.actId);
+    });
+    root.addEventListener('keydown', ev=>{
+      const th=ev.target.closest && ev.target.closest('th[data-act-sort]');
+      if(th && (ev.key==='Enter' || ev.key===' ')){ ev.preventDefault(); actSortBy(th.dataset.actSort);
+        const again=document.querySelector(`th[data-act-sort="${th.dataset.actSort}"]`); if(again) again.focus(); }
+    });
+  }
+
   // ---- showing a page -------------------------------------------------------------
   function renderPage(){
     const root=document.getElementById('entity-page');
     destroyPageCharts(); lastPlot=null;
+    document.body.classList.toggle('on-activity', !!currentPage && currentPage.kind==='activity');
     if(!currentPage){ document.body.classList.remove('on-page'); root.innerHTML=''; document.title=ORIG_TITLE; return; }
     document.body.classList.add('on-page');
     PG.tables={};
     const y=window.scrollY;
-    if(currentPage.kind==='project') renderProjectPage(root,currentPage.id); else renderSubjectPage(root,currentPage.id);
+    if(currentPage.kind==='project') renderProjectPage(root,currentPage.id);
+    else if(currentPage.kind==='activity') renderActivityPage(root);
+    else renderSubjectPage(root,currentPage.id);
     Object.values(PG.tables).forEach(f=>f());
     const toc=document.getElementById('pg-toc');
     if(toc) toc.innerHTML=`<span class="muted">On this page:</span>`+SECTIONS.map(([id,t])=>`<button type="button" class="pg-toc-btn" data-goto-sec="${esc(id)}">${esc(t.replace(/\s*\(.*\)$/,''))}</button>`).join('');
@@ -4756,7 +5045,8 @@ window.__initDashboard = function(){
       if(fs!=='all') p.set('file',fs);
     }
     if(currentView==='projects' && treeMode==='tree') p.set('mode','tree');
-    if(currentPage){
+    if(currentPage && currentPage.kind==='activity'){ p.set('page','activity'); actHashParams(p); }
+    else if(currentPage){
       p.set('page',currentPage.kind+':'+currentPage.id);
       const pl=PG.plot;
       if(pl.opt) p.set('plot',pl.opt);
@@ -4802,10 +5092,12 @@ window.__initDashboard = function(){
       if((view==='projects' && p.get('mode')==='tree') !== (treeMode==='tree')) setProjectsMode(view==='projects' && p.get('mode')==='tree'?'tree':'table');
       // the page, if the link names one, and its plot
       const pg=p.get('page')||'', j=pg.indexOf(':'), pk=pg.slice(0,j);
-      const nextPage = j>0 && (pk==='project' || pk==='subject') ? {kind:pk, id:pg.slice(j+1)} : null;
+      const nextPage = pg==='activity' ? {kind:'activity', id:''}
+        : j>0 && (pk==='project' || pk==='subject') ? {kind:pk, id:pg.slice(j+1)} : null;
       if(!nextPage || !currentPage || nextPage.kind!==currentPage.kind || nextPage.id!==currentPage.id) resetPageState();
       currentPage = nextPage;
-      if(currentPage) Object.assign(PG.plot, {opt:p.get('plot')||null, axis:p.get('x')==='date'?'date':'n',
+      if(currentPage && currentPage.kind==='activity') actFromHash(p);
+      else if(currentPage) Object.assign(PG.plot, {opt:p.get('plot')||null, axis:p.get('x')==='date'?'date':'n',
         all:p.get('all')==='1', mean:p.get('mean')==='1', wide:p.get('wide')==='1', hl:p.get('hl')||''});
       renderAll(); renderVariables();
       showView(view);
