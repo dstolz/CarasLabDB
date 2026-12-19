@@ -115,7 +115,19 @@ data. This repository has these parts (the clients and the app are elsewhere):
   the database drew for its synthetic projects, embedded, never drawn in the
   page. Lineage follows
   `fn_artifact_lineage`: every node the end of its correction chain,
-  retracted ones included and marked.
+  retracted ones included and marked. **Server activity**
+  (`#page=activity`, the "server activity page" section of the app script,
+  linked from the Overview's *Recently active*): every row of the six logs
+  in the payload (`events`, `artifacts`, `tagAssignments`,
+  `variableValues`, `retractions`, `dispositions`), each with the person it
+  names and its `*_login`, at the time stored with it (shown as stored,
+  never called the moment of the insert: a client may supply it). Rules a
+  change must keep: search, *User* (person, login or none), *Activity*,
+  *From* / *To* and the sort redraw the table at each change and are in the
+  URL; the dashboard's filters do not apply and no row is left out for
+  being superseded or retracted; a sort by user or login keeps each user's
+  rows newest first and puts a row without one last in both directions; at
+  most `ACT_PAGE` rows are drawn at a time and the count is said.
 - **`web/live/`** — a *live* variant of that dashboard. It reuses the exact
   markup and render logic from the offline demo, but a loader fetches
   `/api/data` (served by `web/live/server.py`, which runs `web/live/lab_data.sql`

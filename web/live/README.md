@@ -28,7 +28,9 @@ web/live/
    artifact carries its
    latest `verification`; the tag vocabulary comes as `tagNamespaces` and
    `tags`, and the whole append-only tag log as `tagAssignments`, each row
-   naming its entity by `entity_kind` + `entity_id`; the user-defined
+   naming its entity by `entity_kind` + `entity_id`; every log row carries
+   the database login that inserted it (`recorded_login`, `created_login`,
+   `applied_login`, `set_login`, `retracted_login`); the user-defined
    variables likewise as `variables` (definitions) and `variableValues` (the
    whole value log); `retractions` is `lab.retraction`; `subjectForms` is
    `lab.subject_form` with each template's label (how a subject is
@@ -133,7 +135,8 @@ MCP server and here:
     forms page (`e`) and any other tool the server is given (below).
   - **Recently active**: the latest subjects (by their latest event),
     sessions and form entries in the current selection; a subject links to
-    its page, a session or entry opens a quick look.
+    its page, a session or entry opens a quick look. Its *Server activity*
+    link opens the activity page (below).
   - **System status**, then **Integrity** and **Tags**.
   - **Summary figures** (`s`), the KPIs and the three charts, last and
     folded. The choice is remembered for the viewer (`localStorage`); the
@@ -162,6 +165,27 @@ MCP server and here:
   dashboard's filters do not apply on a page, except *Active only*. Links
   are real links: a plain click navigates in place and Back returns to the
   dashboard as it was; with a modifier they open in a new tab.
+- **Server activity** (`#page=activity`): every row of the append-only logs
+  in the payload -- events (`recorded_at`), files (`created_at`), tag
+  changes (`applied_at`), variable values (`set_at`), retractions
+  (`retracted_at`) and file dispositions (`recorded_at`) -- with the person
+  the row names and the database login that inserted it, newest first by
+  the time stored with the row. A search (every word must match), a *User*
+  filter (a person, a database login, or no person named), an *Activity*
+  filter (one log), *From* / *To* (by the viewer's calendar day) and the
+  sort (a column heading, or *Sort*: when, user, login, activity, on) redraw
+  the table at each change; within a user the rows stay newest first, and a
+  row without a person or a login sorts last either way. The search, the
+  filters and the sort are in the URL (`aq`, `auser`, `akind`, `afrom`,
+  `ato`, `asort`). The dashboard's filters do not apply there (the bar is
+  hidden), and superseded and retracted rows are listed: a log is history.
+  The first 500 rows are drawn, *Show 500 more* adds as many again, and the
+  page says how many there are. A row opens a quick look of what it is
+  about. A stored time is shown as stored (a client may supply some, and a
+  value carried forward to a corrected row keeps its `set_at`); the payload
+  holds no log of the mutable tables' edits (`lab.row_history`), of
+  verifications beyond each file's latest, of file copies, NAS searches or
+  protocol assignments, and the page says so.
 - **Variables over time** on both pages, the dashboard's counterpart of the
   forms plot (`design_docs/forms.md` §2.1), drawn as SVG (no Chart.js, so it
   also works offline). A variable on a subject's sessions, events of one
@@ -203,11 +227,14 @@ MCP server and here:
 - **Deep links**: the address bar always holds the tab, the filters, the
   current tab's search and the open record, e.g.
   `#tab=events&subject=G-0421&active=0&open=event:<uuid>`, or a page with its
-  plot, `#page=subject:G-0421&plot=session|probe depth&mean=1`. Open that URL (or
+  plot, `#page=subject:G-0421&plot=session|probe depth&mean=1`, or the
+  server activity page with its search, filters and sort,
+  `#page=activity&auser=l:jdoe&asort=user:asc`. Open that URL (or
   press `c` in a dialog to copy it) to get the same view back, so a record
   can be linked from a lab notebook. Ids that are not in the data say so.
 - **Caps are stated**: tables show the first 400 rows (a variable's values
-  the first 500) and say how many there are; lineage stops at depth 64 like
+  the first 500, the server activity page 500 at a time) and say how many
+  there are; lineage stops at depth 64 like
   `lab.fn_artifact_lineage`; the activity chart plots at most 240 months;
   integrity checks carry 20 examples each. Each says so where it applies.
 
