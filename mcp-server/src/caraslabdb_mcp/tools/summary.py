@@ -8,7 +8,7 @@ identifier, and each question's SQL is a literal of this module.
 """
 
 from .. import db
-from . import OptText
+from . import READ_ONLY, OptText
 
 # Active (current) events / artifacts, or every row ever written. Both are
 # fixed relation names chosen by a boolean, never by caller text.
@@ -104,7 +104,7 @@ QUESTIONS = {
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_counts(
         question: str,
         subject_id: OptText = None,

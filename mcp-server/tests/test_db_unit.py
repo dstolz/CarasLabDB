@@ -452,3 +452,121 @@ def test_scan_enumerations_are_checked_before_any_query():
     assert scans._one_of("register", scans.SCAN_MODES, "mode") == "register"
     with pytest.raises(ValueError, match="status must be one of 'pending'"):
         scans._one_of("done", scans.SCAN_STATUSES, "status")
+
+
+def test_every_tool_says_it_only_reads():
+    # A client may refuse to start unless every tool carries readOnlyHint
+    # (design_docs/mcp-server.md §5), so a tool registered without
+    # annotations=READ_ONLY must fail here, not there.
+    import asyncio
+
+    from caraslabdb_mcp.server import app
+    tools = asyncio.run(app.list_tools())
+    assert len(tools) == 40
+    for tool in tools:
+        hints = tool.annotations
+        assert hints is not None, tool.name
+        assert (hints.readOnlyHint, hints.destructiveHint, hints.idempotentHint,
+                hints.openWorldHint) == (True, False, True, False), tool.name
+
+
+@pytest.fixture
+def unconfigured(monkeypatch):
+    monkeypatch.setattr(db, "CONNINFO", "")
+    monkeypatch.setattr(db, "REQUIRE_READ_ONLY_ROLE", False)
+
+
+@pytest.mark.parametrize("conninfo", [
+    "password=secret", "host=labserver dbname=lab password=secret",
+    "postgresql://lab_chat:secret@labserver/lab", "postgresql://labserver/lab?password=secret",
+])
+def test_configure_refuses_a_password(unconfigured, conninfo):
+    with pytest.raises(ValueError, match="must not hold a password"):
+        db.configure(conninfo=conninfo, require_read_only_role=True)
+    assert (db.CONNINFO, db.REQUIRE_READ_ONLY_ROLE) == ("", False)
+
+
+def test_configure_refuses_an_unreadable_string(unconfigured):
+    with pytest.raises(ValueError, match="not a libpq connection string"):
+        db.configure(conninfo="host='unterminated")
+
+
+def test_configure_takes_a_string_and_the_role_rule(unconfigured):
+    db.configure(conninfo="service=lab_chat", require_read_only_role=True)
+    assert (db.CONNINFO, db.REQUIRE_READ_ONLY_ROLE) == ("service=lab_chat", True)
+    db.configure()
+    assert (db.CONNINFO, db.REQUIRE_READ_ONLY_ROLE) == ("", False)
+
+
+def test_main_passes_its_options_on_and_serves(monkeypatch):
+    from caraslabdb_mcp import server
+    seen = {}
+    monkeypatch.setattr(server.db, "configure", lambda **kw: seen.update(kw))
+    monkeypatch.setattr(server.app, "run", lambda: seen.setdefault("served", True))
+    server.main(["--conninfo", "service=lab_chat", "--require-read-only-role"])
+    assert seen == {"conninfo": "service=lab_chat", "require_read_only_role": True,
+                    "served": True}
+    seen.clear()
+    server.main([])
+    assert seen == {"conninfo": "", "require_read_only_role": False, "served": True}
+
+
+def test_main_exits_before_serving_on_a_password(unconfigured, monkeypatch, capsys):
+    from caraslabdb_mcp import server
+    monkeypatch.setattr(server.app, "run", lambda: pytest.fail("served"))
+    with pytest.raises(SystemExit) as exit_:
+        server.main(["--conninfo", "user=lab_chat password=secret"])
+    assert exit_.value.code == 2
+    assert "must not hold a password" in capsys.readouterr().err
+
+
+class _RoleConn:
+    """A connection whose role query answers `row`."""
+
+    def __init__(self, row):
+        self.row, self.sql, self.rollbacks = row, None, 0
+
+    def cursor(self):
+        conn = self
+
+        class Cursor:
+            def execute(self, sql, params=None):
+                conn.sql = sql
+
+            def fetchone(self):
+                return conn.row
+        return Cursor()
+
+    def rollback(self):
+        self.rollbacks += 1
+
+
+def test_role_that_cannot_write_passes_in_both_modes(monkeypatch):
+    for required in (False, True):
+        monkeypatch.setattr(db, "REQUIRE_READ_ONLY_ROLE", required)
+        monkeypatch.setattr(db, "role_warning", "stale")
+        conn = _RoleConn(("lab_chat", None, 0))
+        db._check_role_cannot_write(conn)
+        assert db.role_warning is None and conn.rollbacks == 1
+
+
+def test_role_that_can_write_is_warned_about_or_refused(monkeypatch):
+    row = ("lab_rw_member", "INSERT on lab.event", 3)
+    monkeypatch.setattr(db, "REQUIRE_READ_ONLY_ROLE", False)
+    db._check_role_cannot_write(_RoleConn(row))
+    assert "INSERT on lab.event and 2 more" in db.role_warning and "lab_ro" in db.role_warning
+    monkeypatch.setattr(db, "REQUIRE_READ_ONLY_ROLE", True)
+    monkeypatch.setattr(db, "role_warning", None)
+    conn = _RoleConn(row)
+    with pytest.raises(db.RoleCanWriteError, match="--require-read-only-role") as err:
+        db._check_role_cannot_write(conn)
+    assert "'lab_rw_member'" in str(err.value) and "INSERT on lab.event and 2 more" in str(err.value)
+    assert conn.rollbacks == 1 and db.role_warning is None
+
+
+def test_role_query_looks_at_every_way_to_write():
+    sql = db._ROLE_WRITE_SQL
+    for needle in ("has_table_privilege", "has_any_column_privilege", "prosecdef",
+                   "has_function_privilege", "'INSERT'", "'UPDATE'", "'DELETE'", "'TRUNCATE'",
+                   "nspname = 'lab'"):
+        assert needle in sql, needle

@@ -3,11 +3,11 @@
 from typing import Optional
 
 from .. import db, schema_map
-from . import OptText
+from . import READ_ONLY, OptText
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_events(
         event_id: OptText = None,
         event_type: OptText = None,
@@ -78,7 +78,7 @@ def register(app):
             time_ranges={"occurred_at": (occurred_from, occurred_before)},
             tag_filters=("event", tags, any_tags, none_tags), paged=True, cursor=cursor)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_event_detail(event_id: str, active_only: bool = True) -> dict:
         """Fetch one event joined to its type-specific detail columns.
 
@@ -155,7 +155,7 @@ def register(app):
             row = {"schema_warning": db.schema_warning, **row}
         return row
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_retractions(
         entity_kind: OptText = None,
         event_id: OptText = None,

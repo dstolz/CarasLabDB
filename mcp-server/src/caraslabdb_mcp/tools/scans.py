@@ -3,7 +3,7 @@
 from typing import Optional
 
 from .. import db
-from . import OptText
+from . import READ_ONLY, OptText
 from .artifacts import _path
 
 SCAN_MODES = ("off", "report", "register")
@@ -37,7 +37,7 @@ _RUNS_SQL = (
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_scan_directories(
         scan_directory_id: Optional[int] = None,
         storage_root_id: Optional[int] = None,
@@ -104,7 +104,7 @@ def register(app):
             "is_overdue": True if overdue_only else None,
         }, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_scan_runs(
         scan_directory_id: Optional[int] = None,
         outcome: OptText = None,
@@ -138,7 +138,7 @@ def register(app):
         files_unchanged, files_pending, files_registered, files_known,
         files_held, files_ignored, files_cleared and groups_registered /
         groups_waiting / groups_held (counts for this run), bytes_read,
-        message and details (a JSON object).
+        message and details (a JSON object, as its JSON text).
 
         outcome must be "ok", "partial", "failed" or "unreachable";
         command "run" or "apply" (anything else is an error). started_from
@@ -177,7 +177,7 @@ def register(app):
         sql += f" ORDER BY {order}"
         return db.fetch_limited(sql, params, limit, page_order=order)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_scan_files(
         storage_root_id: Optional[int] = None,
         relative_path: OptText = None,

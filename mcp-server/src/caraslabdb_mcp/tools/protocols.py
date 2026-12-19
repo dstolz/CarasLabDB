@@ -5,11 +5,11 @@ None-filter notes are repeated in each one rather than stated once here.
 """
 
 from .. import db
-from . import OptText
+from . import READ_ONLY, OptText
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_protocols(
         code: OptText = None,
         limit: int = db.DEFAULT_LIMIT,
@@ -39,7 +39,7 @@ def register(app):
                f"FROM lab.protocol p{where} ORDER BY p.{db.DEFAULT_ORDER_BY['lab.protocol']}")
         return db.fetch_limited(sql, params, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_protocol_assignments(
         subject_id: OptText = None,
         protocol_code: OptText = None,
@@ -89,7 +89,7 @@ def register(app):
         return db.select_from(table, {"subject_id": subject_id, "protocol_code": protocol_code},
                               limit=limit, paged=True, cursor=cursor)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_protocol_usage(
         protocol_code: OptText = None,
         species_code: OptText = None,

@@ -308,6 +308,12 @@ unset arguments from a query — note this means "don't filter",
 never "where this column IS NULL"; there is no way to ask for the latter
 through these tools. Every list tool also takes `limit: int = 200`.
 
+Every tool is registered with `annotations=READ_ONLY` (`tools/__init__.py`):
+`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`,
+`openWorldHint: false`, which a client sees in `tools/list`. A unit test
+fails for a tool registered without it, and a client may refuse to start
+when a tool lacks it (§5, *A desktop agent on a workstation*).
+
 | Module | Tools |
 |---|---|
 | `reference.py` | `get_species`, `get_storage_roots`, `get_probes`, `get_pipelines`, `get_event_types`, `get_artifact_roles`, `get_acquisition_systems` |
@@ -472,9 +478,13 @@ credential; the docstring says so.
 - `find_by_tags` and the lineage walk are bounded but not pageable; the
   reference tables, provenance edges and the integrity report are bounded
   and not pageable either (narrow the filters, or count with `get_counts`).
-- Typed columns are exact (`numeric` is returned as a string, `timestamptz`
-  with its offset and microseconds), but numbers inside `jsonb` values pass
-  through a Python float.
+- Values are exact: `numeric` is returned as a string with every digit,
+  `timestamptz` with its offset and microseconds, and a `json` / `jsonb`
+  column (`attributes`, `hardware_config`, `parameters`, `details`, ...) as
+  its JSON text, exactly as PostgreSQL prints it -- never decoded, since the
+  driver's decoder read a number in it as a Python float (`1.50` came back
+  as `1.5`). The text content of a result is the JSON of the rows, so it
+  carries every digit too.
 - A timestamp outside Python's range (`'infinity'`, years past 9999) makes
   the call that returns it fail with a driver error rather than a wrong
   value; correct the row.
@@ -514,6 +524,13 @@ same convention as `web/live/server.py`.
 | `PGUSER` | OS user — set it to the read-only login below |
 | `PGPASSWORD` | (or a `~/.pgpass` entry) |
 | `PGTZ` | server default; set it (e.g. `America/New_York`) so a time-range bound without a UTC offset means midnight in the lab's zone |
+
+Two command-line options (`caraslabdb-mcp --help`):
+
+| Option | |
+|---|---|
+| `--conninfo STRING` | a libpq connection string or URI (`service=lab_chat`, `host=labserver dbname=lab user=lab_chat`); what it names wins over the variables above. A password in it is refused before the server starts: anyone on the computer can read a program's command line. It goes in the password file (`%APPDATA%\postgresql\pgpass.conf` on Windows, `~/.pgpass` elsewhere) or one named by `PGPASSFILE`. |
+| `--require-read-only-role` | refuse, rather than only warn about, a login that can write (below): every tool call then fails with the reason, and nothing is read. |
 
 There is no other server config — no config file, no port to open, no
 network listener. The server speaks MCP over **stdio**; the client process
@@ -556,20 +573,55 @@ login per service, inheriting the group, is what shows up in
 cluster-wide, so the login is created once; `grants.sql` is per database.
 
 Do **not** use `lab_rw`, a login that inherits it, or your own superuser
-login: they hold `INSERT`. The server notices — on each new connection it
-checks whether its role could insert into `lab.event` and logs
+login: they can write. The server notices — on each new connection it
+checks whether its role holds any way to change the lab schema's data (a
+table- or column-level `INSERT`, `UPDATE`, `DELETE` or `TRUNCATE` on a
+relation in `lab`, or `EXECUTE` on one of its `SECURITY DEFINER` functions)
+and logs
 
 ```
-Connected as '<role>', a role that can write to the lab schema. ...
+Connected as '<role>', a role that can write to the lab schema (DELETE on lab.project_artifact and 74 more). ...
 ```
 
-to stderr — but it does not refuse to start, so read the log once after
-registering it.
+to stderr. By default it does not refuse to start, so read the log once
+after registering it; with `--require-read-only-role` it refuses instead.
 
 For local testing against a scratch database, follow
 [testing-locally.md](testing-locally.md) §1 to stand up `lab_test`, apply
 `grants.sql` and create `lab_mcp` as above, and pass `PGDATABASE=lab_test` to
 the server in §6.
+
+### A desktop agent on a workstation
+
+A program on a lab member's computer (a chat window that answers questions
+from the database, for one) can start this server itself, over stdio, as its
+MCP client. Run that way:
+
+- Install it on the workstation (Python 3.10 or later): `pip install
+  <checkout>\mcp-server`, into a virtual environment if you like. The program
+  starts the command its user configures (`caraslabdb-mcp`, or the full path
+  of it in the environment); it never looks for a checkout of this
+  repository.
+- Start it with `--require-read-only-role`, connected as a login that
+  inherits `lab_ro` and nothing more (one shared by the workstations, or one
+  per member: the administrator's choice), never the member's own `lab_rw`
+  login.
+- Give the connection with `--conninfo` (a `pg_service.conf` entry, or host,
+  database and user) and the password in the password file of the account
+  that runs the program.
+- Before the first question the program can check that every tool it lists
+  has `readOnlyHint: true` and refuse otherwise (a server older than the
+  annotations has no `--require-read-only-role` either), and make one call
+  (`get_species` with `limit: 1`): with a login that can write it fails with
+  the refusal.
+- Hand each result's text content to the model unchanged. It is the JSON of
+  the rows, exact (above); a client that decodes it into its own types and
+  encodes it again can round numbers, rename keys that are not identifiers
+  in its language (`probe depth`) and turn a one-element list into a bare
+  value.
+
+`tests/test_tools_integration.py` starts the server this way
+(`test_over_stdio_*`).
 
 ## 6. Register with an MCP client
 
@@ -660,6 +712,8 @@ When adding a new read tool:
 - Put it in the module matching its subject (reference/dimensions/events/
   artifacts/provenance/tags), or add a new module and register it in
   `server.py` if it's a new category.
+- Register it with `@app.tool(annotations=READ_ONLY)`. A tool without it
+  fails `tests/test_db_unit.py`, and a write tool must never carry it.
 - A tag filter on a list tool is not a SQL fragment: pass
   `tag_filters=(kind, tags, any_tags, none_tags)` to `db.select_from`, which
   emits the one fixed template `lab.fn_tag_match(%s, <pk>::text, %s::text[],
