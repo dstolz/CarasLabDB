@@ -1190,7 +1190,7 @@ def test_scan_runs_join_their_result_newest_first(seed_scan):
     unfinished, failed, ok = res["rows"]
     assert unfinished["outcome"] is None and unfinished["finished_at"] is None
     assert failed["outcome"] == "failed" and failed["message"] == "second"
-    assert ok["files_listed"] == 5 and ok["files_held"] == 1 and ok["details"] == {}
+    assert ok["files_listed"] == 5 and ok["files_held"] == 1 and ok["details"] == "{}"
     assert call("get_scan_runs", scan_directory_id=int(s["dir_a"]), outcome="ok")["rows"][0][
         "scan_run_id"] == int(s["run1"])
     by_command = call("get_scan_runs", scan_directory_id=int(s["dir_a"]), command="apply")["rows"]
@@ -1379,3 +1379,117 @@ def test_protocol_usage_and_integrity(seed_colony):
     unlimited = [r for r in report if r["check_name"] == "protocol_limit_exceeded"
                  and r["subject"] == c["old"]]
     assert [r["severity"] for r in unlimited] == ["warning"]
+
+
+# -- Exact values, the strict role rule, and the stdio protocol ----------------
+
+@pytest.fixture(scope="module")
+def seed_exact(seed):
+    """A recording whose values a float would change: digits, scale, keys with spaces."""
+    import psycopg
+
+    tag = seed["tag"]
+    subject = f"MCPX-{tag}"
+    with psycopg.connect(dbname=TEST_DB, autocommit=True) as conn:
+        q = conn.execute
+        root = q("SELECT root_id FROM lab.storage_root WHERE name = %s", [f"nas-{tag}"]).fetchone()[0]
+        q("INSERT INTO lab.subject (subject_id, project_id) VALUES (%s, %s)", [subject, seed["project"]])
+        sess = q("INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path) "
+                 "VALUES (%s, 's1', %s, %s) RETURNING session_id",
+                 [subject, root, f"{subject}/s1"]).fetchone()[0]
+        with conn.transaction():
+            event = q("INSERT INTO lab.event (event_type, session_id, occurred_at, attributes) "
+                      "VALUES ('recording', %s, '2026-09-07 10:00-04', "
+                      "'{\"probe depth\": 1.50, \"n\": [7], \"big\": 12345678901234567890.123}') "
+                      "RETURNING event_id", [sess]).fetchone()[0]
+            q("INSERT INTO lab.recording_event (event_id, sample_rate_hz, duration_s, hardware_config) "
+              "VALUES (%s, 30000.50, 12345678901234567890.1230, "
+              "'{\"gain\": 1.50, \"tiny\": 0.000000000000000000001}')", [event])
+        attributes, hardware = q("SELECT e.attributes::text, r.hardware_config::text "
+                                 "FROM lab.event e JOIN lab.recording_event r USING (event_id) "
+                                 "WHERE event_id = %s", [event]).fetchone()
+    return {"subject": subject, "event": str(event), "attributes": attributes,
+            "hardware_config": hardware}
+
+
+def _exact(row, seed_exact):
+    assert row["sample_rate_hz"] == "30000.50"
+    assert row["duration_s"] == "12345678901234567890.1230"
+    # json/jsonb: the text PostgreSQL prints, every digit and every key kept.
+    assert row["attributes"] == seed_exact["attributes"]
+    assert row["hardware_config"] == seed_exact["hardware_config"]
+    assert "1.50" in row["attributes"] and "12345678901234567890.123" in row["attributes"]
+    assert '"probe depth"' in row["attributes"] and "0.000000000000000000001" in row["hardware_config"]
+
+
+def test_numbers_and_json_values_are_returned_exactly(seed_exact):
+    _exact(call("get_event_detail", event_id=seed_exact["event"]), seed_exact)
+    row, = call("get_events", subject_id=seed_exact["subject"])["rows"]
+    assert row["attributes"] == seed_exact["attributes"]
+
+
+@pytest.fixture
+def strict(monkeypatch):
+    """--require-read-only-role for the tests in-process; the connection is reopened."""
+    db._discard_conn()
+    monkeypatch.setattr(db, "REQUIRE_READ_ONLY_ROLE", True)
+    yield
+    db._discard_conn()
+
+
+def test_strict_mode_refuses_a_login_that_can_write(seed, strict):
+    for _ in range(2):                    # and keeps refusing: nothing is cached
+        with pytest.raises(Exception, match="--require-read-only-role"):
+            call("get_species")
+    assert db._conn is None
+
+
+def test_strict_mode_serves_a_login_that_inherits_lab_ro(seed, ro_login, strict):
+    assert call("get_species")["row_count"] >= 1
+    assert db.role_warning is None
+
+
+def _over_stdio(server_args, steps):
+    """Start the server as a client does (a process, stdio) and run `steps(session)`."""
+    import sys
+
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    async def run():
+        params = StdioServerParameters(
+            command=sys.executable, args=["-m", "caraslabdb_mcp.server", *server_args],
+            env=dict(os.environ))
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                return await steps(session)
+    return asyncio.run(run())
+
+
+def test_over_stdio_a_lab_ro_login_gets_exact_text_and_read_only_tools(seed_exact, ro_login):
+    async def steps(session):
+        tools = (await session.list_tools()).tools
+        result = await session.call_tool("get_event_detail", {"event_id": seed_exact["event"]})
+        return tools, result
+
+    tools, result = _over_stdio(["--require-read-only-role", "--conninfo", f"dbname={TEST_DB}"],
+                                steps)
+    assert len(tools) == 40
+    assert all(t.annotations and t.annotations.readOnlyHint is True
+               and t.annotations.destructiveHint is False for t in tools)
+    assert not result.isError
+    text, = [c.text for c in result.content]
+    _exact(json.loads(text), seed_exact)
+    # The text itself carries the digits: a client that passes it on unchanged
+    # (rather than decoding and re-encoding it) loses nothing.
+    assert '"sample_rate_hz": "30000.50"' in text
+
+
+def test_over_stdio_strict_mode_refuses_a_login_that_can_write(seed):
+    async def steps(session):
+        return await session.call_tool("get_species", {})
+
+    result = _over_stdio(["--require-read-only-role"], steps)
+    assert result.isError
+    assert "--require-read-only-role" in " ".join(c.text for c in result.content)

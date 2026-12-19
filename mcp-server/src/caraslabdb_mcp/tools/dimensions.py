@@ -7,11 +7,11 @@ None-filter notes are repeated in each one rather than stated once here.
 from typing import Optional
 
 from .. import db
-from . import OptText
+from . import READ_ONLY, OptText
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_persons(
         person_id: OptText = None,
         email: OptText = None,
@@ -43,7 +43,7 @@ def register(app):
             "full_name": full_name, "is_active": is_active,
         }, limit=limit, ci_filters={"email": email})
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_projects(
         project_id: OptText = None,
         name: OptText = None,
@@ -75,7 +75,7 @@ def register(app):
             "project_id": project_id, "name": name, "is_active": is_active,
         }, limit=limit, tag_filters=("project", tags, any_tags, none_tags))
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_project_members(
         project_id: OptText = None,
         person_id: OptText = None,
@@ -92,7 +92,7 @@ def register(app):
             "project_id": project_id, "person_id": person_id,
         }, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_project_artifacts(
         project_id: OptText = None,
         kind: OptText = None,
@@ -109,7 +109,7 @@ def register(app):
             "project_id": project_id, "kind": kind,
         }, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_subjects(
         subject_id: OptText = None,
         project_id: OptText = None,
@@ -150,7 +150,7 @@ def register(app):
         }, limit=limit, tag_filters=("subject", tags, any_tags, none_tags),
             paged=True, cursor=cursor)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_sessions(
         session_id: OptText = None,
         subject_id: OptText = None,
@@ -190,7 +190,7 @@ def register(app):
         }, limit=limit, tag_filters=("session", tags, any_tags, none_tags),
             paged=True, cursor=cursor)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_subject_current(
         subject_id: OptText = None,
         limit: int = db.DEFAULT_LIMIT,

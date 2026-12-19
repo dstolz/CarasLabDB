@@ -20,7 +20,7 @@ repeated in each one.
 """
 
 from .. import db
-from . import OptNumber, OptText
+from . import READ_ONLY, OptNumber, OptText
 
 # How many defined names an "unknown variable" error lists.
 _NAMES_IN_ERROR = 100
@@ -54,7 +54,7 @@ def _resolve_variable(cur, name, kind):
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_variable_definitions(
         entity_kind: OptText = None,
         include_retired: bool = False,
@@ -88,7 +88,7 @@ def register(app):
             "AND (%s::text IS NULL OR %s::text = ANY (applies_to)) ORDER BY name",
             [include_retired, entity_kind, entity_kind], limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_variables(
         entity_kind: str,
         entity_id: OptText = None,
@@ -156,7 +156,7 @@ def register(app):
             limit=limit, order_by=order_by, active_entities=active,
             paged=True, cursor=cursor, resolve=resolve)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def find_by_variable(
         entity_kind: str,
         name: str,

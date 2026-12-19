@@ -3,7 +3,18 @@
 from decimal import Decimal, InvalidOperation
 from typing import Annotated
 
+from mcp.types import ToolAnnotations
 from pydantic import WithJsonSchema, WrapValidator
+
+# What every tool of this server says about itself to an MCP client: it only
+# reads (readOnlyHint), so it neither destroys nor changes anything, the same
+# call gives the same answer while the data is unchanged, and it reaches only
+# the lab database. Each registration names it, `@app.tool(annotations=
+# READ_ONLY)`, rather than the server setting it for all of them, so that a
+# tool registered without it fails tests/test_db_unit.py: a client may refuse
+# to start when any tool lacks it (design_docs/mcp-server.md §5).
+READ_ONLY = ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 # An optional text filter: a string, or None / omitted for "do not filter".
 #

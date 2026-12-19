@@ -4,7 +4,7 @@ import re
 from typing import Optional
 
 from .. import db
-from . import OptText
+from . import READ_ONLY, OptText
 
 # The white space lab.fn_normalized_path trims: space, tab, LF, CR, FF, VT.
 _PATH_SPACE = " \t\n\r\f\x0b"
@@ -41,7 +41,7 @@ def _path(value, name, prefix=False):
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_artifacts(
         artifact_id: OptText = None,
         produced_by_event_id: OptText = None,
@@ -153,7 +153,7 @@ def register(app):
             prefix_filters={"relative_path": relative_path_prefix},
             tag_filters=("artifact", tags, any_tags, none_tags), paged=True, cursor=cursor)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_event_inputs(
         event_id: OptText = None,
         artifact_id: OptText = None,
@@ -183,7 +183,7 @@ def register(app):
             "event_id": event_id, "artifact_id": artifact_id,
         }, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_artifact_verifications(
         artifact_id: OptText = None,
         latest_per_file: bool = False,
@@ -221,7 +221,7 @@ def register(app):
             "artifact_id": artifact_id,
         }, limit=limit, order_by=db.ORDER_BY_VERIFICATION, paged=True, cursor=cursor)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_artifact_dispositions(
         artifact_id: OptText = None,
         disposition: OptText = None,

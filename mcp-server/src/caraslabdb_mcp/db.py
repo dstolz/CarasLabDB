@@ -9,7 +9,16 @@ transaction (a defense in layers), and
 the role the server connects as should itself hold only SELECT (see
 design_docs/mcp-server.md §5). The first two are settings SQL text could set
 back, which is why no tool takes SQL; the role is the layer nothing sent over
-the connection can undo, so a role that can write is logged as a warning.
+the connection can undo, so a role that can write is logged as a warning --
+or, started with --require-read-only-role (`configure`), refused: no tool
+then answers until the login is one that cannot write.
+
+`configure(conninfo=...)` adds a libpq connection string (without a password)
+to those variables; what it names wins over them.
+
+A json/jsonb value is returned as its JSON text, exactly as PostgreSQL prints
+it, never decoded: the driver's decoder reads a number as a Python float, so
+1.50 came back as 1.5 and 12345678901234567890.123 as 1.2345678901234567e+19.
 
 Results are always bounded and always ordered. An LLM asking an open
 question ("list the artifacts") should not be able to pull a million rows
@@ -384,8 +393,63 @@ def _driver():
     return driver
 
 
+# Set once, by `configure` (server.main's command line), before the first call.
+CONNINFO = ""
+REQUIRE_READ_ONLY_ROLE = False
+
+
+class RoleCanWriteError(RuntimeError):
+    """The login can write to the lab schema and a read-only role is required."""
+
+
+def _conninfo_params(conninfo):
+    """The keywords of a libpq connection string or URI; ValueError if unreadable."""
+    driver = _driver()
+    try:
+        if driver.__name__ == "psycopg":
+            from psycopg.conninfo import conninfo_to_dict
+            return conninfo_to_dict(conninfo)
+        from psycopg2.extensions import parse_dsn
+        return parse_dsn(conninfo)
+    except Exception as exc:  # noqa: BLE001 -- each driver raises its own type
+        raise ValueError(f"--conninfo is not a libpq connection string: {exc}") from None
+
+
+def configure(conninfo="", require_read_only_role=False):
+    """Set the connection string and the role rule; ValueError for a bad string.
+
+    A password is refused in `conninfo`: a program's command line can be read
+    by anyone on the computer. It belongs in the password file (~/.pgpass;
+    %APPDATA%\\postgresql\\pgpass.conf on Windows) or PGPASSFILE.
+    """
+    global CONNINFO, REQUIRE_READ_ONLY_ROLE
+    conninfo = conninfo or ""
+    if conninfo.strip() and "password" in _conninfo_params(conninfo):
+        raise ValueError(
+            "--conninfo must not hold a password: anyone on the computer can read a "
+            "program's command line. Put it in the password file (~/.pgpass, or "
+            "%APPDATA%\\postgresql\\pgpass.conf on Windows) or name one with PGPASSFILE.")
+    _discard_conn()
+    CONNINFO = conninfo
+    REQUIRE_READ_ONLY_ROLE = bool(require_read_only_role)
+
+
 def _connect():
+    if CONNINFO.strip():
+        return _driver().connect(CONNINFO, connect_timeout=CONNECT_TIMEOUT_S)
     return _driver().connect(connect_timeout=CONNECT_TIMEOUT_S)
+
+
+def _load_json_as_text(conn):
+    """Make json and jsonb values arrive as their JSON text, never decoded."""
+    if hasattr(conn, "adapters"):                     # psycopg 3
+        from psycopg.types.string import TextLoader
+        for name in ("json", "jsonb"):
+            conn.adapters.register_loader(name, TextLoader)
+    else:                                             # psycopg2
+        from psycopg2.extras import register_default_json, register_default_jsonb
+        register_default_json(conn, loads=str)
+        register_default_jsonb(conn, loads=str)
 
 
 def _make_session_read_only(conn):
@@ -456,29 +520,62 @@ def _check_schema_version(conn):
     log.warning(schema_warning)
 
 
-def _check_role_cannot_write(conn):
-    """Warn, once per connection, when the login could write to the event log.
+# Every way the login could change the lab schema's data: a table-level or
+# column-level write privilege on any relation in it (lab_rw's UPDATE on
+# lab.subject is column-level, which has_table_privilege does not see), or
+# EXECUTE on one of its SECURITY DEFINER functions, which write as their
+# owner. A superuser or the owner holds all of them.
+_ROLE_WRITE_SQL = """
+WITH w(what) AS (
+    SELECT format('%s on %s', p.priv, c.oid::regclass)
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) p(priv)
+    WHERE n.nspname = 'lab' AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND (pg_catalog.has_table_privilege(c.oid, p.priv)
+           OR (p.priv IN ('INSERT', 'UPDATE')
+               AND pg_catalog.has_any_column_privilege(c.oid, p.priv)))
+    UNION ALL
+    SELECT format('EXECUTE on %s', f.oid::regprocedure)
+    FROM pg_catalog.pg_proc f
+    JOIN pg_catalog.pg_namespace n ON n.oid = f.pronamespace
+    WHERE n.nspname = 'lab' AND f.prosecdef
+      AND pg_catalog.has_function_privilege(f.oid, 'EXECUTE')
+)
+SELECT current_user, (SELECT min(what) FROM w), (SELECT count(*) FROM w)
+"""
 
-    The read-only transaction still refuses the write, so this is not an
-    error; but the role is the one layer no statement can switch off, and a
-    server left on the OS user or on lab_rw is running without it.
+
+def _check_role_cannot_write(conn):
+    """Warn, once per connection, when the login could write to the lab schema.
+
+    The read-only transaction still refuses the write, so by default this is
+    not an error; but the role is the one layer no statement can switch off,
+    and a server left on the OS user or on lab_rw is running without it.
+    With REQUIRE_READ_ONLY_ROLE it is RoleCanWriteError, and the connection
+    is not used.
     """
     global role_warning
     cur = conn.cursor()
     try:
-        cur.execute(
-            "SELECT current_user, coalesce(has_table_privilege("
-            "current_user, to_regclass('lab.event')::oid, 'INSERT'), false)")
-        user, can_write = cur.fetchone()
+        cur.execute(_ROLE_WRITE_SQL)
+        user, example, count = cur.fetchone()
     finally:
         conn.rollback()
-    if not can_write:
+    if not count:
         role_warning = None
         return
+    found = example if count == 1 else f"{example} and {count - 1} more"
+    if REQUIRE_READ_ONLY_ROLE:
+        raise RoleCanWriteError(
+            f"Refused: connected as {user!r}, a role that can write to the lab "
+            f"schema ({found}). This server was started with "
+            f"--require-read-only-role: connect as a login that inherits lab_ro "
+            f"and holds nothing more (design_docs/mcp-server.md §5).")
     role_warning = (
-        f"Connected as {user!r}, a role that can write to the lab schema. "
-        f"Writes are still refused by the read-only transaction, but the "
-        f"server is meant to run with a role that cannot write at all: set "
+        f"Connected as {user!r}, a role that can write to the lab schema "
+        f"({found}). Writes are still refused by the read-only transaction, but "
+        f"the server is meant to run with a role that cannot write at all: set "
         f"PGUSER to a login that inherits lab_ro (design_docs/mcp-server.md §5)."
     )
     log.warning(role_warning)
@@ -501,6 +598,7 @@ def _get_conn():
         return _conn
     conn = _connect()
     try:
+        _load_json_as_text(conn)
         _make_session_read_only(conn)
         _check_schema_version(conn)
         _check_role_cannot_write(conn)

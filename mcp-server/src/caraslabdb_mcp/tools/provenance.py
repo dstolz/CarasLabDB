@@ -1,11 +1,11 @@
 """Read tools for walking the provenance DAG between events and artifacts."""
 
 from .. import db
-from . import OptText
+from . import READ_ONLY, OptText
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_artifact_lineage(
         artifact_id: str,
         direction: str = "up",
@@ -73,7 +73,7 @@ def register(app):
         return db.fetch_limited(
             sql, [artifact_id, direction, bool(follow_corrections)], limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_provenance_edges(
         from_id: OptText = None,
         to_id: OptText = None,

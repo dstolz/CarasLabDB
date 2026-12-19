@@ -1,10 +1,11 @@
 """Read tool for the database's own integrity report."""
 
 from .. import db
+from . import READ_ONLY
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_integrity_report(limit: int = db.DEFAULT_LIMIT) -> dict:
         """Run lab.fn_check_integrity(), the database's health check.
 

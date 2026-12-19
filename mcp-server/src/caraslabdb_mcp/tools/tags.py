@@ -17,11 +17,11 @@ repeated in each one rather than stated once here.
 from typing import Optional
 
 from .. import db
-from . import OptText
+from . import READ_ONLY, OptText
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_tag_namespaces(limit: int = db.DEFAULT_LIMIT) -> dict:
         """List tag namespaces and their policies (lab.tag_namespace).
 
@@ -45,7 +45,7 @@ def register(app):
             "FROM lab.tag_namespace ORDER BY namespace",
             limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_tags(
         namespace: OptText = None,
         include_retired: bool = False,
@@ -78,7 +78,7 @@ def register(app):
             "AND (%s OR retired_at IS NULL) ORDER BY tag",
             [namespace, namespace, include_retired], limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_entity_tags(
         entity_kind: str,
         entity_id: str,
@@ -126,7 +126,7 @@ def register(app):
             {"entity_kind": entity_kind, pk: entity_id},
             limit=limit, order_by=db.ORDER_BY_TAG_CURRENT, paged=True, cursor=cursor)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def find_by_tags(
         entity_kind: str,
         all_of: Optional[list[str]] = None,

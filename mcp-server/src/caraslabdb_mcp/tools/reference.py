@@ -7,11 +7,11 @@ it saw all the rows.
 """
 
 from .. import db
-from . import OptText
+from . import READ_ONLY, OptText
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_species(limit: int = db.DEFAULT_LIMIT) -> dict:
         """List all species reference rows (code, common_name), ordered by code.
 
@@ -20,7 +20,7 @@ def register(app):
         """
         return db.select_from("lab.species", {}, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_storage_roots(limit: int = db.DEFAULT_LIMIT) -> dict:
         """List all NAS storage roots (root_id, name, description), ordered by root_id.
 
@@ -29,7 +29,7 @@ def register(app):
         """
         return db.select_from("lab.storage_root", {}, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_probes(
         probe_id: OptText = None,
         limit: int = db.DEFAULT_LIMIT,
@@ -42,7 +42,7 @@ def register(app):
         """
         return db.select_from("lab.probe", {"probe_id": probe_id}, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_pipelines(
         pipeline_id: OptText = None,
         name: OptText = None,
@@ -59,7 +59,7 @@ def register(app):
             "pipeline_id": pipeline_id, "name": name,
         }, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_event_types(limit: int = db.DEFAULT_LIMIT) -> dict:
         """List the 9 known event type codes/labels (birth, surgery, recording, ...).
 
@@ -69,7 +69,7 @@ def register(app):
         """
         return db.select_from("lab.event_type", {}, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_artifact_roles(limit: int = db.DEFAULT_LIMIT) -> dict:
         """List artifact role codes/labels (raw, spikes, lfp, waveforms, ...).
 
@@ -79,7 +79,7 @@ def register(app):
         """
         return db.select_from("lab.artifact_role", {}, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_acquisition_systems(limit: int = db.DEFAULT_LIMIT) -> dict:
         """List acquisition system codes/labels (intan_rhx, open_ephys, ...).
 

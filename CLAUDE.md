@@ -295,6 +295,17 @@ data. This repository has these parts (the clients and the app are elsewhere):
   tools, every query inside a rolled-back `SET TRANSACTION READ ONLY`
   transaction, and a `SELECT`-only role. No tool accepts a table/column name or
   raw SQL, and every list tool is bounded by `limit` (default 200, max 1000).
+  Every tool is registered with `annotations=READ_ONLY` (`readOnlyHint`; a
+  unit test fails for one without it, and a write tool must never carry it).
+  Values are exact: `numeric` as a string, `json`/`jsonb` as their JSON text
+  (never decoded, which read their numbers as floats). `--conninfo` (a libpq
+  string, refused with a password in it) and `--require-read-only-role` (a
+  login with any way to write to `lab` -- a table or column write privilege,
+  or EXECUTE on a `SECURITY DEFINER` function -- is refused on every call,
+  not only warned about) are for a program that starts it on a workstation
+  (`mcp-server.md` §5, *A desktop agent on a workstation*). Such a program
+  relies on the command `caraslabdb-mcp`, those two options, the annotations
+  and the exact text content, so a change to them is a change for it.
   The schema's table and column names are hard-coded — the event-detail
   tables/columns in `src/caraslabdb_mcp/schema_map.py`, the rest in the
   per-tool filter signatures under `src/caraslabdb_mcp/tools/` — so a schema

@@ -5,11 +5,11 @@ None-filter notes are repeated in each one rather than stated once here.
 """
 
 from .. import db
-from . import OptText
+from . import READ_ONLY, OptText
 
 
 def register(app):
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_breeder_pairs(
         pair_code: OptText = None,
         subject_id: OptText = None,
@@ -44,7 +44,7 @@ def register(app):
                f"ORDER BY {db.DEFAULT_ORDER_BY['lab.breeder_pair']}")
         return db.fetch_limited(sql, params, limit=limit)
 
-    @app.tool()
+    @app.tool(annotations=READ_ONLY)
     def get_litters(
         litter_id: OptText = None,
         pair_code: OptText = None,

@@ -134,6 +134,18 @@ same as `web/live/server.py`:
 `lab` (the production database) and logs a warning to stderr, so set it
 explicitly.
 
+Two options (`caraslabdb-mcp --help`): `--conninfo STRING`, a libpq connection
+string (`service=lab_chat`, or `host=labserver dbname=lab user=lab_chat`) that
+wins over the variables and may not hold a password; and
+`--require-read-only-role`, which makes a login that can write an error on every
+call instead of a warning. A program that starts the server on a workstation
+uses both ([`design_docs/mcp-server.md`](../design_docs/mcp-server.md) §5, *A
+desktop agent on a workstation*).
+
+Every tool is annotated read-only (`readOnlyHint: true`). Values are exact:
+`numeric` as a string with every digit, `json`/`jsonb` columns as their JSON
+text.
+
 ### Read-only login
 
 Give the server its own login that inherits `lab_ro`. `design_docs/grants.sql`
@@ -148,7 +160,8 @@ psql -U postgres -d lab -c "CREATE ROLE lab_mcp LOGIN PASSWORD 'choose-one' IN R
 Never make `lab_ro` itself a login: it is the shared group, and a login per
 service is what the audit columns and `pg_stat_activity` show. Do not use
 `lab_rw`, a login inheriting it, or a superuser — they can write (the server
-logs a warning if they are used). For a scratch database, follow
+logs a warning if they are used, and with `--require-read-only-role` refuses
+them). For a scratch database, follow
 [`design_docs/testing-locally.md`](../design_docs/testing-locally.md) §1 to
 stand up `lab_test`, apply `grants.sql` there too, and pass
 `PGDATABASE=lab_test` to the server in its MCP client config (below) — not as
