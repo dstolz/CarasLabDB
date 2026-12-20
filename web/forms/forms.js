@@ -743,13 +743,14 @@
   // ----------------------------------------------------------------- views
   function showView(v) {
     S.view = v;
-    for (const name of ["enter", "templates", "outbox"]) {
+    for (const name of ["enter", "templates", "outbox", "colony"]) {
       $("view-" + name).hidden = name !== v;
       const t = document.querySelector(`.tab[data-view="${name}"]`);
       if (t) t.classList.toggle("active", name === v);
     }
     if (v === "templates") loadTemplates();
     if (v === "outbox") refreshOutboxCount();
+    if (v === "colony") loadColony();
     if (v === "enter" && !S.subject) $("subject-search").focus();
   }
 
@@ -3099,6 +3100,240 @@
     }
   }
 
+  // ----------------------------------------------------------------- colony
+  // The breeding colony and the IACUC protocols (forms.md §2.4): breeder
+  // pairs, litters, protocols with the approved number of each species, and
+  // which protocol each subject is on. It needs the server (no outbox): a
+  // change is written at once, as the member's login, or not at all. A
+  // change of a record names the record as this page read it (every editable
+  // column as the text the server gave); when it is not so any more, the
+  // server writes nothing and says so, and the page reads it again. "Expired"
+  // and the numbers per species are the database's (lab.fn_protocol_expired,
+  // lab.protocol_usage); nothing is computed here. Every text is put on the
+  // page with textContent.
+  const COLONY_FIELDS = {
+    pair: { title: "breeder pair", key: ["pair_code", "Pair code"], fields: [
+      ["dam_subject_id", "Dam (subject id)", "text"], ["sire_subject_id", "Sire (subject id)", "text"],
+      ["arrived_on", "Set up on", "date"], ["retired_on", "Retired on (empty while it breeds)", "date"], ["notes", "Notes", "area"]] },
+    litter: { title: "litter", key: ["litter_id", "Litter id"], fields: [
+      ["pair_code", "Pair", "pair"], ["litter_number", "Litter number of the pair (1, 2, …)", "whole"], ["born_on", "Born on", "date"],
+      ["n_pups", "Pups, as the breeding record counts them", "whole"], ["scheduled_wean_on", "Wean planned on", "date"],
+      ["claimed_by", "Claimed by", "person"], ["notes", "Notes", "area"]] },
+    protocol: { title: "protocol", key: ["code", "Protocol code"], fields: [
+      ["title", "Title", "text"], ["description", "Description", "area"], ["approved_on", "Approved on", "date"],
+      ["expires_on", "Expires on (the last day it is in force)", "date"]] },
+  };
+  const CO = { data: null, full: false, filter: "" };
+  async function loadColony() {
+    const box = clear($("colony-body"));
+    let data;
+    try { data = await api("GET", "api/colony"); } catch (e) {
+      box.appendChild(el("div", { class: "card", text: e instanceof NetError ? "The colony is read and changed while the server can be reached; nothing about it is kept in this browser." : e.message }));
+      return;
+    }
+    CO.data = data;
+    paintColony();
+  }
+  const speciesName = (code) => { const sp = CO.data && CO.data.species.find((x) => x.code === code); return code == null ? "no species recorded" : sp ? sp.common_name : code; };
+  const personName = (id) => { const pp = CO.data && CO.data.people.find((x) => x.person_id === id); return id == null ? "" : pp ? pp.full_name : id; };
+  function protocolChip(p) {
+    if (!p) return null;
+    if (p.is_expired === true) return el("span", { class: "chip warn", text: "expired", title: "lab.fn_protocol_expired: past " + p.expires_on });
+    if (p.expires_on == null) return el("span", { class: "chip", text: "no expiry recorded" });
+    return el("span", { class: "chip ok", text: "in force", title: "In force through " + p.expires_on });
+  }
+  function usageLine(u) {
+    const over = u.n_remaining != null && u.n_remaining < 0;
+    return el("div", { class: "small" }, speciesName(u.species_code) + ": ",
+      u.approved_n == null ? `${u.n_ever_assigned} assigned, no approved number` : `${u.n_ever_assigned} of ${u.approved_n} assigned`,
+      ` · ${u.n_current_alive} alive on it now`,
+      over ? el("span", { class: "chip warn", text: `over by ${-u.n_remaining}` }) : null,
+      u.approved_n == null && u.n_ever_assigned > 0 ? el("span", { class: "chip warn", text: "no approved number" }) : null,
+      u.limit_note ? el("span", { class: "muted", text: ` (${u.limit_note})` }) : null);
+  }
+  function colonyTable(heads, rows, cells) {
+    if (!rows.length) return el("p", { class: "muted", text: "None." });
+    return el("div", { class: "table-wrap" }, el("table", null,
+      el("thead", null, el("tr", null, heads.map((h) => el("th", { text: h })))),
+      el("tbody", null, rows.map((r) => el("tr", null, cells(r).map((c) => el("td", null, c)))))));
+  }
+  const rowButtons = (...bs) => el("div", { class: "row row-actions" }, bs.filter(Boolean));
+  function paintColony() {
+    const d = CO.data, box = clear($("colony-body"));
+    const write = S.session && S.session.can_write;
+    const words = CO.filter.toLowerCase().split(/\s+/).filter(Boolean);
+    const hit = (...t) => { const s = t.filter((x) => x != null).join(" ").toLowerCase(); return words.every((w) => s.includes(w)); };
+    const search = el("input", { type: "search", class: "grow", placeholder: "Filter by code, subject, pair, litter, note…", value: CO.filter, "aria-label": "Filter the colony" });
+    search.addEventListener("input", debounce(() => { CO.filter = search.value; paintColony(); const s2 = $("colony-filter"); if (s2) { s2.focus(); s2.setSelectionRange(s2.value.length, s2.value.length); } }, 250));
+    search.id = "colony-filter";
+    box.appendChild(el("div", { class: "card row gap" }, search,
+      el("button", { type: "button", text: "Reload", title: "Read the colony again", onclick: loadColony })));
+    if (!write) box.appendChild(el("p", { class: "warn", text: "Your login may read the colony but not change it." }));
+
+    // protocols
+    const usage = (code) => d.usage.filter((u) => u.protocol_code === code);
+    box.appendChild(el("div", { class: "card" },
+      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "IACUC protocols" }),
+        write ? el("button", { type: "button", text: "Add protocol…", onclick: () => colonyRecord("protocol", null) }) : null),
+      el("p", { class: "muted small", text: "“Expired” is the database’s answer (in force through the expiry date, by the lab’s calendar); the numbers per species are lab.protocol_usage’s." }),
+      colonyTable(["Code", "Title", "Approved", "Expires", "Status", "Use per species", ""], d.protocols.filter((p) => hit(p.code, p.title, p.description)), (p) => [
+        el("strong", { text: p.code }), p.title || "", p.approved_on || "—", p.expires_on || "—", protocolChip(p),
+        usage(p.code).length ? usage(p.code).map(usageLine) : el("span", { class: "muted small", text: "no approved number, no animal" }),
+        write ? rowButtons(el("button", { type: "button", text: "Edit…", onclick: () => colonyRecord("protocol", p) }),
+          el("button", { type: "button", text: "Approved numbers…", onclick: () => colonyLimit(p) })) : ""])));
+
+    // assignments
+    const asg = d.assignments.filter((a) => (CO.full || a.is_current) && hit(a.subject_id, a.protocol_code, a.note, a.withdrawal_reason));
+    const full = el("input", { type: "checkbox", checked: CO.full, onchange: (e) => { CO.full = e.target.checked; paintColony(); } });
+    const protByCode = new Map(d.protocols.map((p) => [p.code, p]));
+    box.appendChild(el("div", { class: "card" },
+      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "Animals on protocols" }),
+        el("label", { class: "row gap" }, full, "Full assignment log"),
+        write ? el("button", { type: "button", text: "Assign a protocol…", onclick: () => colonyAssign(null) }) : null),
+      el("p", { class: "muted small", text: CO.full ? "Every assignment, earlier and withdrawn ones too." : "Each subject’s protocol now: its latest assignment that is not withdrawn. Moving an animal to another protocol is a new assignment; one entered in error is withdrawn, with the reason." }),
+      colonyTable(["Subject", "Protocol", "Assigned on", "Note", "Entered", "State", ""], asg, (a) => [
+        el("span", null, a.subject_id, a.is_endpointed ? el("span", { class: "chip", text: "endpointed" }) : null),
+        el("span", null, a.protocol_code, " ", a.is_current && protByCode.get(a.protocol_code) && protByCode.get(a.protocol_code).is_expired ? protocolChip(protByCode.get(a.protocol_code)) : null),
+        a.assigned_on || el("span", { class: "muted", text: "not recorded" }), a.note || "",
+        `${fmtDateTime(a.assigned_at)} ${a.assigned_by_name || a.assigned_login || ""}`,
+        a.is_withdrawn ? el("span", { class: "chip warn", text: "withdrawn", title: `${fmtDateTime(a.withdrawn_at)} ${a.withdrawn_login || ""}: ${a.withdrawal_reason || ""}` })
+          : el("span", { class: a.is_current ? "chip ok" : "chip", text: a.is_current ? "current" : "earlier" }),
+        write && !a.is_withdrawn ? rowButtons(
+          a.is_current ? el("button", { type: "button", text: "Move…", title: "Assign this subject another protocol", onclick: () => colonyAssign(a.subject_id) }) : null,
+          el("button", { type: "button", text: "Withdraw…", title: "It was entered in error", onclick: () => colonyWithdraw(a) })) : ""])));
+
+    // pairs
+    const litOf = (code) => d.litters.filter((l) => l.pair_code === code);
+    box.appendChild(el("div", { class: "card" },
+      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "Breeder pairs" }),
+        write ? el("button", { type: "button", text: "Add pair…", onclick: () => colonyRecord("pair", null) }) : null),
+      colonyTable(["Pair", "Dam", "Sire", "Set up", "Retired", "Litters", "Notes", ""], d.pairs.filter((p) => hit(p.pair_code, p.dam_subject_id, p.sire_subject_id, p.notes)), (p) => [
+        el("strong", { text: p.pair_code }), p.dam_subject_id || "—", p.sire_subject_id || "—", p.arrived_on || "—",
+        p.retired_on ? el("span", { class: "chip", text: "retired " + p.retired_on }) : el("span", { class: "chip ok", text: "breeding" }),
+        String(litOf(p.pair_code).length), el("span", { class: "note-cell", text: p.notes || "" }),
+        write ? rowButtons(el("button", { type: "button", text: "Edit…", onclick: () => colonyRecord("pair", p) })) : ""])));
+
+    // litters
+    box.appendChild(el("div", { class: "card" },
+      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "Litters" }),
+        write ? el("button", { type: "button", text: "Add litter…", onclick: () => colonyRecord("litter", null) }) : null),
+      el("p", { class: "muted small", text: "Pups as the breeding record counts them; births filed are the active birth events naming the litter. The wean date is the one planned, not a wean that happened." }),
+      colonyTable(["Litter", "Pair", "No.", "Born", "Pups", "Births filed", "Wean planned", "Claimed by", "Notes", ""], d.litters.filter((l) => hit(l.litter_id, l.pair_code, l.notes)), (l) => [
+        el("strong", { text: l.litter_id }), l.pair_code || "—", l.litter_number || "—", l.born_on || "—", l.n_pups == null ? "—" : l.n_pups,
+        String(l.births), l.scheduled_wean_on || "—", personName(l.claimed_by), el("span", { class: "note-cell", text: l.notes || "" }),
+        write ? rowButtons(el("button", { type: "button", text: "Edit…", onclick: () => colonyRecord("litter", l) })) : ""])));
+  }
+
+  // A form in the dialog: FIELDS [name, label, kind]; SAVE(values) resolves
+  // to true when done, or throws (the message is shown, the dialog stays).
+  function colonyForm(title, intro, fields, row, save) {
+    return openDialog((dlg, done) => {
+      // the dialog element is reused by every dialog: what this one listens
+      // to is on a box of its own, which goes with it
+      const d = dlg.appendChild(el("div"));
+      d.appendChild(el("h2", { text: title }));
+      if (intro) d.appendChild(el("p", { class: "muted small", text: intro }));
+      const inputs = {};
+      for (const [name, label, kind, opts] of fields) {
+        let inp;
+        const v = row && row[name] != null ? String(row[name]) : "";
+        if (kind === "area") { inp = el("textarea", { rows: 3 }); inp.value = v; }
+        else if (kind === "select") {
+          inp = el("select", null, (opts || []).map(([val, text]) => el("option", { value: val, text })));
+          inp.value = v;
+        } else if (kind === "fixed") { inp = el("input", { type: "text", readonly: true }); inp.value = v; }
+        else { inp = el("input", { type: kind === "date" ? "date" : "text", inputmode: kind === "whole" ? "numeric" : null, autocomplete: "off", spellcheck: "false" }); inp.value = v; }
+        inputs[name] = inp;
+        d.appendChild(el("label", null, label, inp));
+      }
+      const msg = el("p", { class: "error", hidden: true });
+      const go = async () => {
+        msg.hidden = true;
+        const values = {};
+        for (const [name, , kind] of fields) if (kind !== "fixed") values[name] = inputs[name].value;
+        try { if (await save(values)) done(true); }
+        catch (e) { msg.textContent = e instanceof NetError ? "The server cannot be reached; nothing was written." : e.message; msg.hidden = false; }
+      };
+      const ok = el("button", { type: "button", class: "primary", text: "Save", title: "Ctrl+S", onclick: go });
+      d.appendChild(msg);
+      d.appendChild(el("div", { class: "actions" }, ok, el("button", { type: "button", text: "Cancel", onclick: () => done(null) }), el("span", { class: "small muted", text: "Ctrl+S saves" })));
+      d.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) { e.preventDefault(); go(); } });
+      setTimeout(() => { const first = Object.values(inputs).find((i) => !i.readOnly); if (first) first.focus(); }, 0);
+    });
+  }
+  async function colonyRecord(kind, row) {
+    const spec = COLONY_FIELDS[kind], d = CO.data;
+    const fields = [[spec.key[0], spec.key[1], row ? "fixed" : "text"]].concat(spec.fields.map(([n, l, k]) =>
+      k === "pair" ? [n, l, "select", [["", "—"]].concat(d.pairs.map((p) => [p.pair_code, p.pair_code + (p.retired_on ? " (retired)" : "")]))]
+        : k === "person" ? [n, l, "select", [["", "—"]].concat(d.people.map((x) => [x.person_id, x.full_name]))] : [n, l, k]));
+    const expect = row ? Object.fromEntries(spec.fields.map(([n]) => [n, row[n] == null ? null : String(row[n])])) : null;
+    const done = await colonyForm(row ? `Change ${spec.title} ${row[spec.key[0]]}` : `Add a ${spec.title}`,
+      row ? "Only what you change is written; the database keeps the earlier record (lab.row_history)." : "Dates are written YYYY-MM-DD; a field left empty is not recorded.",
+      fields, row, async (values) => {
+        const key = row ? row[spec.key[0]] : values[spec.key[0]];
+        delete values[spec.key[0]];
+        try {
+          const out = await api("POST", "api/colony/save", { kind, mode: row ? "update" : "add", key, values, expect });
+          toast(out.outcome === "unchanged" ? "Nothing was changed." : `${spec.title[0].toUpperCase() + spec.title.slice(1)} ${key} ${out.outcome}.`);
+          return true;
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 409) { await loadColony(); throw new Error(e.message + " The colony has been read again: close this and open the record anew."); }
+          throw e;
+        }
+      });
+    if (done) loadColony();
+  }
+  async function colonyLimit(p) {
+    const d = CO.data, lims = d.limits.filter((l) => l.protocol_code === p.code);
+    const sp = (lims[0] && lims[0].species_code) || (d.species[0] && d.species[0].code) || "";
+    const current = (code) => lims.find((l) => l.species_code === code) || null;
+    const done = await colonyForm(`Approved numbers of ${p.code}`,
+      "As the approval letter states it, per species. A number is never removed: one no longer allowed is set to 0. " +
+      (lims.length ? "Now: " + lims.map((l) => `${speciesName(l.species_code)} ${l.approved_n}`).join(", ") + "." : "None is recorded yet."),
+      [["species_code", "Species", "select", d.species.map((x) => [x.code, x.common_name])], ["approved_n", "Approved number", "whole"], ["note", "Note", "text"]],
+      { species_code: sp, approved_n: current(sp) ? current(sp).approved_n : "", note: current(sp) ? current(sp).note : "" },
+      async (values) => {
+        const cur = current(values.species_code);
+        const out = await api("POST", "api/colony/limit", { protocol_code: p.code, species_code: values.species_code, approved_n: values.approved_n,
+          note: values.note, expect: cur ? { approved_n: cur.approved_n, note: cur.note } : null });
+        toast(out.outcome === "unchanged" ? "Nothing was changed." : `The approved number of ${speciesName(values.species_code)} on ${p.code} was ${out.outcome}.`);
+        return true;
+      });
+    if (done) loadColony();
+  }
+  async function colonyAssign(subject) {
+    const d = CO.data;
+    const prot = d.protocols.slice().sort((a, b) => (a.is_expired === true) - (b.is_expired === true) || (a.code < b.code ? -1 : 1));
+    const cur = subject ? d.assignments.find((a) => a.subject_id === subject && a.is_current) : null;
+    const done = await colonyForm(subject ? `Assign ${subject} another protocol` : "Assign a protocol",
+      (cur ? `${subject} is on ${cur.protocol_code} now (since ${cur.assigned_on || "a date not recorded"}); that assignment stays in its history. ` : "") +
+      "Leave the date empty when the record gives none: it is stored as not recorded, never made up.",
+      [["subject_id", "Subject", subject ? "fixed" : "text"],
+       ["protocol_code", "Protocol", "select", prot.map((p) => [p.code, p.code + (p.title ? " — " + p.title : "") + (p.is_expired === true ? " (expired)" : "")])],
+       ["assigned_on", "Assigned on", "date"], ["note", "Note", "text"]],
+      { subject_id: subject || "", protocol_code: (prot.find((p) => p.is_expired !== true) || prot[0] || {}).code || "" },
+      async (values) => {
+        const sid = subject || values.subject_id.trim();
+        if (!sid) throw new Error("Give the subject.");
+        await api("POST", "api/colony/assign", { subject_id: sid, protocol_code: values.protocol_code, assigned_on: values.assigned_on, note: values.note });
+        toast(`${sid} is on ${values.protocol_code} now.`);
+        return true;
+      });
+    if (done) loadColony();
+  }
+  async function colonyWithdraw(a) {
+    const reason = await inputDialog(`Withdraw assignment ${a.assignment_id}?`,
+      `${a.subject_id} on ${a.protocol_code}. Withdraw only an assignment entered in error (a wrong animal or protocol, one made twice); it stays in the log, marked, and the one before it is current again. To move the animal, assign it another protocol instead. Say why:`,
+      "", true, "Withdraw");
+    if (reason === null) return;
+    if (!reason.trim()) { toast("Nothing was withdrawn: a reason is needed.", "error"); return; }
+    try {
+      await api("POST", "api/colony/withdraw", { assignment_id: String(a.assignment_id), reason });
+      toast(`Assignment ${a.assignment_id} withdrawn.`);
+    } catch (e) { toast(e instanceof NetError ? "The server cannot be reached; nothing was withdrawn." : e.message, "error"); }
+    loadColony();
+  }
+
   // ---------------------------------------------------------------- dialogs
   function openDialog(build) {
     return new Promise((resolve) => {
@@ -3145,7 +3380,7 @@
   function showHelp() {
     const rows = [["Ctrl+S", "Save the entry, or publish the template being edited"], ["Ctrl+K", "Go to the subject search"], ["Ctrl+E", "Change the note of the entry row that has focus (Tab to a row)"],
       ["Alt+P", "Go to the plot of a field over the subject's sessions"], ["← → Home End", "In the plot: read the values session by session"],
-      ["Alt+1 / Alt+2 / Alt+3", "Enter data / Templates / Unsent"], ["Ctrl+O", "Import entries from a file made by Download (JSON), on the Unsent tab"],
+      ["Alt+1 / Alt+2 / Alt+3 / Alt+4", "Enter data / Templates / Unsent / Colony"], ["Ctrl+S", "In a colony dialog: save the record"], ["Ctrl+O", "Import entries from a file made by Download (JSON), on the Unsent tab"],
       ["↑ ↓ Enter", "Choose a subject in the search results"], ["Esc", "Close a dialog or the search results"], ["Ctrl+?", "This list"]];
     infoDialog("Keyboard shortcuts", el("table", null, el("tbody", null, rows.map(([k, v]) => el("tr", null, el("td", null, el("kbd", { text: k })), el("td", { text: v }))))));
   }
@@ -3169,7 +3404,8 @@
       if (tr && tr._entry) { e.preventDefault(); editNote(tr._entry); }
       return;
     }
-    if (e.altKey && ["1", "2", "3"].includes(e.key)) { e.preventDefault(); showView(["enter", "templates", "outbox"][+e.key - 1]); return; }
+    const digit = /^Digit[1-4]$/.test(e.code || "") ? e.code.slice(5) : e.key;
+    if (e.altKey && !ctrl && ["1", "2", "3", "4"].includes(digit)) { e.preventDefault(); if (!$("dialog").open) showView(["enter", "templates", "outbox", "colony"][+digit - 1]); return; }
     // e.code as well: with Alt (Option) held, a Mac keyboard gives another character for the key
     if (e.altKey && !ctrl && (e.code === "KeyP" || e.key === "p" || e.key === "P")) { e.preventDefault(); if (!$("dialog").open) goToPlot(); }
   }
@@ -3256,6 +3492,8 @@
     await completeLogout();
     let sess = null;
     try { sess = await api("GET", "api/session", null, null, PROBE_TIMEOUT_MS); } catch (e) { sess = null; }
+    if (location.hash === "#colony") S.view = "colony";
+    window.addEventListener("hashchange", () => { if (location.hash === "#colony" && S.session) showView("colony"); });
     const last = lsGet("caraslab-forms-subject", "");
     if (sess && sess.signed_in) {
       await signedIn(sess);

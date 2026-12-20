@@ -365,3 +365,8 @@ label.row { display: flex; font-weight: 500; margin: 0; }
 .review-item .title { font-weight: 600; }
 .review-item.held { border-color: var(--negative); }
 .review-item .alert { margin: 6px 0 0; }
+
+/* the colony (forms.md §2.4) */
+#colony-body .table-wrap { overflow-x: auto; }
+#colony-body h2 { margin: 0; }
+#colony-body label.row { margin: 0; }

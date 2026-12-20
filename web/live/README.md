@@ -36,7 +36,11 @@ web/live/
    `lab.subject_form` with each template's label (how a subject is
    associated with a project other than its own); timestamps are UTC
    ISO-8601 strings and `NOW` is epoch milliseconds; `bodyWeightFields`
-   names, per form template version, the field marked `"body_weight": true`).
+   names, per form template version, the field marked `"body_weight": true`;
+   the colony comes as `breederPairs`, `litters`, `protocols` (each with
+   `is_expired`, the database's `lab.fn_protocol_expired`), `protocolLimits`,
+   `protocolAssignments` (the whole assignment log, from
+   `lab.protocol_assignment_history`) and `protocolUsage` (`lab.protocol_usage`)).
    The server adds three more keys: `integrity`, from `lab_integrity.sql`
    (see *The integrity summary* below); `status`, for the System status panel
    (see *System status* below); and `links`, the lab's other web tools.

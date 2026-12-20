@@ -9,7 +9,8 @@
 --   projectMembers, projectArtifacts, projectBadges, subjects, sessions, events,
 --   artifacts, eventInputs, eventTypeMeta, roleMeta, tagNamespaces, tags,
 --   tagAssignments, variables, variableValues, retractions, dispositions,
---   subjectForms, bodyWeightFields, NOW
+--   subjectForms, bodyWeightFields, breederPairs, litters, protocols,
+--   protocolLimits, protocolAssignments, protocolUsage, NOW
 --
 -- The integrity summary (`integrity`) is NOT computed here: it is
 -- lab_integrity.sql, which server.py runs on its own, longer-lived cache
@@ -86,6 +87,16 @@
 --     newest by session time of its active husbandry weights and the values
 --     of its active form entries in that field (design_docs/forms.md §2.3);
 --     the weight alert compares it with the subject's baseline weight.
+--   * The breeding colony and the IACUC protocols: `breederPairs`
+--     (lab.breeder_pair), `litters` (lab.litter), `protocols` (lab.protocol,
+--     each with is_expired, the database's lab.fn_protocol_expired at its
+--     now(): the one definition of "expired"), `protocolLimits`
+--     (lab.protocol_species_limit), `protocolAssignments` (every row of the
+--     assignment log, from lab.protocol_assignment_history: is_current,
+--     is_withdrawn and the withdrawal; attributes as its JSON text) and
+--     `protocolUsage` (lab.protocol_usage, the numbers as the view counts
+--     them). Dates are 'YYYY-MM-DD' text. The page derives none of these
+--     counts or states itself.
 --
 -- This file is a single statement. Run it standalone to produce a static
 -- export (without the integrity summary):
@@ -347,6 +358,68 @@ subject_forms AS (
     FROM lab.subject_form sf
     JOIN lab.form f ON f.name = sf.form_name
 ),
+breeder_pairs AS (
+    SELECT coalesce(json_agg(json_build_object(
+        'pair_code', pair_code, 'dam_subject_id', dam_subject_id,
+        'sire_subject_id', sire_subject_id, 'arrived_on', arrived_on,
+        'retired_on', retired_on, 'notes', notes,
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_by', created_by
+    ) ORDER BY pair_code), '[]'::json) AS j
+    FROM lab.breeder_pair
+),
+litters AS (
+    SELECT coalesce(json_agg(json_build_object(
+        'litter_id', litter_id, 'pair_code', pair_code, 'litter_number', litter_number,
+        'born_on', born_on, 'n_pups', n_pups, 'scheduled_wean_on', scheduled_wean_on,
+        'claimed_by', claimed_by, 'notes', notes,
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_by', created_by
+    ) ORDER BY pair_code, litter_number, litter_id), '[]'::json) AS j
+    FROM lab.litter
+),
+protocols AS (
+    SELECT coalesce(json_agg(json_build_object(
+        'code', code, 'title', title, 'description', description,
+        'approved_on', approved_on, 'expires_on', expires_on,
+        'is_expired', lab.fn_protocol_expired(expires_on),
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_by', created_by
+    ) ORDER BY code), '[]'::json) AS j
+    FROM lab.protocol
+),
+protocol_limits AS (
+    SELECT coalesce(json_agg(json_build_object(
+        'protocol_code', protocol_code, 'species_code', species_code,
+        'approved_n', approved_n, 'note', note,
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_by', created_by
+    ) ORDER BY protocol_code, species_code), '[]'::json) AS j
+    FROM lab.protocol_species_limit
+),
+protocol_assignments AS (
+    SELECT coalesce(json_agg(json_build_object(
+        'assignment_id', assignment_id, 'subject_id', subject_id,
+        'protocol_code', protocol_code, 'assigned_on', assigned_on, 'note', note,
+        'attributes', attributes::text,
+        'assigned_at', to_char(assigned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'assigned_by', assigned_by, 'assigned_login', assigned_login,
+        'is_current', is_current, 'is_withdrawn', is_withdrawn,
+        'withdrawal_id', withdrawal_id, 'withdrawal_reason', withdrawal_reason,
+        'withdrawn_at', to_char(withdrawn_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'withdrawn_by', withdrawn_by, 'withdrawn_login', withdrawn_login
+    ) ORDER BY assignment_id), '[]'::json) AS j
+    FROM lab.protocol_assignment_history
+),
+protocol_usage AS (
+    SELECT coalesce(json_agg(json_build_object(
+        'protocol_code', protocol_code, 'species_code', species_code,
+        'approved_n', approved_n, 'n_ever_assigned', n_ever_assigned,
+        'n_current_alive', n_current_alive, 'n_remaining', n_remaining,
+        'limit_note', limit_note
+    ) ORDER BY protocol_code, species_code NULLS LAST), '[]'::json) AS j
+    FROM lab.protocol_usage
+),
 body_weight_fields AS (
     -- fn_form_definition_problems holds a definition to one such field, a
     -- number in g; the CASEs only keep a definition of another shape from
@@ -390,10 +463,17 @@ SELECT json_build_object(
     'retractions',      retractions.j,
     'dispositions',     dispositions.j,
     'subjectForms',     subject_forms.j,
-    'bodyWeightFields', body_weight_fields.j
+    'bodyWeightFields', body_weight_fields.j,
+    'breederPairs',     breeder_pairs.j,
+    'litters',          litters.j,
+    'protocols',        protocols.j,
+    'protocolLimits',   protocol_limits.j,
+    'protocolAssignments', protocol_assignments.j,
+    'protocolUsage',    protocol_usage.j
 ) AS lab_data
 FROM people, probes, pipelines, storage_roots, species, projects,
      project_members, project_artifacts, project_badges, subjects, sessions, events,
      artifacts, event_inputs, event_type_meta, role_meta, tag_namespaces,
      tags, tag_assignments, variables, variable_values, retractions, dispositions,
-     subject_forms, body_weight_fields;
+     subject_forms, body_weight_fields, breeder_pairs, litters, protocols, protocol_limits,
+     protocol_assignments, protocol_usage;

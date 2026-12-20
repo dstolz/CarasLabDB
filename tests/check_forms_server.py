@@ -1550,6 +1550,111 @@ check(sql("SELECT a.occurred_at = b.occurred_at FROM lab.event a, lab.event b "
 check(ok("POST", "/api/entry/submit", correction)["outcome"] == "existing",
       "the correction sent again is not 'existing'")
 
+# --------------------------------------------------------------------------
+# The colony (forms.md §2.4): pairs, litters, protocols, approved numbers and
+# the assignment log, written as the member, each change named against the
+# row as the page read it.
+# --------------------------------------------------------------------------
+col = ok("GET", "/api/colony")
+check(set(col) == {"pairs", "litters", "protocols", "limits", "usage", "assignments", "species",
+                   "people"}, "api/colony answered %r" % sorted(col))
+pc, lc, rc = "FCP-" + tag, "FCL-" + tag, "FCR-" + tag
+
+
+def colony_save(kind, mode, key, values, expect=None):
+    body = {"kind": kind, "mode": mode, "key": key, "values": values}
+    if expect is not None:
+        body["expect"] = expect
+    return call("POST", "/api/colony/save", body)
+
+
+status, out, _ = colony_save("protocol", "add", rc, {"title": "Forms check", "approved_on": "2026-01-02",
+                                                      "expires_on": "2026-02-30"})
+check(status == 422 and not sql("SELECT 1 FROM lab.protocol WHERE code = %s", (rc,)),
+      "a date that does not exist is not refused: %s %r" % (status, out))
+status, out, _ = colony_save("protocol", "add", rc, {"title": "Forms check", "expires_on": "2/1/2027"})
+check(status == 422 and "YYYY-MM-DD" in out["error"], "a date not written YYYY-MM-DD is taken: %r" % out)
+out = ok("POST", "/api/colony/save", {"kind": "protocol", "mode": "add", "key": rc,
+                                      "values": {"title": "Forms check", "approved_on": "2026-01-02",
+                                                 "expires_on": "2099-01-01"}})
+check(out["outcome"] == "added" and out["row"]["expires_on"] == "2099-01-01",
+      "a protocol is not added: %r" % out)
+status, out, _ = colony_save("protocol", "add", rc, {"title": "again"})
+check(status == 409, "a protocol added twice is not refused: %s %r" % (status, out))
+status, out, _ = colony_save("protocol", "add", rc + "x", {"code": "y"})
+check(status == 400 and "code" in out["error"], "a key among the values is taken: %r" % out)
+check(sql("SELECT created_by FROM lab.protocol WHERE code = %s", (rc,))[0][0] == person,
+      "the protocol is not recorded as the member's")
+
+ok("POST", "/api/colony/save", {"kind": "pair", "mode": "add", "key": pc,
+                                "values": {"dam_subject_id": subject, "arrived_on": "2026-01-05",
+                                           "notes": "  "}})
+row = [r for r in ok("GET", "/api/colony")["pairs"] if r["pair_code"] == pc][0]
+check((row["dam_subject_id"], row["sire_subject_id"], row["arrived_on"], row["notes"])
+      == (subject, None, "2026-01-05", None), "the pair reads back as %r" % row)
+expect = {k: row[k] for k in ("dam_subject_id", "sire_subject_id", "arrived_on", "retired_on", "notes")}
+stale = dict(expect, notes="something else")
+status, out, _ = colony_save("pair", "update", pc, {"retired_on": "2026-11-01"}, stale)
+check(status == 409 and out["row"]["retired_on"] is None
+      and sql("SELECT retired_on FROM lab.breeder_pair WHERE pair_code = %s", (pc,))[0][0] is None,
+      "a change named against a stale row is written: %s %r" % (status, out))
+out = ok("POST", "/api/colony/save", {"kind": "pair", "mode": "update", "key": pc,
+                                      "values": dict(expect, retired_on="2026-11-01"),
+                                      "expect": expect})
+check(out["outcome"] == "updated" and out["changed"] == ["retired_on"],
+      "the pair's retirement is not written alone: %r" % out)
+check(sql("SELECT changed_by FROM lab.row_history WHERE table_name = 'breeder_pair' "
+          "AND row_key ->> 'pair_code' = %s", (pc,)) == [(member,)],
+      "the change is not in lab.row_history as the member's")
+out = ok("POST", "/api/colony/save", {"kind": "pair", "mode": "update", "key": pc,
+                                      "values": {"retired_on": "2026-11-01"},
+                                      "expect": dict(expect, retired_on="2026-11-01")})
+check(out["outcome"] == "unchanged", "an unchanged pair is written again: %r" % out)
+status, out, _ = colony_save("pair", "update", pc, {"retired_on": "2025-01-01"},
+                             dict(expect, retired_on="2026-11-01"))
+check(status == 422 and "breeder_pair_dates_ck" in out["error"],
+      "the database's refusal is not passed on: %s %r" % (status, out))
+
+status, out, _ = colony_save("litter", "add", lc, {"pair_code": pc, "n_pups": "05"})
+check(status == 422 and "plain digits" in out["error"], "a count with a leading zero is taken: %r" % out)
+status, out, _ = colony_save("litter", "add", lc, {"pair_code": pc, "claimed_by": "nobody"})
+check(status == 400, "a person that is not an id is taken: %r" % out)
+ok("POST", "/api/colony/save", {"kind": "litter", "mode": "add", "key": lc,
+                                "values": {"pair_code": pc, "litter_number": "1", "born_on": "2026-03-01",
+                                           "n_pups": "6", "claimed_by": str(person)}})
+lit = [r for r in ok("GET", "/api/colony")["litters"] if r["litter_id"] == lc][0]
+check((lit["litter_number"], lit["n_pups"], lit["claimed_by"], lit["births"])
+      == ("1", "6", str(person), 0), "the litter reads back as %r" % lit)
+
+lim = {"protocol_code": rc, "species_code": "meriones_unguiculatus", "approved_n": "12",
+       "note": "letter", "expect": None}
+check(ok("POST", "/api/colony/limit", lim)["outcome"] == "added", "the approved number is not added")
+status, out, _ = call("POST", "/api/colony/limit", lim)
+check(status == 409, "an approved number set twice against none is written: %s %r" % (status, out))
+out = ok("POST", "/api/colony/limit", dict(lim, approved_n="15", note=None,
+                                           expect={"approved_n": "12", "note": "letter"}))
+check(out["outcome"] == "updated" and sql(
+    "SELECT approved_n::text || ':' || coalesce(note, '-') FROM lab.protocol_species_limit "
+    "WHERE protocol_code = %s", (rc,)) == [("15:-",)], "the approved number is not changed: %r" % out)
+
+aid = ok("POST", "/api/colony/assign", {"subject_id": subject, "protocol_code": rc,
+                                        "assigned_on": None, "note": "from the log"})["assignment_id"]
+check(sql("SELECT assigned_on, note, assigned_by, assigned_login FROM lab.protocol_assignment "
+          "WHERE assignment_id = %s", (aid,)) == [(None, "from the log", person, member)],
+      "the assignment is not stored as given, as the member's")
+status, out, _ = call("POST", "/api/colony/assign", {"subject_id": subject, "protocol_code": rc})
+check(status == 422 and "already on protocol" in out["error"],
+      "the protocol the subject is on is assigned again: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/colony/withdraw", {"assignment_id": str(aid), "reason": " "})
+check(status == 400, "a withdrawal without a reason is taken")
+ok("POST", "/api/colony/withdraw", {"assignment_id": str(aid), "reason": "wrong animal"})
+a = [r for r in ok("GET", "/api/colony")["assignments"] if r["assignment_id"] == aid][0]
+check(a["is_withdrawn"] and not a["is_current"] and a["withdrawal_reason"] == "wrong animal",
+      "the withdrawal does not read back: %r" % a)
+use = [r for r in ok("GET", "/api/colony")["usage"] if r["protocol_code"] == rc]
+check([(u["approved_n"], u["n_ever_assigned"]) for u in use] == [(15, 0)],
+      "a withdrawn assignment is counted: %r" % use)
+
 # Sign-out ends the session, and its answer states none.
 status, out, hdrs = call("POST", "/api/logout", {})
 check(status == 200 and SLOGIN not in hdrs and SLEFT not in hdrs,
@@ -1566,5 +1671,5 @@ sql("DROP ROLE %s" % member2)
 sql("DROP ROLE %s" % reader)
 print("check_forms_server: OK (sign-in, templates, subject forms, entries, corrections, notes, "
       "withdrawal, the CSV files, the plot's series, the tags, the baseline weight, the latest "
-      "weight, the formula rule, the service worker, the session's stated end, the template "
+      "weight, the colony, the formula rule, the service worker, the session's stated end, the template "
       "version of an entry and the rebuild's status file)")

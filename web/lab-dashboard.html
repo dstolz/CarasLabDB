@@ -587,6 +587,9 @@ try{
   .pill.st-notrep{background:transparent;color:#b02a37;box-shadow:inset 0 0 0 1px rgba(220,53,69,.6);}
   .pill.st-off,.pill.st-info{background:var(--surface-3);color:#54617a;}
   .pill.st-running{background:rgba(76,114,176,.14);color:#3a5c94;}
+  .colony-card{margin-bottom:14px}
+  .colony-card .table-wrap{margin-top:8px}
+  .chk{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--text-secondary);white-space:nowrap}
   html[data-theme="dark"] .pill.st-ok{background:rgba(31,157,85,.22);color:#8fe6ac;}
   html[data-theme="dark"] .pill.st-failed{background:rgba(220,53,69,.24);color:#f4a3a8;}
   html[data-theme="dark"] .pill.st-overdue,html[data-theme="dark"] .pill.st-warning{background:rgba(217,140,0,.24);color:#ffd28c;}
@@ -768,6 +771,19 @@ try{
                     form_name,form_label,form_version,notes,retired_at,created_at,created_by} */ ],
   bodyWeightFields:[ /* per template version, the field marked "body_weight": true:
                         {form_name,form_version,variable} */ ],
+  breederPairs:[ /* lab.breeder_pair: {pair_code,dam_subject_id,sire_subject_id,arrived_on,
+                    retired_on,notes,created_at,created_by} */ ],
+  litters:[ /* lab.litter: {litter_id,pair_code,litter_number,born_on,n_pups,
+               scheduled_wean_on,claimed_by,notes,created_at,created_by} */ ],
+  protocols:[ /* lab.protocol + is_expired (lab.fn_protocol_expired): {code,title,description,
+                 approved_on,expires_on,is_expired,created_at,created_by} */ ],
+  protocolLimits:[ /* lab.protocol_species_limit: {protocol_code,species_code,approved_n,note,...} */ ],
+  protocolAssignments:[ /* lab.protocol_assignment_history, by assignment_id: {assignment_id,subject_id,
+                           protocol_code,assigned_on,note,attributes (JSON text),assigned_at,assigned_by,
+                           assigned_login,is_current,is_withdrawn,withdrawal_id,withdrawal_reason,
+                           withdrawn_at,withdrawn_by,withdrawn_login} */ ],
+  protocolUsage:[ /* lab.protocol_usage: {protocol_code,species_code,approved_n,n_ever_assigned,
+                     n_current_alive,n_remaining,limit_note} */ ],
   integrity:{ /* summary of lab.fn_check_integrity(): {computed_at,example_limit,
                checks:[{severity,check_name,count,examples:[{subject,detail}]}]} */ },
   status:{ database:{ /* web/live/lab_status.sql: {computed_at, archive:{mode,...pg_stat_archiver},
@@ -789,6 +805,7 @@ try{
     <button class="tab" data-view="events">Event log <span class="count" id="tc-events">0</span></button>
     <button class="tab" data-view="artifacts">Artifacts <span class="count" id="tc-artifacts">0</span></button>
     <button class="tab" data-view="variables">Variables <span class="count" id="tc-variables">0</span></button>
+    <button class="tab" data-view="colony" title="Breeder pairs, litters, IACUC protocols and which animal is on which">Colony <span class="count" id="tc-colony">0</span></button>
   </nav>
 
   <!-- OVERVIEW -->
@@ -943,6 +960,22 @@ try{
       </div>
     </div>
     <div class="table-wrap" id="variables-table"></div>
+  </section>
+
+  <!-- COLONY -->
+  <section class="view" id="view-colony">
+    <div class="section-head">
+      <div><h2>Colony</h2><div class="meta" id="colony-meta"></div></div>
+      <div class="toolbar">
+        <label class="chk" title="Every assignment in the log: earlier ones and withdrawn ones too"><input type="checkbox" id="colony-history"> Full assignment log</label>
+        <span id="colony-edit"></span>
+        <input type="search" id="colony-search" placeholder="Search code, subject, pair, litter, note…">
+      </div>
+    </div>
+    <div class="card colony-card"><h3>IACUC protocols</h3><div class="card-sub" id="colony-protocols-sub"></div><div class="table-wrap" id="colony-protocols"></div></div>
+    <div class="card colony-card"><h3>Protocol assignments</h3><div class="card-sub" id="colony-assignments-sub"></div><div class="table-wrap" id="colony-assignments"></div></div>
+    <div class="card colony-card"><h3>Breeder pairs</h3><div class="card-sub" id="colony-pairs-sub"></div><div class="table-wrap" id="colony-pairs"></div></div>
+    <div class="card colony-card"><h3>Litters</h3><div class="card-sub" id="colony-litters-sub"></div><div class="table-wrap" id="colony-litters"></div></div>
   </section>
 
   <!-- PROJECT / SUBJECT PAGE (#page=project:<id> or #page=subject:<id>) -->
@@ -1906,13 +1939,140 @@ try{
     };
   })();
 
+  // -- the breeding colony and the IACUC protocols -----------------------------
+  // Drawn after everything else, from a PRNG of its own, so the rest of the
+  // synthetic data is what it was before the colony was added. The breeders
+  // are subjects of their own (BF-n / BM-n, in the gerbil project); every
+  // litter a birth names is a row of litters, as lab.birth_event's foreign key
+  // requires. is_expired and protocolUsage are computed here the way
+  // lab.fn_protocol_expired and lab.protocol_usage compute them; in the live
+  // variant they come from the database, and the page computes neither.
+  const colony = (()=>{
+    let cs = 0x85ebca6b ^ 20260702;
+    const cr = ()=>{ cs |= 0; cs = cs + 0x6D2B79F5 | 0; let t = Math.imul(cs ^ cs >>> 15, 1 | cs);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    const cri = (a,b)=> a + Math.floor(cr()*(b-a+1));
+    const ymd = t => iso(t).slice(0,10);
+    const T = x => Date.parse(x);
+    const sec = t => iso(t).replace(/\.\d+Z$/,'Z');
+    const tech = people[4];
+    // the lab's calendar date at NOW (lab.fn_protocol_expired: America/New_York)
+    const labToday = (()=>{ const p=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'})
+      .formatToParts(new Date(NOW)); const g=k=>p.find(x=>x.type===k).value; return `${g('year')}-${g('month')}-${g('day')}`; })();
+
+    // the breeders, and the pairs they make
+    const pairDefs = [['A', NOW-700*DAY, NOW-200*DAY], ['B', NOW-480*DAY, null], ['C', NOW-150*DAY, null]];
+    const breederPairs = pairDefs.map(([code, arrived, retired], i)=>{
+      const dam=`BF-${i+1}`, sire=`BM-${i+1}`;
+      [[dam,'F'],[sire,'M']].forEach(([sid,sex])=> subjects.push({subject_id:sid, project_id:projects[0].project_id,
+        species_code:'meriones_unguiculatus', sex, strain:strains.meriones_unguiculatus[0], genotype:null,
+        source:'vendor:Charles River', date_of_birth:null, notes:'Breeder.', created_at:sec(arrived), created_by:tech.person_id}));
+      return {pair_code:code, dam_subject_id:dam, sire_subject_id:sire, arrived_on:ymd(arrived),
+        retired_on:retired==null?null:ymd(retired), notes:retired?'Retired: three small litters in a row.':null,
+        created_at:sec(arrived), created_by:tech.person_id};
+    });
+
+    // the litters the births name, each given to the pair that was set up then
+    const births = new Map();
+    events.filter(e=>e.event_type==='birth' && e.detail && e.detail.litter_id).forEach(e=>{
+      const l=e.detail.litter_id; if(!births.has(l)) births.set(l,[]); births.get(l).push(T(e.occurred_at)); });
+    const litters=[], nextNo={};
+    const addLitter = (id, pair, born, nPups, o) => {
+      nextNo[pair]=(nextNo[pair]||0)+1;
+      litters.push(Object.assign({litter_id:id, pair_code:pair, litter_number:nextNo[pair], born_on:ymd(born), n_pups:nPups,
+        scheduled_wean_on:ymd(born+24*DAY), claimed_by:null, notes:null, created_at:sec(born+DAY), created_by:tech.person_id}, o||{}));
+    };
+    [...births.entries()].map(([id,ts])=>[id, Math.min(...ts), ts.length]).sort((a,b)=>a[1]-b[1]).forEach(([id, born, n], k)=>{
+      const open = pairDefs.filter(([, a, r])=> a<=born && (r==null || born<=r)).map(x=>x[0]);
+      addLitter(id, open.length ? open[k % open.length] : 'A', born, n + cri(1,4),
+        cr()<0.35 ? {claimed_by:pick2(people.slice(1,4)).person_id} : null);
+    });
+    function pick2(a){ return a[Math.floor(cr()*a.length)]; }
+    // two litters no birth is filed under yet: one weaned late, one to wean
+    addLitter('L2026-06', 'B', NOW-30*DAY, 6, {notes:'Wean was due; check the cage card.'});
+    addLitter('L2026-06b', 'C', NOW-9*DAY, 5);
+    litters.sort((a,b)=> a.pair_code<b.pair_code?-1:a.pair_code>b.pair_code?1:(a.litter_number-b.litter_number));
+
+    // the protocols, their approved numbers, and who is on which
+    const protocols = [
+      ['B-OCT-23-07','Breeding colony: Mongolian gerbils','2023-10-02','2026-10-01'],
+      ['R-JAN-24-03','Two-photon imaging of auditory cortex in mice','2024-01-15','2027-01-14'],
+      ['R-JUN-22-31','Auditory cortex physiology and behavior in gerbils','2022-06-26','2025-06-25'],
+      ['R-JUN-25-40','Auditory cortex physiology and behavior in gerbils (renewal)','2025-06-02','2028-06-01'],
+      ['R-MAR-26-12','Auditory learning in rats','2026-03-10','2026-08-14']
+    ].map(([code,title,approved,expires])=>({code, title, description:null, approved_on:approved, expires_on:expires,
+      is_expired: labToday > expires, created_at:approved+'T15:00:00Z', created_by:PI.person_id}));
+    const protocolLimits = [
+      ['B-OCT-23-07','meriones_unguiculatus',12,null], ['R-JAN-24-03','mus_musculus',30,null],
+      ['R-JUN-22-31','meriones_unguiculatus',60,null], ['R-JUN-25-40','meriones_unguiculatus',40,'approval letter of 2025-06-02'],
+      ['R-MAR-26-12','rattus_norvegicus',1,'pilot: one animal']
+    ].map(([pc,sp,n,note])=>({protocol_code:pc, species_code:sp, approved_n:n, note,
+      created_at:protocols.find(p=>p.code===pc).created_at, created_by:PI.person_id}));
+
+    const superseded = new Set(events.map(e=>e.supersedes).filter(Boolean));
+    const retracted = new Set(retractions.filter(r=>r.entity_kind==='event').map(r=>r.entity_id));
+    const endedAt = new Map();
+    events.filter(e=>e.event_type==='endpoint' && !superseded.has(e.event_id) && !retracted.has(e.event_id))
+      .forEach(e=>{ const t=T(e.occurred_at); if(!endedAt.has(e.subject_id) || t>endedAt.get(e.subject_id)) endedAt.set(e.subject_id,t); });
+    const RENEWED = T('2025-06-30T14:00:00Z');
+    const raw = [];
+    const assign = (sid, code, at, o) => raw.push(Object.assign({subject_id:sid, protocol_code:code, assigned_at:at,
+      assigned_on:ymd(at), note:null, attributes:'{}', assigned_by:pick2([PI,tech]).person_id}, o||{}));
+    subjects.forEach(sub=>{
+      const sid=sub.subject_id, made=T(sub.created_at);
+      if(/^B[FM]-/.test(sid)){ assign(sid,'B-OCT-23-07',made+DAY); return; }
+      if(sub.species_code==='mus_musculus'){ assign(sid,'R-JAN-24-03',Math.max(made,T('2024-01-20T14:00:00Z'))+cri(0,3)*DAY); return; }
+      if(sub.species_code==='rattus_norvegicus'){ assign(sid,'R-MAR-26-12',Math.max(made,T('2026-03-12T14:00:00Z'))+cri(0,3)*DAY); return; }
+      if(made < T('2025-06-02T00:00:00Z')){
+        // the Master Log gives no date for some: none is stored, and where the row came from is
+        const noDate = cr()<0.25;
+        assign(sid,'R-JUN-22-31',made+cri(0,6)*DAY, noDate?{assigned_on:null,
+          attributes:'{"import": {"sheet": "CarasLab Master Log"}}'}:null);
+        if(!endedAt.has(sid) || endedAt.get(sid)>RENEWED) assign(sid,'R-JUN-25-40',RENEWED+cri(0,90)*60000,{note:'moved to the renewal'});
+      } else assign(sid,'R-JUN-25-40',made+cri(0,6)*DAY);
+    });
+    // one entered for the wrong animal, and withdrawn
+    const mouse = subjects.find(x=>x.species_code==='mus_musculus');
+    const wrongAt = NOW-12*DAY;
+    if(mouse) assign(mouse.subject_id,'R-MAR-26-12',wrongAt,{note:null});
+    raw.sort((a,b)=>a.assigned_at-b.assigned_at);
+    const protocolAssignments = raw.map((r,i)=>Object.assign(r,{assignment_id:i+1, assigned_at:sec(r.assigned_at), assigned_login:null,
+      is_current:false, is_withdrawn:false, withdrawal_id:null, withdrawal_reason:null, withdrawn_at:null, withdrawn_by:null, withdrawn_login:null}));
+    const wrong = protocolAssignments.find(r=>mouse && r.subject_id===mouse.subject_id && r.protocol_code==='R-MAR-26-12');
+    if(wrong) Object.assign(wrong,{is_withdrawn:true, withdrawal_id:1, withdrawal_reason:'entered for the wrong animal: a mouse on the rat protocol',
+      withdrawn_at:sec(wrongAt+2*DAY), withdrawn_by:tech.person_id});
+    // protocol_assignment_current: per subject, the latest by id that is not withdrawn
+    const cur = new Map();
+    protocolAssignments.forEach(r=>{ if(!r.is_withdrawn) cur.set(r.subject_id, r); });
+    cur.forEach(r=>{ r.is_current=true; });
+
+    // lab.protocol_usage
+    const speciesOf = new Map(subjects.map(x=>[x.subject_id, x.species_code||null]));
+    const key = (pc,sp) => pc+'\u0000'+(sp==null?'':sp);
+    const used = new Map(), alive = new Map(), keys = new Map();
+    protocolAssignments.filter(r=>!r.is_withdrawn).forEach(r=>{ const k=key(r.protocol_code, speciesOf.get(r.subject_id));
+      if(!used.has(k)) used.set(k,new Set()); used.get(k).add(r.subject_id); keys.set(k,[r.protocol_code, speciesOf.get(r.subject_id)]); });
+    cur.forEach(r=>{ if(endedAt.has(r.subject_id)) return; const k=key(r.protocol_code, speciesOf.get(r.subject_id)); alive.set(k,(alive.get(k)||0)+1); });
+    protocolLimits.forEach(l=> keys.set(key(l.protocol_code,l.species_code),[l.protocol_code,l.species_code]));
+    const protocolUsage = [...keys.entries()].map(([k,[pc,sp]])=>{
+      const l=protocolLimits.find(x=>x.protocol_code===pc && x.species_code===sp), n=used.has(k)?used.get(k).size:0;
+      return {protocol_code:pc, species_code:sp, approved_n:l?l.approved_n:null, n_ever_assigned:n, n_current_alive:alive.get(k)||0,
+        n_remaining:l?l.approved_n-n:null, limit_note:l?l.note:null};
+    }).sort((a,b)=> a.protocol_code<b.protocol_code?-1:a.protocol_code>b.protocol_code?1:
+      a.species_code==null?1:b.species_code==null?-1:a.species_code<b.species_code?-1:a.species_code>b.species_code?1:0);
+    return {breederPairs, litters, protocols, protocolLimits, protocolAssignments, protocolUsage};
+  })();
+
   // expose
   window.LAB_DATA = {
     people, probes, pipelines, storageRoots, species,
     projects, projectMembers, projectArtifacts, projectBadges,
     eventTypeMeta, roleMeta, subjects, sessions, events, artifacts, eventInputs,
     tagNamespaces, tags, tagAssignments, variables, variableValues, retractions, dispositions, subjectForms,
-    bodyWeightFields, integrity, status, NOW
+    bodyWeightFields, integrity, status, NOW,
+    breederPairs:colony.breederPairs, litters:colony.litters, protocols:colony.protocols,
+    protocolLimits:colony.protocolLimits, protocolAssignments:colony.protocolAssignments,
+    protocolUsage:colony.protocolUsage
   };
 })();
 </script>
@@ -1930,7 +2090,8 @@ try{
   ['people','probes','pipelines','storageRoots','species','projects','projectMembers',
    'projectArtifacts','projectBadges','subjects','sessions','events','artifacts','eventInputs',
    'eventTypeMeta','roleMeta','tagNamespaces','tags','tagAssignments',
-   'variables','variableValues','retractions','dispositions','subjectForms','bodyWeightFields'].forEach(k=>{ if(!Array.isArray(D[k])) D[k]=[]; });
+   'variables','variableValues','retractions','dispositions','subjectForms','bodyWeightFields',
+   'breederPairs','litters','protocols','protocolLimits','protocolAssignments','protocolUsage'].forEach(k=>{ if(!Array.isArray(D[k])) D[k]=[]; });
   const NOW = D.NOW;
 
   // ---- lookups ----
@@ -3806,8 +3967,207 @@ try{
   }
   document.getElementById('modal-link').onclick=copyRecordLink;
 
+  /* --------------------------------------------------------------- colony tab
+     The breeding colony and the IACUC protocols, lab-wide: the dashboard's
+     filters do not apply (as on the Variables tab). Every count and state is
+     the database's: is_expired is lab.fn_protocol_expired, the numbers per
+     species are lab.protocol_usage, is_current / is_withdrawn are
+     lab.protocol_assignment_history's. Only "expires in N days" and a wean
+     date's distance are worked out here, from the lab's calendar date at NOW
+     (America/New_York, the zone of fn_protocol_expired); they never decide
+     "expired". The records are changed on the forms page (Colony) or in the
+     MATLAB app, never here. */
+  const protocolByCode = new Map(D.protocols.map(p=>[p.code,p]));
+  const pairByCode = new Map(D.breederPairs.map(p=>[p.pair_code,p]));
+  const assignmentsBySubject = new Map();
+  D.protocolAssignments.forEach(r=>{ if(!assignmentsBySubject.has(r.subject_id)) assignmentsBySubject.set(r.subject_id,[]); assignmentsBySubject.get(r.subject_id).push(r); });
+  const currentAssignment = new Map(D.protocolAssignments.filter(r=>r.is_current).map(r=>[r.subject_id,r]));
+  const usageByProtocol = new Map();
+  D.protocolUsage.forEach(u=>{ if(!usageByProtocol.has(u.protocol_code)) usageByProtocol.set(u.protocol_code,[]); usageByProtocol.get(u.protocol_code).push(u); });
+  const littersByPair = new Map();
+  D.litters.forEach(l=>{ const k=l.pair_code||''; if(!littersByPair.has(k)) littersByPair.set(k,[]); littersByPair.get(k).push(l); });
+  const birthsByLitter = new Map();
+  D.events.forEach(e=>{ if(e.event_type==='birth' && e.detail && e.detail.litter_id && isEventActive(e)) birthsByLitter.set(e.detail.litter_id,(birthsByLitter.get(e.detail.litter_id)||0)+1); });
+  const PROTOCOL_SOON_DAYS = 60;
+  const labToday = (()=>{ try{ const p=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(NOW));
+    const g=k=>p.find(x=>x.type===k).value; return `${g('year')}-${g('month')}-${g('day')}`; }catch(e){ return new Date(NOW).toISOString().slice(0,10); } })();
+  const ymdDayNumber = ymd => { const m=/^(\d{4,})-(\d{2})-(\d{2})$/.exec(String(ymd||'')); return m ? Date.UTC(+m[1],+m[2]-1,+m[3])/86400000 : null; };
+  const daysFromToday = ymd => { const d=ymdDayNumber(ymd), t=ymdDayNumber(labToday); return d==null||t==null ? null : d-t; };
+  function protocolState(p){
+    if(!p) return 'unknown';
+    if(p.is_expired===true) return 'expired';
+    if(p.expires_on==null) return 'unknown';
+    const d=daysFromToday(p.expires_on);
+    return d!=null && d<=PROTOCOL_SOON_DAYS ? 'soon' : 'ok';
+  }
+  function protocolPill(p){
+    const st=protocolState(p);
+    if(st==='expired') return `<span class="pill failed" title="lab.fn_protocol_expired: the lab’s date is past ${esc(p.expires_on)}">expired</span>`;
+    if(st==='soon'){ const d=daysFromToday(p.expires_on); return `<span class="pill warning" title="In force through ${esc(p.expires_on)}">${d===0?'expires today':`expires in ${plural(d,'day','days')}`}</span>`; }
+    if(st==='ok') return `<span class="pill active" title="In force through ${esc(p.expires_on)}">in force</span>`;
+    return `<span class="pill unverified" title="No expiry date is recorded">no expiry recorded</span>`;
+  }
+  // a protocol's use per species, as lab.protocol_usage counts it
+  function usageText(u){
+    const sp=u.species_code==null?'no species recorded':speciesName(u.species_code);
+    const n=u.approved_n==null ? `${fmtNum(u.n_ever_assigned)} assigned, no approved number`
+      : `${fmtNum(u.n_ever_assigned)} of ${fmtNum(u.approved_n)} assigned`;
+    const over=u.n_remaining!=null && u.n_remaining<0;
+    const pill=over ? ` <span class="pill failed">over by ${fmtNum(-u.n_remaining)}</span>`
+      : u.approved_n==null && u.n_ever_assigned>0 ? ' <span class="pill warning">no approved number</span>' : '';
+    return `${esc(sp)}: ${esc(n)} · ${esc(fmtNum(u.n_current_alive))} alive on it now${pill}${u.limit_note?` <span class="muted">(${esc(u.limit_note)})</span>`:''}`;
+  }
+  const usageProblem = u => (u.n_remaining!=null && u.n_remaining<0) || (u.approved_n==null && u.n_ever_assigned>0);
+  const protocolLink = code => code==null ? '—' : protocolByCode.has(code)
+    ? `<span class="link mono" data-open-protocol="${esc(code)}">${esc(code)}</span>` : `<span class="mono">${esc(code)}</span>`;
+  const pairLink = code => code==null ? '—' : pairByCode.has(code)
+    ? `<span class="link mono" data-open-pair="${esc(code)}">${esc(code)}</span>` : `<span class="mono">${esc(code)}</span>`;
+  const subjOrText = sid => sid==null ? '—' : subjectById.has(sid) ? subjectLink(sid) : `<span class="mono">${esc(sid)}</span>`;
+  const assignedOnText = r => r.assigned_on==null ? '<span class="muted" title="The record gives no date">not recorded</span>' : esc(r.assigned_on);
+  function assignmentPill(r){
+    if(r.is_withdrawn) return `<span class="pill retracted" title="${esc('Withdrawn '+fmtDateTime(r.withdrawn_at)+(r.withdrawn_by?' by '+personName(r.withdrawn_by):'')+': '+(r.withdrawal_reason||''))}">withdrawn</span>`;
+    return r.is_current ? '<span class="pill active">current</span>' : '<span class="pill superseded">earlier</span>';
+  }
+  const weanText = l => { if(!l.scheduled_wean_on) return '—'; const d=daysFromToday(l.scheduled_wean_on);
+    return `${esc(l.scheduled_wean_on)}${d==null?'':d>0?` <span class="muted">in ${plural(d,'day','days')}</span>`:d===0?' <span class="muted">today</span>':` <span class="muted">${plural(-d,'day','days')} ago</span>`}`; };
+  function colonyEditHref(){ const f=formsLink(); if(!f) return null; const h=toolHref(f.href); return h ? h.replace(/#.*$/,'')+'#colony' : null; }
+  function colonyEditLink(text){ const h=colonyEditHref(); return h ? `<a class="link" href="${esc(h)}" title="Change colony records on the forms page, signed in as yourself">${esc(text||'Edit on the forms page →')}</a>` : ''; }
+
+  function renderColony(){
+    const q=(document.getElementById('colony-search').value||'').toLowerCase().split(/\s+/).filter(Boolean);
+    const hit = text => q.every(w=>String(text).toLowerCase().includes(w));
+    const history=document.getElementById('colony-history').checked;
+    const edit=colonyEditLink();
+    document.getElementById('colony-edit').innerHTML=edit;
+    const nLive=[...currentAssignment.values()].filter(r=>!(subjectCurrent.get(r.subject_id)||{}).is_endpointed).length;
+    document.getElementById('colony-meta').textContent =
+      `${plural(D.protocols.length,'protocol','protocols')} · ${plural(nLive,'live animal','live animals')} on a protocol · ${plural(D.breederPairs.length,'breeder pair','breeder pairs')} · ${plural(D.litters.length,'litter','litters')} · lab-wide, not filtered`;
+
+    // protocols
+    const prot=D.protocols.filter(p=>hit([p.code,p.title,p.description].join(' ')));
+    document.getElementById('colony-protocols-sub').innerHTML=`${plural(prot.length,'protocol','protocols')} · “expired” is the database’s (lab.fn_protocol_expired); the numbers per species are lab.protocol_usage’s · a row opens the protocol`;
+    sortableTable('colony-protocols',[
+      {key:'code',label:'Code',render:p=>`<span class="mono" style="font-weight:600">${esc(p.code)}</span>`},
+      {key:'title',label:'Title',render:p=>esc(p.title||'—')},
+      {key:'approved_on',label:'Approved',render:p=>esc(p.approved_on||'—')},
+      {key:'expires_on',label:'Expires',render:p=>esc(p.expires_on||'—')},
+      {key:'_state',label:'Status',sortVal:p=>({expired:0,soon:1,ok:2,unknown:3})[protocolState(p)],render:protocolPill},
+      {key:'_use',label:'Use per species',sortable:false,render:p=>{ const us=usageByProtocol.get(p.code)||[]; return us.length ? us.map(usageText).join('<br>') : '<span class="muted">no approved number, no animal</span>'; }},
+      {key:'_alive',label:'Alive on it',cls:'num',sortVal:p=>(usageByProtocol.get(p.code)||[]).reduce((a,u)=>a+u.n_current_alive,0),
+        render:p=>fmtNum((usageByProtocol.get(p.code)||[]).reduce((a,u)=>a+u.n_current_alive,0))}
+    ], prot, {clickable:true, defaultSort:'code', defaultDir:'asc', rowAttrs:p=>`data-protocol="${esc(p.code)}"`, onClick:d=>openProtocol(d.protocol), emptyText:D.protocols.length?'No protocol matches the search.':'No protocol is recorded.'});
+
+    // assignments
+    const asg=D.protocolAssignments.filter(r=>(history || r.is_current) && hit([r.subject_id,r.protocol_code,r.note,r.withdrawal_reason,r.assigned_on].join(' ')));
+    document.getElementById('colony-assignments-sub').innerHTML = history
+      ? `${plural(asg.length,'row','rows')} of the assignment log, withdrawn and earlier ones included`
+      : `${plural(asg.length,'subject','subjects')} and the protocol each is on now (its latest assignment that is not withdrawn); tick “Full assignment log” for the history`;
+    sortableTable('colony-assignments',[
+      {key:'subject_id',label:'Subject',render:r=>subjOrText(r.subject_id)},
+      {key:'_status',label:'Animal',sortVal:r=>(subjectCurrent.get(r.subject_id)||{}).is_endpointed?1:0,render:r=>subjectById.has(r.subject_id)?subjStatus(r.subject_id):'—'},
+      {key:'protocol_code',label:'Protocol',render:r=>`${protocolLink(r.protocol_code)} ${protocolByCode.has(r.protocol_code)&&protocolState(protocolByCode.get(r.protocol_code))!=='ok'?protocolPill(protocolByCode.get(r.protocol_code)):''}`},
+      {key:'assigned_on',label:'Assigned on',render:assignedOnText},
+      {key:'note',label:'Note',render:r=>esc(r.note||'')},
+      {key:'assigned_at',label:'Entered',render:r=>`${esc(fmtDateTime(r.assigned_at))}${r.assigned_by?` <span class="muted">${esc(personName(r.assigned_by))}</span>`:''}`},
+      {key:'_state',label:'State',sortVal:r=>r.is_withdrawn?2:r.is_current?0:1,render:assignmentPill},
+      {key:'assignment_id',label:'#',cls:'num',render:r=>esc(r.assignment_id)}
+    ], asg, {defaultSort:'subject_id', defaultDir:'asc', limit:1000, emptyText:D.protocolAssignments.length?'No assignment matches the search.':'No assignment is recorded.'});
+
+    // pairs
+    const pairs=D.breederPairs.filter(p=>hit([p.pair_code,p.dam_subject_id,p.sire_subject_id,p.notes].join(' ')));
+    const lit = p => littersByPair.get(p.pair_code)||[];
+    document.getElementById('colony-pairs-sub').innerHTML=`${plural(pairs.length,'pair','pairs')} · a pair with a retirement date is retired · a row opens the pair`;
+    sortableTable('colony-pairs',[
+      {key:'pair_code',label:'Pair',render:p=>`<span class="mono" style="font-weight:600">${esc(p.pair_code)}</span>`},
+      {key:'dam_subject_id',label:'Dam',render:p=>subjOrText(p.dam_subject_id)},
+      {key:'sire_subject_id',label:'Sire',render:p=>subjOrText(p.sire_subject_id)},
+      {key:'arrived_on',label:'Set up',render:p=>esc(p.arrived_on||'—')},
+      {key:'retired_on',label:'Retired',render:p=>esc(p.retired_on||'—')},
+      {key:'_state',label:'Status',sortVal:p=>p.retired_on?1:0,render:p=>p.retired_on?'<span class="pill superseded">retired</span>':'<span class="pill active">breeding</span>'},
+      {key:'_lit',label:'Litters',cls:'num',sortVal:p=>lit(p).length,render:p=>fmtNum(lit(p).length)},
+      {key:'_pups',label:'Pups recorded',cls:'num',sortVal:p=>lit(p).reduce((a,l)=>a+(l.n_pups||0),0),render:p=>fmtNum(lit(p).reduce((a,l)=>a+(l.n_pups||0),0))},
+      {key:'_last',label:'Latest litter',sortVal:p=>lit(p).map(l=>l.born_on||'').sort().pop()||'',render:p=>esc(lit(p).map(l=>l.born_on||'').sort().pop()||'—')},
+      {key:'notes',label:'Notes',render:p=>esc(p.notes||'')}
+    ], pairs, {clickable:true, defaultSort:'pair_code', defaultDir:'asc', rowAttrs:p=>`data-pair="${esc(p.pair_code)}"`, onClick:d=>openPair(d.pair), emptyText:D.breederPairs.length?'No pair matches the search.':'No breeder pair is recorded.'});
+
+    // litters
+    const lits=D.litters.filter(l=>hit([l.litter_id,l.pair_code,l.notes,l.born_on].join(' ')));
+    document.getElementById('colony-litters-sub').innerHTML=`${plural(lits.length,'litter','litters')} · pups as the breeding record counts them; births filed are the active birth events naming the litter · the wean date is the one planned, not a wean that happened`;
+    sortableTable('colony-litters',[
+      {key:'litter_id',label:'Litter',render:l=>`<span class="mono" style="font-weight:600">${esc(l.litter_id)}</span>`},
+      {key:'pair_code',label:'Pair',render:l=>pairLink(l.pair_code)},
+      {key:'litter_number',label:'No.',cls:'num',render:l=>l.litter_number==null?'—':esc(l.litter_number)},
+      {key:'born_on',label:'Born',render:l=>esc(l.born_on||'—')},
+      {key:'n_pups',label:'Pups',cls:'num',render:l=>l.n_pups==null?'—':esc(l.n_pups)},
+      {key:'_births',label:'Births filed',cls:'num',sortVal:l=>birthsByLitter.get(l.litter_id)||0,render:l=>fmtNum(birthsByLitter.get(l.litter_id)||0)},
+      {key:'scheduled_wean_on',label:'Wean planned',render:weanText},
+      {key:'_claimed',label:'Claimed by',sortVal:l=>l.claimed_by?personName(l.claimed_by):'',render:l=>l.claimed_by?esc(personName(l.claimed_by)):'—'},
+      {key:'notes',label:'Notes',render:l=>esc(l.notes||'')}
+    ], lits, {defaultSort:'born_on', defaultDir:'desc', limit:1000, emptyText:D.litters.length?'No litter matches the search.':'No litter is recorded.'});
+  }
+  // a protocol or pair named anywhere (the Colony tab, a dialog, a subject's
+  // page, Needs attention) opens it; no table row holds one of its own
+  document.addEventListener('click', ev=>{
+    const el=ev.target.closest && ev.target.closest('[data-open-protocol],[data-open-pair]'); if(!el) return;
+    if(el.dataset.openProtocol!=null) openProtocol(el.dataset.openProtocol); else openPair(el.dataset.openPair);
+  });
+
+  function openProtocol(code){
+    const p=protocolByCode.get(code); if(!p) return;
+    const us=usageByProtocol.get(code)||[];
+    const on=D.protocolAssignments.filter(r=>r.protocol_code===code && r.is_current).sort((a,b)=>cmpText(a.subject_id,b.subject_id));
+    const all=D.protocolAssignments.filter(r=>r.protocol_code===code);
+    let body=`<div class="export-bar">${colonyEditLink()}</div>`+kv([
+      ['Code',`<span class="mono">${esc(p.code)}</span>`,true], ['Title',p.title||'—'], ['Description',p.description||'—'],
+      ['Approved',p.approved_on||'—'], ['Expires',p.expires_on?`${p.expires_on} (in force through this day)`:'—'],
+      ['Status',protocolPill(p),true],
+      ['Created',p.created_at?`${esc(fmtDateTime(p.created_at))}${p.created_by?' · '+esc(personName(p.created_by)):''}`:null,true]]);
+    body+=`<h4>Use per species (${fmtNum(us.length)})</h4>`+(us.length?`<div>${us.map(usageText).join('<br>')}</div>`:'<div class="muted">No approved number is recorded and no animal is assigned.</div>');
+    body+=`<h4>On it now (${fmtNum(on.length)})</h4>`+(on.length?`<div>${on.map(r=>`${subjOrText(r.subject_id)}${subjectById.has(r.subject_id)&&(subjectCurrent.get(r.subject_id)||{}).is_endpointed?' <span class="muted">(endpointed)</span>':''}`).join(', ')}</div>`:'<div class="muted">No subject’s current protocol.</div>');
+    const nW=all.filter(r=>r.is_withdrawn).length;
+    body+=`<div class="muted small" style="margin-top:8px">${plural(all.length,'assignment','assignments')} in the log${nW?`, ${fmtNum(nW)} of them withdrawn`:''}.</div>`;
+    openModal(`Protocol <span class="mono">${esc(code)}</span>`, esc(p.title||''), body, {kind:'protocol', id:code});
+  }
+  function openPair(code){
+    const p=pairByCode.get(code); if(!p) return;
+    const ls=(littersByPair.get(code)||[]).slice().sort((a,b)=>(a.litter_number||0)-(b.litter_number||0));
+    let body=`<div class="export-bar">${colonyEditLink()}</div>`+kv([
+      ['Pair',`<span class="mono">${esc(p.pair_code)}</span>`,true], ['Dam',subjOrText(p.dam_subject_id),true], ['Sire',subjOrText(p.sire_subject_id),true],
+      ['Set up',p.arrived_on||'—'], ['Retired',p.retired_on||'— (breeding)'], ['Notes',p.notes||'—'],
+      ['Created',p.created_at?`${esc(fmtDateTime(p.created_at))}${p.created_by?' · '+esc(personName(p.created_by)):''}`:null,true]]);
+    body+=`<h4>Litters (${fmtNum(ls.length)})</h4>`+(ls.length?listCapped(ls,200,l=>`<div class="lineage-node"><span class="mono">${esc(l.litter_id)}</span><span class="muted" style="flex:1">no. ${esc(l.litter_number==null?'—':l.litter_number)} · born ${esc(l.born_on||'—')} · ${l.n_pups==null?'pups not recorded':plural(l.n_pups,'pup','pups')} · ${plural(birthsByLitter.get(l.litter_id)||0,'birth filed','births filed')}</span><span>wean ${weanText(l)}</span></div>`):'<div class="muted">None recorded.</div>');
+    openModal(`Breeder pair <span class="mono">${esc(code)}</span>`, `${esc(p.dam_subject_id||'—')} × ${esc(p.sire_subject_id||'—')}`, body, {kind:'pair', id:code});
+  }
+  // a subject's protocols: its current one, and its whole assignment log
+  function subjectProtocolHtml(sid){
+    const rows=(assignmentsBySubject.get(sid)||[]).slice().sort((a,b)=>b.assignment_id-a.assignment_id);
+    if(!rows.length) return '<div class="muted">No protocol assignment is recorded for this subject.</div>';
+    return `<table class="data"><thead><tr><th>Protocol</th><th>Assigned on</th><th>Note</th><th>Entered</th><th>State</th></tr></thead><tbody>`+
+      rows.map(r=>`<tr><td>${protocolLink(r.protocol_code)} ${protocolByCode.has(r.protocol_code)&&r.is_current&&protocolState(protocolByCode.get(r.protocol_code))!=='ok'?protocolPill(protocolByCode.get(r.protocol_code)):''}</td><td>${assignedOnText(r)}</td><td>${esc(r.note||'')}${r.is_withdrawn?` <span class="muted">withdrawn: ${esc(r.withdrawal_reason||'')}</span>`:''}</td><td>${esc(fmtDateTime(r.assigned_at))}${r.assigned_by?` <span class="muted">${esc(personName(r.assigned_by))}</span>`:''}</td><td>${assignmentPill(r)}</td></tr>`).join('')+
+      `</tbody></table>`;
+  }
+  const subjectProtocolNow = sid => { const r=currentAssignment.get(sid); if(!r) return '—';
+    const p=protocolByCode.get(r.protocol_code); return `${protocolLink(r.protocol_code)}${p&&protocolState(p)!=='ok'?' '+protocolPill(p):''} <span class="muted">since ${r.assigned_on?esc(r.assigned_on):'a date not recorded'}</span>`; };
+  // the pairs a subject is the dam or sire of
+  const subjectPairs = sid => D.breederPairs.filter(p=>p.dam_subject_id===sid || p.sire_subject_id===sid);
+  // the colony's items for Needs attention: protocols that expired or expire
+  // soon with live animals on them, and a species over its approved number or
+  // with none recorded (lab.protocol_usage's numbers)
+  function colonyAttention(){
+    const out=[];
+    D.protocols.forEach(p=>{
+      const st=protocolState(p), alive=(usageByProtocol.get(p.code)||[]).reduce((a,u)=>a+u.n_current_alive,0);
+      if((st==='expired' || st==='soon') && alive>0)
+        out.push({bad:st==='expired', html:`${protocolPill(p)} <span class="what">${protocolLink(p.code)}</span> <span class="why grow">${esc(plural(alive,'live animal is','live animals are'))} on it now${st==='expired'?`; its approval ended on ${esc(p.expires_on)}`:`; in force through ${esc(p.expires_on)}`}</span>`});
+    });
+    D.protocolUsage.filter(usageProblem).forEach(u=>{
+      out.push({bad:u.n_remaining!=null && u.n_remaining<0, html:`<span class="what">${protocolLink(u.protocol_code)}</span> <span class="why grow">${usageText(u)}</span>`});
+    });
+    return out;
+  }
+
   /* --------------------------------------------------------- keyboard shortcuts */
-  const SEARCH_BY_VIEW={projects:'projects-search',subjects:'subjects-search',sessions:'sessions-search',events:'events-search',artifacts:'artifacts-search',variables:'variables-search'};
+  const SEARCH_BY_VIEW={projects:'projects-search',subjects:'subjects-search',sessions:'sessions-search',events:'events-search',artifacts:'artifacts-search',variables:'variables-search',colony:'colony-search'};
   function focusCurrentSearch(){
     if(currentPage){ const b=document.getElementById('pg-main-search'); if(b) b.focus(); return; }
     const id=SEARCH_BY_VIEW[currentView];
@@ -3819,7 +4179,7 @@ try{
       ['?','Show this shortcuts help'],
       ['Esc','Close the open dialog'],
       ['c','Copy a link to the open record (the URL also always holds the tab, filters and open record)'],
-      ['1 – 7','Switch tabs (Overview → Variables); on a project or subject page, leave it for that tab'],
+      ['1 – 8','Switch tabs (Overview → Colony); on a project or subject page, leave it for that tab'],
       ['a','Go to Needs attention on the Overview (weights at or below 80% of baseline, system status, integrity)'],
       ['s','Show or hide the summary figures (KPIs and charts) at the end of the Overview'],
       ['e','Open the data-entry forms page (where the server links one)'],
@@ -3847,7 +4207,7 @@ try{
     if(!typing && !e.ctrlKey && !e.metaKey && !e.altKey && e.key==='o' && overlay.classList.contains('open') && currentRecord
        && (currentRecord.kind==='project' || currentRecord.kind==='subject')){ goPage(currentRecord.kind, currentRecord.id); return; }
     if(typing || e.ctrlKey || e.metaKey || e.altKey || overlay.classList.contains('open')) return;
-    if(e.key>='1' && e.key<='7'){
+    if(e.key>='1' && e.key<='8'){
       const tabs=[...document.getElementById('tabs').querySelectorAll('.tab')];
       const t=tabs[Number(e.key)-1]; if(t) t.click();
       return;
@@ -3889,6 +4249,8 @@ try{
       ['Latest weight',(()=>{ const st=weightStatus(sid), w=st.latest; if(!w) return '—';
         return `${weightText(w)} <span class="muted">(${esc(fmtDateTime(w.e.occurred_at))}, ${esc(weightSource(w))})</span> ${weightPill(st)}`; })(),true],
       ['Status', sc.is_endpointed?`<span class="pill superseded">endpointed ${fmtDate(sc.endpoint_at)}</span>`:'<span class="pill active">active</span>',true],
+      ['Protocol now', subjectProtocolNow(sid), true],
+      ['Breeder in', subjectPairs(sid).length?subjectPairs(sid).map(p=>pairLink(p.pair_code)).join(', '):null, true],
       ['Sessions',subSessions.length],
       ['Artifacts',`${arts.length} · ${fmtBytes(arts.reduce((a,x)=>a+(x.size_bytes||0),0))}`],
       ['Tags',tagChips('subject',sid),true]
@@ -4978,10 +5340,14 @@ try{
     h+=section('details','Details','The subject record, its variables (with every earlier value) and its tags.',
       kv([['Species',speciesName(s.species_code)],['Sex',s.sex],['Strain',s.strain||'—'],['Genotype',s.genotype||'—'],['Source',s.source||'—'],
         ['Date of birth',s.date_of_birth||'— (acquired)'],['Projects',subjectProjectLinks(sid,{mark:true}),true],
-        ['Status',sc.is_endpointed?`endpointed ${fmtDate(sc.endpoint_at)}`:'active'],['Last event',fmtDateTime(lastEventAt(sid))],
+        ['Status',sc.is_endpointed?`endpointed ${fmtDate(sc.endpoint_at)}`:'active'],['Protocol now',subjectProtocolNow(sid),true],['Last event',fmtDateTime(lastEventAt(sid))],
         ['Created',`${esc(fmtDateTime(s.created_at))}${s.created_by?' · '+esc(personName(s.created_by)):''}`,true],
         ['Tags',tagChips('subject',sid)||'—',true]])+variablesSection('subject',sid));
 
+    const pairsOf=subjectPairs(sid), nAsg=(assignmentsBySubject.get(sid)||[]).length;
+    h+=section('protocols',`Protocols (${plural(nAsg,'assignment','assignments')})`,
+      `Every assignment of the subject, latest first: its protocol now is the latest that is not withdrawn (lab.protocol_assignment_current).${pairsOf.length?' It is a breeder of pair '+pairsOf.map(p=>pairLink(p.pair_code)).join(', ')+'.':''}`,
+      subjectProtocolHtml(sid), colonyEditLink('Change on the forms page →'));
     const nW=subjectWeights(sid).length;
     h+=section('weight',`Weight (${plural(nW,'measurement','measurements')})`,'Its active husbandry weights and the body-weight field of its form entries, as the forms page reads them (the latest by session time is compared with the baseline; forms.md §2.3); a current baseline weight is drawn as a reference line.',
       weightSection(sid,'pg-weight').replace(/^<h4>[^<]*<\/h4>/,''));
@@ -5681,14 +6047,18 @@ try{
     h+=`<div class="attn-group"><h4>System${sys.length?` (${fmtNum(sys.length)})`:''}</h4>`+
       (sys.length ? sys.map(it=>`<div class="attn-row">${stPill(it.state)} <span class="what">${esc(it.label)}</span> ${it.time?`<span class="muted">${esc(fmtDateTime(it.time))}</span>`:''} <span class="why grow">${esc(it.summary)}${notesText(it)}</span> <button type="button" class="linkbtn" data-goto-status="${esc(it.key)}">details</button></div>`).join('')
         : `<div class="muted small">${M.present?'Every scheduled task reported ok in time, WAL archiving and the NAS search are ok.':'The system status is not part of this data.'}</div>`)+`</div>`;
+    const col=colonyAttention();
+    h+=`<div class="attn-group"><h4>Protocols${col.length?` (${fmtNum(col.length)})`:''}</h4>`+
+      (col.length ? col.map(x=>`<div class="attn-row">${x.html}</div>`).join('')
+        : `<div class="muted small">${D.protocols.length?`No live animal is on a protocol that has expired or expires within ${PROTOCOL_SOON_DAYS} days, and no species is over its approved number.`:'No protocol is recorded.'}</div>`)+`</div>`;
     h+=`<div class="attn-group"><h4>Integrity${integ.length?` (${fmtNum(integ.length)} check${integ.length!==1?'s':''})`:''}</h4>`+
       (integ.length ? integ.join('') : `<div class="muted small">${D.integrity?'lab.fn_check_integrity() found nothing.':'The integrity report is not part of this data.'}</div>`)+`</div>`;
     body.innerHTML=h;
-    const bad=crit.length || sys.some(x=>x.state==='failed' || x.state==='notrep') || nErr;
+    const bad=crit.length || sys.some(x=>x.state==='failed' || x.state==='notrep') || nErr || col.some(x=>x.bad);
     card.classList.toggle('bad', !!bad);
-    card.classList.toggle('warn', !bad && !!(low.length || sys.length || integ.length));
-    card.classList.toggle('good', !bad && !low.length && !sys.length && !integ.length);
-    sub.textContent = `${plural(crit.length,'subject','subjects')} at or below ${WEIGHT_CRITICAL}% · ${plural(sys.length,'system item','system items')} · ${plural(integ.length,'integrity check','integrity checks')} with rows`;
+    card.classList.toggle('warn', !bad && !!(low.length || sys.length || integ.length || col.length));
+    card.classList.toggle('good', !bad && !low.length && !sys.length && !integ.length && !col.length);
+    sub.textContent = `${plural(crit.length,'subject','subjects')} at or below ${WEIGHT_CRITICAL}% · ${plural(sys.length,'system item','system items')} · ${plural(col.length,'protocol item','protocol items')} · ${plural(integ.length,'integrity check','integrity checks')} with rows`;
   }
 
   // ---- Recently active ------------------------------------------------------------
@@ -5884,6 +6254,8 @@ try{
   document.getElementById('artifacts-verif').onchange=renderArtifacts;
   document.getElementById('artifacts-file').onchange=renderArtifacts;
   document.getElementById('variables-search').oninput=renderVariables;
+  document.getElementById('colony-search').oninput=renderColony;
+  document.getElementById('colony-history').onchange=renderColony;
   // the search boxes and selects are part of the URL hash (see syncHash)
   Object.values(SEARCH_BY_VIEW).concat(['artifacts-role','artifacts-verif','artifacts-file']).forEach(id=>
     document.getElementById(id).addEventListener(id.endsWith('search')?'input':'change', ()=>syncHash()));
@@ -5898,7 +6270,7 @@ try{
     document.getElementById('view-'+currentView).classList.add('active');
   }
   function showView(view){ setView(view); syncHash(); }
-  // a tab (or 1-7) on a page leaves the page for that tab
+  // a tab (or 1-8) on a page leaves the page for that tab
   document.getElementById('tabs').querySelectorAll('.tab').forEach(tab=>{ tab.onclick=()=>{ if(currentPage) leavePage(tab.dataset.view); else showView(tab.dataset.view); }; });
 
   /* ------------------------------------------------------------- deep links
@@ -5984,7 +6356,7 @@ try{
       if(currentPage && currentPage.kind==='activity') actFromHash(p);
       else if(currentPage) Object.assign(PG.plot, {opt:p.get('plot')||null, axis:p.get('x')==='date'?'date':'n',
         all:p.get('all')==='1', mean:p.get('mean')==='1', wide:p.get('wide')==='1', hl:p.get('hl')||''});
-      renderAll(); renderVariables();
+      renderAll(); renderVariables(); renderColony();
       showView(view);
       const open=p.get('open')||'', i=open.indexOf(':');
       closeModal();
@@ -5993,8 +6365,10 @@ try{
     lastHash=null; syncHash();
   }
   function openRecord(kind,id){
-    const fn={project:openProject,subject:openSubject,session:openSession,event:openEvent,artifact:openArtifact,variable:openVariable}[kind];
-    const known = kind==='variable' ? varByName.has(id) : (ENTITY_OPEN[kind] && entityKnown(kind,id));
+    const fn={project:openProject,subject:openSubject,session:openSession,event:openEvent,artifact:openArtifact,variable:openVariable,
+      protocol:openProtocol,pair:openPair}[kind];
+    const known = kind==='variable' ? varByName.has(id) : kind==='protocol' ? protocolByCode.has(id) : kind==='pair' ? pairByCode.has(id)
+      : (ENTITY_OPEN[kind] && entityKnown(kind,id));
     if(fn && known){ fn(id); return; }
     openModal('Record not found', '', `<div class="lineage-empty">The link names ${esc(kind)} <span class="mono">${esc(id)}</span>, which is not in this data${kind==='variable'?'':' (it may belong to another database)'}.</div>`);
   }
@@ -6018,7 +6392,8 @@ try{
   // go
   populateFilters();
   document.getElementById('tc-variables').textContent=D.variables.length;
-  renderVariables(); renderIntegrity(); renderAttention(); renderStatus(); renderTools();
+  document.getElementById('tc-colony').textContent=D.protocols.length+D.breederPairs.length+D.litters.length;
+  renderVariables(); renderColony(); renderIntegrity(); renderAttention(); renderStatus(); renderTools();
   // the charts are loaded when the Summary figures are opened (drawSummaryFigures)
   if(location.hash.length>1) applyHash(); else renderAll();
 })();
