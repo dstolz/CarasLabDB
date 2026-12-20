@@ -229,6 +229,8 @@ claude mcp add caraslabdb -e PGDATABASE=lab -e PGUSER=lab_mcp -- python -m caras
 See `design_docs/deployment-requirements.md` for the server-side requirements
 summary written for IT staff (plus the deployment-related design concerns),
 `design_docs/testing-locally.md` for a full local-testing guide,
+`design_docs/performance-estimates.md` for measured growth and performance
+at light to heavy daily use,
 `design_docs/mcp-server.md` for the MCP server's design and setup,
 `design_docs/deployment-windows.md` for the lab's production deployment (a
 MECM-managed Windows 11 server: roles, TLS, the dashboard behind a reverse
