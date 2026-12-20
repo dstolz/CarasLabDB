@@ -925,6 +925,22 @@ SELECT pg_temp.assert(
             AND v.verified_at = now() + interval '1 second') = 2,
     'each repeat counts one more against the log row it repeats');
 SELECT pg_temp.assert(
+    (SELECT (verified_at, n_checks, last_verified_at, last_verified_login = session_user)
+       FROM lab.artifact_verification_history
+      WHERE artifact_id = '00000000-0000-0000-0000-0000000000f7'
+        AND verified_at = now() + interval '1 second')
+        = ROW(now() + interval '1 second', 3, now() + interval '3 seconds', true),
+    'artifact_verification_history: the result as first found, its checks and the latest of them');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.artifact_verification_history h
+                WHERE NOT EXISTS (SELECT 1 FROM lab.artifact_verification_repeat r
+                                  WHERE r.verification_id = h.verification_id)
+                  AND (h.n_checks, h.last_verified_at, h.last_verified_by, h.last_verified_login)
+                      IS DISTINCT FROM (1, h.verified_at, h.verified_by, h.verified_login))
+    AND (SELECT count(*) FROM lab.artifact_verification_history)
+        = (SELECT count(*) FROM lab.artifact_verification),
+    'artifact_verification_history: one row per log row; a result never repeated is its own latest check');
+SELECT pg_temp.assert(
     (SELECT outcome FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f7', 'ok',
         upper(repeat('ab', 32)), now() + interval '4 seconds')) = 'recorded',
     'an ok with an observed checksum is another result than an ok without one: a log row');

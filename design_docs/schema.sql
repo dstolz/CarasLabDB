@@ -4053,6 +4053,25 @@ CREATE VIEW lab.artifact_verification_latest AS
         LIMIT 1
     ) v ON true;
 
+-- The check log as it is read: every lab.artifact_verification row (a result
+-- of a check, with when and by whom it was first found) with its repeats
+-- (lab.artifact_verification_repeat): n_checks counts the checks that found
+-- the result (1 + its repeats), and last_verified_at / last_verified_by /
+-- last_verified_login are those of the latest of them (the row's own when it
+-- was never repeated). A client's history of a file's checks reads this view,
+-- so a repeated result is never shown as if it had been checked only once.
+CREATE VIEW lab.artifact_verification_history AS
+    SELECT av.*,
+           1 + coalesce(r.n_repeats, 0) AS n_checks,
+           CASE WHEN r.verification_id IS NULL THEN av.verified_at
+                ELSE r.last_verified_at END AS last_verified_at,
+           CASE WHEN r.verification_id IS NULL THEN av.verified_by
+                ELSE r.last_verified_by END AS last_verified_by,
+           CASE WHEN r.verification_id IS NULL THEN av.verified_login
+                ELSE r.last_verified_login END AS last_verified_login
+    FROM lab.artifact_verification av
+    LEFT JOIN lab.artifact_verification_repeat r ON r.verification_id = av.verification_id;
+
 -- The write path of a check of a file (lab.artifact_verification_repeat):
 --
 --     SELECT * FROM lab.fn_record_verification(artifact_id, 'ok', observed_sha256);

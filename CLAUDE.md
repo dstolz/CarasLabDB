@@ -597,7 +597,9 @@ records:
   latest time, person, login) instead of appending a row, so the log grows
   with files and changes of result, not with checks; the view reports
   `verified_at` / `verified_by` of the latest repeat, `result_since` and
-  `n_checks`. The repeat table is mutable but only forward
+  `n_checks`; `artifact_verification_history` is the log with each row's
+  `n_checks` and latest check, which the clients' and the MCP server's
+  history reads use. The repeat table is mutable but only forward
   (`trg_verification_repeat_guard`: one more repeat per change, never an
   earlier time or another log row, no DELETE / TRUNCATE, login stamped) and
   is deliberately not in `row_history`. A plain `INSERT` into the log is
@@ -944,7 +946,8 @@ administrators only). Pure helpers they call: `fn_normalized_path`,
 `fn_check_integrity`, `fn_scan_status`, `fn_protocol_expired`. Views:
 `event_active`, `event_version`, `artifact_active`, `artifact_version`,
 `artifact_present`, `artifact_disposition_latest`,
-`artifact_verification_latest`, `tag_current`, `variable_current`,
+`artifact_verification_latest`, `artifact_verification_history`,
+`tag_current`, `variable_current`,
 `subject_current`, `provenance_edge`, `protocol_assignment_current`,
 `protocol_assignment_history`, `protocol_usage`, `scan_directory_status`,
 `scan_file_latest`. Tables read or inserted directly: `event` and the nine

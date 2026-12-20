@@ -410,7 +410,10 @@ login stamped), and it is not in `row_history`, where each change would be
 the row per check it avoids. `artifact_verification_latest` reports the
 latest check of the current result: `verified_at` / `verified_by` of the
 latest repeat (or of the log row), `result_since` when the result was first
-seen, and `n_checks`. A plain `INSERT` into the log is still a check and is
+seen, and `n_checks`. `artifact_verification_history` is the log as it is
+read: each row with `n_checks` and the time, person and login of the latest
+check that found it, so a history never shows a repeated result as checked
+once. A plain `INSERT` into the log is still a check and is
 appended as before; the NAS importer records its first check of a file it
 registers that way, since an unattended run only adds rows.
 
@@ -1413,7 +1416,8 @@ schema; the reference/lookup tables; the `project` tables; the `subject` /
 `session` dimensions; the colony and protocol tables (`breeder_pair`,
 `litter`, `protocol`, `protocol_species_limit`, `protocol_assignment`,
 `protocol_assignment_withdrawal`); the base `event` and its nine detail tables; `artifact` /
-`event_input` / `artifact_verification` / `retraction`; the tag tables
+`event_input` / `artifact_verification` / `artifact_verification_repeat` /
+`retraction`; the tag tables
 (`tag_namespace`, `tag`, `tag_assignment`); the variable tables (`variable`,
 `variable_value`); the form tables (`form`, `form_version`, `subject_form`,
 `observation_event`); the importer's tables (`scan_layout`, `scan_directory`,
@@ -1422,7 +1426,8 @@ schema; the reference/lookup tables; the `project` tables; the `subject` /
 maintenance function, `maintenance_log`, `row_history` and `schema_version`;
 the `event_active` /
 `artifact_active` / `event_version` / `artifact_version` /
-`artifact_verification_latest` / `provenance_edge` / `subject_current` /
+`artifact_verification_latest` / `artifact_verification_history` /
+`provenance_edge` / `subject_current` /
 `tag_current` / `entity_tags` / `variable_current` / `entity_variables` /
 `observation_active` / `scan_file_latest` / `scan_held` /
 `scan_directory_status` / `protocol_assignment_current` /

@@ -138,6 +138,7 @@ DEFAULT_ORDER_BY = {
     "lab.artifact_present": ORDER_BY_ARTIFACT,
     "lab.event_input": "event_id, artifact_id",
     "lab.artifact_verification": ORDER_BY_VERIFICATION,
+    "lab.artifact_verification_history": ORDER_BY_VERIFICATION,
     "lab.artifact_verification_latest": ORDER_BY_VERIFICATION_LATEST,
     "lab.provenance_edge": "edge_type, from_id, to_id",
     "lab.tag_namespace": "namespace",

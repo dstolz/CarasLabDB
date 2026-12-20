@@ -301,7 +301,10 @@ def test_recorded_edges_include_superseded_rows(seed):
 def test_latest_verification_follows_the_file(seed):
     # The check was recorded against the row that has since been corrected.
     assert call("get_artifact_verifications", artifact_id=seed["raw_new"])["row_count"] == 0
-    assert call("get_artifact_verifications", artifact_id=seed["raw_old"])["row_count"] == 1
+    [log_row] = call("get_artifact_verifications", artifact_id=seed["raw_old"])["rows"]
+    # The log is read with its repeats: a result never repeated is its own latest check.
+    assert (log_row["n_checks"], log_row["last_verified_at"], log_row["last_verified_by"]) == (
+        1, log_row["verified_at"], log_row["verified_by"])
     for artifact in ("raw_new", "raw_old"):
         rows = call("get_artifact_verifications", artifact_id=seed[artifact],
                     latest_per_file=True)["rows"]

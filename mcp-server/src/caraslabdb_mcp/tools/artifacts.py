@@ -192,14 +192,16 @@ def register(app):
     ) -> dict:
         """List checksum verifications of artifacts (status ok/missing/mismatch).
 
-        By default this is the verification log, newest first by
-        verified_at (then verification_id), each row recorded against one
-        artifact row: one row per change of a file's result, dated when the
-        result was first seen. A check that finds the file's latest result
-        again adds no row; it is counted as a repeat of that result, and
-        latest_per_file below gives the time it was last seen
-        (`verified_at`), when it was first seen (`result_since`) and how
-        many checks found it (`n_checks`). A
+        By default this is the verification log
+        (lab.artifact_verification_history), newest first by verified_at
+        (then verification_id), each row recorded against one artifact row:
+        one row per change of a file's result, `verified_at` /
+        `verified_by` when and by whom the result was first found. A check
+        that finds the file's latest result again adds no row; it is
+        counted as a repeat of that result: `n_checks` is how many checks
+        found it, and `last_verified_at` / `last_verified_by` /
+        `last_verified_login` the latest of them (the row's own when it was
+        never repeated). A
         check belongs to the file, though, and a correction gives the same
         file a new artifact row -- so the log for the current row's id can
         be empty although the file was checked.
@@ -225,7 +227,7 @@ def register(app):
             return db.select_from("lab.artifact_verification_latest", {
                 "artifact_id": artifact_id,
             }, limit=limit, paged=True, cursor=cursor)
-        return db.select_from("lab.artifact_verification", {
+        return db.select_from("lab.artifact_verification_history", {
             "artifact_id": artifact_id,
         }, limit=limit, order_by=db.ORDER_BY_VERIFICATION, paged=True, cursor=cursor)
 
