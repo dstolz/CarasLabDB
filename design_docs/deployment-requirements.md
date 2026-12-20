@@ -103,7 +103,7 @@ records, not data files)
 |---|---|
 | CPU | 2 cores |
 | Memory | 4 GB |
-| Disk for the database | 50 GB is generous for ten years of light or moderate use. Yearly growth rises with time, almost all of it weekly file checks: light use 0.04 GB in the first year, 0.4 GB in the tenth; moderate 0.1 and 1.1 GB; heavy (100 files a day) 0.35 and 3.8 GB (`performance-estimates.md`) |
+| Disk for the database | 50 GB is generous; growth is about 0.02 GB a year at light use (10 new files a day), 0.05 GB at moderate (30) and 0.16 GB at heavy (100), measured and projected in `performance-estimates.md` |
 | Concurrent connections | Fewer than 20 typical; PostgreSQL's default limit of 100 is sufficient |
 
 A single small VM is adequate. What grows faster than the data -- the

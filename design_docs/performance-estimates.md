@@ -3,7 +3,8 @@
 How large the database grows with daily use, and what grows faster than
 the data: the weekly file checks, the live dashboard's page load and one
 integrity check. Measured on 2026-12-20 against the schema as of that date
-(schema version 1). Every figure below is marked as **measured** (on a
+(schema version 1), and the weekly checks again after repeats of a result
+were made counts (§3.1). Every figure below is marked as **measured** (on a
 scratch database, method in §7), **computed** from measured figures and the
 stated assumptions, or **assumed**. Re-measure after a schema change that
 touches the tables or views named here.
@@ -16,21 +17,25 @@ NAS's own capacity, except the time it takes to read it back (§3.3).
 
 | | Light (10 files/day) | Moderate (30 files/day) | Heavy (100 files/day) |
 |---|---|---|---|
-| Database on disk after 5 years | 0.5–0.6 GB | 1.6–1.9 GB | 5.2–6.2 GB |
-| Database on disk after 10 years | 1.9–2.3 GB | 5.8–7.0 GB | 19–23 GB |
-| Share of it that is weekly check rows (10 y) | 90 % | 91 % | 92 % |
+| Database on disk after 5 years | 0.10–0.12 GB | 0.28–0.33 GB | 0.81–0.98 GB |
+| Database on disk after 10 years | 0.19–0.23 GB | 0.55–0.67 GB | 1.6–2.0 GB |
+| The same, had every weekly check stayed a row (10 y; §3.1) | 1.9–2.3 GB | 5.8–7.0 GB | 19–23 GB |
 | One weekly check run, 500 MB files over 1 GbE (5 y) | 22 h | 67 h | 223 h (longer than a week) |
 | Dashboard payload after 5 years (JSON / gzip) | 82 / 12 MB | 229 / 33 MB | 645 / 92 MB |
 | Dashboard payload passes 512 MB (§4.3) | after ~31 years | after ~11 years | after ~4 years |
 | Integrity check `artifact_verification_failed` (§5) | quadratic once the planner switches plans: 1.9 s at 40,000 files, 533 s at 160,000 | | |
 
-The database itself stays small. Three things grow faster than the files do
-and limit the system before disk space does:
+The database itself stays small and grows linearly with use. Three things
+grow faster than the files do, or did:
 
-1. **The weekly file checks** add one row per present file per run, so their
-   rows grow with files × weeks (quadratically in time), and each run re-reads
-   every present file from the NAS, which at the heavy level outgrows a week
-   (§3).
+1. **The weekly file checks** used to add one row per present file per run,
+   so their rows grew with files × weeks (quadratically in time) and were
+   about 90 % of the database at 10 years. A check that finds a file's latest
+   result again is now counted as a repeat of it
+   (`lab.fn_record_verification`, `lab.artifact_verification_repeat`), and
+   the checks' share of the database is one row per file and result change
+   (§3.1). Each run still re-reads every present file from the NAS, which at
+   the heavy level outgrows a week (§3.3).
 2. **The live dashboard** sends the whole history to the browser on every
    load; its payload grows linearly and meets hard limits of the browser and
    of PostgreSQL (§4).
@@ -58,7 +63,9 @@ and limit the system before disk space does:
   deleted (a disposition).
 - The NAS importer writes 2 memory rows (`scan_file`) per file.
 - `tools/verify_artifacts.py` runs weekly (the dashboard calls it overdue after
-  192 h, `tools/task_status.py`) and checks every present file each run.
+  192 h, `tools/task_status.py`) and checks every present file each run,
+  through `lab.fn_record_verification`; a file's result changes rarely
+  (the figures below count no change after its first check).
 
 **Measured** bytes per row, indexes and TOAST included, after `VACUUM FULL`
 (the lower bound; rows as written in use measured up to about 20 % more, and
@@ -73,6 +80,7 @@ the ranges in the tables are that lower bound and 1.2 × it):
 | `husbandry_event` | 109 | | `event_input` | 155 |
 | `observation_event` | 213 | | `session` | 349 |
 | `artifact_disposition` | 238 | | `retraction` | 279 |
+| `artifact_verification_repeat` | 92 (183 as written: updated in place each run) | | | |
 
 **Computed** from those: one registered data file costs about 2.7 KB
 (its row, its share of events, sessions and edges, tags, variables, scan
@@ -86,26 +94,36 @@ event and detail row plus 6 variable values); one husbandry weight about
 
 | | per day | 1 year | 3 years | 5 years | 10 years |
 |---|---|---|---|---|---|
-| Light | 55 KB | 0.04 GB | 0.21–0.26 GB | 0.53–0.64 GB | 1.9–2.3 GB |
-| Moderate | 155 KB | 0.11–0.13 GB | 0.63–0.76 GB | 1.6–1.9 GB | 5.8–7.0 GB |
-| Heavy | 456 KB | 0.33–0.40 GB | 2.0–2.5 GB | 5.2–6.2 GB | 19–23 GB |
+| Light | 55 KB | 0.02 GB | 0.06–0.07 GB | 0.10–0.12 GB | 0.19–0.23 GB |
+| Moderate | 155 KB | 0.06–0.07 GB | 0.17–0.20 GB | 0.28–0.33 GB | 0.55–0.67 GB |
+| Heavy | 456 KB | 0.16–0.20 GB | 0.49–0.59 GB | 0.81–0.98 GB | 1.6–2.0 GB |
 
-"Per day" excludes the weekly checks, which are most of the 5- and 10-year
-figures (§3). A `pg_dump -Fc` backup **measured** 14.5 % of the tables'
-on-disk size (it stores no indexes and compresses), so about 0.08, 0.23 and
-0.75 GB at 5 years. Not included: WAL archives and base backups for
-point-in-time recovery (they depend on retention), the forms CSV files, and
-`row_history` (one row per edit of a mutable record; small at normal edit
-rates).
+"Per day" includes each new file's first check; the repeats of later checks
+add one row per present file, about 92–183 bytes each (6, 19 and 62 MB at 10
+years). A `pg_dump -Fc` backup **measured** 14.5 % of the tables' on-disk
+size (it stores no indexes and compresses), so about 0.01, 0.04 and 0.12 GB
+at 5 years. Not included: WAL archives and base backups for point-in-time
+recovery (they depend on retention), the forms CSV files, and `row_history`
+(one row per edit of a mutable record; small at normal edit rates).
 
 ## 3. The weekly file checks
 
 ### 3.1 Rows and disk
 
-`verify_artifacts.py` appends one `artifact_verification` row for every file
-it checks, whether or not anything changed. With a weekly run over all
-present files, week *w* adds about 7 × (files per day) × *w* rows, so the
-table grows with the square of time. **Computed**:
+`verify_artifacts.py` records each check through `lab.fn_record_verification`.
+A check whose result (status and observed checksum) differs from the file's
+latest one is a row of `lab.artifact_verification`, dated when the result
+was first seen; a check that finds the latest result again is counted
+against that row in `lab.artifact_verification_repeat` (how many checks, the
+latest time, by whom), which the view `lab.artifact_verification_latest`
+reports as `verified_at`, `result_since` and `n_checks`. So the checks take
+one log row per file and change of result plus one repeat row per file, and
+grow with the files, not with the weeks. What is not kept is the time of
+each check between the first and the last sighting of a result.
+
+Before this (a row per check, which a raw `INSERT` into the log still is),
+week *w* added about 7 × (files per day) × *w* rows. For comparison,
+**computed** under that rule:
 
 | | 1 year | 3 years | 5 years | 10 years |
 |---|---|---|---|---|
@@ -113,12 +131,17 @@ table grows with the square of time. **Computed**:
 | Moderate | 0.3 M, 0.1 GB | 2.5 M, 0.5 GB | 6.9 M, 1.4 GB | 27.6 M, 5.7 GB |
 | Heavy | 0.9 M, 0.2 GB | 8.3 M, 1.7 GB | 23.0 M, 4.7 GB | 92.0 M, 18.9 GB |
 
-A daily run would make these 7 times larger.
+and now, **computed**, after 10 years: about 35,000, 106,000 and 353,000 log
+rows (one per file) with as many repeat rows, 13, 39 and 131 MB in all.
+
+The NAS importer records its first check of a file it registers with a plain
+`INSERT`, as before: an unattended run only adds rows (`nas-import.md`), and a
+first check is never a repeat.
 
 ### 3.2 Effect on the queries that read them
 
-**Measured** at 40,000 files, adding check rows (80,000 → 400,000 → 1.2 M →
-5.0 M):
+**Measured** at 40,000 files under the old rule, adding check rows (80,000 →
+400,000 → 1.2 M → 5.0 M):
 
 | Check rows | Table | Dashboard export | Integrity summary | Verifier's file query |
 |---|---|---|---|---|
@@ -128,10 +151,15 @@ A daily run would make these 7 times larger.
 | 5.0 M | 1,053 MB | 4.9 s | 8.2 s | 2.0 s |
 
 That is about 0.34 s (export), 0.58 s (integrity) and 0.20 s (verifier) per
-million rows. **Computed**, extrapolated linearly (an assumption; not measured
-beyond 5 M rows): at 10 years heavy (92 M rows) about +31 s for the export,
-+53 s for the integrity summary and +18 s for the verifier's query; at 10
-years moderate (27.6 M rows) +9 s, +16 s and +6 s.
+million rows, which under the old rule would have added about +31 s, +53 s
+and +18 s at 10 years heavy (an extrapolation beyond 5 M rows).
+
+**Measured** under the new rule at 40,000 files with 80,000 log rows and a
+repeat for every file: export 3.6 s, integrity summary 5.5 s, verifier's
+query 0.85 s. The view's join of the repeats costs 15–20 % at the same size,
+and these times no longer grow week by week. Recording a check through the
+function **measured** 45–65 µs (40,000 checks in 1.7–2.6 s), next to the
+seconds it takes to read a file.
 
 ### 3.3 Reading the NAS back
 
@@ -156,16 +184,12 @@ Where a run takes longer than a week, the next run starts before it ends
 real mean file size of the lab's data is the input that decides this; it is
 not known here.
 
-### 3.4 What would change the growth (not decided)
+### 3.4 What is left (not decided)
 
-- Record a check only when its result differs from the file's latest one, and
-  keep "checked ok as of" elsewhere (one row per file): the table then grows
-  with files and failures, not with files × weeks.
-- Or thin out old `ok` rows (the table is append-only by design, so this is a
-  schema decision).
-- Check a rotating share of the files each run (`--limit`,
-  `--older-than-days`) so that a full pass takes, say, a quarter, and the
-  NAS is not read end to end every week.
+The NAS is still read end to end at every run. Checking a rotating share of
+the files each run (`--limit`, `--older-than-days`) so that a full pass takes,
+say, a quarter would bound the reading; the repeats keep each file's latest
+check time either way.
 
 ## 4. The live dashboard
 
@@ -264,14 +288,13 @@ of the present files (an extrapolation from one point): about 25 minutes at
 ## 6. What stays small
 
 The other queries measured grew at most linearly: the export (§4), the
-verifier's file query (0.7 s at 40,000 files, 2.5 s at 160,000) and the
+verifier's file query (0.7 s at 40,000 files, 2.5 s at 160,000, both
+measured under the old rule) and the
 other 19 integrity checks (each 2.1 s or less at 160,000 files). Connections, memory and CPU in
-`deployment-requirements.md` stand. Yearly growth (**computed**) rises
-with time because of the checks: light 0.04 GB in the first year, 0.19 GB in
-the fifth, 0.38 GB in the tenth; moderate 0.11, 0.57 and 1.1 GB; heavy 0.35,
-1.9 and 3.8 GB. The heavy level's ten years (19–23 GB) take about half of
-the 50 GB disk that document suggests, before WAL and any backups kept on
-the same disk.
+`deployment-requirements.md` stand. Yearly growth (**computed**) is about
+0.02 GB (light), 0.05 GB (moderate) and 0.16 GB (heavy) and stays so; ten
+years of heavy use (1.6–2.0 GB) take a few per cent of the 50 GB disk that
+document suggests, before WAL and any backups kept on the same disk.
 
 Not measured: how the write paths (`lab.fn_tag`, `lab.fn_set_variable`,
 `lab.fn_record_observation`, `lab.fn_record_event`) scale. One observation:
@@ -301,6 +324,9 @@ write a few tags at a time, not tens of thousands in one statement.
   - B: the same make-up at 4 × (160,000 files, 120,000 events, 320,000
     checks, 36,000 tag assignments, 44,000 variable values, 4,000 form
     entries).
+  - A again, under the new rule (`lab.fn_record_verification`): two passes
+    of a check of every file through the function, for the repeats' size and
+    cost and the times in §3.2.
 - Bytes per row: `pg_total_relation_size` / row count after `VACUUM FULL
   ANALYZE`, and before it for the as-written figure.
 - Timings: wall-clock of `psql -f` of `web/live/lab_data.sql` and

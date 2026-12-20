@@ -192,8 +192,14 @@ def register(app):
     ) -> dict:
         """List checksum verifications of artifacts (status ok/missing/mismatch).
 
-        By default this is the verification log: one row per check, newest
-        first by verified_at (then verification_id), each recorded against one artifact row. A
+        By default this is the verification log, newest first by
+        verified_at (then verification_id), each row recorded against one
+        artifact row: one row per change of a file's result, dated when the
+        result was first seen. A check that finds the file's latest result
+        again adds no row; it is counted as a repeat of that result, and
+        latest_per_file below gives the time it was last seen
+        (`verified_at`), when it was first seen (`result_since`) and how
+        many checks found it (`n_checks`). A
         check belongs to the file, though, and a correction gives the same
         file a new artifact row -- so the log for the current row's id can
         be empty although the file was checked.
@@ -203,8 +209,10 @@ def register(app):
         artifact whose file has ever been checked, taken across every
         artifact row describing the same file (same storage root, path and
         checksum), with `verified_artifact_id` naming the row the check was
-        recorded against. An artifact with no row there has never been
-        verified. Ordered by artifact_id.
+        recorded against, `verified_at` / `verified_by` the latest check that
+        found the current result, `result_since` when it was first found and
+        `n_checks` how many checks found it. An artifact with no row there has
+        never been verified. Ordered by artifact_id.
 
         artifact_id left out (or null) means "do not filter" -- i.e. every
         artifact. Returns {"row_count", "limit", "truncated", "next_cursor",

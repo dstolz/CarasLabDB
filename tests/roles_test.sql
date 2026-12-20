@@ -141,6 +141,26 @@ SELECT pg_temp.assert(
     AND (SELECT verified_login FROM lab.artifact_verification) = 'rt_member'
     AND (SELECT applied_login FROM lab.tag_assignment) = 'rt_member',
     'rows a member writes carry the member''s login, whatever the member sends');
+
+-- A check that finds the file's latest result again is counted as a repeat
+-- of it (lab.fn_record_verification): the member may, as the member's login,
+-- and may move the count forward only; deleting a repeat is refused.
+SELECT pg_temp.assert(
+    (SELECT outcome FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f1', 'ok'))
+        = 'repeated', 'a member''s check of the same result is a repeat');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.artifact_verification) = 1
+    AND (SELECT (n_repeats, last_verified_login) FROM lab.artifact_verification_repeat)
+        = ROW(1, 'rt_member'::text),
+    'a member''s repeated check is counted, under the member''s login, and adds no log row');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.artifact_verification_repeat SET n_repeats = 5$q$, 'must add one repeat');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.artifact_verification_repeat
+       SET n_repeats = n_repeats + 1, last_verified_at = last_verified_at - interval '1 day'$q$,
+    'must add one repeat');
+SELECT pg_temp.expect_error(
+    $q$DELETE FROM lab.artifact_verification_repeat$q$, 'permission denied');
 SELECT pg_temp.assert(
     (SELECT notes FROM lab.subject WHERE subject_id = 'R1') = 'edited by a member',
     'a member may edit a subject''s descriptive columns');
@@ -506,6 +526,13 @@ SELECT pg_temp.assert(
 -- The read-only login (lab_ro)
 -- ---------------------------------------------------------------------------
 SET SESSION AUTHORIZATION rt_reader;
+-- It cannot record a check, a repeat of the latest result included.
+SELECT pg_temp.expect_error(
+    $q$SELECT * FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f1', 'ok')$q$,
+    'permission denied');
+SELECT pg_temp.expect_error(
+    $q$SELECT * FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f1', 'missing')$q$,
+    'permission denied');
 SELECT pg_temp.assert(
     (SELECT count(*) FROM lab.event_active) = 4
     AND (SELECT count(*) FROM lab.event_version WHERE is_current) = 4

@@ -193,6 +193,15 @@ GRANT UPDATE (form_version, notes, retired_at) ON lab.subject_form TO lab_rw;
 GRANT UPDATE ON lab.breeder_pair, lab.litter, lab.protocol, lab.protocol_species_limit
     TO lab_rw;
 
+-- The repeats of a check's result (lab.artifact_verification_repeat): a
+-- check that finds a file's latest result again is counted there by
+-- lab.fn_record_verification (SECURITY INVOKER), which updates the row of
+-- that result. trg_verification_repeat_guard holds every change to one more
+-- repeat, no earlier than the latest, refuses DELETE and TRUNCATE, and stamps
+-- the login, so the grant lets a member move the count forward and nothing
+-- else.
+GRANT UPDATE ON lab.artifact_verification_repeat TO lab_rw;
+
 -- Tables and sequences the owner creates later get the same read/append
 -- defaults. A new table that should be editable, or must not be written by
 -- clients, still needs its own line above.

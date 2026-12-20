@@ -895,6 +895,107 @@ SELECT pg_temp.assert(
 ROLLBACK TO SAVEPOINT verification_observed;
 
 -- ---------------------------------------------------------------------------
+-- A check that finds the file's latest result again is a repeat of it
+-- (lab.fn_record_verification, lab.artifact_verification_repeat)
+-- ---------------------------------------------------------------------------
+-- f7's file's latest result is the 'ok' (no observed checksum) dated
+-- now() + 1 s above.
+-- (A statement does not see what a function it calls writes, so each call
+-- is a statement of its own and its effects are asserted in the next.)
+SAVEPOINT verification_repeat;
+CREATE TEMP TABLE vr AS SELECT count(*) AS n FROM lab.artifact_verification;
+SELECT pg_temp.assert(
+    (SELECT outcome FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f7', 'ok',
+        p_verified_at => now() + interval '2 seconds')) = 'repeated',
+    'the same result again is a repeat');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.artifact_verification) = (SELECT n FROM vr)
+    AND (SELECT (status, verified_at, result_since, n_checks) FROM lab.artifact_verification_latest
+          WHERE artifact_id = '00000000-0000-0000-0000-0000000000f7')
+        = ROW('ok'::text, now() + interval '2 seconds', now() + interval '1 second', 2),
+    'the same result again adds no log row: the latest result was seen last at the repeat, 2 checks');
+SELECT pg_temp.assert(
+    (SELECT outcome FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f7', 'ok',
+        p_verified_at => now() + interval '3 seconds')) = 'repeated',
+    'a second repeat');
+SELECT pg_temp.assert(
+    (SELECT n_repeats FROM lab.artifact_verification_repeat r
+          JOIN lab.artifact_verification v USING (verification_id)
+          WHERE v.artifact_id = '00000000-0000-0000-0000-0000000000f7'
+            AND v.verified_at = now() + interval '1 second') = 2,
+    'each repeat counts one more against the log row it repeats');
+SELECT pg_temp.assert(
+    (SELECT outcome FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f7', 'ok',
+        upper(repeat('ab', 32)), now() + interval '4 seconds')) = 'recorded',
+    'an ok with an observed checksum is another result than an ok without one: a log row');
+SELECT pg_temp.assert(
+    (SELECT outcome FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f7', 'missing',
+        p_verified_at => now() + interval '5 seconds')) = 'recorded',
+    'another result is a log row');
+SELECT pg_temp.assert(
+    (SELECT outcome FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f7', 'missing',
+        p_verified_at => now() + interval '6 seconds')) = 'repeated',
+    'and its own repeats are counted');
+SELECT pg_temp.assert(
+    (SELECT (status, n_checks) FROM lab.artifact_verification_latest
+          WHERE artifact_id = '00000000-0000-0000-0000-0000000000f7') = ROW('missing'::text, 2)
+    AND EXISTS (SELECT 1 FROM lab.fn_check_integrity()
+                WHERE check_name = 'artifact_verification_failed'),
+    'a new result is a log row, its repeats are counted, and the failure is reported');
+SELECT pg_temp.assert(
+    (SELECT outcome FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f7', 'missing',
+        p_verified_at => now() + interval '4 seconds')) = 'recorded',
+    'a check dated before the latest result was last seen is a log row');
+SELECT pg_temp.assert(
+    (SELECT (status, verified_at) FROM lab.artifact_verification_latest
+          WHERE artifact_id = '00000000-0000-0000-0000-0000000000f7')
+        = ROW('missing'::text, now() + interval '6 seconds'),
+    'a check dated before the latest result was last seen is kept as a row and changes nothing');
+CREATE TEMP TABLE vr_latest AS SELECT verification_id FROM lab.artifact_verification_latest
+    WHERE artifact_id = '00000000-0000-0000-0000-0000000000f7';
+SELECT pg_temp.assert(
+    (SELECT verification_id FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f1',
+        'missing', p_verified_at => now() + interval '7 seconds'))
+    = (SELECT verification_id FROM vr_latest),
+    'a repeat is judged by file: a check recorded against another row of the same file repeats it');
+SELECT pg_temp.expect_error(
+    $q$SELECT * FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f7', 'missing',
+       p_verified_at => now() + interval '30 days')$q$, 'is in the future');
+SELECT pg_temp.expect_error(
+    $q$SELECT * FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000f7', 'mismatch',
+       repeat('ab', 32))$q$, 'which is the artifact''s checksum');
+SELECT pg_temp.expect_error(
+    $q$SELECT * FROM lab.fn_record_verification('00000000-0000-0000-0000-0000000000ff', 'ok')$q$,
+    'does not exist');
+-- The repeats move only forward, whoever writes them (the owner included).
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.artifact_verification_repeat SET n_repeats = n_repeats + 2$q$, 'must add one repeat');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.artifact_verification_repeat
+       SET n_repeats = n_repeats + 1, last_verified_at = last_verified_at - interval '1 hour'$q$,
+    'must add one repeat');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.artifact_verification_repeat SET verification_id = verification_id + 1000,
+       n_repeats = n_repeats + 1$q$, 'must add one repeat');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.artifact_verification_repeat$q$, 'never taken back');
+SELECT pg_temp.expect_error($q$TRUNCATE lab.artifact_verification_repeat$q$, 'never taken back');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.artifact_verification_repeat (verification_id, n_repeats, last_verified_at)
+       SELECT verification_id, 3, verified_at FROM lab.artifact_verification LIMIT 1$q$,
+    'counts 1');
+SELECT pg_temp.expect_error(
+    $q$INSERT INTO lab.artifact_verification_repeat (verification_id, n_repeats, last_verified_at)
+       SELECT v.verification_id, 1, v.verified_at - interval '1 day' FROM lab.artifact_verification v
+       WHERE NOT EXISTS (SELECT 1 FROM lab.artifact_verification_repeat r
+                         WHERE r.verification_id = v.verification_id) LIMIT 1$q$,
+    'is earlier than the check');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.artifact_verification_repeat
+                WHERE last_verified_login IS DISTINCT FROM session_user),
+    'the login of a repeat is the database''s');
+ROLLBACK TO SAVEPOINT verification_repeat;
+
+-- ---------------------------------------------------------------------------
 -- The login is stamped by the database
 -- ---------------------------------------------------------------------------
 INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at, recorded_login)
