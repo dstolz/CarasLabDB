@@ -14,6 +14,7 @@
     <button type="button" data-view="enter" class="tab" title="Alt+1">Enter data</button>
     <button type="button" data-view="templates" class="tab" title="Alt+2">Templates</button>
     <button type="button" data-view="outbox" class="tab" title="Alt+3">Unsent <span id="outbox-count" class="count">0</span></button>
+    <button type="button" data-view="colony" class="tab" title="Breeder pairs, litters, IACUC protocols and which animal is on which (Alt+4)">Colony</button>
   </nav>
   <div class="top-right">
     <span id="net" class="net" title="Whether the forms server answers">…</span>
@@ -58,6 +59,11 @@
   <section id="view-templates" class="view" hidden>
     <div id="template-list"></div>
     <div id="builder" hidden></div>
+  </section>
+
+  <!-- Colony -->
+  <section id="view-colony" class="view" hidden>
+    <div id="colony-body"></div>
   </section>
 
   <!-- Outbox -->

@@ -128,6 +128,22 @@ data. This repository has these parts (the clients and the app are elsewhere):
   being superseded or retracted; a sort by user or login keeps each user's
   rows newest first and puts a row without one last in both directions; at
   most `ACT_PAGE` rows are drawn at a time and the count is said.
+  **Colony** (the tab `colony`, key 8, the "colony tab" section of the app
+  script): the IACUC protocols with their use per species, the protocol
+  assignments (current, or the whole log), the breeder pairs and the
+  litters, lab-wide (the filters do not apply); a protocol or pair opens a
+  dialog (`#open=protocol:<code>` / `pair:<code>`), a subject's page and
+  quick look show its protocol and assignment log, and Needs attention lists
+  a protocol that expired or expires within `PROTOCOL_SOON_DAYS` with live
+  animals on it and a species over its approved number or without one.
+  Rules a change must keep: "expired" is the payload's `is_expired`
+  (`lab.fn_protocol_expired`) and the counts are `protocolUsage`
+  (`lab.protocol_usage`), never worked out in the page; only "expires in N
+  days" and a wean date's distance are, from the lab's date at `NOW`
+  (America/New_York); the page changes nothing (its links go to the forms
+  page's Colony tab, `#colony`). The synthetic colony is drawn after
+  everything else from a PRNG of its own, so the rest of the demo data does
+  not move.
 - **`web/live/`** — a *live* variant of that dashboard. It reuses the exact
   markup and render logic from the offline demo, but a loader fetches
   `/api/data` (served by `web/live/server.py`, which runs `web/live/lab_data.sql`
@@ -143,7 +159,11 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `variableValues` (values as text, exactly as stored), `retractions`,
   `dispositions` and `subjectForms` (`lab.subject_form` with the template's
   label: a subject's association with a project other than its own), and
-  `bodyWeightFields` (each template version's `"body_weight": true` field).
+  `bodyWeightFields` (each template version's `"body_weight": true` field),
+  and the colony: `breederPairs`, `litters`, `protocols` (with
+  `is_expired`, `lab.fn_protocol_expired` at the database's now()),
+  `protocolLimits`, `protocolAssignments` (`lab.protocol_assignment_history`,
+  attributes as JSON text) and `protocolUsage` (`lab.protocol_usage`).
   Current tags, current variable values and "active" are derived in the
   browser, in the same way as `tag_current`, `variable_current` and the
   `*_active` views. The `integrity` summary is not in `lab_data.sql`: it comes
@@ -168,7 +188,10 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `forms.js` / `forms.css` and a JSON API over the SQL write paths
   (`lab.fn_publish_form`, `fn_add_subject_form`, `fn_record_observation`,
   `fn_set_entry_note`, `fn_set_entry_tags`, `fn_register_tag`,
-  `fn_retract`, and `fn_set_variable` for a subject's baseline weight).
+  `fn_retract`, `fn_set_variable` for a subject's baseline weight, and for
+  the colony `fn_assign_protocol`, `fn_withdraw_protocol_assignment` and
+  plain INSERT / UPDATE of `lab.breeder_pair`, `lab.litter`, `lab.protocol`
+  and `lab.protocol_species_limit`, which `lab_rw` may write).
   It **writes, as each member's own
   login**: the page's sign-in opens a psycopg connection with the member's
   login and password, kept in memory per browser session (HttpOnly,
@@ -211,7 +234,7 @@ data. This repository has these parts (the clients and the app are elsewhere):
   user-typed text in with `textContent`, uses relative URLs (it is served
   under `/forms/` by the proxy), and keeps every entry in an IndexedDB outbox
   until the server confirms it; replays are idempotent by the client-minted
-  event id. Shortcuts: Ctrl+S, Ctrl+K, Ctrl+E, Alt+P, Alt+1..3, Ctrl+O,
+  event id. Shortcuts: Ctrl+S, Ctrl+K, Ctrl+E, Alt+P, Alt+1..4, Ctrl+O,
   Ctrl+?. **Offline** (`forms.md` §7, §8): `forms-sw.js`, a service worker,
   keeps only `forms.html` / `forms.js` / `forms.css` (hashes written into it
   by the server, a cache per version), never an `api/` answer; every JSON
@@ -259,6 +282,18 @@ data. This repository has these parts (the clients and the app are elsewhere):
   compared under the lock `fn_variable_value_policy` takes; it needs the
   server (no outbox); and the form being filled in is not redrawn, only its
   header.
+  **The colony** (`forms.md` §2.4; `GET api/colony`, `POST
+  api/colony/save` / `limit` / `assign` / `withdraw`, the "colony" section
+  of `forms.js`, the Colony tab, Alt+4, `#colony`): pairs, litters,
+  protocols with their approved numbers, and the assignment log. Rules a
+  change must keep: it needs the server (no outbox); the identifiers come
+  from `COLONY_KINDS`, never from a request; every editable column travels
+  as the text PostgreSQL prints, and a change names the record as the page
+  read it (`expect`, compared under the row's `FOR UPDATE` lock: `409`,
+  nothing written, when it differs) and writes only the columns that
+  differ; a blank field is NULL, a date `YYYY-MM-DD`, a count plain digits,
+  nothing rewritten; "expired" is `lab.fn_protocol_expired`'s and the counts
+  `lab.protocol_usage`'s, never the page's; no number or record is deleted.
   **Weight against the baseline** (`forms.md` §2.3; `latest_weight` in
   `api/subject` / `api/context`, the "weight against baseline" section of
   `forms.js`): the subject's card is orange below 85% of the current

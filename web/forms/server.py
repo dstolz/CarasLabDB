@@ -588,6 +588,90 @@ SELECT pg_advisory_xact_lock(hashtextextended(
 
 
 # --------------------------------------------------------------------------
+# The breeding colony and the IACUC protocols (forms.md §2.4). Pairs, litters
+# and protocols are mutable records (lab.row_history keeps every change), the
+# approved number of a species too; which protocol an animal is on is the
+# append-only log written through lab.fn_assign_protocol and
+# lab.fn_withdraw_protocol_assignment. Every editable column travels as the
+# text PostgreSQL prints for it, so the page sends back exactly what it read
+# (the "expect" of a change, compared under the row's lock).
+# --------------------------------------------------------------------------
+# kind -> (table, key column, [(column, kind)]): the identifiers of the
+# statements below, never a name a request gives.
+COLONY_KINDS = {
+    "pair": ("lab.breeder_pair", "pair_code",
+             [("dam_subject_id", "text"), ("sire_subject_id", "text"), ("arrived_on", "date"),
+              ("retired_on", "date"), ("notes", "text")]),
+    "litter": ("lab.litter", "litter_id",
+               [("pair_code", "text"), ("litter_number", "int"), ("born_on", "date"),
+                ("n_pups", "int"), ("scheduled_wean_on", "date"), ("claimed_by", "uuid"),
+                ("notes", "text")]),
+    "protocol": ("lab.protocol", "code",
+                 [("title", "text"), ("description", "text"), ("approved_on", "date"),
+                  ("expires_on", "date")]),
+}
+COLONY_CASTS = {"text": "%s", "date": "%s::date", "int": "%s::integer", "uuid": "%s::uuid"}
+COLONY_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+COLONY_WHOLE_RE = re.compile(r"^(0|[1-9][0-9]*)$")
+
+
+def colony_select(kind, lock=False):
+    table, key, cols = COLONY_KINDS[kind]
+    return "SELECT %s::text AS %s, %s FROM %s WHERE %s = %%s%s" % (
+        key, key, ", ".join("%s::text AS %s" % (c, c) for c, _ in cols), table, key,
+        " FOR UPDATE" if lock else "")
+
+
+SQL_COLONY_PAIRS = """
+SELECT pair_code, dam_subject_id, sire_subject_id, arrived_on::text AS arrived_on,
+       retired_on::text AS retired_on, notes, created_at
+FROM lab.breeder_pair ORDER BY pair_code
+"""
+SQL_COLONY_LITTERS = """
+SELECT litter_id, pair_code, litter_number::text AS litter_number, born_on::text AS born_on,
+       n_pups::text AS n_pups, scheduled_wean_on::text AS scheduled_wean_on,
+       claimed_by::text AS claimed_by, notes, created_at,
+       (SELECT count(*) FROM lab.birth_event b JOIN lab.event_active e USING (event_id)
+        WHERE b.litter_id = l.litter_id) AS births
+FROM lab.litter l ORDER BY pair_code, litter_number, litter_id
+"""
+SQL_COLONY_PROTOCOLS = """
+SELECT code, title, description, approved_on::text AS approved_on,
+       expires_on::text AS expires_on, lab.fn_protocol_expired(expires_on) AS is_expired,
+       created_at
+FROM lab.protocol ORDER BY code
+"""
+SQL_COLONY_LIMITS = """
+SELECT protocol_code, species_code, approved_n::text AS approved_n, note
+FROM lab.protocol_species_limit ORDER BY protocol_code, species_code
+"""
+SQL_COLONY_USAGE = """
+SELECT protocol_code, species_code, approved_n, n_ever_assigned, n_current_alive, n_remaining,
+       limit_note
+FROM lab.protocol_usage ORDER BY protocol_code, species_code NULLS LAST
+"""
+SQL_COLONY_ASSIGNMENTS = """
+SELECT h.assignment_id, h.subject_id, h.protocol_code, h.assigned_on::text AS assigned_on,
+       h.note, h.assigned_at, h.assigned_login, p.full_name AS assigned_by_name,
+       h.is_current, h.is_withdrawn, h.withdrawal_reason, h.withdrawn_at, h.withdrawn_login,
+       sc.is_endpointed
+FROM lab.protocol_assignment_history h
+LEFT JOIN lab.person p ON p.person_id = h.assigned_by
+LEFT JOIN lab.subject_current sc ON sc.subject_id = h.subject_id
+ORDER BY h.assignment_id
+"""
+SQL_COLONY_SPECIES = "SELECT code, common_name FROM lab.species ORDER BY common_name, code"
+SQL_COLONY_PEOPLE = """
+SELECT person_id::text AS person_id, full_name FROM lab.person
+WHERE is_active OR person_id IN (SELECT claimed_by FROM lab.litter WHERE claimed_by IS NOT NULL)
+ORDER BY full_name, person_id
+"""
+SQL_COLONY_LIMIT_ROW = """
+SELECT approved_n::text AS approved_n, note FROM lab.protocol_species_limit
+WHERE protocol_code = %s AND species_code = %s FOR UPDATE
+"""
+
+# --------------------------------------------------------------------------
 # The plot: which fields can be drawn, and the mean of a number field.
 # --------------------------------------------------------------------------
 YES_NO = [{"value": "yes", "label": "Yes"}, {"value": "no", "label": "No"}]
@@ -1636,6 +1720,153 @@ def make_handler(app):
             b = app.baseline(s.conn, sid)
         return {"outcome": "set", "value_id": vid, "baseline": b}
 
+    # ---- the colony (forms.md §2.4) ----
+    def colony_value(body, col, kind):
+        """A column's new value from body["values"]: text as typed, or None
+        for "not recorded" (a blank text too). Dates are YYYY-MM-DD, whole
+        numbers plain digits, a person an id: anything else is refused, never
+        rewritten."""
+        v = body.get(col)
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ApiError(400, "%s must be text or null." % col)
+        if not v.strip():
+            return None
+        if kind == "date" and not COLONY_DATE_RE.match(v):
+            raise ApiError(422, '%s: "%s" is not a date written YYYY-MM-DD.' % (col, v))
+        if kind == "int" and not COLONY_WHOLE_RE.match(v):
+            raise ApiError(422, '%s: "%s" is not a whole number written in plain digits.'
+                           % (col, v))
+        if kind == "uuid":
+            return as_uuid(v, col)
+        return v
+
+    @with_conn
+    def r_colony(h, s, body, extra):
+        c = s.conn
+        return {"pairs": app.rows(c, SQL_COLONY_PAIRS), "litters": app.rows(c, SQL_COLONY_LITTERS),
+                "protocols": app.rows(c, SQL_COLONY_PROTOCOLS),
+                "limits": app.rows(c, SQL_COLONY_LIMITS), "usage": app.rows(c, SQL_COLONY_USAGE),
+                "assignments": app.rows(c, SQL_COLONY_ASSIGNMENTS),
+                "species": app.rows(c, SQL_COLONY_SPECIES),
+                "people": app.rows(c, SQL_COLONY_PEOPLE)}
+
+    @writes
+    def r_colony_save(h, s, body, extra):
+        """Add a pair, a litter or a protocol, or change one. A change names
+        the row as the page read it (expect: every editable column as text,
+        null for none); when the row is not so any more, nothing is written
+        (409, with the row as it now is). Only the columns that differ from
+        the row are written, so an unchanged form writes nothing."""
+        kind = need(body, "kind")
+        if kind not in COLONY_KINDS:
+            raise ApiError(400, "kind must be one of %s." % ", ".join(sorted(COLONY_KINDS)))
+        table, key, cols = COLONY_KINDS[kind]
+        mode = need(body, "mode")
+        ident = need(body, "key")
+        values = need(body, "values", dict)
+        unknown = sorted(set(values) - {c for c, _ in cols})
+        if unknown:
+            raise ApiError(400, "values names columns a %s does not have: %s"
+                           % (kind, ", ".join(unknown)))
+        new = {c: colony_value(values, c, k) for c, k in cols if c in values}
+        if mode == "add":
+            if not ident.strip():
+                raise ApiError(422, "Give the %s's %s." % (kind, key))
+            names = [key] + list(new) + ["created_by"]
+            casts = ["%s"] + [COLONY_CASTS[dict(cols)[c]] for c in new] + ["%s::uuid"]
+            with s.conn.transaction():
+                if app.one(s.conn, colony_select(kind), [ident]) is not None:
+                    raise ApiError(409, "There is a %s %s already." % (kind, ident))
+                s.conn.execute("INSERT INTO %s (%s) VALUES (%s)" % (
+                    table, ", ".join(names), ", ".join(casts)),
+                    [ident] + list(new.values()) + [s.person_id])
+                row = app.one(s.conn, colony_select(kind), [ident])
+            return {"outcome": "added", "row": row}
+        if mode != "update":
+            raise ApiError(400, "mode must be add or update.")
+        expect = need(body, "expect", dict)
+        with s.conn.transaction():
+            row = app.one(s.conn, colony_select(kind, lock=True), [ident])
+            if row is None:
+                raise ApiError(404, "There is no %s %s." % (kind, ident))
+            if any(expect.get(c) != row[c] for c, _ in cols):
+                raise ApiError(409, "The %s %s has changed since this page read it, so nothing "
+                                    "was written. Look at it again." % (kind, ident), row=row)
+            changed = {c: v for c, v in new.items() if v != row[c]}
+            if not changed:
+                return {"outcome": "unchanged", "row": row}
+            s.conn.execute("UPDATE %s SET %s WHERE %s = %%s" % (
+                table, ", ".join("%s = %s" % (c, COLONY_CASTS[dict(cols)[c]]) for c in changed),
+                key), list(changed.values()) + [ident])
+            row = app.one(s.conn, colony_select(kind), [ident])
+        return {"outcome": "updated", "row": row, "changed": sorted(changed)}
+
+    @writes
+    def r_colony_limit(h, s, body, extra):
+        """Set the approved number of a species on a protocol. expect is the
+        row as the page read it ({approved_n, note} as text) or null for
+        none; when it is not so any more, nothing is written (409)."""
+        code = need(body, "protocol_code")
+        species = need(body, "species_code")
+        n = colony_value(body, "approved_n", "int")
+        if n is None:
+            raise ApiError(422, "Give the approved number.")
+        note = colony_value(body, "note", "text")
+        if "expect" not in body:
+            raise ApiError(400, "expect is missing: send the number as the page showed it, or "
+                                "null when it showed none.")
+        expect = body["expect"]
+        if expect is not None and not isinstance(expect, dict):
+            raise ApiError(400, "expect must be the row as the page read it, or null.")
+        with s.conn.transaction():
+            row = app.one(s.conn, SQL_COLONY_LIMIT_ROW, [code, species])
+            seen = None if expect is None else {"approved_n": expect.get("approved_n"),
+                                                "note": expect.get("note")}
+            if seen != row:
+                raise ApiError(409, "The approved number of %s on %s has changed since this "
+                                    "page read it, so nothing was written." % (species, code),
+                               row=row)
+            if row is None:
+                s.conn.execute("INSERT INTO lab.protocol_species_limit (protocol_code, "
+                               "species_code, approved_n, note, created_by) "
+                               "VALUES (%s, %s, %s::integer, %s, %s::uuid)",
+                               [code, species, n, note, s.person_id])
+                return {"outcome": "added"}
+            if (row["approved_n"], row["note"]) == (n, note):
+                return {"outcome": "unchanged"}
+            s.conn.execute("UPDATE lab.protocol_species_limit SET approved_n = %s::integer, "
+                           "note = %s WHERE protocol_code = %s AND species_code = %s",
+                           [n, note, code, species])
+        return {"outcome": "updated"}
+
+    @writes
+    def r_colony_assign(h, s, body, extra):
+        """Put a subject on a protocol (lab.fn_assign_protocol). assigned_on
+        null is "not recorded"; the database refuses the protocol the subject
+        is on now and a date earlier than the current one's."""
+        sid = need(body, "subject_id")
+        code = need(body, "protocol_code")
+        on = colony_value(body, "assigned_on", "date")
+        note = colony_value(body, "note", "text")
+        aid = app.one(s.conn, "SELECT lab.fn_assign_protocol(%s, %s, %s::date, %s, NULL, "
+                              "%s::uuid) AS id", [sid, code, on, note, s.person_id])["id"]
+        return {"assignment_id": aid}
+
+    @writes
+    def r_colony_withdraw(h, s, body, extra):
+        """Withdraw an assignment entered in error, with the reason."""
+        aid = colony_value(body, "assignment_id", "int")
+        if aid is None:
+            raise ApiError(400, "assignment_id is missing.")
+        reason = need(body, "reason")
+        if not reason.strip():
+            raise ApiError(400, "Say why the assignment is withdrawn.")
+        wid = app.one(s.conn, "SELECT lab.fn_withdraw_protocol_assignment(%s::bigint, %s, "
+                              "%s::uuid) AS id", [aid, reason, s.person_id])["id"]
+        return {"withdrawal_id": wid}
+
     ROUTES = {
         ("GET", "/api/session"): r_session,
         ("POST", "/api/login"): r_login,
@@ -1665,6 +1896,11 @@ def make_handler(app):
         ("POST", "/api/entry/tags"): r_entry_tags,
         ("POST", "/api/entry/withdraw"): r_entry_withdraw,
         ("POST", "/api/baseline"): r_baseline_set,
+        ("GET", "/api/colony"): r_colony,
+        ("POST", "/api/colony/save"): r_colony_save,
+        ("POST", "/api/colony/limit"): r_colony_limit,
+        ("POST", "/api/colony/assign"): r_colony_assign,
+        ("POST", "/api/colony/withdraw"): r_colony_withdraw,
     }
     return Handler
 

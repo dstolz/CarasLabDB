@@ -100,8 +100,8 @@ Each has these actions:
   use Correct instead.
 
 Keyboard: Ctrl+S save (or publish, in the builder), Ctrl+K subject search,
-Ctrl+E change the note of the focused entry, Alt+P the plot, Alt+1/2/3 the
-three tabs, Ctrl+O import a downloaded file of unsent entries (§7.3), Esc
+Ctrl+E change the note of the focused entry, Alt+P the plot, Alt+1/2/3/4 the
+four tabs, Ctrl+O import a downloaded file of unsent entries (§7.3), Esc
 close, and Ctrl+? to list them all.
 
 ### 2.1 Plotting a field over sessions
@@ -267,6 +267,55 @@ percentage says the same in words.
   weight by the same rule, with the same colours and percentage.
   It takes a baseline in `g` or without units, as the page does, never in
   kg.
+
+### 2.4 The colony
+
+The **Colony** tab (Alt+4; the address `#colony` opens it, which is where the
+dashboard's Colony tab links to) lists and changes the breeding colony and
+the IACUC protocols (`database-design.md` §3.11): the protocols with their
+approved number per species, which protocol each subject is on, the breeder
+pairs and their litters. It needs the server: nothing about the colony is
+kept in the browser, and a change is written at once, as the member's own
+login, or not at all (no outbox).
+
+- **Protocols.** *Add protocol…* and *Edit…* write `lab.protocol` (code,
+  title, description, approved and expiry dates). Once an animal is
+  assigned, a protocol's code never changes, so the page never edits it.
+  *Approved numbers…* sets how many animals of a species the protocol is
+  approved for (`lab.protocol_species_limit`), as the approval letter says;
+  a number is never removed (members may delete nothing), and a species no
+  longer allowed is set to 0. Whether a protocol has expired is the
+  database's answer (`lab.fn_protocol_expired`: in force through its expiry
+  date, by the lab's calendar), and the counts per species are
+  `lab.protocol_usage`'s. The page computes neither.
+- **Animals on protocols.** Each subject's protocol now: its latest
+  assignment that is not withdrawn (`lab.protocol_assignment_current`);
+  *Full assignment log* shows the earlier and withdrawn ones too. *Assign a
+  protocol…* and *Move…* write through `lab.fn_assign_protocol`. An
+  empty date is stored as not recorded, never made up. The database refuses
+  the protocol the subject is on now, and a date earlier than the current
+  assignment's. *Withdraw…* (`lab.fn_withdraw_protocol_assignment`) is for
+  an assignment entered in error and needs the reason. It stays in the log,
+  marked, and the one before it is current again. Moving an animal is a new
+  assignment, not a withdrawal.
+- **Breeder pairs and litters.** *Add pair…*, *Add litter…* and *Edit…*
+  write `lab.breeder_pair` and `lab.litter`; a pair is retired by giving it a
+  retirement date. A litter's pups are the count the breeding record gives
+  (never the animals filed under it). Its planned wean date is a plan, not
+  a wean (that is a husbandry event). *Births filed* counts the active birth
+  events naming the litter.
+- **A change names the record as the page read it.** Every editable column
+  travels as the text PostgreSQL prints for it, and a change sends back what
+  the page showed. When the record is no longer so (someone changed it
+  since), nothing is written: the dialog says so, and the page reads the
+  colony again. Only the columns that differ are written, so a form saved
+  unchanged writes nothing. `lab.row_history` keeps every earlier version,
+  with the login that changed it.
+- Text is taken as typed. A field left empty is not recorded (NULL). A date
+  is `YYYY-MM-DD` and a count is plain digits; anything else is refused,
+  never rewritten.
+
+The MATLAB app (CarasLabDB-app) shows and changes the same records.
 
 ## 3. Building a template
 
@@ -762,8 +811,8 @@ The page uses these JSON endpoints, under the page's own path.
 
 | Method | Endpoints |
 |---|---|
-| `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/variables?q=`, `api/tags`, `api/tag/check?tag=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/series?subject_form=&variable=&compare=`, `api/note-history?event_id=`, `api/baseline?subject=` |
-| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw`, `api/baseline` |
+| `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/variables?q=`, `api/tags`, `api/tag/check?tag=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/series?subject_form=&variable=&compare=`, `api/note-history?event_id=`, `api/baseline?subject=`, `api/colony` |
+| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw`, `api/baseline`, `api/colony/save`, `api/colony/limit`, `api/colony/assign`, `api/colony/withdraw` |
 
 Every `POST` but `api/login` and `api/logout` names, in `X-CarasLab-Login`
 (percent-encoded), the login the page shows; when that is not the
@@ -869,6 +918,26 @@ when the newest row is another one (nothing is written), and otherwise
 `outcome` `set`, the new row's `value_id` and `baseline`. The comparison and
 the write hold the lock `lab.fn_variable_value_policy` takes for that
 subject and variable, so no writer, from any client, comes between them.
+
+`api/colony` is the colony (§2.4): `pairs`, `litters` (each with `births`),
+`protocols` (each with `is_expired`), `limits`, `usage`
+(`lab.protocol_usage`), `assignments` (`lab.protocol_assignment_history`,
+with the subject's `is_endpointed`), and `species` and `people` for the
+pickers. Dates, counts and ids of the editable columns are the text
+PostgreSQL prints. `POST api/colony/save` takes `kind` (`pair`, `litter` or
+`protocol`), `mode` (`add` or `update`), `key` (the pair code, litter id or
+protocol code), `values` (column to text, or `null` for not recorded; only
+the record's own columns) and, for an update, `expect`: every editable column
+as the page read it. It answers `409` with `row` as it now is when the record
+is not so (nothing written), `404` for a key that matches nothing, and
+otherwise `outcome` (`added`, `updated` with `changed`, or `unchanged`) and
+`row`. `POST api/colony/limit` takes `protocol_code`, `species_code`,
+`approved_n` (plain digits), `note` and `expect` (the row as shown,
+`{approved_n, note}`, or `null` when there was none; `409` otherwise).
+`POST api/colony/assign` takes `subject_id`, `protocol_code`, `assigned_on`
+(`YYYY-MM-DD` or `null`) and `note`, and answers `assignment_id`;
+`POST api/colony/withdraw` takes `assignment_id` and `reason` and answers
+`withdrawal_id`. The person recorded is the signed-in member's.
 
 ## 10. Running it
 

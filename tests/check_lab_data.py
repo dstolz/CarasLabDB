@@ -89,6 +89,21 @@ ROW_KEYS = {
     "subjectForms": {"subject_form_id", "subject_id", "project_id", "form_name", "form_label",
                      "form_version", "notes", "retired_at", "created_at", "created_by"},
     "bodyWeightFields": {"form_name", "form_version", "variable"},
+    "breederPairs": {"pair_code", "dam_subject_id", "sire_subject_id", "arrived_on",
+                     "retired_on", "notes", "created_at", "created_by"},
+    "litters": {"litter_id", "pair_code", "litter_number", "born_on", "n_pups",
+                "scheduled_wean_on", "claimed_by", "notes", "created_at", "created_by"},
+    "protocols": {"code", "title", "description", "approved_on", "expires_on", "is_expired",
+                  "created_at", "created_by"},
+    "protocolLimits": {"protocol_code", "species_code", "approved_n", "note", "created_at",
+                       "created_by"},
+    "protocolAssignments": {"assignment_id", "subject_id", "protocol_code", "assigned_on",
+                            "note", "attributes", "assigned_at", "assigned_by",
+                            "assigned_login", "is_current", "is_withdrawn", "withdrawal_id",
+                            "withdrawal_reason", "withdrawn_at", "withdrawn_by",
+                            "withdrawn_login"},
+    "protocolUsage": {"protocol_code", "species_code", "approved_n", "n_ever_assigned",
+                      "n_current_alive", "n_remaining", "limit_note"},
 }
 ARRAYS = tuple(ROW_KEYS) + ("roleMeta",)
 VERIFICATION_KEYS = {"status", "verified_at", "verified_artifact_id"}
@@ -125,6 +140,19 @@ TIMESTAMPS = {
     "retractions": {"retracted_at": False},
     "dispositions": {"occurred_at": False, "recorded_at": False},
     "subjectForms": {"retired_at": True, "created_at": False},
+    "breederPairs": {"created_at": False},
+    "litters": {"created_at": False},
+    "protocols": {"created_at": False},
+    "protocolLimits": {"created_at": False},
+    "protocolAssignments": {"assigned_at": False, "withdrawn_at": True},
+}
+# The colony's dates: 'YYYY-MM-DD' text, the date as stored, or null.
+DAY = re.compile(r"^\d{4,}-\d{2}-\d{2}$")
+DATES = {
+    "breederPairs": ("arrived_on", "retired_on"),
+    "litters": ("born_on", "scheduled_wean_on"),
+    "protocols": ("approved_on", "expires_on"),
+    "protocolAssignments": ("assigned_on",),
 }
 # UTC ISO-8601 with a literal Z, the one form the page compares as text.
 TS = re.compile(r"^\d{4,}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{6})?Z$")
@@ -344,6 +372,40 @@ def check_shape(data, source):
             bad("form %r version %r has more than one body-weight field" % (r["form_name"], v))
         seen.add((r["form_name"], v))
 
+    # the colony: dates as text, whole numbers as numbers, the states as booleans
+    for name, keys in DATES.items():
+        for row in data[name]:
+            for k in keys:
+                if row[k] is not None and not (isinstance(row[k], str) and DAY.match(row[k])):
+                    bad("%s %r: %s is %r, not a 'YYYY-MM-DD' date" % (name, row, k, row[k]))
+    whole = (("litters", "litter_number"), ("litters", "n_pups"),
+             ("protocolLimits", "approved_n"), ("protocolUsage", "approved_n"),
+             ("protocolUsage", "n_ever_assigned"), ("protocolUsage", "n_current_alive"),
+             ("protocolUsage", "n_remaining"), ("protocolAssignments", "assignment_id"))
+    for name, k in whole:
+        for row in data[name]:
+            v = row[k]
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int)):
+                bad("%s: %s is %r, not a whole number" % (name, k, v))
+    for row in data["protocols"]:
+        if row["is_expired"] is not None and not isinstance(row["is_expired"], bool):
+            bad("protocol %s is_expired is %r" % (row["code"], row["is_expired"]))
+        if (row["is_expired"] is None) != (row["expires_on"] is None):
+            bad("protocol %s: is_expired %r with expires_on %r"
+                % (row["code"], row["is_expired"], row["expires_on"]))
+    ids = [r["assignment_id"] for r in data["protocolAssignments"]]
+    if ids != sorted(ids) or len(set(ids)) != len(ids):
+        bad("protocolAssignments are not in assignment_id order")
+    current = [r["subject_id"] for r in data["protocolAssignments"] if r["is_current"]]
+    if len(set(current)) != len(current):
+        bad("a subject has more than one current protocol assignment")
+    for r in data["protocolAssignments"]:
+        if r["is_withdrawn"] and (r["is_current"] or not r["withdrawal_reason"]):
+            bad("assignment %s is withdrawn but current, or has no reason" % r["assignment_id"])
+        if not isinstance(r["attributes"], str) or not isinstance(json.loads(r["attributes"]), dict):
+            bad("assignment %s attributes is %r, not the JSON text of an object"
+                % (r["assignment_id"], r["attributes"]))
+
     check_status(data["status"], bad)
     links = data["links"]
     if not isinstance(links, list):
@@ -515,6 +577,27 @@ BEGIN
         '2020-01-05T10:00:00Z', 'day 5',
         '{"cld obs depth": "1350.50", "cld obs side": "left"}', 'a note',
         p_supersedes => '%(obs1)s');
+    -- the colony: a retired pair (whose dam is the fixture subject) and its
+    -- litter; a protocol that has expired and one in force, with an approved
+    -- number; the subject assigned to the first, moved to the second, and a
+    -- wrong third assignment withdrawn
+    INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, arrived_on, retired_on, notes)
+        VALUES ('CLD-PAIR', '%(subject)s', '2019-01-02', '2020-02-03', 'check_lab_data pair');
+    INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on, n_pups,
+                            scheduled_wean_on)
+        VALUES ('CLD-LITTER', 'CLD-PAIR', 2, '2019-06-07', 0, '2019-07-01');
+    INSERT INTO lab.protocol (code, title, approved_on, expires_on)
+        VALUES ('CLD-OLD', 'check_lab_data old', '2010-01-01', '2011-01-01'),
+               ('CLD-NEW', NULL, NULL, '2999-12-31');
+    INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n, note)
+        VALUES ('CLD-NEW', 'meriones_unguiculatus', 3, 'check_lab_data letter');
+    UPDATE lab.subject SET species_code = 'meriones_unguiculatus'
+        WHERE subject_id = '%(subject)s';
+    PERFORM lab.fn_assign_protocol('%(subject)s', 'CLD-OLD',
+        p_attributes => '{"import": {"n": 1.50}}');
+    PERFORM lab.fn_assign_protocol('%(subject)s', 'CLD-NEW', DATE '2020-01-02', 'moved');
+    PERFORM lab.fn_withdraw_protocol_assignment(
+        lab.fn_assign_protocol('%(subject)s', 'CLD-OLD', DATE '2020-01-03'), 'check_lab_data wrong');
     -- a NAS directory to search, whose one search (by hand) failed
     INSERT INTO lab.scan_directory (storage_root_id, relative_path, layout, time_zone,
                                     scan_interval_min, mode)
@@ -806,6 +889,42 @@ def check_fixture(data, integrity_counts, stored_badges):
         bad("the unexpected task's file came back as %r" % (by_file["extra_task.json"],))
     if [x["href"] for x in data["links"]] != ["forms/", "https://example.edu/wiki"]:
         bad("the links came back as %r" % data["links"])
+
+    # the colony, as stored
+    pairs = [(r["pair_code"], r["dam_subject_id"], r["sire_subject_id"], r["arrived_on"],
+              r["retired_on"], r["notes"]) for r in data["breederPairs"] if r["pair_code"] == "CLD-PAIR"]
+    if pairs != [("CLD-PAIR", FX_SUBJECT, None, "2019-01-02", "2020-02-03", "check_lab_data pair")]:
+        bad("the fixture's breeder pair came back as %r" % pairs)
+    lit = [(r["pair_code"], r["litter_number"], r["born_on"], r["n_pups"], r["scheduled_wean_on"])
+           for r in data["litters"] if r["litter_id"] == "CLD-LITTER"]
+    if lit != [("CLD-PAIR", 2, "2019-06-07", 0, "2019-07-01")]:
+        bad("the fixture's litter came back as %r" % lit)
+    prot = {r["code"]: (r["title"], r["approved_on"], r["expires_on"], r["is_expired"])
+            for r in data["protocols"] if r["code"].startswith("CLD-")}
+    if prot != {"CLD-OLD": ("check_lab_data old", "2010-01-01", "2011-01-01", True),
+                "CLD-NEW": (None, None, "2999-12-31", False)}:
+        bad("the fixture's protocols came back as %r" % prot)
+    lim = [(r["protocol_code"], r["species_code"], r["approved_n"], r["note"])
+           for r in data["protocolLimits"] if r["protocol_code"].startswith("CLD-")]
+    if lim != [("CLD-NEW", "meriones_unguiculatus", 3, "check_lab_data letter")]:
+        bad("the fixture's approved numbers came back as %r" % lim)
+    asg = [(r["protocol_code"], r["assigned_on"], r["note"], json.loads(r["attributes"]),
+            r["is_current"], r["is_withdrawn"], r["withdrawal_reason"])
+           for r in data["protocolAssignments"] if r["subject_id"] == FX_SUBJECT]
+    if asg != [("CLD-OLD", None, None, {"import": {"n": 1.50}}, False, False, None),
+               ("CLD-NEW", "2020-01-02", "moved", {}, True, False, None),
+               ("CLD-OLD", "2020-01-03", None, {}, False, True, "check_lab_data wrong")]:
+        bad("the fixture's protocol assignments came back as %r" % asg)
+    attrs = [r["attributes"] for r in data["protocolAssignments"]
+             if r["subject_id"] == FX_SUBJECT][0]
+    if attrs != '{"import": {"n": 1.50}}':
+        bad("assignment attributes came back as %r, not the JSON text stored" % attrs)
+    use = sorted((r["protocol_code"], r["species_code"], r["approved_n"], r["n_ever_assigned"],
+                  r["n_current_alive"], r["n_remaining"], r["limit_note"])
+                 for r in data["protocolUsage"] if r["protocol_code"].startswith("CLD-"))
+    if use != [("CLD-NEW", "meriones_unguiculatus", 3, 1, 1, 2, "check_lab_data letter"),
+               ("CLD-OLD", "meriones_unguiculatus", None, 1, 0, None, None)]:
+        bad("the fixture's protocol usage came back as %r" % use)
 
     # the integrity summary agrees with lab.fn_check_integrity() itself
     got = {"%s/%s" % (c["severity"], c["check_name"]): c["count"]

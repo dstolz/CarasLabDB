@@ -804,6 +804,63 @@ class Run:
         finally:
             self.close(ctx)
 
+    def c_colony(self):
+        """The Colony tab (Alt+4, or #colony): a protocol added with Ctrl+S in
+        its dialog, a change named against a record someone changed since
+        refused with nothing written (the dialog stays, the page reads the
+        colony again), a subject put on the protocol and the assignment
+        withdrawn with its reason."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "colony")
+            self.sign_in(p, self.A)
+            sid = self.subjects["W"]
+            code = "R-PAGE-" + sid
+            p.keyboard.press("Alt+4")
+            expect(p.locator("#view-colony")).to_be_visible()
+            card = p.locator("#colony-body .card").filter(has=p.get_by_role("heading", name="IACUC protocols"))
+            card.get_by_role("button", name="Add protocol…").click()
+            dlg = p.locator("#dialog")
+            dlg.locator("input").nth(0).fill(code)
+            dlg.locator("input").nth(1).fill("Page check")
+            dlg.locator("input[type=date]").nth(1).fill("2099-01-01")
+            dlg.locator("input").nth(1).press("Control+s")
+            self.wait_toast(p, "Protocol %s added" % code)
+            got = self.sql("SELECT title, expires_on::text, created_by IS NOT NULL FROM lab.protocol WHERE code = %s", (code,))
+            check(got == [("Page check", "2099-01-01", True)], "the protocol was stored as %r" % got)
+            row = card.locator("tr").filter(has=p.get_by_text(code, exact=True))
+            row.get_by_role("button", name="Edit…").click()
+            # someone else changes it while the dialog is open
+            self.sql("UPDATE lab.protocol SET title = 'changed elsewhere' WHERE code = %s", (code,))
+            dlg.locator("input").nth(1).fill("from the page")
+            with p.expect_response(lambda r: r.url.endswith("/api/colony/save") and r.request.method == "POST") as ri:
+                dlg.get_by_role("button", name="Save").click()
+            check(ri.value.status == 409, "a stale change was answered %s" % ri.value.status)
+            expect(dlg.locator(".error")).to_contain_text("has changed since")
+            got = self.sql("SELECT title FROM lab.protocol WHERE code = %s", (code,))
+            check(got == [("changed elsewhere",)], "the stale change was written: %r" % got)
+            dlg.get_by_role("button", name="Cancel").click()
+            expect(row).to_contain_text("changed elsewhere")
+
+            asg = p.locator("#colony-body .card").filter(has=p.get_by_role("heading", name="Animals on protocols"))
+            asg.get_by_role("button", name="Assign a protocol…").click()
+            dlg.locator("input").nth(0).fill(sid)
+            dlg.locator("select").select_option(code)
+            dlg.get_by_role("button", name="Save").click()
+            self.wait_toast(p, "%s is on %s now" % (sid, code))
+            got = self.sql("SELECT protocol_code, assigned_on FROM lab.protocol_assignment_current WHERE subject_id = %s", (sid,))
+            check(got == [(code, None)], "the assignment was stored as %r" % got)
+            arow = asg.locator("tr").filter(has=p.get_by_text(sid, exact=True))
+            arow.get_by_role("button", name="Withdraw…").click()
+            dlg.locator("textarea").fill("page check: wrong animal")
+            dlg.get_by_role("button", name="Withdraw").click()
+            self.wait_toast(p, "withdrawn")
+            got = self.sql("SELECT is_withdrawn, withdrawal_reason FROM lab.protocol_assignment_history "
+                           "WHERE subject_id = %s AND protocol_code = %s", (sid, code))
+            check(got == [(True, "page check: wrong animal")], "the withdrawal was stored as %r" % got)
+        finally:
+            self.close(ctx)
+
     def c_weight_colours(self):
         ctx = self.context()
         try:
@@ -1601,6 +1658,7 @@ class Run:
         ("formula_refused", "c_formula_refused"),
         ("tags", "c_tags"),
         ("baseline_stale_409", "c_baseline_409"),
+        ("colony", "c_colony"),
         ("weight_colours", "c_weight_colours"),
         ("plot", "c_plot"),
         ("keyboard_shortcuts", "c_keyboard_shortcuts"),
