@@ -103,11 +103,12 @@ records, not data files)
 |---|---|
 | CPU | 2 cores |
 | Memory | 4 GB |
-| Disk for the database | 50 GB is generous; growth is on the order of hundreds of MB per year |
+| Disk for the database | 50 GB is generous; growth is about 0.02 GB a year at light use (10 new files a day), 0.05 GB at moderate (30) and 0.16 GB at heavy (100), measured and projected in `performance-estimates.md` |
 | Concurrent connections | Fewer than 20 typical; PostgreSQL's default limit of 100 is sufficient |
 
-A single small VM is adequate. There is no expected performance concern at
-lab scale.
+A single small VM is adequate. What grows faster than the data -- the
+weekly file checks, the live dashboard's page load and one integrity check
+-- is measured and projected in `performance-estimates.md`.
 
 **Accounts (PostgreSQL roles)** — none are created by our schema file. Our
 preference is that IT creates only the first row of the table below and the

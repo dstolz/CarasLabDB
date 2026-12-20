@@ -743,6 +743,38 @@ CREATE TABLE lab.artifact_verification (
         observed_checksum IS NULL OR observed_checksum ~ '^[0-9a-f]+$')
 );
 
+-- Repeats of a check's result. A file checked every week is found, almost
+-- every week, as it was: the same status and the same observed checksum. A
+-- row per check would grow with files x checks, and each repeat says one
+-- thing more than the check it repeats: when the result was seen last. So
+-- lab.fn_record_verification appends a row to lab.artifact_verification
+-- only when a check's result differs from the file's latest one (or is
+-- dated before that result was last seen), and otherwise counts the check
+-- here, against the log row whose result it repeats: how many checks
+-- repeated it (n_repeats), and the latest of them, by whom and as which
+-- login. Every change of a file's result stays a row of the log, with the
+-- time it was first seen (verified_at) and here the time it was last seen,
+-- so the interval in which a file went bad (between its last 'ok' and its
+-- first 'mismatch' or 'missing') is kept. What is not kept is the time of
+-- each check in between. A raw INSERT into lab.artifact_verification is
+-- still a check, appended as it always was.
+--
+-- Mutable, but only forward (trg_verification_repeat_guard): a row counts
+-- one repeat when it is made, one more at each change, its latest time never
+-- goes back, the log row it counts against never changes, nothing is
+-- deleted, and the login is the database's. Not in lab.row_history: each
+-- change is one more repeat of a result already recorded, and a history row
+-- for each would be the row per check this table exists to avoid.
+CREATE TABLE lab.artifact_verification_repeat (
+    verification_id     bigint PRIMARY KEY
+                            REFERENCES lab.artifact_verification(verification_id),
+    n_repeats           integer NOT NULL CHECK (n_repeats > 0),
+    last_verified_at    timestamptz NOT NULL,
+    last_verified_by    uuid REFERENCES lab.person(person_id),
+    -- Login that made the latest repeat (trg_verification_repeat_guard).
+    last_verified_login text
+);
+
 -- ---------------------------------------------------------------------------
 -- Retractions
 -- ---------------------------------------------------------------------------
@@ -1500,10 +1532,11 @@ CREATE INDEX ix_artifact_checksum ON lab.artifact (checksum);
 CREATE INDEX ix_event_input_artifact ON lab.event_input (artifact_id);
 CREATE INDEX ix_analysis_params_gin  ON lab.analysis_event USING gin (parameters);
 
--- artifact_verification is the fastest-growing table in the schema (one row per
--- artifact per integrity sweep) and is almost always read as "latest check for
--- this artifact" -- which is exactly what the dashboard's per-artifact lateral
--- in web/live/lab_data.sql does. Without this it is a sequential scan of the
+-- artifact_verification grows with every change of a file's result (one row
+-- per file and change, lab.fn_record_verification; a raw INSERT adds one per
+-- check) and is almost always read as "latest check for this artifact" --
+-- which is exactly what the dashboard's per-artifact lateral in
+-- web/live/lab_data.sql does. Without this it is a sequential scan of the
 -- whole verification log per artifact, i.e. quadratic in database size.
 CREATE INDEX ix_artifact_verification_artifact
     ON lab.artifact_verification (artifact_id, verified_at DESC);
@@ -2000,6 +2033,69 @@ $$;
 CREATE TRIGGER trg_verification_observed
     BEFORE INSERT ON lab.artifact_verification
     FOR EACH ROW EXECUTE FUNCTION lab.fn_verification_observed();
+
+-- lab.artifact_verification_repeat moves only forward (see the table): a
+-- repeat is counted once, its time is no earlier than the check it repeats
+-- and no later than five minutes ahead of the database's clock (as
+-- trg_verification_not_future holds a check), each change adds exactly one
+-- repeat no earlier than the latest one, the log row it counts against
+-- never changes, and no row is deleted. The login is stamped and the person
+-- filled in as lab.fn_stamp_login does for the log.
+CREATE OR REPLACE FUNCTION lab.fn_verification_repeat_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_first timestamptz;
+BEGIN
+    IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+        RAISE EXCEPTION '% on lab.artifact_verification_repeat is not allowed: a repeat of a '
+                        'check is never taken back.', TG_OP;
+    END IF;
+    IF NEW.last_verified_at > clock_timestamp() + interval '5 minutes' THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'check_violation',
+            MESSAGE = format('verified_at %s is in the future: the database''s clock reads %s',
+                             NEW.last_verified_at, clock_timestamp()),
+            HINT    = 'A check is dated when it was made. Check the clock of the computer '
+                      'that made it.';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.n_repeats <> 1 THEN
+            RAISE EXCEPTION USING
+                ERRCODE = 'check_violation',
+                MESSAGE = format('the first repeat of check %s counts 1, not %s',
+                                 NEW.verification_id, NEW.n_repeats);
+        END IF;
+        SELECT v.verified_at INTO v_first
+        FROM lab.artifact_verification v WHERE v.verification_id = NEW.verification_id;
+        IF FOUND AND NEW.last_verified_at < v_first THEN
+            RAISE EXCEPTION USING
+                ERRCODE = 'check_violation',
+                MESSAGE = format('a repeat of check %s dated %s is earlier than the check (%s)',
+                                 NEW.verification_id, NEW.last_verified_at, v_first);
+        END IF;
+    ELSE
+        IF NEW.verification_id <> OLD.verification_id
+           OR NEW.n_repeats <> OLD.n_repeats + 1
+           OR NEW.last_verified_at < OLD.last_verified_at THEN
+            RAISE EXCEPTION USING
+                ERRCODE = 'check_violation',
+                MESSAGE = format('a change of the repeats of check %s must add one repeat no '
+                                 'earlier than %s', OLD.verification_id, OLD.last_verified_at),
+                HINT    = 'Record checks with lab.fn_record_verification.';
+        END IF;
+    END IF;
+    NEW.last_verified_login := session_user;
+    NEW.last_verified_by := coalesce(NEW.last_verified_by, lab.fn_current_person());
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_verification_repeat_guard
+    BEFORE INSERT OR UPDATE OR DELETE ON lab.artifact_verification_repeat
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_verification_repeat_guard();
+
+CREATE TRIGGER trg_verification_repeat_no_truncate
+    BEFORE TRUNCATE ON lab.artifact_verification_repeat
+    FOR EACH STATEMENT EXECUTE FUNCTION lab.fn_verification_repeat_guard();
 
 -- The provenance graph must stay acyclic. An event that consumes an artifact
 -- derived from its own output (most simply, the artifact it produced) makes
@@ -3929,22 +4025,131 @@ CREATE VIEW lab.artifact_version AS
 -- check was made (verified_at, then the row inserted last); no check is dated
 -- more than five minutes ahead of the database's clock
 -- (trg_verification_not_future), so none can hold the place against the
--- checks made after it.
+-- checks made after it. A result repeated since it was recorded
+-- (lab.artifact_verification_repeat) was last seen at its latest repeat:
+-- verified_at and verified_by are then that repeat's, result_since is when
+-- the result was first seen (the log row's verified_at), and n_checks counts
+-- the checks that found it (1 + its repeats).
 CREATE VIEW lab.artifact_verification_latest AS
     SELECT a.artifact_id, v.verification_id, v.verified_artifact_id,
-           v.verified_at, v.verified_by, v.status, v.observed_checksum
+           v.verified_at, v.verified_by, v.status, v.observed_checksum,
+           v.result_since, v.n_checks
     FROM lab.artifact a
     JOIN LATERAL (
         SELECT av.verification_id, av.artifact_id AS verified_artifact_id,
-               av.verified_at, av.verified_by, av.status, av.observed_checksum
+               greatest(av.verified_at, r.last_verified_at) AS verified_at,
+               CASE WHEN r.last_verified_at >= av.verified_at THEN r.last_verified_by
+                    ELSE av.verified_by END AS verified_by,
+               av.status, av.observed_checksum,
+               av.verified_at AS result_since,
+               1 + coalesce(r.n_repeats, 0) AS n_checks
         FROM lab.artifact f
         JOIN lab.artifact_verification av ON av.artifact_id = f.artifact_id
+        LEFT JOIN lab.artifact_verification_repeat r ON r.verification_id = av.verification_id
         WHERE f.storage_root_id = a.storage_root_id
           AND f.relative_path   = a.relative_path
           AND f.checksum        = a.checksum
-        ORDER BY av.verified_at DESC, av.verification_id DESC
+        ORDER BY greatest(av.verified_at, r.last_verified_at) DESC, av.verification_id DESC
         LIMIT 1
     ) v ON true;
+
+-- The check log as it is read: every lab.artifact_verification row (a result
+-- of a check, with when and by whom it was first found) with its repeats
+-- (lab.artifact_verification_repeat): n_checks counts the checks that found
+-- the result (1 + its repeats), and last_verified_at / last_verified_by /
+-- last_verified_login are those of the latest of them (the row's own when it
+-- was never repeated). A client's history of a file's checks reads this view,
+-- so a repeated result is never shown as if it had been checked only once.
+CREATE VIEW lab.artifact_verification_history AS
+    SELECT av.*,
+           1 + coalesce(r.n_repeats, 0) AS n_checks,
+           CASE WHEN r.verification_id IS NULL THEN av.verified_at
+                ELSE r.last_verified_at END AS last_verified_at,
+           CASE WHEN r.verification_id IS NULL THEN av.verified_by
+                ELSE r.last_verified_by END AS last_verified_by,
+           CASE WHEN r.verification_id IS NULL THEN av.verified_login
+                ELSE r.last_verified_login END AS last_verified_login
+    FROM lab.artifact_verification av
+    LEFT JOIN lab.artifact_verification_repeat r ON r.verification_id = av.verification_id;
+
+-- The write path of a check of a file (lab.artifact_verification_repeat):
+--
+--     SELECT * FROM lab.fn_record_verification(artifact_id, 'ok', observed_sha256);
+--
+-- appends a row to lab.artifact_verification when the result (status and
+-- observed checksum, lower-cased as the log stores it) differs from the
+-- latest result of the artifact's file (lab.artifact_verification_latest,
+-- across every row describing the file), when the file has no check yet, or
+-- when the check is dated before the latest result was last seen (an old
+-- check sent late is kept as it was made). Otherwise it counts the check as
+-- a repeat of that result. p_verified_at defaults to now(); p_by to the
+-- person mapped to the login. Returns the log row's verification_id and
+-- outcome 'recorded' (a new row) or 'repeated'. The log's own rules (a time
+-- at most five minutes ahead, a status that agrees with the observed
+-- checksum) hold for both: a new row goes through the log's triggers, and a
+-- repeat has the result of a row that did. Takes a lock per file, so two
+-- checks of one file at once are counted one after the other.
+CREATE OR REPLACE FUNCTION lab.fn_record_verification(
+    p_artifact_id       uuid,
+    p_status            text,
+    p_observed_checksum text DEFAULT NULL,
+    p_verified_at       timestamptz DEFAULT NULL,
+    p_by                uuid DEFAULT NULL,
+    OUT verification_id bigint,
+    OUT outcome         text
+)
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    v_root   smallint;
+    v_path   text;
+    v_sum    text;
+    v_at     timestamptz := coalesce(p_verified_at, now());
+    v_obs    text := lower(btrim(p_observed_checksum));
+    v_latest record;
+BEGIN
+    SELECT a.storage_root_id, a.relative_path, a.checksum INTO v_root, v_path, v_sum
+    FROM lab.artifact a WHERE a.artifact_id = p_artifact_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'foreign_key_violation',
+            MESSAGE = format('artifact %s does not exist', p_artifact_id);
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(
+        concat_ws(':', 'lab.artifact_verification', v_root, v_path, v_sum), 0));
+
+    SELECT av.verification_id AS id, av.status, av.observed_checksum,
+           greatest(av.verified_at, r.last_verified_at) AS seen_at
+    INTO v_latest
+    FROM lab.artifact f
+    JOIN lab.artifact_verification av ON av.artifact_id = f.artifact_id
+    LEFT JOIN lab.artifact_verification_repeat r ON r.verification_id = av.verification_id
+    WHERE f.storage_root_id = v_root AND f.relative_path = v_path AND f.checksum = v_sum
+    ORDER BY greatest(av.verified_at, r.last_verified_at) DESC, av.verification_id DESC
+    LIMIT 1;
+
+    IF FOUND AND v_latest.status = p_status
+       AND v_latest.observed_checksum IS NOT DISTINCT FROM v_obs
+       AND v_at >= v_latest.seen_at THEN
+        INSERT INTO lab.artifact_verification_repeat AS r
+            (verification_id, n_repeats, last_verified_at, last_verified_by)
+        VALUES (v_latest.id, 1, v_at, p_by)
+        ON CONFLICT (verification_id) DO UPDATE
+            SET n_repeats        = r.n_repeats + 1,
+                last_verified_at = EXCLUDED.last_verified_at,
+                last_verified_by = EXCLUDED.last_verified_by;
+        verification_id := v_latest.id;
+        outcome := 'repeated';
+        RETURN;
+    END IF;
+
+    INSERT INTO lab.artifact_verification (artifact_id, status, observed_checksum, verified_at,
+                                           verified_by)
+    VALUES (p_artifact_id, p_status, v_obs, v_at, p_by)
+    RETURNING artifact_verification.verification_id INTO verification_id;
+    outcome := 'recorded';
+END;
+$$;
 
 -- The latest disposition of each artifact row's file, by file like the
 -- verifications above: every row describing (root, path, checksum) shares it.

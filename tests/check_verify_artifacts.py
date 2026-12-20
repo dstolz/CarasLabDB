@@ -228,6 +228,25 @@ with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as empt
                 (bad,))
     if cur.fetchone()[0] != "ok":
         fail("a later ok check did not become the file's latest verification: %s" % out)
+    # Only changes of a result are rows of the log: the files found as before
+    # are counted as repeats of their latest result, the repaired one is a
+    # new row (lab.fn_record_verification).
+    if "1 new result(s) recorded, 3 repeated a file's latest result" not in out:
+        fail("the second run's results were counted as: %s" % out)
+    cur.execute("SELECT v.artifact_id::text, count(*), max(r.n_repeats) "
+                "FROM lab.artifact_verification v JOIN lab.artifact a USING (artifact_id) "
+                "LEFT JOIN lab.artifact_verification_repeat r USING (verification_id) "
+                "WHERE a.produced_by_event_id = %s GROUP BY 1", (event_id,))
+    got = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+    want = {good: (1, 1), bad: (2, None), gone: (1, 1), fixed: (1, 1)}
+    if got != want:
+        fail("log rows and repeats per file after the second run are %s, expected %s"
+             % (got, want))
+    cur.execute("SELECT artifact_id::text, n_checks FROM lab.artifact_verification_latest "
+                "WHERE artifact_id = ANY (%s::uuid[])", ([good, bad, gone, fixed],))
+    checks = dict(cur.fetchall())
+    if checks != {good: 2, bad: 1, gone: 2, fixed: 2}:
+        fail("n_checks of the latest results are %s" % checks)
 
     # A database error after the start stops the run with exit 2 and a message,
     # not a traceback (exit 1 would read as "a file is missing or mismatched").

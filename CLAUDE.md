@@ -371,7 +371,9 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `--report-dir` / 2; `--status-dir` writes `schema_drift.json`,
   `caraslabdb-task-status/1`, with a private writer until the shared one),
   `verify_artifacts.py` (hashes the files under mounted storage roots and
-  appends `artifact_verification` rows; needs a login inheriting `lab_rw`;
+  records each check through `lab.fn_record_verification`: a new result is
+  a row of `artifact_verification`, the same result again a repeat; needs a
+  login inheriting `lab_rw`;
   `missing` only for a path not found while its root still looks mounted --
   same device, not empty, looked at again before each `missing` -- any other
   error skips the file, a root that drops skips its remaining files; exit 0
@@ -588,6 +590,22 @@ records:
   checksum and a `mismatch` whose `observed_checksum` is (NULL is allowed
   for `ok`). `trg_artifact_matches_event` requires an
   artifact's subject/session to agree with its producing event's.
+  **A check is recorded through `lab.fn_record_verification`**: a check
+  that finds the file's latest result again (same status and observed
+  checksum, not dated before that result was last seen) is counted in
+  `lab.artifact_verification_repeat` against that result's log row (count,
+  latest time, person, login) instead of appending a row, so the log grows
+  with files and changes of result, not with checks; the view reports
+  `verified_at` / `verified_by` of the latest repeat, `result_since` and
+  `n_checks`; `artifact_verification_history` is the log with each row's
+  `n_checks` and latest check, which the clients' and the MCP server's
+  history reads use. The repeat table is mutable but only forward
+  (`trg_verification_repeat_guard`: one more repeat per change, never an
+  earlier time or another log row, no DELETE / TRUNCATE, login stamped) and
+  is deliberately not in `row_history`. A plain `INSERT` into the log is
+  still a check, appended; the NAS importer's unattended run records its
+  first check of a file that way, since it only adds rows (its statement
+  audit in `tests/check_import_nas_files.py` holds it to SELECT and INSERT).
 - **File and folder names are printable ASCII.** The five path CHECKs
   (`session`, `artifact`, `project_artifact`, `scan_directory`,
   `scan_file`) refuse a character outside space..`~` and the characters
@@ -916,7 +934,7 @@ must be byte-identical to `schema.sql`.
 CarasLabDB-client (MATLAB, Python, R) and the MATLAB app read and write only
 through these, found in their source; renaming or changing one is a change
 the clients must follow (a pull request there). Write paths (functions):
-`lab.fn_record_event`, `fn_tag`, `fn_set_variable`, `fn_unset_variable`,
+`lab.fn_record_event`, `fn_record_verification`, `fn_tag`, `fn_set_variable`, `fn_unset_variable`,
 `fn_define_variable`, `fn_carry_variables` (a file's variables onto its row at
 a new place, on a copy or a move), `fn_retract`, `fn_assign_protocol`,
 `fn_withdraw_protocol_assignment`, `fn_record_observation` (forms entries),
@@ -928,11 +946,13 @@ administrators only). Pure helpers they call: `fn_normalized_path`,
 `fn_check_integrity`, `fn_scan_status`, `fn_protocol_expired`. Views:
 `event_active`, `event_version`, `artifact_active`, `artifact_version`,
 `artifact_present`, `artifact_disposition_latest`,
-`artifact_verification_latest`, `tag_current`, `variable_current`,
+`artifact_verification_latest`, `artifact_verification_history`,
+`tag_current`, `variable_current`,
 `subject_current`, `provenance_edge`, `protocol_assignment_current`,
 `protocol_assignment_history`, `protocol_usage`, `scan_directory_status`,
 `scan_file_latest`. Tables read or inserted directly: `event` and the nine
 detail tables, `artifact`, `event_input`, `artifact_verification`,
+`artifact_verification_repeat`,
 `artifact_disposition`, `session`, `subject`, `project`, `project_member`,
 `project_artifact`, `project_badge`, `person`, `storage_root`, the reference
 tables (`species`, `probe`, `pipeline`, `event_type`, `artifact_role`,

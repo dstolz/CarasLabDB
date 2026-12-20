@@ -4,7 +4,7 @@
 For every present artifact (active, and not recorded in
 lab.artifact_disposition as replaced, moved or deleted) whose storage root is
 mounted on this machine, read the file, compute its checksum with the algorithm the artifact was registered
-with, and append one row to lab.artifact_verification:
+with, and record the check through lab.fn_record_verification:
 
     ok        the file is there and its checksum matches
     mismatch  the file is there and its checksum differs (the observed
@@ -12,6 +12,13 @@ with, and append one row to lab.artifact_verification:
     missing   there is no file at the registered path (the path, or a
               folder on it, is not found, or it is not a regular file), and
               the storage root still looks mounted when that is found
+
+A check whose result (status and observed checksum) is the file's latest
+result is counted as a repeat of it (lab.artifact_verification_repeat: how
+many, and the latest time); a new result appends a row to
+lab.artifact_verification. So a weekly run over unchanged files adds no rows
+to the log, and the log keeps every change of a file's result with the time
+it was first and last seen.
 
 A file that cannot be reached or read for any other reason (permission
 denied, an I/O error, a share that went away) is reported and skipped:
@@ -82,9 +89,8 @@ WHERE (%(older)s::interval IS NULL
 ORDER BY v.verified_at ASC NULLS FIRST, a.artifact_id
 """
 
-INSERT_SQL = """
-INSERT INTO lab.artifact_verification (artifact_id, status, observed_checksum, verified_by)
-VALUES (%s::uuid, %s, %s, %s::uuid)
+RECORD_SQL = """
+SELECT outcome FROM lab.fn_record_verification(%s::uuid, %s, %s, NULL, %s::uuid)
 """
 
 
@@ -254,6 +260,7 @@ def _main(run, argv):
         die("database error: %s" % exc)
 
     counts = {"ok": 0, "mismatch": 0, "missing": 0}
+    outcomes = {"recorded": 0, "repeated": 0}
     skipped_root = 0
     skipped_algo = 0
     skipped_error = 0
@@ -321,7 +328,8 @@ def _main(run, argv):
             if status != "ok":
                 print("%-8s %s  %s:%s" % (status.upper(), artifact_id, root_name, relative_path))
             if not args.dry_run:
-                cur.execute(INSERT_SQL, (artifact_id, status, observed, verified_by))
+                cur.execute(RECORD_SQL, (artifact_id, status, observed, verified_by))
+                outcomes[cur.fetchone()[0]] += 1
             checked += 1
             counts[status] += 1
     except (OSError, db_error) as exc:
@@ -331,6 +339,9 @@ def _main(run, argv):
     lines = ["checked %d file(s): %d ok, %d mismatch, %d missing%s"
              % (checked, counts["ok"], counts["mismatch"], counts["missing"],
                 " (dry run, nothing recorded)" if args.dry_run else "")]
+    if outcomes["recorded"] or outcomes["repeated"]:
+        lines.append("%d new result(s) recorded, %d repeated a file's latest result"
+                     % (outcomes["recorded"], outcomes["repeated"]))
     if skipped_root:
         lines.append("skipped %d artifact(s) on storage roots not given with --root"
                      % skipped_root)
