@@ -27,10 +27,11 @@ CREATE SCHEMA IF NOT EXISTS lab;
 -- One row per applied schema version; the current version is max(version).
 -- This file installs the current version directly; after launch, an existing
 -- database is brought up to date by the scripts in design_docs/migrations/,
--- each of which inserts its own row. Clients (CarasLabDB-client, the MCP server)
--- read max(version) at connect time and warn when it is not the version they
--- were written for -- a client with hard-coded column lists can otherwise
--- return wrong data against a changed schema rather than failing.
+-- each of which inserts its own row. Clients read max(version) at connect
+-- time: CarasLabDB-client refuses a version it was not written for (unless it
+-- is told to go on) and the MCP server warns -- a client with hard-coded
+-- column lists can otherwise return wrong data against a changed schema
+-- rather than failing.
 CREATE TABLE lab.schema_version (
     version     integer PRIMARY KEY,
     applied_at  timestamptz NOT NULL DEFAULT now(),
@@ -192,6 +193,7 @@ CREATE TABLE lab.project_artifact (
             AND relative_path !~ '//'
             AND relative_path !~ '/$'
             AND relative_path !~ '[^\x20-\x7e]'
+            AND relative_path !~ '[. ](/|$)'
             AND relative_path !~ '[<>:"|?*]')
     )
 );
@@ -259,7 +261,11 @@ CREATE TABLE lab.subject (
 --     Windows the first), and case folding differs between platforms and
 --     between PostgreSQL's collations, so one file could be two paths. A
 --     reserved character makes a path no Windows workstation can open. Such
---     a path is refused, never rewritten: the file is renamed on the NAS.
+--     a path is refused, never rewritten: the file is renamed on the NAS;
+--   * no file or folder name that ends in a period or a space. Windows drops
+--     both from the end of a name, so 'REV-1.' and 'REV-1' are one folder to a
+--     Windows workstation and two paths to the UNIQUE constraints; refused,
+--     never rewritten, for the same reason.
 -- trg_*_normalize_path rewrites a path on the way in with
 -- lab.fn_normalized_path (backslashes to '/', the white space at either end,
 -- runs of '/', '.' segments and a trailing '/' removed), so most of these
@@ -299,6 +305,7 @@ CREATE TABLE lab.session (
         AND relative_path !~ '//'
         AND relative_path !~ '/$'
         AND relative_path !~ '[^\x20-\x7e]'
+        AND relative_path !~ '[. ](/|$)'
         AND relative_path !~ '[<>:"|?*]')
 );
 
@@ -517,7 +524,11 @@ CREATE TABLE lab.birth_event (
     -- or sire is not its litter's pair's is reported
     -- (birth_parents_disagree_with_litter).
     litter_id       text REFERENCES lab.litter(litter_id),
-    birth_weight_g  numeric CHECK (birth_weight_g IS NULL OR birth_weight_g > 0),
+    -- NaN and the infinities are not measurements, here and in every numeric
+    -- detail column below: in PostgreSQL NaN sorts above every number, so
+    -- "> 0" alone lets it and Infinity in.
+    birth_weight_g  numeric CHECK (birth_weight_g IS NULL
+                                   OR (birth_weight_g > 0 AND birth_weight_g NOT IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric))),
     CONSTRAINT birth_parents_distinct_ck CHECK (dam_subject_id IS NULL
                                                 OR sire_subject_id IS NULL
                                                 OR dam_subject_id <> sire_subject_id),
@@ -533,9 +544,9 @@ CREATE TABLE lab.surgery_event (
     anesthesia      text,
     target_region   text,
     hemisphere      text CHECK (hemisphere IN ('L','R','bilateral')),
-    stereotax_ap_mm numeric,
-    stereotax_ml_mm numeric,
-    stereotax_dv_mm numeric,
+    stereotax_ap_mm numeric CHECK (stereotax_ap_mm IS NULL OR stereotax_ap_mm NOT IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)),
+    stereotax_ml_mm numeric CHECK (stereotax_ml_mm IS NULL OR stereotax_ml_mm NOT IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)),
+    stereotax_dv_mm numeric CHECK (stereotax_dv_mm IS NULL OR stereotax_dv_mm NOT IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)),
     probe_id        uuid REFERENCES lab.probe(probe_id),
     outcome         text,
     FOREIGN KEY (event_id, event_type)
@@ -550,9 +561,11 @@ CREATE TABLE lab.recording_event (
     probe_id                uuid REFERENCES lab.probe(probe_id),
     modality                text NOT NULL DEFAULT 'ephys'
                                  CHECK (modality IN ('ephys','video','behavior','multimodal')),
-    sample_rate_hz          numeric CHECK (sample_rate_hz IS NULL OR sample_rate_hz > 0),
+    sample_rate_hz          numeric CHECK (sample_rate_hz IS NULL
+                                 OR (sample_rate_hz > 0 AND sample_rate_hz NOT IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric))),
     n_channels              integer CHECK (n_channels IS NULL OR n_channels > 0),
-    duration_s              numeric CHECK (duration_s IS NULL OR duration_s >= 0),
+    duration_s              numeric CHECK (duration_s IS NULL
+                                 OR (duration_s >= 0 AND duration_s NOT IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric))),
     stimulus_protocol       text,
     hardware_config         jsonb CHECK (hardware_config IS NULL
                                          OR jsonb_typeof(hardware_config) = 'object'),
@@ -570,7 +583,8 @@ CREATE TABLE lab.behavior_event (
     -- Deliberately only bounded below: labs record performance as either a
     -- proportion (0-1) or a percentage (0-100), so an upper bound would reject
     -- one convention or the other. Pick one per task and keep it consistent.
-    performance      numeric CHECK (performance IS NULL OR performance >= 0),
+    performance      numeric CHECK (performance IS NULL
+                          OR (performance >= 0 AND performance NOT IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric))),
     reward           text,
     FOREIGN KEY (event_id, event_type)
         REFERENCES lab.event(event_id, event_type)
@@ -581,8 +595,10 @@ CREATE TABLE lab.husbandry_event (
     event_type    text NOT NULL DEFAULT 'husbandry' CHECK (event_type = 'husbandry'),
     measure       text NOT NULL CHECK (btrim(measure) <> ''),
                                  -- 'weight','health_check','water_restriction',...
-    weight_g      numeric CHECK (weight_g IS NULL OR weight_g > 0),
-    water_ml      numeric CHECK (water_ml IS NULL OR water_ml >= 0),
+    weight_g      numeric CHECK (weight_g IS NULL
+                       OR (weight_g > 0 AND weight_g NOT IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric))),
+    water_ml      numeric CHECK (water_ml IS NULL
+                       OR (water_ml >= 0 AND water_ml NOT IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric))),
     health_status text,
     FOREIGN KEY (event_id, event_type)
         REFERENCES lab.event(event_id, event_type)
@@ -705,6 +721,7 @@ CREATE TABLE lab.artifact (
         AND relative_path !~ '//'
         AND relative_path !~ '/$'
         AND relative_path !~ '[^\x20-\x7e]'
+        AND relative_path !~ '[. ](/|$)'
         AND relative_path !~ '[<>:"|?*]')
 );
 CREATE UNIQUE INDEX uq_artifact_supersedes
@@ -1316,6 +1333,7 @@ CREATE TABLE lab.scan_directory (
         AND relative_path !~ '//'
         AND relative_path !~ '/$'
         AND relative_path !~ '[^\x20-\x7e]'
+        AND relative_path !~ '[. ](/|$)'
         AND relative_path !~ '[<>:"|?*]')
 );
 -- One directory, one row, among those that are searched. lower(): an SMB
@@ -1464,6 +1482,7 @@ CREATE TABLE lab.scan_file (
         AND relative_path !~ '//'
         AND relative_path !~ '/$'
         AND relative_path !~ '[^\x20-\x7e]'
+        AND relative_path !~ '[. ](/|$)'
         AND relative_path !~ '[<>:"|?*]')
 );
 
@@ -1603,6 +1622,38 @@ CREATE INDEX ix_protocol_assignment_subject
     ON lab.protocol_assignment (subject_id, assignment_id DESC);
 CREATE INDEX ix_protocol_assignment_protocol ON lab.protocol_assignment (protocol_code);
 CREATE INDEX ix_birth_event_litter ON lab.birth_event (litter_id) WHERE litter_id IS NOT NULL;
+
+-- ---------------------------------------------------------------------------
+-- Rules decided under a lock need READ COMMITTED
+-- ---------------------------------------------------------------------------
+-- Every rule below that a constraint cannot hold (one current value in a
+-- single-valued tag namespace, one active row per file, a file present or
+-- not, an acyclic graph, the same record sent twice, ...) is decided the same
+-- way: take a transaction-level advisory lock, then read what the other
+-- transactions have committed. That is sound only when the read after the
+-- lock sees those commits, which is READ COMMITTED, PostgreSQL's default. In
+-- a REPEATABLE READ or SERIALIZABLE transaction every read uses the snapshot
+-- taken at the transaction's first statement: a writer that waited for the
+-- lock would still not see what the lock's previous holder wrote, and the
+-- rule would pass in silence (two current tags of one immutable namespace,
+-- which nothing can repair afterwards). So each of those functions calls this
+-- before it takes its lock, and a write in such a transaction is refused.
+-- Reading in one (a backup's snapshot, a report) is unaffected: only the
+-- write paths call it.
+CREATE OR REPLACE FUNCTION lab.fn_require_read_committed() RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'feature_not_supported',
+            MESSAGE = format('this write cannot be checked in a %s transaction',
+                             upper(current_setting('transaction_isolation'))),
+            DETAIL  = 'The rule is decided under a lock from what other transactions have '
+                      'committed, which a snapshot taken before the lock does not show.',
+            HINT    = 'Write in a READ COMMITTED transaction, the default.';
+    END IF;
+END;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- Immutability + validation triggers
@@ -1813,6 +1864,7 @@ BEGIN
     IF NEW.supersedes IS NULL THEN
         RETURN NEW;
     END IF;
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.supersedes', 'event', NEW.supersedes), 0));
     SELECT event_type INTO old_type FROM lab.event WHERE event_id = NEW.supersedes;
@@ -1934,6 +1986,7 @@ BEGIN
     -- concurrent transactions each see no duplicate and both commit. The lock
     -- is released at the end of the transaction; the check below then runs
     -- on a fresh snapshot and sees what the other transaction committed.
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.artifact', NEW.storage_root_id, NEW.relative_path, NEW.checksum), 0));
     SELECT a.artifact_id INTO dup
@@ -2141,6 +2194,7 @@ BEGIN
         IF NEW.supersedes IS NULL THEN
             RETURN NEW;
         END IF;
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended('lab.event_input', 0));
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.supersedes', 'artifact', NEW.supersedes), 0));
@@ -2159,6 +2213,7 @@ BEGIN
         RETURN NEW;
     END IF;
 
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended('lab.event_input', 0));
     IF EXISTS (SELECT 1 FROM lab.fn_artifact_lineage(NEW.artifact_id, 'up', false) l
                WHERE l.event_id = NEW.event_id)
@@ -2181,16 +2236,22 @@ CREATE TRIGGER trg_artifact_acyclic
     BEFORE INSERT ON lab.artifact
     FOR EACH ROW EXECUTE FUNCTION lab.fn_forbid_provenance_cycle();
 
--- The one canonical spelling of a tag: lower case, no surrounding whitespace,
--- and a bare tag (no colon) placed in the reserved 'tag' namespace. Nothing
--- else is rewritten -- a space, a second colon or an illegal character is
--- left for the CHECKs on lab.tag to reject. Every trigger and function that
--- takes a tag from a caller goes through this, so 'Auditory_Cortex',
--- 'auditory_cortex' and 'tag:auditory_cortex' are one tag everywhere.
+-- The one canonical spelling of a tag: the ASCII letters A-Z in lower case,
+-- no surrounding spaces, and a bare tag (no colon) placed in the reserved
+-- 'tag' namespace. Nothing else is rewritten -- a space, a second colon or an
+-- illegal character is left for the CHECKs on lab.tag to reject -- and
+-- nothing outside ASCII is folded: lower() follows the database's collation
+-- (lower('İ') is 'i' under one and two characters under another, and the
+-- Kelvin sign becomes 'k'), so a tag typed with such a letter would become an
+-- ASCII tag on one server and be refused on another (lab.fn_canonical_variable
+-- has the same rule for names). Every trigger and function that takes a tag
+-- from a caller goes through this, so 'Auditory_Cortex', 'auditory_cortex' and
+-- 'tag:auditory_cortex' are one tag everywhere.
 CREATE OR REPLACE FUNCTION lab.fn_canonical_tag(p_tag text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT CASE WHEN position(':' IN t) > 0 THEN t ELSE 'tag:' || t END
-    FROM (SELECT lower(btrim(p_tag)) AS t) s;
+    FROM (SELECT translate(btrim(p_tag), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                           'abcdefghijklmnopqrstuvwxyz') AS t) s;
 $$;
 
 -- Canonicalise tags on the way in. On lab.tag the namespace and value columns
@@ -2201,8 +2262,10 @@ CREATE OR REPLACE FUNCTION lab.fn_normalize_tag() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF TG_TABLE_NAME = 'tag' THEN
-        NEW.namespace := lower(btrim(NEW.namespace));
-        NEW.value     := lower(btrim(NEW.value));
+        NEW.namespace := translate(btrim(NEW.namespace), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                                   'abcdefghijklmnopqrstuvwxyz');
+        NEW.value     := translate(btrim(NEW.value), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                                   'abcdefghijklmnopqrstuvwxyz');
         IF NEW.tag IS NULL AND NEW.namespace IS NOT NULL AND NEW.value IS NOT NULL THEN
             NEW.tag := NEW.namespace || ':' || NEW.value;
         END IF;
@@ -2281,6 +2344,7 @@ BEGIN
     IF NEW.mutability IS DISTINCT FROM OLD.mutability
        OR NEW.cardinality IS DISTINCT FROM OLD.cardinality
        OR NOT (NEW.applies_to @> OLD.applies_to) THEN
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.tag_namespace', OLD.namespace), 0));
         IF EXISTS (SELECT 1 FROM lab.tag_assignment ta
@@ -2351,6 +2415,7 @@ BEGIN
 
     -- One writer at a time per (entity, namespace); every check below then
     -- runs on a snapshot that includes what the previous writer committed.
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.tag', NEW.entity_kind, v_eid, split_part(NEW.tag, ':', 1)), 0));
     PERFORM pg_advisory_xact_lock_shared(hashtextextended(
@@ -2610,7 +2675,8 @@ BEGIN
 END;
 $$;
 
--- A subject id and a project name are written as they are stored into the
+-- A subject id, a project name and a person's name (the "Entered by" of an
+-- entry) are written as they are stored into the
 -- cells of the forms' CSV files (web/forms/csv_export.py), so they are held
 -- to the spreadsheet-formula rule of the entries' text, lab.fn_formula_problem:
 -- a new or changed one that a spreadsheet would run as a formula is refused
@@ -2634,6 +2700,10 @@ BEGIN
         v_what  := 'project name';
         v_value := NEW.name;
         v_old   := CASE WHEN TG_OP = 'UPDATE' THEN OLD.name END;
+    ELSIF TG_TABLE_SCHEMA = 'lab' AND TG_TABLE_NAME = 'person' THEN
+        v_what  := 'person name';
+        v_value := NEW.full_name;
+        v_old   := CASE WHEN TG_OP = 'UPDATE' THEN OLD.full_name END;
     ELSE
         RAISE EXCEPTION 'lab.fn_name_formula_guard is not defined for table %.%',
             TG_TABLE_SCHEMA, TG_TABLE_NAME;
@@ -2658,6 +2728,10 @@ CREATE TRIGGER trg_subject_formula_guard
 
 CREATE TRIGGER trg_project_formula_guard
     BEFORE INSERT OR UPDATE OF name ON lab.project
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_name_formula_guard();
+
+CREATE TRIGGER trg_person_formula_guard
+    BEFORE INSERT OR UPDATE OF full_name ON lab.person
     FOR EACH ROW EXECUTE FUNCTION lab.fn_name_formula_guard();
 
 CREATE TRIGGER trg_subject_id_guard
@@ -2746,6 +2820,7 @@ BEGIN
     IF NEW.value_type IS DISTINCT FROM OLD.value_type
        OR NEW.units IS DISTINCT FROM OLD.units
        OR NOT (NEW.applies_to @> OLD.applies_to) THEN
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.variable_definition', OLD.name), 0));
         IF EXISTS (SELECT 1 FROM lab.variable_value v WHERE v.variable = OLD.name) THEN
@@ -2794,8 +2869,10 @@ CREATE TRIGGER trg_variable_guard
 CREATE OR REPLACE FUNCTION lab.fn_variable_value_policy() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_var lab.variable%ROWTYPE;
-    v_eid text;
+    v_var  lab.variable%ROWTYPE;
+    v_eid  text;
+    v_next text;
+    v_problem text;
 BEGIN
     NEW.variable := lab.fn_canonical_variable(NEW.variable);
     v_eid := CASE NEW.entity_kind
@@ -2810,6 +2887,7 @@ BEGIN
         RETURN NEW;
     END IF;
 
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock_shared(hashtextextended(
         concat_ws(':', 'lab.variable_definition', NEW.variable), 0));
     SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = NEW.variable;
@@ -2824,6 +2902,37 @@ BEGIN
             v_var.name, array_to_string(v_var.applies_to, ', '), NEW.entity_kind;
     END IF;
 
+    -- A value belongs to the version in force. A correction copies the
+    -- values of the row it replaces onto the new row when it is inserted
+    -- (trg_event_carry_variables / trg_artifact_carry_variables); one written
+    -- to the old row after that would be stored and never read again, so it
+    -- is refused. The lock is the one a correction of the row holds to the
+    -- end of its transaction (taken shared here: two values at once do not
+    -- wait for each other), so a value is either written before the
+    -- correction copies it or refused after the correction commits.
+    IF NEW.entity_kind IN ('event', 'artifact') THEN
+        PERFORM lab.fn_require_read_committed();
+        PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+            concat_ws(':', 'lab.supersedes', NEW.entity_kind, v_eid), 0));
+        IF NEW.entity_kind = 'event' THEN
+            SELECT s.event_id::text INTO v_next FROM lab.event s
+            WHERE s.supersedes = NEW.event_id;
+        ELSE
+            SELECT s.artifact_id::text INTO v_next FROM lab.artifact s
+            WHERE s.supersedes = NEW.artifact_id;
+        END IF;
+        IF v_next IS NOT NULL THEN
+            RAISE EXCEPTION USING
+                ERRCODE = 'check_violation',
+                MESSAGE = format('%s %s was corrected by %s: variable %s cannot be changed on '
+                                 'the version it replaced', NEW.entity_kind, v_eid, v_next,
+                                 NEW.variable),
+                HINT    = format('Set it on the current version (lab.fn_%s_current).',
+                                 NEW.entity_kind);
+        END IF;
+    END IF;
+
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.variable', NEW.entity_kind, v_eid, NEW.variable), 0));
     NEW.value_id := nextval(pg_get_serial_sequence('lab.variable_value', 'value_id'));
@@ -2843,6 +2952,23 @@ BEGIN
     END IF;
     IF v_var.value_type = 'text' AND NEW.value_text IS NULL THEN
         RAISE EXCEPTION 'variable % holds text, not a number', v_var.name;
+    END IF;
+    -- The text values of a form entry, its note included, are written into
+    -- the cells of the forms' CSV files: one a spreadsheet would run as a
+    -- formula is refused whichever way it is written
+    -- (lab.fn_record_observation and lab.fn_set_entry_note refuse it first,
+    -- naming the field; this holds lab.fn_set_variable and a raw INSERT to
+    -- the same rule).
+    IF NEW.entity_kind = 'event' AND NEW.value_text IS NOT NULL THEN
+        v_problem := lab.fn_formula_problem(NEW.value_text);
+        IF v_problem IS NOT NULL
+           AND EXISTS (SELECT 1 FROM lab.event e
+                       WHERE e.event_id = NEW.event_id AND e.event_type = 'observation') THEN
+            RAISE EXCEPTION USING
+                ERRCODE = 'check_violation',
+                MESSAGE = format('variable %s of entry %s %s', NEW.variable, v_eid, v_problem),
+                HINT    = 'An entry''s text is copied into the cells of the forms'' CSV files.';
+        END IF;
     END IF;
     RETURN NEW;
 END;
@@ -2931,6 +3057,7 @@ DECLARE
     v_detail   text;
 BEGIN
     NEW.form_name := lab.fn_canonical_variable(NEW.form_name);
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.form_version', NEW.form_name), 0));
     PERFORM pg_advisory_xact_lock_shared(hashtextextended(
@@ -3083,6 +3210,7 @@ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_next uuid;
 BEGIN
     IF NEW.entity_kind = 'event' AND NEW.event_id IS NOT NULL THEN
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.supersedes', 'event', NEW.event_id), 0));
         SELECT s.event_id INTO v_next FROM lab.event s WHERE s.supersedes = NEW.event_id;
@@ -3095,6 +3223,7 @@ BEGIN
             RAISE EXCEPTION 'event % is already retracted', NEW.event_id;
         END IF;
     ELSIF NEW.entity_kind = 'artifact' AND NEW.artifact_id IS NOT NULL THEN
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.supersedes', 'artifact', NEW.artifact_id), 0));
         SELECT s.artifact_id INTO v_next FROM lab.artifact s WHERE s.supersedes = NEW.artifact_id;
@@ -3136,6 +3265,7 @@ BEGIN
                                                              'disposition_id'));
         RETURN NEW;     -- the foreign key reports it
     END IF;
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.artifact_disposition', v_file.storage_root_id,
                   v_file.relative_path, v_file.checksum), 0));
@@ -3217,6 +3347,7 @@ BEGIN
     IF NOT FOUND THEN
         RETURN NEW;     -- the foreign key reports it
     END IF;
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended('lab.artifact_copy', 0));
 
     IF v_copy.checksum <> v_source.checksum
@@ -3347,6 +3478,7 @@ BEGIN
            OR NEW.relative_path IS DISTINCT FROM OLD.relative_path
            OR NEW.layout IS DISTINCT FROM OLD.layout
            OR NEW.time_zone IS DISTINCT FROM OLD.time_zone THEN
+            PERFORM lab.fn_require_read_committed();
             PERFORM pg_advisory_xact_lock(hashtextextended(
                 concat_ws(':', 'lab.scan_run', OLD.scan_directory_id), 0));
             IF EXISTS (SELECT 1 FROM lab.scan_run r
@@ -3373,6 +3505,7 @@ BEGIN
     END IF;
 
     IF NEW.mode <> 'off' THEN
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.scan_directory', NEW.storage_root_id), 0));
         v_mine := lower(NEW.relative_path);
@@ -3425,6 +3558,7 @@ CREATE TRIGGER trg_scan_directory_policy
 CREATE OR REPLACE FUNCTION lab.fn_scan_run_policy() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock_shared(hashtextextended(
         concat_ws(':', 'lab.scan_run', NEW.scan_directory_id), 0));
     NEW.scan_run_id := nextval(pg_get_serial_sequence('lab.scan_run', 'scan_run_id'));
@@ -3472,6 +3606,7 @@ BEGIN
     SELECT r.scan_directory_id INTO v_directory
     FROM lab.scan_run r WHERE r.scan_run_id = NEW.scan_run_id;
     IF FOUND THEN
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.scan_file', v_directory), 0));
     END IF;
@@ -3517,6 +3652,7 @@ DECLARE
     v_current_on   date;
 BEGIN
     IF NEW.subject_id IS NOT NULL THEN
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.protocol_assignment', NEW.subject_id), 0));
     END IF;
@@ -3584,6 +3720,7 @@ BEGIN
     SELECT a.subject_id INTO v_subject
     FROM lab.protocol_assignment a WHERE a.assignment_id = NEW.assignment_id;
     IF v_subject IS NOT NULL THEN
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.protocol_assignment', v_subject), 0));
     END IF;
@@ -3925,6 +4062,7 @@ BEGIN
     IF v_design NOT BETWEEN 0 AND 276479 THEN
         RAISE EXCEPTION 'badge design % is not one of 0 to 276479', v_design;
     END IF;
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended('lab.project_badge', 0));
     SELECT b.design_no INTO v_current FROM lab.project_badge b WHERE b.project_id = p_project_id;
     IF v_design IS NULL THEN
@@ -4115,6 +4253,7 @@ BEGIN
             ERRCODE = 'foreign_key_violation',
             MESSAGE = format('artifact %s does not exist', p_artifact_id);
     END IF;
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.artifact_verification', v_root, v_path, v_sum), 0));
 
@@ -4706,6 +4845,13 @@ BEGIN
         SELECT n.* INTO v_ns FROM lab.tag_namespace n
         WHERE n.namespace = split_part(v_tag, ':', 1);
         IF v_ns.cardinality = 'single' AND v_ns.mutability = 'mutable' THEN
+            -- The lock trg_tag_assignment_policy takes for this entity and
+            -- namespace, taken before the current value is read: read first,
+            -- two replacements at once would both find the same old tag and
+            -- the second would be refused for removing a tag already gone.
+            PERFORM lab.fn_require_read_committed();
+            PERFORM pg_advisory_xact_lock(hashtextextended(
+                concat_ws(':', 'lab.tag', p_kind, v_id, v_ns.namespace), 0));
             FOR v_old IN
                 SELECT c.tag FROM lab.tag_current c
                 WHERE c.entity_kind = p_kind AND c.entity_id = v_id
@@ -5056,6 +5202,7 @@ BEGIN
     -- The units are compared under the lock trg_variable_value_policy takes
     -- (shared, per variable), so that an edit of the definition cannot come
     -- between the comparison and the value.
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock_shared(hashtextextended(
         concat_ws(':', 'lab.variable_definition', v_name), 0));
     SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = v_name;
@@ -5947,6 +6094,7 @@ BEGIN
             HINT    = 'Use words of the ASCII letters a-z, digits, _ or -, separated by single '
                       'spaces and starting with a letter, at most 63 characters: daily check';
     END IF;
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.form_version', v_name), 0));
 
@@ -6050,6 +6198,7 @@ BEGIN
             MESSAGE = format('form %s is retired', v_name),
             HINT    = 'Clear its retired_at to use it again.';
     END IF;
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.subject_form', p_subject_id, v_project, v_name), 0));
     SELECT sf.subject_form_id, sf.retired_at INTO v_id, v_retired
@@ -6270,6 +6419,7 @@ BEGIN
     IF p_attributes IS NOT NULL AND jsonb_typeof(p_attributes) <> 'object' THEN
         RAISE EXCEPTION 'the attributes must be a JSON object';
     END IF;
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.observation', p_event_id), 0));
 
@@ -6319,6 +6469,7 @@ BEGIN
         -- One change of an entry at a time: the lock lab.fn_set_entry_note and
         -- lab.fn_set_entry_tags take on the entry they change. Whether it has
         -- been corrected, and what the correction carries, is read after it.
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.observation', p_supersedes), 0));
         SELECT o.subject_form_id, o.form_version INTO v_old_sf, v_version
@@ -6544,7 +6695,13 @@ $$;
 -- trg_event_input_acyclic (when there are inputs); then the file locks of
 -- trg_artifact_unique_active and trg_artifact_disposition_policy for every
 -- file the record names, sorted by key. The triggers take the same locks again
--- as they fire, which costs nothing. A column holds every digit it is given:
+-- as they fire, which costs nothing. The order holds between calls of this
+-- function. A transaction that inserts several lab.artifact rows itself, one
+-- statement after the other, holds the first file's lock while it asks for
+-- the next: against a record that names the same files it waits in a circle
+-- when its order is not the sorted one, and PostgreSQL ends one of the two
+-- with a deadlock error (40P01), nothing written; the client sends it again.
+-- A column holds every digit it is given:
 -- numbers are read from the JSON text, never through a double. SECURITY
 -- INVOKER: it writes with the caller's own privileges (lab_ro is refused at
 -- the first INSERT).
@@ -6888,6 +7045,7 @@ BEGIN
     -- ---- 1. this record sent before, or another record under this id ------
     -- One sender of an id at a time: the second waits for the first's commit
     -- and finds the event.
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.record_event', v_id), 0));
 
@@ -6940,6 +7098,7 @@ BEGIN
 
     -- ---- locks: provenance, then every file the record names, by key ------
     IF jsonb_array_length(v_ins) > 0 THEN
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended('lab.event_input', 0));
     END IF;
     FOR v_i IN 0 .. v_n - 1 LOOP
@@ -6958,6 +7117,7 @@ BEGIN
         END IF;
     END LOOP;
     FOR v_key IN SELECT d.k FROM (SELECT DISTINCT k FROM unnest(v_keys) k) d ORDER BY d.k COLLATE "C" LOOP
+        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended(v_key, 0));
     END LOOP;
 
@@ -7129,6 +7289,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM lab.observation_event o WHERE o.event_id = p_event_id) THEN
         RAISE EXCEPTION 'event % is not an entry on a form', coalesce(p_event_id::text, 'NULL');
     END IF;
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.observation', p_event_id), 0));
     IF EXISTS (SELECT 1 FROM lab.event e WHERE e.supersedes = p_event_id) THEN
@@ -7151,6 +7312,7 @@ BEGIN
     END IF;
     -- The same lock trg_variable_value_policy takes, so that the comparison
     -- and the write are one step.
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.variable', 'event', p_event_id::text, 'entry note'), 0));
     SELECT CASE WHEN vv.op = 'set' THEN vv.value_text END INTO v_cur
@@ -7209,6 +7371,7 @@ BEGIN
     -- has are read after the lock, so two changes sent together are applied
     -- one after the other, and none lands on an entry a correction has
     -- already carried.
+    PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.observation', p_event_id), 0));
     IF EXISTS (SELECT 1 FROM lab.event e WHERE e.supersedes = p_event_id) THEN
@@ -7776,7 +7939,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT 'warning', 'event_recorded_before_occurred', e.event_id::text,
            format('occurred_at %s is after recorded_at %s', e.occurred_at, e.recorded_at)
     FROM lab.event e
-    WHERE e.occurred_at > e.recorded_at + interval '1 day'
+    WHERE e.occurred_at > e.recorded_at + interval '24 hours'
 
     UNION ALL
     -- Active artifacts whose file has never been checked at all (again by

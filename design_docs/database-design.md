@@ -470,7 +470,10 @@ Windows does not allow in a name (`< > : " | ? *`). Outside ASCII one name has
 several spellings: `é` is one code point or `e` followed by a combining accent
 (macOS writes the second, Windows the first), and case folding differs between
 platforms and between PostgreSQL's collations, so one file could be two rows.
-Such a path is refused, never rewritten: the file is renamed on the NAS. The
+Such a path is refused, never rewritten: the file is renamed on the NAS. So is
+a file or folder name that ends in a period or a space: Windows drops both from
+the end of a name, so `REV-1.` and `REV-1` are one folder to a Windows
+workstation and would be two rows here. The
 clients hold a record that names one, and the
 NAS importer holds the group and reports the file without a memory row
 (`path_not_storable`; no row can name it).

@@ -27,9 +27,13 @@ The tag is split at its **first** colon, so a second colon lands in the value
 and fails its pattern (`a:b:c` is rejected).
 
 **Only case and surrounding spaces are normalised** — the same policy as
-checksums and paths. `lab.fn_canonical_tag` lower-cases and trims the ends
-(`btrim`, which strips spaces), and prefixes `tag:` when there is no colon
-(§2). Nothing else is rewritten. Anything else malformed is **rejected, never
+checksums and paths. `lab.fn_canonical_tag` puts the ASCII letters `A`-`Z` in
+lower case and trims the ends (`btrim`, which strips spaces), and prefixes
+`tag:` when there is no colon (§2). Nothing else is rewritten, and no letter
+outside ASCII is folded: `lower()` follows the database's collation (a dotted
+capital `İ` is `i` under one collation and two characters under another, and
+the Kelvin sign becomes `k`), so such a tag stays as typed and is rejected by
+the patterns above on every server alike. Anything else malformed is **rejected, never
 repaired**:
 
 | You write | Stored as |
