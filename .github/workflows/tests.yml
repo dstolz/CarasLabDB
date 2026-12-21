@@ -58,6 +58,9 @@ jobs:
       - name: Lint Python
         run: ruff check mcp-server web/live web/forms tests tools
 
+      - name: The code version is stated the same everywhere
+        run: python tools/code_version.py
+
       - name: Apply schema.sql to a fresh database
         run: |
           createdb lab_test

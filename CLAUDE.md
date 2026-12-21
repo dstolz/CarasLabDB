@@ -28,6 +28,26 @@ outside. So:
   columns, the schema version) is a separate pull request in
   CarasLabDB-client, merged with the one here.
 
+## Code version
+
+The code of this repository has a version: the last two digits of the year
+and one capital letter. **27A** is the first (the launch, January 2027), then
+27B, 27C, ..., and 28A the first of 2028. CarasLabDB-client and
+CarasLabDB-app use the same scheme, each with a version of its own.
+
+- `VERSION` at the root states it. `mcp-server/pyproject.toml` and
+  `caraslabdb_mcp.__version__` repeat it, and `python tools/code_version.py`
+  (CI) fails when one of them says something else; `--set 27B` writes all of
+  them. Package metadata cannot hold the letter (Python reads `27A` as a
+  pre-release of 27, PEP 440), so there it is the letter's place in the
+  alphabet: 27A is `27.1`.
+- The forms and dashboard servers read `VERSION` (`code_version()`: a line at
+  startup, `--version`); `caraslabdb-mcp --version` prints its constant.
+- **It is advanced only when the repository's owner says so**, never as part
+  of another change, and never by an agent on its own.
+- It is not the schema version (`lab.schema_version`, below), which is the
+  agreement with the clients and has its own rules.
+
 ## What this repo is
 
 A metadata/provenance system for the Caras Lab's extracellular electrophysiology

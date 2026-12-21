@@ -511,6 +511,20 @@ def test_main_passes_its_options_on_and_serves(monkeypatch):
     assert seen == {"conninfo": "", "require_read_only_role": False, "served": True}
 
 
+def test_main_prints_the_code_version(monkeypatch, capsys):
+    import re
+
+    import caraslabdb_mcp
+    from caraslabdb_mcp import server
+    monkeypatch.setattr(server.app, "run", lambda: pytest.fail("served"))
+    with pytest.raises(SystemExit) as exit_:
+        server.main(["--version"])
+    assert exit_.value.code == 0
+    assert capsys.readouterr().out.strip() == "caraslabdb-mcp " + caraslabdb_mcp.__version__
+    # Two digits of the year and a capital letter (tools/code_version.py).
+    assert re.fullmatch(r"[0-9]{2}[A-Z]", caraslabdb_mcp.__version__)
+
+
 def test_main_exits_before_serving_on_a_password(unconfigured, monkeypatch, capsys):
     from caraslabdb_mcp import server
     monkeypatch.setattr(server.app, "run", lambda: pytest.fail("served"))
