@@ -188,13 +188,18 @@ data. This repository has these parts (the clients and the app are elsewhere):
   browser, in the same way as `tag_current`, `variable_current` and the
   `*_active` views. The `integrity` summary is not in `lab_data.sql`: it comes
   from `web/live/lab_integrity.sql`, which `server.py` runs on its own
-  5-minute cache and splices into the payload (`server.py --dump` prints the
+  5-minute cache and splices into the payload (served while it is refreshed,
+  but never more than an hour old, `INTEGRITY_MAX_AGE_SECONDS`: past that
+  the export waits for the refresh; `server.py --dump` prints the
   full payload). So is `status`: `database` from `web/live/lab_status.sql`
   (`archive_mode` + `pg_stat_archiver`, `lab.scan_directory_status`; 1-minute
   cache) and `tasks`, the scheduled tools' status files in `--status-dir`
   (`<task>.json`, format `caraslabdb-task-status/1`, a contract shared with
   `tools/`: do not change it; read on a 5-minute cache, every expected task
-  listed, a bad file reported with its problem, never dropped); and `links`
+  listed, a bad file reported with its problem, never dropped). The status
+  files and the database status are cheap to read, so an expired reading is
+  read again before the answer is sent, never shipped stale (a backup that
+  failed on Saturday is failed on Monday's first load); and `links`
   (`--forms-url`, default `forms/`, and `--link LABEL=URL`; relative or
   http(s) only). `web/live/lab-dashboard-live.html`
   is *generated* from the offline demo (swap the synthetic `<script>` for the
@@ -234,7 +239,13 @@ data. This repository has these parts (the clients and the app are elsewhere):
   Discard and `flush` hold one lock (`caraslab-forms-outbox`) and write back
   an item only if it is still there unchanged (`obIfStill`). A correction
   sends a datetime value or session time the person did not change as the
-  text the server gave. JSON bodies
+  text the server gave. A new entry sends the minute the form was opened at
+  as that instant; a typed session time that happens twice (clocks going
+  back) is asked about, never guessed. A note change names the
+  `note_value_id` the page showed (`expect_value_id`) and is refused (409,
+  nothing written) when the newest row of the entry's note is another,
+  compared under the locks `fn_set_entry_note` takes; the refused item stays
+  in the outbox until its author decides. JSON bodies
   refuse fractional numbers, since every
   value travels as the text typed. After each change `csv_export.py`
   regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`,
@@ -288,8 +299,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   change must keep: **the picker of an entry never makes a tag**
   (`allowNew` is for the builder and the tag list only, and the database
   refuses an unregistered tag on an entry whatever the page does); nothing
-  typed is rewritten beyond case and surrounding spaces (a spelling that
-  would fit is offered, never applied); the CSV's `Tags` column and every
+  typed is rewritten beyond the case of `A`-`Z` and surrounding spaces (a
+  spelling that would fit is offered, never applied); the CSV's `Tags` column and every
   list show `display_tag` (a bare tag without `tag:`).
   **Baseline weight** (`forms.md` §2.3; `GET`/`POST api/baseline`, the
   "baseline weight" section of `forms.js`): the subject variable
@@ -352,7 +363,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   raw SQL, and every list tool is bounded by `limit` (default 200, max 1000).
   Every tool is registered with `annotations=READ_ONLY` (`readOnlyHint`; a
   unit test fails for one without it, and a write tool must never carry it).
-  Values are exact: `numeric` as a string, `json`/`jsonb` as their JSON text
+  Values are exact: `numeric` as a string, `scan_file.mtime_ns` (a bigint
+  beyond 2^53) as text, `json`/`jsonb` as their JSON text
   (never decoded, which read their numbers as floats). `--conninfo` (a libpq
   string, refused with a password in it) and `--require-read-only-role` (a
   login with any way to write to `lab` -- a table or column write privilege,
@@ -425,7 +437,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `run` is the scheduled, unattended search of the directories that are due
   (`lab.fn_scan_due()`), needs a login inheriting `lab_rw` that also holds
   INSERT on the three scan logs (`lab_scanner`) or the owner, and exits 0 / 1
-  (a directory `failed` or `unreachable`, or a report that could not be
+  (a directory `failed` or `unreachable`, a due directory not searched
+  because the connection was lost on it, or a report that could not be
   written) / 2 (usage, connection, missing privilege); `check` is its
   monitor and only reads: exit 1 when a directory is overdue, two overlap,
   more than one directory that is not `off` names the same `pair_with`, a
