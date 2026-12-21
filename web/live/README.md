@@ -322,9 +322,11 @@ artifacts (PostgreSQL 16, one machine):
 Running the summary inside every export would have made each one about
 5.3 s. So `server.py` keeps it on its own cache: a summary is reused for 5
 minutes (`INTEGRITY_CACHE_SECONDS`); once it is older, the next export starts
-a refresh in the background and ships the previous summary meanwhile. Only
-the first export after start-up waits for it, and then the two queries run in
-parallel. The panel shows when its summary was computed. If the summary
+a refresh in the background and ships the previous summary meanwhile, unless
+that one is more than an hour old (`INTEGRITY_MAX_AGE_SECONDS`). The first
+export after start-up, and the first after an hour in which nobody asked,
+wait for the summary, and then the two queries run in parallel. The panel
+shows when its summary was computed. If the summary
 query fails, the payload carries `{"error": ...}` in its place (the cause is
 in the server log), the panel says so, and the rest of the page is unaffected;
 it is retried after 30 s.
@@ -350,8 +352,10 @@ and its text as written; what is not ok is also in Needs attention.
   many or too few, a value of the wrong kind, `ok` that disagrees with
   `exit_code`, or another `format`; the server says which (it never drops a
   file). Any other `*.json` in the folder is listed too, marked as not
-  expected. `server.py` reads the folder every 5 minutes
-  (`TASK_STATUS_CACHE_SECONDS`) and the panel says when.
+  expected. `server.py` reads the folder again once its last reading is 5
+  minutes old (`TASK_STATUS_CACHE_SECONDS`), before it answers, so the files
+  shown are never older than that, however long nobody looked; the panel
+  says when they were read.
 - **WAL archiving**, from `lab_status.sql`: `archive_mode` and
   `pg_stat_archiver`, which the `lab_ro` login may read. *off* when
   `archive_mode` is off (the database can then be restored only to its last
@@ -367,7 +371,8 @@ and its text as written; what is not ok is also in Needs attention.
 - **Integrity**: the summary above, errors as *failed*.
 
 The database part is read on its own cache of 1 minute
-(`DB_STATUS_CACHE_SECONDS`); if it fails, the payload says so in its place
+(`DB_STATUS_CACHE_SECONDS`) and, like the files, read again before the
+answer once that has passed; if it fails, the payload says so in its place
 and the rest of the page is unaffected. Without `server.py` (lab_data.sql
 alone) the panel says the status is not part of the data.
 
