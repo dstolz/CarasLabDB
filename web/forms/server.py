@@ -113,6 +113,18 @@ def _load_task_status():
 
 task_status = _load_task_status()
 
+
+def code_version():
+    """The code version of this checkout: the file VERSION at its root, like
+    27A (tools/code_version.py). "unknown" when the file cannot be read."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.dirname(HERE)), "VERSION"),
+                  encoding="ascii") as f:
+            return f.read().strip() or "unknown"
+    except (OSError, ValueError):
+        return "unknown"
+
+
 SCHEMA_VERSION = 1
 MAX_BODY = 1 << 20
 # A session's date and time with its UTC offset: a date alone, or a time
@@ -2046,6 +2058,8 @@ def _whole_hours(text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Caras Lab forms server (design_docs/forms.md).")
+    ap.add_argument("--version", action="version", version="caraslabdb forms " + code_version(),
+                    help="print the code version of this checkout and exit")
     ap.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8779, help="HTTP port (default 8779)")
     ap.add_argument("--db", help="database name (sets PGDATABASE)")
@@ -2095,6 +2109,7 @@ def main(argv=None):
     threading.Thread(target=app.background, daemon=True).start()
     url = "http://%s:%d/" % (args.host, httpd.server_address[1])
     print("Caras Lab forms serving at %s" % url)
+    print("  version  : %s" % code_version())
     print("  database : %s" % os.environ.get("PGDATABASE"))
     print("  CSV root : %s" % (app.csv_root or "(no CSV files)"))
     print("  sessions : idle %g min, at most %g h; cookie %s"

@@ -137,6 +137,17 @@ STATEMENT_TIMEOUT = 120     # seconds; LAB_DASHBOARD_STATEMENT_TIMEOUT overrides
 SESSION_TIME_ZONE = "UTC"
 
 
+def code_version():
+    """The code version of this checkout: the file VERSION at its root, like
+    27A (tools/code_version.py). "unknown" when the file cannot be read."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.dirname(HERE)), "VERSION"),
+                  encoding="ascii") as f:
+            return f.read().strip() or "unknown"
+    except (OSError, ValueError):
+        return "unknown"
+
+
 def _env_seconds(name, default):
     """A positive number of seconds from the environment, else the default."""
     try:
@@ -885,6 +896,9 @@ def _forms_url_arg(text):
 def main():
     global STATUS_DIR, LINKS
     ap = argparse.ArgumentParser(description="Live Caras Lab dashboard server.")
+    ap.add_argument("--version", action="version",
+                    version="caraslabdb dashboard " + code_version(),
+                    help="print the code version of this checkout and exit")
     ap.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8778, help="HTTP port (default 8778)")
     ap.add_argument("--db", help="database name (overrides/sets PGDATABASE)")
@@ -916,6 +930,7 @@ def main():
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     url = "http://%s:%d/" % (args.host, args.port)
     print("Caras Lab live dashboard serving at %s" % url)
+    print("  version  : %s" % code_version())
     print("  database : %s" % os.environ.get("PGDATABASE"))
     print("  data API : %sapi/data" % url)
     print("  timeouts : connect %d s, export %d s" % (connect_timeout(), statement_timeout()))

@@ -13,7 +13,7 @@ import argparse
 
 from mcp.server.fastmcp import FastMCP
 
-from . import db
+from . import __version__, db
 from .tools import (
     artifacts, breeding, dimensions, events, health, protocols, provenance, reference, scans,
     summary, tags, variables,
@@ -52,6 +52,9 @@ def main(argv=None):
         description="Read-only MCP server over the lab schema, on stdio. The connection "
                     "comes from the libpq environment (PGHOST, PGDATABASE, PGUSER, "
                     "~/.pgpass, PGSERVICE, ...) and --conninfo.")
+    parser.add_argument(
+        "--version", action="version", version="caraslabdb-mcp " + __version__,
+        help="print the code version and exit")
     parser.add_argument(
         "--conninfo", default="", metavar="STRING",
         help="a libpq connection string or URI, e.g. 'service=lab_chat' or "

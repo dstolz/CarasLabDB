@@ -264,8 +264,18 @@ web/                 Standalone dashboard (synthetic data)
 mcp-server/          Read-only MCP server (Python): typed query tools for LLM agents
 tools/               Backup, restore, file verification and NAS import (Python)
 tests/               Schema and role assertions (psql), tool checks (Python)
+VERSION              The code version of this repository (below)
 CLAUDE.md            Repo conventions for Claude Code / coding agents
 ```
+
+## Version
+
+The code version is in [VERSION](VERSION): the last two digits of the year
+and a capital letter, **27A** first, then 27B, and 28A the first of 2028
+(`python tools/code_version.py` checks every place that states it; the
+servers print it at startup and with `--version`). CarasLabDB-client and
+CarasLabDB-app use the same scheme. It is not the schema version of the
+database (`lab.schema_version`).
 
 ## License
 

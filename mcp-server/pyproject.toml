@@ -1,6 +1,6 @@
 [project]
 name = "caraslabdb-mcp"
-version = "0.1.0"
+version = "27.1"
 description = "Read-only MCP server exposing the CarasLabDB lab schema to LLM agents."
 requires-python = ">=3.10"
 dependencies = [
