@@ -447,6 +447,10 @@
           }
           item.state = "attention"; item.attempts++; item.last_error = e.message;
           item.problems = (e.data && e.data.problems) || null;
+          // a note changed by someone since the page read it (409): the note
+          // as it now is stays with the item, which is kept until its author
+          // has seen both and decided (noteConflict)
+          if (item.kind === "note" && e.status === 409 && noteNowOk(e.data && e.data.note_now)) item.conflict = e.data.note_now;
           await obIfStill(item, false);
         }
       }
@@ -1254,17 +1258,58 @@
 
   function currentOccurredDate() {
     const inp = document.getElementById("f-occurred");
-    if (inp && inp.value) { const d = new Date(inp.dataset.stored && inp.value === inp.dataset.shown ? inp.dataset.stored : inp.value); if (!isNaN(d)) return d; }
+    if (inp && inp.value) { const d = new Date(inp.dataset.stored && inp.value === inp.dataset.shown ? inp.dataset.stored : inp.value); if (!isNaN(d)) return occurredChosen(inp) || d; }
     return new Date();
   }
-  // The session time to send, from the input INP: in a correction, the
-  // entry's time as the server gave it while the input still shows it as it
-  // was filled in (not moved to the minute, nor to another hour in a
-  // repeated one); otherwise the minute in the input, in UTC. INP's value
-  // must be a valid date and time (saveEntry checks it first).
+  // A local date and time (a datetime-local value) that the clocks pass
+  // twice, the hour repeated when they go back: [first, second] as Dates,
+  // else null. new Date() reads such a text as one of the two (the first,
+  // by the language's rule) and says nothing; the other is the instant a
+  // step of the clocks away that shows the same local time.
+  function repeatedLocalTime(localValue) {
+    const d = new Date(localValue);
+    if (isNaN(d)) return null;
+    const shown = localInputValue(d);
+    for (let m = 15; m <= 180; m += 15) {
+      for (const other of [new Date(d.getTime() + m * 60000), new Date(d.getTime() - m * 60000)]) {
+        if (localInputValue(other) === shown) return other > d ? [d, other] : [other, d];
+      }
+    }
+    return null;
+  }
+  // The session time's input holds a time the person typed (not the one the
+  // page put there) that happens twice on its date: the two, else null.
+  function occurredTwice(inp) {
+    if (!inp.value || (inp.dataset.stored && inp.value === inp.dataset.shown)) return null;
+    return repeatedLocalTime(inp.value);
+  }
+  // Of such a time, the one the person chose (dataset.fold, set by the
+  // question beside the input and cleared when the time is changed), or null.
+  function occurredChosen(inp) {
+    const twice = occurredTwice(inp);
+    return twice && inp.dataset.fold ? twice[inp.dataset.fold === "second" ? 1 : 0] : null;
+  }
+  // "UTC-04:00 (EDT)": what tells the two apart.
+  function offsetLabel(d) {
+    const off = -d.getTimezoneOffset(), a = Math.abs(off);
+    let name = "";
+    try { name = (new Intl.DateTimeFormat("en-US", { timeZoneName: "short" }).formatToParts(d).find((x) => x.type === "timeZoneName") || {}).value || ""; } catch (e) { /* the offset alone */ }
+    const utc = `UTC${off >= 0 ? "+" : "-"}${pad2(Math.floor(a / 60))}:${pad2(a % 60)}`;
+    return name && !/^(GMT|UTC)/.test(name) ? `${utc} (${name})` : utc;
+  }
+  // The session time to send, from the input INP. While the input still
+  // shows what the page put there, it is the instant the page has for it
+  // (dataset.stored): in a correction the entry's time as the server gave it
+  // (not moved to the minute), in a new entry the minute the form was opened
+  // at. Neither is read back from the local text, which in the hour repeated
+  // when the clocks go back names two instants (an entry made at the second
+  // 01:30 would be stored at the first, an hour early). Otherwise it is the
+  // minute in the input, in UTC, and for a time that happens twice the one
+  // the person chose. INP's value must be a valid date and time, and a time
+  // that happens twice must have been chosen (saveEntry checks both first).
   function occurredText(inp) {
     if (inp.dataset.stored && inp.value === inp.dataset.shown) return inp.dataset.stored;
-    return new Date(inp.value).toISOString();
+    return (occurredChosen(inp) || new Date(inp.value)).toISOString();
   }
 
   function renderHeaderCard(def) {
@@ -1396,8 +1441,26 @@
     let labelEdited = false;
     const now = ed.mode === "correct" ? new Date(ed.entry.occurred_at) : new Date();
     occurred.value = localInputValue(now);
-    // a correction sends the entry's time as the server gave it unless it is changed here (occurredText)
-    if (ed.mode === "correct" && !isNaN(now)) { occurred.dataset.stored = ed.entry.occurred_at; occurred.dataset.shown = occurred.value; }
+    // Unless the time is changed here, a correction sends the entry's time as
+    // the server gave it, and a new entry the minute it was opened at, as
+    // the instant it is (occurredText).
+    if (!isNaN(now)) { occurred.dataset.stored = ed.mode === "correct" ? ed.entry.occurred_at : new Date(Math.floor(now.getTime() / 60000) * 60000).toISOString(); occurred.dataset.shown = occurred.value; }
+    // A time typed here that happens twice on its date (the clocks go back):
+    // said, and asked, never guessed.
+    const foldBox = el("div", { class: "msg warn", id: "f-occurred-twice" });
+    const askFold = () => {
+      delete occurred.dataset.fold;
+      clear(foldBox);
+      const twice = occurredTwice(occurred);
+      if (!twice) return;
+      const hhmm = occurred.value.slice(11, 16);
+      foldBox.appendChild(el("div", { text: `${hhmm} happens twice on ${occurred.value.slice(0, 10)}: the clocks go back. Which one was the session at?` }));
+      foldBox.appendChild(el("div", { class: "choices", role: "radiogroup", "aria-label": `Which ${hhmm}` }, ["first", "second"].map((k, i) => {
+        const r = el("input", { type: "radio", name: "f-occurred-fold", value: k });
+        r.addEventListener("change", () => { occurred.dataset.fold = k; markInvalid(occurred, false); refreshHeader(); });
+        return el("label", null, r, `the ${k} ${hhmm}, ${offsetLabel(twice[i])}`);
+      })));
+    };
     label.value = ed.mode === "correct" ? ed.entry.session_label : defaultLabel(occurred.value);
     labelEdited = ed.mode === "correct";
     const dupMsg = el("div", { class: "msg warn" }), labelMsg = el("div", { class: "msg" });
@@ -1409,11 +1472,11 @@
       labelMsg.textContent = problem ? "The label " + problem : "";
       markInvalid(label, !!problem);
     };
-    occurred.addEventListener("input", () => { if (!labelEdited) label.value = defaultLabel(occurred.value); checkDup(); refreshHeader(); });
+    occurred.addEventListener("input", () => { if (!labelEdited) label.value = defaultLabel(occurred.value); checkDup(); askFold(); refreshHeader(); });
     label.addEventListener("input", () => { labelEdited = true; checkDup(); });
     checkDup();
     card.appendChild(el("div", { class: "fields form-section" },
-      fieldBox(2, el("label", { class: "flabel", for: "f-occurred", text: "Session date and time" }), occurred, el("div", { class: "help", text: ZONE ? "In your time zone, " + ZONE + "." : "In your time zone." })),
+      fieldBox(2, el("label", { class: "flabel", for: "f-occurred", text: "Session date and time" }), occurred, el("div", { class: "help", text: ZONE ? "In your time zone, " + ZONE + "." : "In your time zone." }), foldBox),
       fieldBox(2, el("label", { class: "flabel", for: "f-label", text: "Session label" }), label, el("div", { class: "help", text: "Free text; follows the date and time until you change it." }), dupMsg, labelMsg)));
 
     // the fields, one grid per section
@@ -1512,7 +1575,10 @@
       if (problem && !firstBad) firstBad = ctl.input;
     }
     const occ = occurred.value ? withOffset(occurred.value) : null;
-    if (!occ) { markInvalid(occurred, true); firstBad = firstBad || occurred; } else markInvalid(occurred, false);
+    // a time that happens twice on its date, and no choice of which yet
+    const undecided = !!occ && !!occurredTwice(occurred) && !occurred.dataset.fold;
+    if (!occ || undecided) { markInvalid(occurred, true); firstBad = firstBad || occurred; } else markInvalid(occurred, false);
+    if (undecided) toast(`${occurred.value.slice(11, 16)} happens twice on that date: choose the first or the second, under the session time.`, "error");
     const lab = label.value, labProblem = formulaProblem(lab);
     if (!lab.trim() || lab !== lab.trim() || labProblem) { markInvalid(label, true); firstBad = firstBad || label; } else markInvalid(label, false);
     if (labProblem) toast(`The session label ${labProblem}.`, "error");
@@ -1620,7 +1686,14 @@
   // designed, as a tag of a template or in the tag list on the Templates tab.
   const TAG_NS_RE = /^[a-z][a-z0-9_]{0,31}$/, TAG_VALUE_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
   const T = { tags: [], byTag: new Map(), namespaces: new Map(), at: 0, kept: false, loading: null };
-  const canonicalTag = (text) => { const t = (text || "").trim().toLowerCase(); return t.includes(":") ? t : "tag:" + t; };
+  // lab.fn_canonical_tag's spelling: the letters A-Z in lower case, the ends
+  // trimmed, a tag without a colon in the namespace "tag". Nothing outside
+  // ASCII is folded: toLowerCase() would turn the Kelvin sign (U+212A) into
+  // "k" and so make an ASCII tag of text the database refuses, and what it
+  // does to U+0130 depends on the browser's locale. Such a letter stays as
+  // typed and is then not a tag (TAG_NS_RE, TAG_VALUE_RE).
+  const asciiLower = (text) => (text || "").replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const canonicalTag = (text) => { const t = asciiLower((text || "").trim()); return t.includes(":") ? t : "tag:" + t; };
   const displayTag = (tag) => (tag.startsWith("tag:") ? tag.slice(4) : tag);
   const tagNamespace = (tag) => tag.slice(0, tag.indexOf(":"));
   const tagRetired = (tag) => !!(T.byTag.get(tag) || {}).retired;
@@ -1727,7 +1800,7 @@
     }
 
     function candidates() {
-      const q = input.value.trim().toLowerCase(), q2 = q.replace(/\s+/g, "_");
+      const q = asciiLower(input.value.trim()), q2 = q.replace(/\s+/g, "_");
       const pool = T.tags.filter((t) => !t.retired && !chosen.includes(t.tag) && !locked.has(t.tag));
       const hits = pool.filter((t) => !q || t.display.includes(q) || t.tag.includes(q) || t.display.includes(q2));
       hits.sort((a, b) => (b.display.startsWith(q) - a.display.startsWith(q)));
@@ -1993,25 +2066,108 @@
     $("entry-panel").scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  // Run FN while this page holds the outbox (the lock a send holds too).
+  const outboxLocked = (fn) => (navigator.locks ? navigator.locks.request("caraslab-forms-outbox", fn) : fn());
+
+  // A change of an entry's note names the note it replaces: expect_value_id,
+  // the note_value_id the page showed for the entry (null: it had none). The
+  // server writes nothing when the note is another one by then (409, with
+  // the note as it now is), so a change made offline and sent hours later
+  // never writes over a note someone wrote meanwhile: noteConflict shows
+  // both and the person decides.
   async function editNote(entry) {
-    const text = await inputDialog("Note", `Entry of ${entry.session_label}. The earlier note is kept in the entry's history.`, entry.note || "", true);
+    const eid = String(entry.event_id);
+    // A change of this note that still waits here is what the person wrote
+    // last: it is what is edited, and the new text takes its place, naming
+    // the note the first of them replaces (the note the page shows is still
+    // that one).
+    const earlier = (await obAll()).filter((i) => i.kind === "note" && i.payload.event_id === eid && i.state === "waiting" && S.session && i.login === S.session.login);
+    const shown = earlier.length ? earlier[earlier.length - 1].payload.note : entry.note;
+    const expect = earlier.length ? earlier[0].payload.expect_value_id : (entry.note_value_id == null ? null : entry.note_value_id);
+    const text = await inputDialog("Note", `Entry of ${entry.session_label}. The earlier note is kept in the entry's history.` + (earlier.length ? " Your last change of this note has not been sent yet: it is shown here, and what you save takes its place." : ""), shown || "", true);
     if (text === null) return;
     const problem = formulaProblem(text);
     if (problem) { toast(`The note ${problem}.`, "error"); return; }
+    let item;
     try {
-      await enqueue("note", { event_id: String(entry.event_id), note: text.trim() ? text : null }, { subject_id: S.ctx.subject.subject_id, form: S.ctx.subject_form.form_label, session_label: entry.session_label, what: "note" });
+      item = await outboxLocked(async () => {
+        const added = await enqueue("note", { event_id: eid, note: text.trim() ? text : null, expect_value_id: expect }, { subject_id: S.ctx.subject.subject_id, form: S.ctx.subject_form.form_label, session_label: entry.session_label, what: "note" });
+        // only once the new one is kept; one sent meanwhile is no longer there
+        for (const old of earlier) await obIfStill(old, true);
+        return added;
+      });
     } catch (e) {
       toast(e instanceof Refused ? "The note was not changed. " + e.message.replace(/; the form keeps what you typed\.$/, ".") : "The note change could not be kept in this browser (" + e.message + ").", "error");
       return;
     }
     if (S.online === false) scheduleRetry(); else await flush();
-    const left = (await obAll()).filter((i) => i.kind === "note" && i.payload.event_id === String(entry.event_id));
-    if (left.some((i) => i.state === "attention")) {
-      const bad = left.find((i) => i.state === "attention");
-      await obDelete(bad.id); await refreshOutboxCount();
-      toast("The note was not changed: " + bad.last_error, "error");
-    } else if (left.length) toast(S.session ? "The server could not be reached; the note change will be sent automatically." : "Not sent: this page is signed out. The note change is kept in this browser and is sent when you sign in again.", "warn");
-    else { toast("Note saved."); loadHistory(); }
+    await afterNoteSend(item.id);
+  }
+  // Say what became of the note change ID after a send.
+  async function afterNoteSend(id) {
+    const left = (await refreshOutboxCount()).find((i) => i.id === id);
+    if (!left) { toast("Note saved."); if (S.view === "enter" && S.sfId) loadHistory(); return; }
+    if (left.state === "attention" && left.conflict) { await noteConflict(left); return; }
+    if (left.state === "attention") {
+      await obDelete(left.id); await refreshOutboxCount();
+      toast("The note was not changed: " + left.last_error, "error");
+    } else toast(S.session ? "The server could not be reached; the note change will be sent automatically." : "Not sent: this page is signed out. The note change is kept in this browser and is sent when you sign in again.", "warn");
+  }
+
+  // The note as the server says it now is, with a note change it refused
+  // (api/entry/note, 409): exactly these keys, or it is not kept.
+  function noteNowOk(n) {
+    return isPlain(n) && !keysProblems(n, "", ["value_id", "note", "set_at", "set_login", "set_by"], []).length
+      && (n.value_id === null || wholeFrom(n.value_id, 1)) && [n.note, n.set_at, n.set_login, n.set_by].every(textOrNull);
+  }
+  // A note change the server did not take because the note was changed
+  // after this page read it. Nothing was written, and the change stays in
+  // the outbox, refused, until its author decides here: both notes are
+  // shown, and the choice is to replace the note as it now is (the change
+  // is sent again, naming that note as the one it replaces, so a third
+  // change meanwhile is asked about again), to keep it (the change is
+  // discarded), or to decide later (it stays on the Unsent tab).
+  async function noteConflict(item) {
+    const now = item.conflict, sm = item.summary;
+    const who = now.set_by || now.set_login;
+    const choice = await openDialog((d, done) => {
+      d.appendChild(el("h2", { text: "The note was changed meanwhile" }));
+      d.appendChild(el("p", { text: `${[sm.subject_id, sm.form, sm.session_label].filter(Boolean).join(" · ")}: the note of this entry was changed after this page read it, so yours has not been saved. Nothing is lost: every note stays in the entry's history.` }));
+      d.appendChild(el("div", { class: "review-list" },
+        el("div", { class: "review-item", id: "note-now" },
+          el("div", { class: "title", text: "The note now" + (now.value_id === null ? "" : ` (${now.note === null ? "cleared" : "written"}${who ? " by " + who : ""}${now.set_at ? ", " + fmtDateTime(now.set_at) : ""})`) }),
+          el("div", { class: now.note === null ? "muted" : "note-text", text: now.note === null ? "The entry has no note." : now.note })),
+        el("div", { class: "review-item", id: "note-mine" },
+          el("div", { class: "title", text: `Yours (written ${fmtDateTime(item.created_at)}, as ${item.login})` }),
+          el("div", { class: item.payload.note === null ? "muted" : "note-text", text: item.payload.note === null ? "Clears the note." : item.payload.note }))));
+      const later = el("button", { type: "button", text: "Decide later", onclick: () => done(null) });
+      d.appendChild(el("div", { class: "actions" },
+        el("button", { type: "button", class: "primary", text: "Replace it with mine", onclick: () => done("mine") }),
+        el("button", { type: "button", text: "Keep the note as it is now", onclick: () => done("theirs") }), later));
+      d.appendChild(el("p", { class: "small muted", text: "Until you decide, your change is kept on the Unsent tab and is not sent." }));
+      setTimeout(() => later.focus(), 0);
+    });
+    if (choice === "theirs") {
+      const gone = await outboxLocked(() => obIfStill(item, true));
+      await refreshOutboxCount();
+      toast(gone ? "The note stays as it is now; your change was discarded." : "Your change is no longer in the outbox as shown.", gone ? null : "warn");
+      if (S.view === "enter" && S.sfId) loadHistory();
+      return;
+    }
+    if (choice !== "mine") { toast("Your note change is kept on the Unsent tab until you decide.", "warn"); return; }
+    if (!S.session || S.session.login !== item.login) { toast("Not sent: this page is not signed in as " + item.login + ".", "error"); return; }
+    // the same change, now naming the note shown here as the one it replaces
+    const again = Object.assign({}, item, { state: "waiting", last_error: null, problems: null, payload: Object.assign({}, item.payload, { expect_value_id: now.value_id }) });
+    delete again.conflict;
+    const put = await outboxLocked(async () => {
+      const cur = (await obAll()).find((i) => i.id === item.id);
+      if (!cur || cur.seq !== item.seq || contentOf(cur) !== contentOf(item)) return false;
+      await obPut(again);
+      return true;
+    });
+    if (!put) { await refreshOutboxCount(); toast("Your change is no longer in the outbox as shown.", "warn"); return; }
+    if (S.online === false) scheduleRetry(); else await flush();
+    await afterNoteSend(item.id);
   }
 
   async function noteHistory(entry) {
@@ -2469,7 +2625,10 @@
       const p = it.payload;
       const mine = S.session && it.login === S.session.login;
       let state;
-      if (it.state === "attention") state = el("td", { class: "error small", text: "refused: " + (it.last_error || "") });
+      if (it.state === "attention") {
+        state = el("td", { class: "error small" }, "refused: " + (it.last_error || ""),
+          it.kind === "note" && it.conflict && mine ? el("div", null, el("button", { type: "button", class: "link", text: "See both notes and decide…", onclick: () => noteConflict(it) })) : null);
+      }
       else if (it.state === "held") {
         state = el("td", { class: "small" }, el("span", { class: "chip warn", text: "imported" }),
           ` ${it.imported_at ? fmtDateTime(it.imported_at) : ""}${it.imported_from ? " from " + it.imported_from : ""}; held until ${it.login} has checked it and sends it`,
@@ -2534,7 +2693,7 @@
   }
   // What is wrong with IT as an outbox item, as a list of reasons ([] for nothing).
   function itemProblems(it) {
-    let p = keysProblems(it, "the item", ["id", "seq", "kind", "login", "created_at", "state", "attempts", "last_error", "problems", "payload", "summary"], ["imported_at", "imported_from"]);
+    let p = keysProblems(it, "the item", ["id", "seq", "kind", "login", "created_at", "state", "attempts", "last_error", "problems", "payload", "summary"], ["imported_at", "imported_from", "conflict"]);
     if (p.length) return p;
     if (it.kind !== "entry" && it.kind !== "note") return [`its kind is ${JSON.stringify(it.kind)}, not entry or note`];
     if (!wholeFrom(it.seq, 1)) p.push("its seq is not a whole number more than 0");
@@ -2546,6 +2705,7 @@
     if (it.problems !== null && !(Array.isArray(it.problems) && it.problems.every((x) => !keysProblems(x, "", ["field", "problem"], []).length && typeof x.field === "string" && typeof x.problem === "string"))) p.push("problems is not a list of {field, problem}");
     if ("imported_at" in it && !stampOk(it.imported_at)) p.push("imported_at is not a time written as this page writes one");
     if ("imported_from" in it && !(typeof it.imported_from === "string" && it.imported_from.length <= 255)) p.push("imported_from is not a file name");
+    if ("conflict" in it && !(it.kind === "note" && noteNowOk(it.conflict))) p.push("conflict is not the note a refused note change met");
     const pl = it.payload, sm = it.summary;
     if (it.kind === "entry") {
       p = p.concat(keysProblems(pl, "its payload", ["event_id", "subject_form_id", "occurred_at", "session_label", "values", "note", "supersedes", "entered_at"], ["tags", "form_version"]),
@@ -2572,8 +2732,9 @@
       if (typeof sm.session_label === "string" && sm.session_label !== pl.session_label) p.push("the summary's session label is not the payload's");
       if (sm.weight !== null && !(keysProblems(sm.weight, "", ["value"], ["units"]).length === 0 && typeof sm.weight.value === "string" && (sm.weight.units === undefined || textOrNull(sm.weight.units)))) p.push("the summary's weight is not {value, units}");
     } else {
-      p = p.concat(keysProblems(pl, "its payload", ["event_id", "note"], []), keysProblems(sm, "its summary", ["subject_id", "form", "session_label", "what"], []));
+      p = p.concat(keysProblems(pl, "its payload", ["event_id", "note", "expect_value_id"], []), keysProblems(sm, "its summary", ["subject_id", "form", "session_label", "what"], []));
       if (p.length) return p;
+      if (!(pl.expect_value_id === null || wholeFrom(pl.expect_value_id, 1))) p.push("expect_value_id is not the id of the note it replaces, or null");
       if (!uuidOk(pl.event_id)) p.push("event_id is not an id");
       else if (!(typeof it.id === "string" && new RegExp(`^note:${pl.event_id}:[0-9]{1,16}$`).test(it.id))) p.push("its id is not note:<the payload's event_id>:<time>");
       if (!textOrNull(pl.note)) p.push("note is not text");
@@ -2824,7 +2985,7 @@
   // space, ends trimmed. Nothing outside ASCII is folded (toLowerCase and \s would turn a
   // pasted no-break space or U+0130 into ASCII): the database refuses such a name.
   function canonicalName(s) {
-    return (s || "").replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(/[ \t\n\r\f\v]+/g, " ")
+    return asciiLower(s).replace(/[ \t\n\r\f\v]+/g, " ")
       .replace(/^ | $/g, "");
   }
   function localBuilderProblems(b) {

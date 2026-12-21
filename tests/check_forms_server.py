@@ -594,6 +594,18 @@ check(sql("SELECT value_num::text FROM lab.variable_value WHERE event_id = %s AN
           (e1, depth))[0][0] == "1350.50", "the number was not stored as typed")
 
 
+def note_id(event_id):
+    """The newest row of the entry's note (what a change of it must name), or None."""
+    return sql("SELECT max(value_id) FROM lab.variable_value WHERE event_id = %s "
+               "AND variable = 'entry note'", (event_id,))[0][0]
+
+
+def note_log(event_id):
+    """Every row of the entry's note, oldest first: (op, text, login)."""
+    return sql("SELECT op, value_text, set_login FROM lab.variable_value WHERE event_id = %s "
+               "AND variable = 'entry note' ORDER BY value_id", (event_id,))
+
+
 def stored(event_id):
     return bool(sql("SELECT 1 FROM lab.event WHERE event_id = %s", (event_id,)))
 
@@ -668,16 +680,23 @@ rel1, got = check_csv(p1, "after the correction")
 rows = list(csv.DictReader(io.StringIO(got.decode("utf-8-sig"))))
 check([(r["Entry ID"], r["Event ID"], r["Corrected"]) for r in rows]
       == [(e1, e3, "yes"), (e2, e2, "no")], "the corrected row is not the current version")
-out = ok("POST", "/api/entry/note", {"event_id": e3, "note": "Bright; ate well."})
-check(out["outcome"] == "set" and out["csv"]["status"] == "written", "note change: %r" % out)
+out = ok("POST", "/api/entry/note", {"event_id": e3, "note": "Bright; ate well.",
+                                     "expect_value_id": note_id(e3)})
+check(out["outcome"] == "set" and out["csv"]["status"] == "written"
+      and out["note_value_id"] == note_id(e3), "note change: %r" % out)
 check_csv(p1, "after the note change")
-out = ok("POST", "/api/entry/note", {"event_id": e3, "note": "Bright; ate well."})
+out = ok("POST", "/api/entry/note", {"event_id": e3, "note": "Bright; ate well.",
+                                     "expect_value_id": note_id(e3)})
 check(out["outcome"] == "unchanged", "the same note again wrote something")
 hist = ok("GET", "/api/note-history?event_id=" + e1)["history"]
 check([h["value_text"] for h in hist] == ["Bright and alert.", "Bright; ate well."],
       "the note history is wrong: %r" % hist)
-status, out, _ = call("POST", "/api/entry/note", {"event_id": e1, "note": "late"})
-check(status == 422 and "corrected" in out["error"], "the note of a corrected entry changed")
+# (whatever note it names: that the entry was corrected is the reason given)
+for named in (note_id(e1), None, 1):
+    status, out, _ = call("POST", "/api/entry/note", {"event_id": e1, "note": "late",
+                                                      "expect_value_id": named})
+    check(status == 422 and "corrected" in out["error"],
+          "the note of a corrected entry changed: %s %r" % (status, out))
 ok("POST", "/api/entry/withdraw", {"event_id": e2, "reason": "entered on the wrong subject"})
 rel1, got = check_csv(p1, "after the withdrawal")
 check(e2 not in got.decode("utf-8"), "the withdrawn entry is still in the CSV")
@@ -715,7 +734,8 @@ def locked(path, data):
 
 csv_export._atomic_write = locked
 try:
-    out = ok("POST", "/api/entry/note", {"event_id": e3, "note": "While the file was open."})
+    out = ok("POST", "/api/entry/note", {"event_id": e3, "note": "While the file was open.",
+                                         "expect_value_id": note_id(e3)})
 finally:
     csv_export._atomic_write = real_write
 check(out["outcome"] == "set" and out["csv"]["status"] == "pending",
@@ -728,7 +748,8 @@ check_csv(p1, "after the retry")
 path1 = os.path.join(csv_root, *rel1.split("/"))
 with open(path1, "ab") as fh:
     fh.write(b"typed in by hand\r\n")
-ok("POST", "/api/entry/note", {"event_id": e3, "note": "After the hand edit."})
+ok("POST", "/api/entry/note", {"event_id": e3, "note": "After the hand edit.",
+                               "expect_value_id": note_id(e3)})
 check_csv(p1, "after a hand-edited file")
 aside = [n for n in os.listdir(os.path.dirname(path1)) if ".edited-" in n]
 check(len(aside) == 1, "the hand-edited file was not set aside: %r" % os.listdir(os.path.dirname(path1)))
@@ -1533,7 +1554,8 @@ for what, change in (("a session label with =", {"session_label": '=HYPERLINK("h
           and not stored(eid),
           "%s, which a spreadsheet would run, is not refused: %s %r" % (what, status, out))
 for note in ("+A1", "-A1", "\t=A1"):
-    status, out, _ = call("POST", "/api/entry/note", {"event_id": e3, "note": note})
+    status, out, _ = call("POST", "/api/entry/note", {"event_id": e3, "note": note,
+                                                      "expect_value_id": note_id(e3)})
     check(status == 422 and "formula" in out["error"],
           "the note %r, which a spreadsheet would run, is set: %s %r" % (note, status, out))
 # A plain number may start with "-", as text, a note or a session label.
@@ -1669,6 +1691,110 @@ use = [r for r in ok("GET", "/api/colony")["usage"] if r["protocol_code"] == rc]
 check([(u["approved_n"], u["n_ever_assigned"]) for u in use] == [(15, 0)],
       "a withdrawn assignment is counted: %r" % use)
 
+# --------------------------------------------------------------------------
+# A change of a note names the note it replaces (expect_value_id): one made
+# against a note someone has changed since writes nothing and is answered 409
+# with the note as it now is.
+# --------------------------------------------------------------------------
+en, en2 = str(uuid.uuid4()), str(uuid.uuid4())
+ok("POST", "/api/entry/submit", dict(entry1, event_id=en, values=fvalues, note="first",
+                                     session_label="note check",
+                                     occurred_at="2026-11-20T15:00:00.000Z"))
+ok("POST", "/api/entry/submit", dict(entry1, event_id=en2, values=fvalues, note=None,
+                                     session_label="note check 2",
+                                     occurred_at="2026-11-21T15:00:00.000Z"))
+listed = {str(e["event_id"]): e for e in ok("GET", "/api/entries?subject_form=" + sf1)["entries"]}
+shown = listed[en]["note_value_id"]
+check(shown is not None and shown == note_id(en) and listed[en]["note"] == "first"
+      and listed[en2]["note_value_id"] is None and note_id(en2) is None,
+      "api/entries does not name each entry's note: %r, %r" % (listed[en], listed[en2]))
+# the note it replaces must be named
+for body in ({"event_id": en, "note": "x"}, {"event_id": en, "note": "x", "expect_value_id": "7"},
+             {"event_id": en, "note": "x", "expect_value_id": True},
+             {"event_id": en, "note": "x", "expect_value_id": [shown]}):
+    status, out, _ = call("POST", "/api/entry/note", body)
+    check(status == 400 and "expect_value_id" in out["error"] and note_id(en) == shown,
+          "a note change that does not name the note it replaces: %s %r" % (status, out))
+# someone else changes it; the change made against the note shown is refused
+sql("SELECT lab.fn_set_entry_note(%s, 'Written by someone else.')", (en,))
+theirs = note_id(en)
+status, out, _ = call("POST", "/api/entry/note", {"event_id": en, "note": "Mine, hours later.",
+                                                  "expect_value_id": shown})
+now = out.get("note_now") if isinstance(out, dict) else None
+check(status == 409 and now and now["value_id"] == theirs and now["note"] == "Written by someone else."
+      and now["set_login"] == admin.info.user and set(now) == {"value_id", "note", "set_at",
+                                                                "set_login", "set_by"}
+      and "has changed since" in out["error"],
+      "a note changed by someone else since is not answered 409 with it: %s %r" % (status, out))
+check(note_id(en) == theirs and [r[1] for r in note_log(en)] == ["first", "Written by someone else."],
+      "the refused note change wrote something: %r" % note_log(en))
+# the same text as the note now is: nothing to decide, nothing written (a
+# change sent twice, its first answer lost)
+out = ok("POST", "/api/entry/note", {"event_id": en, "note": "Written by someone else.",
+                                     "expect_value_id": shown})
+check(out["outcome"] == "unchanged" and out["note_value_id"] == theirs and note_id(en) == theirs,
+      "the note as it already is, sent against an older one: %r" % out)
+# naming the note as it now is, the person's decision, writes
+out = ok("POST", "/api/entry/note", {"event_id": en, "note": "Mine, hours later.",
+                                     "expect_value_id": theirs})
+check(out["outcome"] == "set" and out["note_value_id"] == note_id(en) != theirs
+      and note_log(en)[-1] == ("set", "Mine, hours later.", member),
+      "the note change that names the current note: %r %r" % (out, note_log(en)))
+mine = note_id(en)
+# cleared by someone else: a clearing row is a change too
+sql("SELECT lab.fn_set_entry_note(%s, NULL)", (en,))
+status, out, _ = call("POST", "/api/entry/note", {"event_id": en, "note": "After the clearing.",
+                                                  "expect_value_id": mine})
+check(status == 409 and out["note_now"]["note"] is None and out["note_now"]["value_id"] == note_id(en)
+      and note_log(en)[-1][0] == "unset",
+      "a note cleared by someone else since: %s %r" % (status, out))
+out = ok("POST", "/api/entry/note", {"event_id": en, "note": " ", "expect_value_id": mine})
+check(out["outcome"] == "unchanged", "clearing a note that is cleared already: %r" % out)
+# an entry that never had a note: null names "none"
+status, out, _ = call("POST", "/api/entry/note", {"event_id": en2, "note": "x", "expect_value_id": 1})
+check(status == 409 and out["note_now"] == {"value_id": None, "note": None, "set_at": None,
+                                            "set_login": None, "set_by": None}
+      and note_id(en2) is None, "a note id named for an entry without a note: %s %r" % (status, out))
+out = ok("POST", "/api/entry/note", {"event_id": en2, "note": "The first note.",
+                                     "expect_value_id": None})
+check(out["outcome"] == "set" and out["note_value_id"] == note_id(en2), "a first note: %r" % out)
+status, out, _ = call("POST", "/api/entry/note", {"event_id": en2, "note": "A second first note.",
+                                                  "expect_value_id": None})
+check(status == 409 and out["note_now"]["note"] == "The first note.",
+      "a first note written over another first note: %s %r" % (status, out))
+# The comparison is made under the lock the write takes: a change that
+# arrives while someone else's is not committed yet waits for it and is then
+# refused, never written over it.
+first2 = note_id(en2)
+other = psycopg.connect()
+answer = {}
+try:
+    other.execute("SELECT lab.fn_set_entry_note(%s, 'Not committed yet.')", (en2,))
+    worker = threading.Thread(target=lambda: answer.update(zip(("status", "out"), call(
+        "POST", "/api/entry/note", {"event_id": en2, "note": "Sent meanwhile.",
+                                    "expect_value_id": first2})[:2])))
+    worker.start()
+    worker.join(1.5)
+    check(worker.is_alive() and not answer,
+          "a note change did not wait for the one being written: %r" % answer)
+    other.commit()
+    worker.join(30)
+finally:
+    other.close()
+check(answer.get("status") == 409 and answer["out"]["note_now"]["note"] == "Not committed yet."
+      and [r[1] for r in note_log(en2)] == ["The first note.", "Not committed yet."],
+      "a note change made while another was being written: %r %r" % (answer, note_log(en2)))
+# an id that is no entry: the database's reason, not "has changed"
+status, out, _ = call("POST", "/api/entry/note", {"event_id": str(uuid.uuid4()), "note": "x",
+                                                  "expect_value_id": 3})
+check(status != 409 and status >= 400 and "note_now" not in out,
+      "a note for an id that is no entry: %s %r" % (status, out))
+# (the file follows the server's own writes: one more, naming the note as it is)
+out = ok("POST", "/api/entry/note", {"event_id": en2, "note": "Decided.",
+                                     "expect_value_id": note_id(en2)})
+check(out["outcome"] == "set" and out["csv"]["status"] == "written", "the decided note: %r" % out)
+check_csv(p1, "after the note changes")
+
 # Sign-out ends the session, and its answer states none.
 status, out, hdrs = call("POST", "/api/logout", {})
 check(status == 200 and SLOGIN not in hdrs and SLEFT not in hdrs,
@@ -1684,6 +1810,7 @@ sql("DROP ROLE %s" % member)
 sql("DROP ROLE %s" % member2)
 sql("DROP ROLE %s" % reader)
 print("check_forms_server: OK (sign-in, templates, subject forms, entries, corrections, notes, "
+      "a note changed by someone else meanwhile, "
       "withdrawal, the CSV files, the plot's series, the tags, the baseline weight, the latest "
       "weight, the colony, the formula rule, the service worker, the session's stated end, the template "
       "version of an entry and the rebuild's status file)")

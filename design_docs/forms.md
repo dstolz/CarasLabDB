@@ -61,7 +61,13 @@ recorded under that login.
    says.
 4. **Session date and time** starts at *now*, in your time zone. The
    **session label** follows it (`2026-11-14 09:30`) until you type your own.
-   A label already used on this form is pointed out.
+   A label already used on this form is pointed out. Left as it is, the
+   time saved is the minute the form was opened at, also in the hour the
+   clocks pass twice when they go back. A time you type in that hour is
+   asked about under the box (*01:30 happens twice on 2026-11-01 … the
+   first 01:30, UTC-04:00 (EDT) / the second 01:30, UTC-05:00 (EST)*), and
+   the entry is saved once you have chosen: the page never picks one for
+   you.
 5. Fill in the fields. Required fields are marked `*`. A field can show
    the previous entry's value under it. Mistakes are shown when you leave
    the field: a number must be written plainly, see §5. Fields sit side by
@@ -93,6 +99,15 @@ Each has these actions:
   corrected, so the change belongs on the correction.
 - **Note** (or Ctrl+E on a row that has focus) changes the note without a
   correction. **history** lists every earlier note, who wrote it and when.
+  A change replaces the note you were shown, and only that one: when
+  someone has changed the note since (you wrote yours while the server
+  could not be reached, and it is sent hours later), nothing is written and
+  the page shows both notes, *The note now* and *Yours*. **Replace it with
+  mine** writes yours over the one shown, **Keep the note as it is now**
+  discards yours, and **Decide later** leaves yours on the Unsent tab,
+  marked refused and never sent by itself, with *See both notes and
+  decide…*. A second change of a note whose first change still waits in
+  this browser takes the first one's place.
 - **Tags** changes the entry's tags without a correction (§2.2).
 - **Withdraw** removes an entry made in error, for example entered twice or
   on the wrong animal. It asks for the reason. The entry leaves the list and
@@ -918,6 +933,22 @@ when the newest row is another one (nothing is written), and otherwise
 `outcome` `set`, the new row's `value_id` and `baseline`. The comparison and
 the write hold the lock `lab.fn_variable_value_policy` takes for that
 subject and variable, so no writer, from any client, comes between them.
+
+`POST api/entry/note` takes `event_id`, `note` (text, or `null` to clear
+it) and `expect_value_id`: the entry's `note_value_id` as `api/entries` gave
+it (the id of the newest row of the entry's note: a text, a clearing, or the
+row a correction carried), `null` when it gave none, but always present.
+When the newest row is another one by then, it answers `409` with
+`note_now` (`value_id`, `note` or `null`, `set_at`, `set_by`, `set_login`)
+and writes nothing, with two exceptions: the note is already the text sent
+(`outcome` `unchanged`: the same change sent again), and the entry has been
+corrected or withdrawn since, which is refused as before with the
+database's reason. Otherwise `outcome` (`set`, `unset` or `unchanged`),
+`csv` and the new `note_value_id`. The comparison and
+`lab.fn_set_entry_note` run in one transaction under the two locks that
+function takes (the entry's, then the note's), so no change of the note
+comes between them. The page keeps a change answered `409` in the outbox,
+refused, with `note_now` (`conflict`), until its author decides (§2).
 
 `api/colony` is the colony (§2.4): `pairs`, `litters` (each with `births`),
 `protocols` (each with `is_expired`), `limits`, `usage`

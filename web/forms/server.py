@@ -492,7 +492,9 @@ WHERE e.subject_id = %s ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT 1
 SQL_ENTRIES = """
 SELECT oa.event_id, oa.entry_id, oa.supersedes, oa.form_name, oa.form_version, oa.session_label,
        oa.occurred_at, oa.recorded_at, oa.recorded_login, per.full_name AS entered_by,
-       oa.field_values::text AS field_values, oa.note, oa.subject_form_id, oa.tags
+       oa.field_values::text AS field_values, oa.note, oa.subject_form_id, oa.tags,
+       (SELECT max(vv.value_id) FROM lab.variable_value vv
+        WHERE vv.event_id = oa.event_id AND vv.variable = 'entry note') AS note_value_id
 FROM lab.observation_active oa
 LEFT JOIN lab.person per ON per.person_id = oa.recorded_by
 WHERE oa.subject_form_id = %s
@@ -505,6 +507,34 @@ FROM lab.variable_value vv LEFT JOIN lab.person per ON per.person_id = vv.set_by
 WHERE vv.event_id = ANY(%s::uuid[]) AND vv.variable = 'entry note'
   AND coalesce(vv.note, '') NOT LIKE 'carried forward from %%'
 ORDER BY vv.value_id
+"""
+# A change of an entry's note names the note it replaces (api/entry/note):
+# note_value_id of api/entries, the newest row of the entry's 'entry note'
+# log (a set, an unset, or the row a correction carried), or null when the
+# entry never had one. The comparison is made under the two locks
+# lab.fn_set_entry_note takes, in its order (the entry's, then the one
+# lab.fn_variable_value_policy takes for the entry's note), inside the
+# transaction that calls it, so no other change of the note comes between
+# the comparison and the write.
+ENTRY_NOTE_VARIABLE = "entry note"
+SQL_ENTRY_LOCK = """
+SELECT pg_advisory_xact_lock(hashtextextended(
+    concat_ws(':', 'lab.observation', %s::uuid), 0))
+"""
+SQL_ENTRY_NOTE_LATEST = """
+SELECT vv.value_id, CASE WHEN vv.op = 'set' THEN vv.value_text END AS note, vv.set_at,
+       vv.set_login, per.full_name AS set_by
+FROM lab.variable_value vv LEFT JOIN lab.person per ON per.person_id = vv.set_by
+WHERE vv.event_id = %s::uuid AND vv.variable = 'entry note'
+ORDER BY vv.value_id DESC LIMIT 1
+"""
+# Whether the entry takes a note at all: it is an entry, and neither corrected
+# nor withdrawn. One that does not is refused by lab.fn_set_entry_note with
+# its own reason, which says more than "the note has changed".
+SQL_ENTRY_TAKES_NOTE = """
+SELECT EXISTS (SELECT 1 FROM lab.observation_event o WHERE o.event_id = %s::uuid)
+       AND NOT EXISTS (SELECT 1 FROM lab.event e WHERE e.supersedes = %s::uuid)
+       AND NOT EXISTS (SELECT 1 FROM lab.retraction r WHERE r.event_id = %s::uuid) AS takes
 """
 SQL_FORM_DEFINITIONS = """
 SELECT version, definition::text AS definition FROM lab.form_version
@@ -1643,17 +1673,47 @@ def make_handler(app):
 
     @writes
     def r_entry_note(h, s, body, extra):
+        """Change an entry's note (forms.md §2), through lab.fn_set_entry_note.
+        expect_value_id is the note the page showed: note_value_id of
+        api/entries, null when the entry had none, but always present. When
+        the newest row of the entry's note is another one, someone changed
+        the note since, and nothing is written: 409, with the note as it now
+        is (note_now), for the person to decide. Two cases are not a
+        conflict: the note is already the text sent (the same change sent
+        again, or the same text written by someone else: "unchanged"), and an
+        entry that has been corrected or withdrawn since, which the
+        function refuses with its own reason."""
         eid = as_uuid(need(body, "event_id"), "event_id")
         note = body.get("note")
         if note is not None and not isinstance(note, str):
             raise ApiError(400, "note must be text.")
+        if "expect_value_id" not in body:
+            raise ApiError(400, "expect_value_id is missing: send the note_value_id the page "
+                                "showed for the entry, or null when it showed none.")
+        expect = body["expect_value_id"]
+        if expect is not None and (not isinstance(expect, int) or isinstance(expect, bool)):
+            raise ApiError(400, "expect_value_id must be a value id or null.")
+        # As the function reads it: a note of spaces only clears.
+        wanted = note if note is not None and note.strip(" ") else None
         with s.conn.transaction():
+            s.conn.execute(SQL_ENTRY_LOCK, [eid])
+            s.conn.execute(SQL_VARIABLE_LOCK, ["event", eid, ENTRY_NOTE_VARIABLE])
+            latest = app.one(s.conn, SQL_ENTRY_NOTE_LATEST, [eid]) or {
+                "value_id": None, "note": None, "set_at": None, "set_login": None,
+                "set_by": None}
+            if latest["value_id"] != expect and latest["note"] != wanted \
+                    and app.one(s.conn, SQL_ENTRY_TAKES_NOTE, [eid, eid, eid])["takes"]:
+                raise ApiError(409, "The note of this entry has changed since this page read "
+                                    "it, so yours was not saved. Look at the note as it is now "
+                                    "before replacing it.", note_now=latest)
             outcome = app.one(s.conn, "SELECT lab.fn_set_entry_note(%s::uuid, %s) AS o",
                               [eid, note])["o"]
             key = app.one(s.conn, SQL_ENTRY_KEY, [eid])
+            after = app.one(s.conn, SQL_ENTRY_NOTE_LATEST, [eid])
         csv_status = app.csv_for(s.conn, key["subject_id"], key["project_id"]) \
             if outcome != "unchanged" else {"status": "unchanged"}
-        return {"event_id": eid, "outcome": outcome, "csv": csv_status}
+        return {"event_id": eid, "outcome": outcome, "csv": csv_status,
+                "note_value_id": after["value_id"] if after else None}
 
     @writes
     def r_entry_tags(h, s, body, extra):
