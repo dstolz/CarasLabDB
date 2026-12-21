@@ -41,6 +41,11 @@ def call(tool, /, **arguments):
     return json.loads(result[0].text)
 
 
+# A modification time in nanoseconds as a file has it (2027-01-01 plus a
+# fraction): above 2**53, so not exact as a double.
+SCAN_MTIME_NS = 1798761600123456789
+
+
 @pytest.fixture(scope="module")
 def seed():
     import psycopg
@@ -1148,7 +1153,8 @@ def seed_scan(seed):
                 "size_bytes, mtime_ns, group_key, status, reason_code, reason, artifact_id) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING scan_file_id",
                 [run_id, extra.get("root", root), path,
-                 None if status == "cleared" else 10, None if status == "cleared" else 1,
+                 None if status == "cleared" else 10,
+                 None if status == "cleared" else extra.get("mtime_ns", 1),
                  extra.get("group"), status, extra.get("code"), extra.get("reason"),
                  extra.get("artifact")]).fetchone()[0]
 
@@ -1156,12 +1162,35 @@ def seed_scan(seed):
         memory(ids["run1"], f"{base}/g1/a.dat", "pending", group="g1")
         memory(ids["run2"], f"{base}/g1/a.dat", "held", group="g1", code="late",
                reason="changed")          # the log has two rows for a.dat
-        memory(ids["run2"], f"{base}/g2/b_c.dat", "pending", group="g2")
+        memory(ids["run2"], f"{base}/g2/b_c.dat", "pending", group="g2",
+               mtime_ns=SCAN_MTIME_NS)
         memory(ids["run2"], f"{base}/g2/bXc.dat", "held", group="g2", code="odd")
         memory(ids["run2"], f"{base}/g3/gone.dat", "cleared")
         memory(ids["run2"], art_path, "registered", root=art_root, group="g4",
                artifact=seed["artifact"])
     return {k: str(v) for k, v in ids.items()}
+
+
+def test_scan_file_mtime_ns_is_text_with_every_digit(seed_scan):
+    """A bigint above 2**53 is not exact in a double: mtime_ns goes out as its
+    digits, in the structured result and in the text content alike."""
+    assert SCAN_MTIME_NS > 2**53 and float(SCAN_MTIME_NS) != SCAN_MTIME_NS
+    root = int(seed_scan["root"])
+    rows = call("get_scan_files", storage_root_id=root)["rows"]
+    by_path = {r["relative_path"].rsplit("/", 1)[-1]: r for r in rows}
+    assert by_path["b_c.dat"]["mtime_ns"] == str(SCAN_MTIME_NS)
+    assert by_path["a.dat"]["mtime_ns"] == "1"            # every value, not only large ones
+    assert by_path["gone.dat"]["mtime_ns"] is None        # NULL stays null
+    log = call("get_scan_files", storage_root_id=root, latest_per_file=False)["rows"]
+    assert {type(r["mtime_ns"]) for r in log} <= {str, type(None)}
+    # What a client reads: the JSON text. No number in it is the mtime.
+    result = asyncio.run(app.call_tool("get_scan_files", {"storage_root_id": root}))
+    blocks = result[0] if isinstance(result, tuple) else result
+    text = "".join(b.text for b in blocks)
+    assert '"mtime_ns": "%d"' % SCAN_MTIME_NS in text or '"mtime_ns":"%d"' % SCAN_MTIME_NS in text
+    as_doubles = json.loads(text, parse_int=float)
+    as_doubles = as_doubles.get("result", as_doubles)
+    assert {r["mtime_ns"] for r in as_doubles["rows"]} >= {str(SCAN_MTIME_NS), "1", None}
 
 
 def test_scan_directories_filters_and_schedule(seed_scan):
