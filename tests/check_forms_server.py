@@ -962,6 +962,20 @@ for raw, prefix in [("CON", "_CON~"), ("nul.txt", "_nul.txt~"), ("a/b", "a_b~"),
                     ("e\u0301", "e_~"), ("a\x7fb", "a_b~")]:
     got = csv_export.sanitize_component(raw)
     check(got.startswith(prefix) and len(got) == len(prefix) + 8, "sanitize %r gave %r" % (raw, got))
+# No name it gives ends in a period or a space, whatever it is made from:
+# Windows opens "REV-1." as "REV-1", and the database's path CHECKs refuse it.
+for raw in ["REV-1.", "REV-1 ", "REV-1. .", " . ", ".", "..", "...", " ", "", "a.", "a .", ". a",
+            "x" * 79 + ". " + "y" * 20, "x" * 79 + "." * 30, "." * 100 + "x", " " * 100 + "x",
+            "x" * 80 + ".", "COM1" + " " * 90 + "x", "COM1.", "con .", "a\u00a0", "a\u00a0.",
+            "\u3002", "a\t", "a\n.", "x" * 78 + "\u00e9. z"]:
+    got = csv_export.sanitize_component(raw)
+    check(got and got[-1] not in ". " and got[0] != " " and len(got) <= csv_export.MAX_COMPONENT + 9
+          and all(" " <= c <= "~" and c not in '<>:"/\\|?*' for c in got)
+          and not csv_export._WINDOWS_RESERVED.match(got),
+          "sanitize %r gave %r, not a name Windows keeps as written" % (raw, got))
+check(csv_export.sanitize_component("REV-1.") != csv_export.sanitize_component("REV-1")
+      and csv_export.sanitize_component("REV-1 ") != csv_export.sanitize_component("REV-1."),
+      "names that differ only in a trailing period or space sanitise to one")
 check(csv_export.sanitize_component("a/b") != csv_export.sanitize_component("a\\b"),
       "two names sanitise to one")
 check(csv_export.sanitize_component("\u00e9") != csv_export.sanitize_component("e\u0301"),

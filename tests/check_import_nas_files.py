@@ -1779,6 +1779,59 @@ def a_dry_run_writes_nothing():
 
 
 @named
+def a_directory_not_searched_after_a_lost_connection_fails_the_run():
+    """The connection is lost while a due directory is being started and is
+    made again: that directory was not searched, so the run is not OK."""
+    w = World("notsearched")
+    d1 = w.directory(I, "intan")
+    d2 = w.directory("Other/Intan", "intan")
+    s = w.subject()
+    recording(w, s, "260307_101800", blocks=SHORT)
+    other = "Other/Intan/%s/%s_260308_101800" % (s, s)
+    w.write(other + "/a.rhd", rhd(other + "a.rhd", SHORT))
+    w.write(other + "/settings.xml", b"<settings other/>")
+    names = {d: q1("SELECT sr.name || ':' || sd.relative_path FROM lab.scan_directory sd "
+                   "JOIN lab.storage_root sr ON sr.root_id = sd.storage_root_id "
+                   "WHERE sd.scan_directory_id = %s", (d,)) for d in (d1, d2)}
+    # The first directory's lock is asked on a connection ended just before:
+    # the statement fails, the tool reconnects and goes on to the second.
+    cut = ("real_lock = database.Database.lock\n"
+           "def lock(self, directory_id):\n"
+           "    if not getattr(lock, 'done', False):\n"
+           "        lock.done = True\n"
+           "        import psycopg\n"
+           "        with psycopg.connect(autocommit=True) as c:\n"
+           "            c.execute(\"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE \"\n"
+           "                      \"application_name = 'import_nas_files' AND datname = \"\n"
+           "                      \"current_database() AND pid <> pg_backend_pid()\")\n"
+           "    return real_lock(self, directory_id)\n"
+           "database.Database.lock = lock\n")
+    log = os.path.join(TMP, "notsearched_%d.log" % w.n)
+    runs = q1("SELECT count(*) FROM lab.scan_run WHERE scan_directory_id = ANY(%s)", ([d1, d2],))
+    code, out = w.run(d1, d2, extra=["--log-file", log], patch=cut)
+    searched = [d for d in (d1, d2)
+                if q1("SELECT count(*) FROM lab.scan_run WHERE scan_directory_id = %s", (d,))]
+    check(len(searched) == 1
+          and q1("SELECT count(*) FROM lab.scan_run WHERE scan_directory_id = ANY(%s)",
+                 ([d1, d2],)) == runs + 1,
+          "one of the two directories should have been searched: %s; %s" % (searched, out))
+    missed = names[d1 if searched == [d2] else d2]
+    summary = [ln for ln in out.splitlines() if ln.startswith("import_nas_files: ")]
+    check(code == 1 and len(summary) == 1 and summary[0].startswith("import_nas_files: ERROR: ")
+          and "1 of 2 searched" in summary[0] and "1 not searched" in summary[0]
+          and ("%s not searched: the database connection was lost" % missed) in summary[0],
+          "a due directory that was not searched: exit %d, %s" % (code, out))
+    with open(log, encoding="utf-8") as fh:
+        logged = fh.read().splitlines()
+    check(len(logged) == 1 and " ERROR " in " " + logged[0] and missed + " not searched" in logged[0],
+          "the log line of a run that left a directory out: %s" % logged)
+    w.ok(d1, d2)                    # the next run searches both
+    check(all(w.last(d)["outcome"] == "ok" for d in (d1, d2)), "the run after it: %s"
+          % [w.last(d)["outcome"] for d in (d1, d2)])
+    w.off()
+
+
+@named
 def a_lost_connection_leaves_no_group_half_written():
     w = World("lost")
     d = w.directory(I, "intan")

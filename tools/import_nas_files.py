@@ -111,12 +111,17 @@ design_docs/grants.sql), or be the schema's owner. Needs psycopg (v3):
 renamed or deleted.
 
 Exit status of ``run``: 0 when every directory searched ended ``ok`` or
-``partial``; 1 when any ended ``failed`` or ``unreachable``, or a report could
+``partial``; 1 when any ended ``failed`` or ``unreachable``, when one was not
+searched because the database connection was lost while it was being started
+(the connection was made again and the other directories are searched; the
+summary names it), or a report could
 not be written to ``--report-dir`` (the run's rows stand, and the other
 directories are searched; a cache file that cannot be written is only a
 warning); 2 on a usage or
 connection error, which includes a login that may not write the scan logs
-(nothing was searched). Skipped directories do not change it. Of ``check``:
+(nothing was searched) and a connection that was lost and could not be made
+again. Directories skipped because another process is searching them, their
+root was not given or they are no longer due do not change it. Of ``check``:
 0 when there is nothing to report, 1 otherwise. Of ``scan``: 0 when a plan
 was written for every named directory, 1 when one could not be listed. Of
 ``apply``: 0 when every group the plan acts on was applied, 1 when any was
@@ -241,6 +246,7 @@ def cmd_run(args):
                                 host=socket.gethostname())
     results = []
     unwritten = []                  # reports that could not be written
+    not_searched = []               # (directory name, why): the connection was lost on it
     skipped = {"locked": 0, "root not given": 0, "no longer due": 0}
     lost = None
     for directory_id, due_at in todo:
@@ -273,8 +279,22 @@ def cmd_run(args):
             if not db.reconnect():
                 lost = str(exc).strip()
                 break
+            # Not searched, and not skipped: it was due, so the run did not do
+            # what it was started for. It is counted like a failed directory
+            # (exit 1, named in the summary), never left out of both lists.
+            why = " ".join(str(exc).split()) or type(exc).__name__
+            not_searched.append((directory.name, why))
             print("directory %s: the database connection was lost (%s); not searched"
-                  % (directory.name, str(exc).strip()), file=sys.stderr)
+                  % (directory.name, why), file=sys.stderr)
+            try:                    # reconnect() took its lock again; nothing will use it
+                if directory_id in db.locks:
+                    db.unlock(directory_id)
+            except Exception as again:
+                if not db.lost(again):
+                    raise
+                if not db.reconnect():
+                    lost = str(again).strip()
+                    break
             continue
         results.append(res)
         if args.dry_run:
@@ -301,6 +321,8 @@ def cmd_run(args):
         ", ".join("%d %s" % (outcomes.count(o), o) for o in ("ok", "partial", "failed",
                                                              "unreachable") if o in outcomes)
         or "none")
+    if not_searched:
+        text += "; %d not searched (the database connection was lost)" % len(not_searched)
     if any(skipped.values()):
         text += "; skipped: " + ", ".join("%d %s" % (n, why) for why, n in skipped.items() if n)
     text += "; registered %d file(s) in %d group(s), %d known, %d pending, %d held, %d cleared" % (
@@ -317,9 +339,11 @@ def cmd_run(args):
             text += "; %s %s: %s" % (r.directory.name, r.outcome, r.message)
         for warning in r.warnings:
             text += "; %s: warning: %s" % (r.directory.name, warning)
+    for name, why in not_searched:
+        text += "; %s not searched: the database connection was lost (%s)" % (name, why)
     for problem in unwritten:
         text += "; " + problem
-    if bad or unwritten:
+    if bad or unwritten or not_searched:
         print("%s: ERROR: %s" % (PROG, text), file=sys.stderr)
         report.log_line(args.log_file, "ERROR %s" % text)
         return 1
@@ -549,7 +573,9 @@ def main(argv=None):
                     "searched under two root names.",
         epilog="Exit status: 0 when every directory searched ended ok or partial (skipped "
                "directories do not count; a cache file that cannot be written is a warning); 1 "
-               "when any ended failed or unreachable, or a report could not be written (the "
+               "when any ended failed or unreachable, one was not searched because the "
+               "database connection was lost on it (the summary names it), or a report could "
+               "not be written (the "
                "run's rows stand and the other directories are searched); 2 on a usage or "
                "connection error, or a login that may not write the scan logs.")
     run.add_argument("--root", action="append", default=[], metavar="NAME=PATH", help=root_help)

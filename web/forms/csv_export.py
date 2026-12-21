@@ -134,7 +134,10 @@ def sanitize_component(name):
     reserved device name (CON, NUL, COM1, ...) gets a leading '_', and the
     result is at most MAX_COMPONENT characters. When anything had to change,
     '~' and the first 8 hex digits of NAME's SHA-256 are appended, so two
-    different names never sanitise to the same one.
+    different names never sanitise to the same one. The result never ends
+    in a period or a space (Windows would open "REV-1." as "REV-1", and the
+    database's path CHECKs refuse such a name): they are cut before the
+    suffix, which ends in a hex digit, and a name returned unchanged had none.
     """
     out = _BAD_CHARS.sub("_", name).strip().rstrip(". ")
     if not out:
@@ -142,7 +145,7 @@ def sanitize_component(name):
     if _WINDOWS_RESERVED.match(out):
         out = "_" + out
     if len(out) > MAX_COMPONENT:
-        out = out[:MAX_COMPONENT].rstrip(". ")
+        out = out[:MAX_COMPONENT].rstrip(". ") or "_"
     if out != name:
         out = out + "~" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
     return out

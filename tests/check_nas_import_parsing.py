@@ -15,6 +15,7 @@ standard library. Exits non-zero with a message on the first failure.
 import dataclasses
 import json
 import os
+import re
 import shutil
 import struct
 import sys
@@ -1250,12 +1251,27 @@ def check_minor():
     # What lab's path CHECKs take: printable ASCII without < > : " | ? *, every component.
     ok = "Data/SUBJ-ID-1255/x !#$%&'()+,-.;=@[]^_`{}~ Az09.mat"
     check(_common.unstorable_reason(ok) is None, "M13 every other printable ASCII character")
+    # A period or a space is refused only at the END of a name (the CHECKs' [. ](/|$)).
+    for fine in ("Data/.hidden/x.mat", "Data/a.b/c d.mat", "Data/REV-1.0/x..mat", "Data/a .b/x"):
+        check(_common.unstorable_reason(fine) is None, "M13 %r is storable: %s"
+              % (fine, _common.unstorable_reason(fine)))
+    stored = re.compile(r"[. ](/|$)")
+    for path in ("Data/REV-1./x.mat", "Data/REV-1 /x.mat", "Data/x.mat.", "Data/x.mat ",
+                 "Data/.hidden/x.mat", "Data/a.b/c d.mat", "Data/REV-1.0/x..mat", "a. b/c", ok):
+        check((_common.unstorable_reason(path) is not None) == bool(stored.search(path)),
+              "M13 %r: the importer and the CHECKs' rule [. ](/|$) disagree" % path)
     for bad, said in (("Data/caf\u00e9/x.mat", "U+00E9"), ("Data/cafe\u0301.mat", "U+0301"),
                       ("Data/a\u00a0b.mat", "U+00A0"), ("D\u0130/x.mat", "U+0130"),
                       ("Data/a\U0001F42D.mat", "U+1F42D"), ("Data/a<b>.mat", "< >"),
                       ("Data/a:b.mat", ":"), ('Data/a"b.mat', '"'), ("Data/a|b.mat", "|"),
                       ("Data/a?.mat", "?"), ("Data/*.mat", "*"), ("Data/a\x7fb.mat", "control"),
                       ("Data/a\tb.mat", "control"), ("Data/x.mat ", "white space"),
+                      ("Data/REV-1 /x.mat", "white space"), ("Data/ x.mat", "white space"),
+                      ("Data/REV-1./x.mat", "ends in a period"),
+                      ("Data/REV-1/x.mat.", "ends in a period"),
+                      ("Data/REV-1../x.mat", "ends in a period"),
+                      ("Data/REV-1. /x.mat", "white space"), ("Data/REV-1 ./x.mat", "period"),
+                      ("REV-1./Data/x.mat", "'REV-1.' ends in a period"),
                       ("Data/a\\b.mat", "backslash"),
                       ("Data/caf\udce9.mat", "'caf\\xe9.mat' is not valid UTF-8")):
         why = _common.unstorable_reason(bad)
