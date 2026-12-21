@@ -15,8 +15,10 @@ The payload is lab_data.sql's JSON with three more keys:
     (about 2 s each at 50,000 events and 50,000 artifacts), so it has its own
     cache: a result is reused for INTEGRITY_CACHE_SECONDS (5 min), and once it
     is older the next export starts a refresh in the background and ships the
-    previous result meanwhile (the page shows when it was computed). Only the
-    very first export waits for it, and the queries then run side by side.
+    previous result meanwhile (the page shows when it was computed), but
+    never one older than INTEGRITY_MAX_AGE_SECONDS (1 h): past that, as for
+    the very first export, the export waits for the refresh, and the queries
+    then run side by side.
 ``status``
     the System status panel's data: ``database``, what lab_status.sql
     reports (WAL archiving from pg_stat_archiver, the NAS search from
@@ -24,7 +26,11 @@ The payload is lab_data.sql's JSON with three more keys:
     ``tasks``, the status files the scheduled tools write into the folder
     given with ``--status-dir`` (one ``<task>.json`` per task, format
     caraslabdb-task-status/1, see read_task_status), read on a cache of
-    TASK_STATUS_CACHE_SECONDS (5 min). Every expected task is listed, its
+    TASK_STATUS_CACHE_SECONDS (5 min). Both are cheap to read, so neither
+    is ever shipped older than its cache time: once one has expired, the next
+    export reads it again and waits for that, however long the server sat
+    unused (a backup that failed on Saturday is failed on Monday's first
+    load). Every expected task is listed, its
     file there or not; a file that is absent, unreadable, malformed or of
     another format is listed with what is wrong with it, never left out. The
     page judges each one (ok / failed / overdue / not reporting).
@@ -107,6 +113,11 @@ ERROR_RETRY_SECONDS = 2.0
 # after a failure it is not retried for INTEGRITY_ERROR_RETRY_SECONDS.
 INTEGRITY_CACHE_SECONDS = 300.0
 INTEGRITY_ERROR_RETRY_SECONDS = 30.0
+# The oldest integrity summary an export ships while its refresh runs. One
+# older than this is not shipped: the export waits for the refresh, as the
+# first one does (a server nobody asked since Friday would otherwise answer
+# Monday's first load with Friday's summary).
+INTEGRITY_MAX_AGE_SECONDS = 3600.0
 # What the payload carries when no integrity summary is available: the
 # query failed (the cause is in the server log) and no earlier one exists.
 INTEGRITY_UNAVAILABLE = json.dumps({
@@ -115,7 +126,8 @@ INTEGRITY_UNAVAILABLE = json.dumps({
              "server's log has the cause.",
 })
 # The database's part of the status panel (lab_status.sql) is cheap, but it
-# is not needed fresher than this; a failure is retried after
+# is not needed fresher than this, and it is never shipped older (an expired
+# one is read again before the answer is sent); a failure is retried after
 # DB_STATUS_ERROR_RETRY_SECONDS, and meanwhile the payload carries this:
 DB_STATUS_CACHE_SECONDS = 60.0
 DB_STATUS_ERROR_RETRY_SECONDS = 30.0
@@ -124,7 +136,8 @@ DB_STATUS_UNAVAILABLE = json.dumps({
     "error": "The database status could not be read. The dashboard server's log "
              "has the cause.",
 })
-# The scheduled tools' status files (--status-dir) are read again after this.
+# The scheduled tools' status files (--status-dir) are read again after this,
+# before the answer is sent: the payload's are never older.
 TASK_STATUS_CACHE_SECONDS = 300.0
 CONNECT_TIMEOUT = 10        # seconds; PGCONNECT_TIMEOUT overrides
 STATEMENT_TIMEOUT = 120     # seconds; LAB_DASHBOARD_STATEMENT_TIMEOUT overrides
@@ -490,6 +503,20 @@ def _fetch_via_psycopg(sql):
         conn.close()
 
 
+def psql_lines(stdout):
+    """The non-empty lines of psql's unaligned output, one per result row.
+
+    Split at the line feed only (psql on Windows may end a line with CR LF).
+    str.splitlines() also splits at U+2028, U+2029, U+0085 and the other
+    separators Python knows, which PostgreSQL writes as they are inside a
+    JSON string: one note holding such a character would cut the payload in
+    two and the last piece would be taken for the whole. For the same
+    reason only the line's end is trimmed, and only of CR, space and tab.
+    """
+    lines = (ln.rstrip("\r \t") for ln in stdout.split("\n"))
+    return [ln for ln in lines if ln]
+
+
 def _fetch_via_psql(sql):
     """Fallback: pipe the query through the psql CLI (reads PG* env vars)."""
     env = dict(os.environ)
@@ -516,10 +543,10 @@ def _fetch_via_psql(sql):
         raise RuntimeError(proc.stderr.strip() or "psql failed")
     # Belt and braces: the payload is the single result tuple, so take the last
     # non-empty line rather than trusting stdout to hold nothing else.
-    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    lines = psql_lines(proc.stdout)
     if not lines:
         raise RuntimeError("psql returned no rows")
-    return lines[-1].strip()
+    return lines[-1]
 
 
 def fetch_lab_data(sql):
@@ -590,15 +617,22 @@ class _SummaryCache:
     """One part of the payload computed apart from the export, as JSON text.
 
     get() starts a refresh when the cached one is older than TTL seconds (or
-    there is none), but returns the cached one at once if there is one, stale
-    or not. With nothing cached it waits up to wait_seconds for the refresh,
-    and returns UNAVAILABLE if that fails or is late. After a failure no
-    refresh starts for RETRY seconds.
+    there is none). A cached one that is no older than MAX_AGE seconds is
+    returned at once, while the refresh runs. With nothing cached, or only
+    one older than MAX_AGE, get() waits up to wait_seconds for the refresh
+    and returns UNAVAILABLE if that fails or is late: a text older than
+    MAX_AGE is never returned, whatever happens to the refresh. After a
+    failure no refresh starts for RETRY seconds.
+
+    MAX_AGE equal to TTL (the default) means an expired text is never
+    served: right for what is cheap to read. A larger MAX_AGE is
+    stale-while-refresh with a bound, for what is expensive.
     """
 
-    def __init__(self, name, compute, ttl, retry, unavailable):
+    def __init__(self, name, compute, ttl, retry, unavailable, max_age=None):
         self.name, self.compute = name, compute
         self.ttl, self.retry, self.unavailable = ttl, retry, unavailable
+        self.max_age = ttl if max_age is None else max(ttl, max_age)
         self.lock = threading.Lock()
         self.at = self.raw = self.failed_at = self.job = None
 
@@ -619,14 +653,15 @@ class _SummaryCache:
     def get(self, wait_seconds):
         with self.lock:
             now = time.monotonic()
-            fresh = self.at is not None and now - self.at < self.ttl
+            age = None if self.at is None else now - self.at
+            fresh = age is not None and age < self.ttl
             resting = self.failed_at is not None and now - self.failed_at < self.retry
             job = self.job
             if not fresh and not resting and (job is None or now - job.started > export_deadline()):
                 job = self.job = _Job()
                 threading.Thread(target=self._run, args=(job,), name="lab-" + self.name,
                                  daemon=True).start()
-            raw = self.raw
+            raw = self.raw if age is not None and age < self.max_age else None
         if raw is not None:
             return raw
         if job is not None and wait_seconds > 0 and job.done.wait(wait_seconds) and job.raw:
@@ -636,7 +671,7 @@ class _SummaryCache:
 
 _integrity = _SummaryCache("integrity summary", lambda: fetch_lab_data(INTEGRITY_SQL),
                            INTEGRITY_CACHE_SECONDS, INTEGRITY_ERROR_RETRY_SECONDS,
-                           INTEGRITY_UNAVAILABLE)
+                           INTEGRITY_UNAVAILABLE, max_age=INTEGRITY_MAX_AGE_SECONDS)
 _db_status = _SummaryCache("database status", lambda: fetch_lab_data(STATUS_SQL),
                            DB_STATUS_CACHE_SECONDS, DB_STATUS_ERROR_RETRY_SECONDS,
                            DB_STATUS_UNAVAILABLE)
@@ -688,6 +723,9 @@ def _run_export(job):
     try:
         for part in (_integrity, _db_status, _task_status):
             part.get(0)         # start a refresh, if one is due, alongside the export
+        # Below, each part is asked again once the export has returned: one
+        # whose cached text may still be shipped answers at once, and one
+        # that has none, or only one too old to ship, is waited for.
         data = fetch_lab_data(SQL)
 
         def left():
@@ -934,9 +972,10 @@ def main():
     print("  database : %s" % os.environ.get("PGDATABASE"))
     print("  data API : %sapi/data" % url)
     print("  timeouts : connect %d s, export %d s" % (connect_timeout(), statement_timeout()))
-    print("  caches   : payload %g s, integrity summary %g s, database status %g s, "
-          "status files %g s" % (CACHE_SECONDS, INTEGRITY_CACHE_SECONDS,
-                                DB_STATUS_CACHE_SECONDS, TASK_STATUS_CACHE_SECONDS))
+    print("  caches   : payload %g s, integrity summary %g s (never older than %g s), "
+          "database status %g s, status files %g s"
+          % (CACHE_SECONDS, INTEGRITY_CACHE_SECONDS, INTEGRITY_MAX_AGE_SECONDS,
+             DB_STATUS_CACHE_SECONDS, TASK_STATUS_CACHE_SECONDS))
     print("  status   : %s" % (STATUS_DIR or "no --status-dir (the panel says so)"))
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         print("  WARNING  : listening on %s with no authentication and no TLS -- "

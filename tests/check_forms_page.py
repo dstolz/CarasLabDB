@@ -34,7 +34,9 @@ Assertions read what the database stores back as text with SQL, what the
 page shows, and (where the claim is about what is sent) the request bodies.
 What it covers: sign-in and sign-out; the template builder; an entry with
 every field type, and its CSV; the refusals (1e3, text a spreadsheet would
-run as a formula); tags; the baseline weight and a change made elsewhere
+run as a formula); tags, and that a typed tag is folded in A-Z only; a note
+changed by someone else before a queued change of it is sent; the hour the
+clocks pass twice; the baseline weight and a change made elsewhere
 meanwhile; the weight colours at 85% and 80%; the plot; the keyboard
 shortcuts; Discard and other writers of the outbox while a send is on its
 way; an answer that arrives after a later pick; a send that never answers
@@ -344,7 +346,8 @@ class Run:
         self.project = "FP project " + self.tag
         self.project_id = self.sql("INSERT INTO lab.project (name) VALUES (%s) RETURNING project_id::text",
                                    (self.project,))[0][0]
-        for key in ("A", "B", "Q", "U", "W", "G", "P", "R", "K", "D", "H", "C", "X", "O", "Y", "N", "I", "L", "V"):
+        for key in ("A", "B", "Q", "U", "W", "G", "P", "R", "K", "D", "H", "C", "X", "O", "Y", "N", "I", "L", "V",
+                    "T", "E", "Z"):
             sid = "FP%s-%s" % (key, self.tag)
             self.subjects[key] = sid
             self.sql("INSERT INTO lab.subject (subject_id, project_id, species_code, sex, strain, date_of_birth) "
@@ -368,7 +371,7 @@ class Run:
                           ("W", "fp weight"), ("G", "fp weight"), ("P", "fp plot"), ("R", "fp plot"),
                           ("K", "fp all"), ("D", "fp all"), ("H", "fp all"), ("C", "fp all"), ("X", "fp all"),
                           ("O", "fp all"), ("Y", "fp all"), ("N", "fp all"), ("I", "fp all"), ("L", "fp all"),
-                          ("V", "fp all")):
+                          ("V", "fp all"), ("T", "fp all"), ("E", "fp all"), ("Z", "fp all")):
             out = api.ok("POST", "api/subject-form/add", {"subject_id": S[key], "form_name": self.form(form),
                                                           "project_id": None})
             self.sf[(key, form)] = str(out["subject_form_id"])
@@ -382,6 +385,12 @@ class Run:
         api.entry(R, "2026-11-02T15:00:00Z", {"fp level": "30"})
         # keyboard: an entry with a note
         api.entry(self.sf[("K", "fp all")], "2026-11-05T14:00:00Z", {"fp volume": "1"}, note="first note", label="K1")
+        # the note changed by someone else meanwhile: an entry with a note
+        self.note_entry = api.entry(self.sf[("E", "fp all")], "2026-11-06T14:00:00Z", {"fp volume": "2"},
+                                    note="note v1", label="E1")
+        # the tag an ASCII spelling finds and a look-alike letter must not
+        self.k_tag = "fp_k_" + self.tag
+        api.ok("POST", "api/tag/register", {"tag": self.k_tag})
         # the correction: a session time to the microsecond and a datetime value
         # with seconds and an offset that is not the browser's
         self.corr_moment = "2026-11-14T09:30:15-08:00"
@@ -763,6 +772,238 @@ class Run:
             row = [r for r in self.entries_of(sid) if r[7] == "T1"]
             check(row[0][4] == ["tag:fp_formtag"], "tags after the change: %r" % row[0][4])
             check(row[0][6] is None, "changing the tags made a correction")
+        finally:
+            self.close(ctx)
+
+    def c_tags_ascii(self):
+        """A typed tag is folded as lab.fn_canonical_tag folds it: A-Z to lower
+        case and nothing else. A letter outside ASCII that a lower-casing would
+        turn into an ASCII one (the Kelvin sign, U+212A, into k) is not a tag:
+        the page does not offer it as a new tag, does not take it for the
+        existing ASCII tag, and finds nothing with it."""
+        kelvin = "\u212a"
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "tags-ascii")
+            self.sign_in(p, self.A)
+            p.keyboard.press("Alt+2")
+            box = p.get_by_placeholder("new tag, e.g. hardware_issue")
+            card = p.locator(".card").filter(has=p.get_by_role("heading", name="Tags", exact=True))
+            add = card.get_by_role("button", name="Add tag")
+            card.locator(".tag-chips .chip").first.wait_for()       # the vocabulary is read
+            fresh = "fp_%s_new_%s" % (kelvin, self.tag)
+            for typed in (fresh, "fp_%s_%s" % (kelvin, self.tag), "QC_FA\u0130L_" + self.tag, "fp_\u017ftop_" + self.tag):
+                box.fill(typed)
+                expect(card.locator(".msg")).to_contain_text("is not a tag")
+                expect(card.locator(".msg")).not_to_contain_text("is a tag already")
+                expect(add).to_be_disabled()
+                check(box.input_value() == typed, "the typed tag %r was rewritten to %r" % (typed, box.input_value()))
+                box.press("Enter")
+            p.wait_for_timeout(300)
+            made = self.sql("SELECT tag FROM lab.tag WHERE tag ~ '[^ -~]' OR tag = ANY(%s)",
+                            (["tag:fp_k_new_" + self.tag, "tag:qc_fail_" + self.tag, "tag:fp_stop_" + self.tag],))
+            check(made == [], "a tag typed with a letter outside ASCII was made: %r" % made)
+            # A-Z are folded, as the database folds them
+            up = "FP_UP_" + self.tag.upper()
+            box.fill(up)
+            expect(card.locator(".msg")).to_have_text("")
+            add.click()
+            self.wait_toast(p, "Tag %s added." % up.lower())
+            check(self.sql("SELECT count(*) FROM lab.tag WHERE tag = %s", ("tag:" + up.lower(),))[0][0] == 1,
+                  "the tag typed in capitals was not stored in lower case")
+            # the entry's picker: the ASCII spelling finds the tag, the look-alike finds nothing
+            self.open_subject(p, "T")
+            self.fill_in(p, "FP all types")
+            tagbox = p.locator("#f-tags")
+            tagbox.click()
+            tagbox.fill("FP_%s_%s" % (kelvin, self.tag))
+            expect(p.locator("#entry-panel .tag-picker .results")).to_contain_text("No existing tag matches")
+            tagbox.press("Enter")
+            expect(p.locator("#entry-panel .tag-chips .chip")).to_have_count(1)  # the form's own only
+            tagbox.fill("FP_K_" + self.tag.upper())
+            expect(p.locator("#entry-panel .tag-picker .results li.active")).to_contain_text(self.k_tag)
+            tagbox.press("Enter")
+            expect(p.locator("#entry-panel .tag-chips .chip:not(.locked)")).to_have_text([self.k_tag + "×"])
+        finally:
+            self.close(ctx)
+
+    def c_note_conflict(self):
+        """A change of a note names the note it replaces. One made while the
+        server could not be reached, and sent after someone else changed the
+        note, writes nothing: it stays in the outbox, refused, with the note
+        as it now is, until its author has seen both and decided."""
+        ctx = self.context()
+        eid = self.note_entry
+
+        def latest():
+            return self.sql("SELECT value_id, CASE WHEN op = 'set' THEN value_text END FROM lab.variable_value "
+                            "WHERE event_id = %s AND variable = 'entry note' ORDER BY value_id DESC LIMIT 1", (eid,))[0]
+
+        def notes(p):
+            return [i for i in self.outbox(p) if i["kind"] == "note"]
+        try:
+            p = self.page(ctx, "note-conflict")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "E")
+            self.fill_in(p, "FP all types")
+            sent = []
+            p.on("request", lambda r: sent.append(json.loads(r.post_data)) if r.method == "POST"
+                 and r.url.endswith("/api/entry/note") else None)
+            v1 = latest()[0]
+            dlg = p.locator("#dialog")
+            row = p.locator("#history-panel tbody tr").first
+            # written while the server cannot be reached
+            p.route("**/api/entry/note", lambda r: r.abort("connectionrefused"))
+            row.get_by_role("button", name="Note", exact=True).click()
+            expect(dlg.locator("textarea")).to_have_value("note v1")
+            dlg.locator("textarea").fill("mine, written offline")
+            dlg.locator("textarea").press("Control+Enter")
+            self.wait_toast(p, "the note change will be sent automatically")
+            items = notes(p)
+            check(len(items) == 1 and items[0]["payload"] == {"event_id": eid, "note": "mine, written offline",
+                                                              "expect_value_id": v1},
+                  "the note change does not name the note it replaces (%r): %r" % (v1, [i["payload"] for i in items]))
+            # a second change of the same note takes the first one's place
+            row.get_by_role("button", name="Note", exact=True).click()
+            expect(dlg.locator("textarea")).to_have_value("mine, written offline")
+            dlg.locator("textarea").fill("mine, second thoughts")
+            dlg.locator("textarea").press("Control+Enter")
+            self.wait_until(lambda: [i["payload"]["note"] for i in notes(p)] == ["mine, second thoughts"],
+                            "the second change did not take the first one's place: %r"
+                            % [i["payload"] for i in notes(p)], page=p)
+            check(notes(p)[0]["payload"]["expect_value_id"] == v1, "the second change names another note")
+            # someone else changes the note; hours later the server is back
+            self.sql("SELECT lab.fn_set_entry_note(%s, 'theirs, written meanwhile')", (eid,))
+            theirs = latest()[0]
+            p.unroute("**/api/entry/note")
+            p.keyboard.press("Alt+3")
+            with p.expect_response(lambda r: r.url.endswith("/api/entry/note")) as ri:
+                p.get_by_role("button", name="Send now").click()
+            check(ri.value.status == 409, "a note change against a note changed since was answered %s" % ri.value.status)
+            self.wait_until(lambda: [i["state"] for i in notes(p)] == ["attention"],
+                            "the refused note change is not kept: %r" % notes(p), page=p)
+            item = notes(p)[0]
+            check(item["payload"]["note"] == "mine, second thoughts" and item.get("conflict", {}).get("note")
+                  == "theirs, written meanwhile" and item["conflict"]["value_id"] == theirs,
+                  "the kept note change does not carry the note as it now is: %r" % item)
+            check(latest() == (theirs, "theirs, written meanwhile"), "the refused note change wrote: %r" % (latest(),))
+            # it is not sent again by itself
+            n = len(sent)
+            p.get_by_role("button", name="Send now").click()
+            p.wait_for_timeout(700)
+            check(len(sent) == n and len(notes(p)) == 1, "a refused note change was sent again by itself")
+            # both are shown; deciding later keeps it
+            decide = p.locator("#outbox-list").get_by_role("button", name="See both notes and decide…")
+            decide.click()
+            expect(dlg.locator("h2")).to_have_text("The note was changed meanwhile")
+            expect(dlg.locator("#note-now")).to_contain_text("theirs, written meanwhile")
+            expect(dlg.locator("#note-mine")).to_contain_text("mine, second thoughts")
+            dlg.get_by_role("button", name="Decide later").click()
+            expect(dlg).to_be_hidden()
+            check(len(notes(p)) == 1 and latest()[0] == theirs, "Decide later changed something")
+            # ... and it is still there after the page is loaded again
+            p.reload()
+            p.locator("#tabs").wait_for(state="visible")
+            p.keyboard.press("Alt+3")
+            decide.click()
+            dlg.get_by_role("button", name="Replace it with mine").click()
+            self.wait_toast(p, "Note saved.")
+            check(latest()[1] == "mine, second thoughts" and notes(p) == [],
+                  "Replace it with mine: the note is %r, the outbox %r" % (latest(), notes(p)))
+            check(sent[-1] == {"event_id": eid, "note": "mine, second thoughts", "expect_value_id": theirs},
+                  "the decided change does not name the note the person saw: %r" % sent[-1])
+            # with the server there, the question comes at once; keeping theirs discards mine
+            self.open_subject(p, "E")
+            self.fill_in(p, "FP all types")
+            row = p.locator("#history-panel tbody tr").first
+            expect(row.locator(".note-cell")).to_have_text("mine, second thoughts")
+            self.sql("SELECT lab.fn_set_entry_note(%s, 'theirs again')", (eid,))
+            row.get_by_role("button", name="Note", exact=True).click()
+            dlg.locator("textarea").fill("mine, online")
+            dlg.locator("textarea").press("Control+Enter")
+            expect(dlg.locator("h2")).to_have_text("The note was changed meanwhile")
+            expect(dlg.locator("#note-now")).to_contain_text("theirs again")
+            expect(dlg.locator("#note-mine")).to_contain_text("mine, online")
+            dlg.get_by_role("button", name="Keep the note as it is now").click()
+            self.wait_toast(p, "The note stays as it is now")
+            check(latest()[1] == "theirs again" and notes(p) == [], "Keep the note: %r %r" % (latest(), notes(p)))
+            expect(p.locator("#history-panel tbody tr").first.locator(".note-cell")).to_have_text("theirs again")
+            hist = [r[0] for r in self.sql("SELECT value_text FROM lab.variable_value WHERE event_id = %s "
+                                           "AND variable = 'entry note' ORDER BY value_id", (eid,))]
+            check(hist == ["note v1", "theirs, written meanwhile", "mine, second thoughts", "theirs again"],
+                  "the note's log: %r" % hist)
+        finally:
+            self.close(ctx)
+
+    def c_repeated_hour(self):
+        """The hour the clocks pass twice (America/New_York, 2026-11-01,
+        01:00-02:00). An entry opened and saved at the second 01:30 is stored
+        at that instant, not an hour early; a time typed in that hour is
+        asked about (the first or the second), never guessed."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "repeated-hour")
+            # the second 01:30: EST, 06:30 UTC (the first, EDT, was 05:30 UTC)
+            p.clock.install(time=dt.datetime(2026, 11, 1, 6, 30, 20, tzinfo=dt.timezone.utc))
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "Z")
+            self.fill_in(p, "FP all types")
+            bodies = self.submits(p)
+            twice = p.locator("#f-occurred-twice")
+
+            def save(label, n):
+                p.fill("#f-0", "1")
+                p.fill("#f-label", label)
+                p.keyboard.press("Control+s")
+                self.wait_until(lambda: len(bodies) == n, "the entry %s was not sent (%d sent)" % (label, len(bodies)),
+                                page=p)
+                self.wait_until(lambda: any(r[7] == label for r in self.entries_of(sid)),
+                                "the entry %s was not stored" % label, page=p)
+                expect(p.locator("#f-label")).not_to_have_value(label)      # the form is new again
+                return bodies[-1]["occurred_at"]
+
+            def stored(label):
+                return [r[1] for r in self.entries_of(sid) if r[7] == label]
+            check(p.input_value("#f-occurred") == "2026-11-01T01:30", "the form opened at %r" % p.input_value("#f-occurred"))
+            asked = twice.count() and twice.inner_text().strip()
+            sent = save("Z1", 1)
+            check(sent == "2026-11-01T06:30:00.000Z" and stored("Z1") == ["2026-11-01 06:30:00+00"],
+                  "an entry made at the second 01:30 (06:30 UTC) was sent as %s and stored at %r" % (sent, stored("Z1")))
+            check(not asked, "the page's own \"now\" was asked about: %r" % asked)
+            # a time typed in the repeated hour: asked, and not saved before the answer
+            p.fill("#f-occurred", "2026-11-01T01:15")
+            expect(twice).to_contain_text("01:15 happens twice on 2026-11-01")
+            expect(twice.locator("input[type=radio]")).to_have_count(2)
+            check(twice.locator("input[type=radio]:checked").count() == 0, "one of the two was chosen for the person")
+            expect(twice).to_contain_text("UTC-04:00")
+            expect(twice).to_contain_text("UTC-05:00")
+            p.fill("#f-0", "1")
+            p.fill("#f-label", "Z2")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "01:15 happens twice on that date")
+            p.wait_for_timeout(400)
+            check(len(bodies) == 1 and stored("Z2") == [], "an entry was saved at a time that happens twice, unasked")
+            twice.locator("input[value=second]").check()
+            sent = save("Z2", 2)
+            check(sent == "2026-11-01T06:15:00.000Z" and stored("Z2") == ["2026-11-01 06:15:00+00"],
+                  "the second 01:15 was sent as %s, stored %r" % (sent, stored("Z2")))
+            # another time: the earlier answer does not carry over
+            p.fill("#f-occurred", "2026-11-01T01:45")
+            twice.locator("input[value=second]").check()
+            p.fill("#f-occurred", "2026-11-01T01:50")
+            check(twice.locator("input[type=radio]:checked").count() == 0, "the answer for 01:45 was kept for 01:50")
+            twice.locator("input[value=first]").check()
+            sent = save("Z3", 3)
+            check(sent == "2026-11-01T05:50:00.000Z", "the first 01:50 was sent as %s" % sent)
+            # a time that happens once is not asked about
+            p.fill("#f-occurred", "2026-11-01T03:10")
+            expect(twice).to_have_text("")
+            sent = save("Z4", 4)
+            check(sent == "2026-11-01T08:10:00.000Z", "03:10 was sent as %s" % sent)
+            p.fill("#f-occurred", "2026-10-31T01:30")
+            expect(twice).to_have_text("")
+            sent = save("Z5", 5)
+            check(sent == "2026-10-31T05:30:00.000Z", "01:30 of the day before was sent as %s" % sent)
         finally:
             self.close(ctx)
 
@@ -1657,6 +1898,9 @@ class Run:
         ("number_1e3_refused", "c_number_1e3_refused"),
         ("formula_refused", "c_formula_refused"),
         ("tags", "c_tags"),
+        ("tags_ascii_fold_only", "c_tags_ascii"),
+        ("note_changed_meanwhile", "c_note_conflict"),
+        ("repeated_hour", "c_repeated_hour"),
         ("baseline_stale_409", "c_baseline_409"),
         ("colony", "c_colony"),
         ("weight_colours", "c_weight_colours"),

@@ -511,6 +511,95 @@ check(one("SELECT count(*) FROM lab.artifact_copy WHERE artifact_id = ANY(%s::uu
           (copies,)) == 2,
       "copies: other than the two records the first writer made were kept")
 
+# ---------------------------------------------------------------------------
+# A value and a correction of the row it is written to happen one after the
+# other: a value that comes second is refused (nothing reads the replaced
+# row); a correction that comes second carries the value onto its row.
+# ---------------------------------------------------------------------------
+var = "cq corrected " + tag
+s.execute("SELECT lab.fn_define_variable(%s, 'number', 'um', p_applies_to => ARRAY['event'])", (var,))
+set_value = "SELECT lab.fn_set_variable('event', %s, %s, 7)"
+
+old, new = weighing(), str(uuid.uuid4())
+first.execute(correct_event, (new, subject, old))
+second = Second(set_value, (old, var))
+second.waits("a correction, then a value on the corrected event")
+first.commit()
+refused(second.finish(), "was corrected by " + new,
+        "a correction, then a value on the corrected event")
+check(one("SELECT count(*) FROM lab.variable_value WHERE variable = %s AND event_id = %s",
+          (var, old)) == 0,
+      "a value was written to an event while a correction of it was being written")
+
+old, new = weighing(), str(uuid.uuid4())
+first.execute(set_value, (old, var))
+second = Second(correct_event, (new, subject, old))
+second.waits("a value, then a correction of the event")
+first.commit()
+check(second.finish().error is None,
+      "a correction of an event that got a value meanwhile was refused: %s" % second.error)
+check(one("SELECT value FROM lab.variable_current WHERE entity_kind = 'event' "
+          "AND entity_id = %s AND variable = %s", (new, var)) == "7",
+      "a value written while the correction waited was not carried onto the correction")
+
+# ---------------------------------------------------------------------------
+# Two replacements at once in a mutable single-valued namespace: the second
+# waits before it reads the value to replace, and replaces the first's.
+# ---------------------------------------------------------------------------
+ns = "cr" + tag
+s.execute("INSERT INTO lab.tag_namespace (namespace, mutability, cardinality, applies_to) "
+          "VALUES (%s, 'mutable', 'single', ARRAY['project'])", (ns,))
+s.execute("SELECT lab.fn_register_tag(%s), lab.fn_register_tag(%s), lab.fn_register_tag(%s)",
+          (ns + ":a", ns + ":b", ns + ":c"))
+s.execute("SELECT lab.fn_tag('project', %s, %s)", (project, ns + ":a"))
+first.execute("SELECT lab.fn_tag('project', %s, %s)", (project, ns + ":b"))
+second = Second("SELECT lab.fn_tag('project', %s, %s)", (project, ns + ":c"))
+second.waits("two replacements of one single-valued tag")
+first.commit()
+check(second.finish().error is None,
+      "the second replacement of a single-valued tag was refused: %s" % second.error)
+check(one("SELECT array_agg(tag ORDER BY tag)::text FROM lab.tag_current "
+          "WHERE entity_kind = 'project' AND entity_id = %s AND namespace = %s", (project, ns))
+      == "{%s:c}" % ns,
+      "two replacements at once did not leave the second writer's tag as the one value")
+
+# ---------------------------------------------------------------------------
+# A rule decided under a lock cannot be decided on a snapshot taken before
+# the lock: a write in a REPEATABLE READ or SERIALIZABLE transaction is
+# refused, never let through unchecked. (Before this was refused, the second
+# writer below put a second value into an immutable single-valued namespace.)
+# ---------------------------------------------------------------------------
+for level in (psycopg.IsolationLevel.REPEATABLE_READ, psycopg.IsolationLevel.SERIALIZABLE):
+    ns = "ci" + level.name[:2].lower() + tag
+    s.execute("INSERT INTO lab.tag_namespace (namespace, mutability, cardinality, applies_to) "
+              "VALUES (%s, 'immutable', 'single', ARRAY['project'])", (ns,))
+    s.execute("SELECT lab.fn_register_tag(%s), lab.fn_register_tag(%s)", (ns + ":a", ns + ":b"))
+    late = connect()
+    late.isolation_level = level
+    late.execute("SELECT 1")                    # the snapshot is taken here
+    s.execute("SELECT lab.fn_tag('project', %s, %s)", (project, ns + ":a"))
+    for what, sql, params in (
+            ("a tag", "SELECT lab.fn_tag('project', %s, %s)", (project, ns + ":b")),
+            ("a value", "SELECT lab.fn_set_variable('project', %s, %s, 9)",
+             (project, "cq order " + tag)),
+            ("a retraction", retract, ("event", weighing()))):
+        try:
+            late.execute(sql, params)
+        except psycopg.Error as exc:
+            check(exc.sqlstate == "0A000" and "cannot be checked in a" in str(exc),
+                  "%s in a %s transaction was refused for another reason: %s"
+                  % (what, level.name, exc))
+            late.rollback()
+            late.execute("SELECT 1")
+        else:
+            fail("%s was written in a %s transaction" % (what, level.name))
+    late.close()
+    check(one("SELECT array_agg(tag ORDER BY tag)::text FROM lab.tag_current "
+              "WHERE entity_kind = 'project' AND entity_id = %s AND namespace = %s",
+              (project, ns)) == "{%s:a}" % ns,
+          "an immutable single-valued namespace got a second value in a %s transaction"
+          % level.name)
+
 first.close()
 
 print("check_schema_concurrency: OK")

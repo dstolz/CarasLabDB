@@ -1183,9 +1183,12 @@ window.__initDashboard = function(){
   });
   currentTagsByEntity.forEach(list=>list.sort());
   const entityTags = (kind,id) => currentTagsByEntity.get(tagKey(kind,id))||[];
-  // mirrors lab.fn_canonical_tag: lower case and trim; a bare tag (no colon)
-  // lives in the reserved 'tag' namespace. Nothing else is rewritten.
-  const canonicalTag = s => { const t=String(s==null?'':s).trim().toLowerCase(); return t.includes(':') ? t : 'tag:'+t; };
+  // mirrors lab.fn_canonical_tag: the letters A-Z in lower case and the ends
+  // trimmed; a bare tag (no colon) lives in the reserved 'tag' namespace.
+  // Nothing else is rewritten, and nothing outside ASCII is folded
+  // (toLowerCase() would make the Kelvin sign U+212A a 'k': a token the
+  // database matches nothing with would match an ASCII tag here).
+  const canonicalTag = s => { const t=String(s==null?'':s).trim().replace(/[A-Z]/g,c=>c.toLowerCase()); return t.includes(':') ? t : 'tag:'+t; };
   const displayTag = t => t.startsWith('tag:') ? t.slice(4) : t;   // as lab.tag_current.display_tag
   const tagNamespace = t => t.slice(0, t.indexOf(':'));
 

@@ -25,8 +25,16 @@ Two passes, both exiting non-zero on the first problem:
    Nothing is left behind. It needs ``psql`` on PATH and a role that may
    insert; ``--no-fixture`` skips it.
 
+Before them, without a database, the server's own summary caches are checked
+(check_summary_caches: an expired reading of the status files or of the
+database status is never served, an integrity summary only up to its stated
+age while its refresh runs, and what a failure leaves) and how psql's output
+is cut into rows (check_psql_lines; with ``psql`` also a payload holding
+U+2028, U+2029 and U+0085 through server._fetch_via_psql).
+
     PGDATABASE=lab_test python tests/check_lab_data.py
 """
+import io
 import json
 import os
 import re
@@ -34,6 +42,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "web", "live"))
@@ -634,7 +644,7 @@ def export_with_fixture():
                           capture_output=True, text=True, encoding="utf-8", env=env)
     if proc.returncode != 0:
         fail("[fixture] psql failed: " + (proc.stderr.strip() or "no message"))
-    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    lines = server.psql_lines(proc.stdout)
     if len(lines) < 5:
         fail("[fixture] psql returned %d rows, expected 5" % len(lines))
     with tempfile.TemporaryDirectory() as folder:
@@ -934,7 +944,223 @@ def check_fixture(data, integrity_counts, stored_badges):
             % (got, integrity_counts))
 
 
+# --------------------------------------------------------------------------
+# The server's summary caches and its reading of psql's output: no database.
+# --------------------------------------------------------------------------
+class _Source:
+    """A compute() for a _SummaryCache: counts its calls, returns what it is
+    told to, raises when told to, and can be held until released."""
+
+    def __init__(self):
+        self.calls = 0
+        self.value = "v1"
+        self.fail = False
+        self.hold = None
+
+    def __call__(self):
+        self.calls += 1
+        if self.hold is not None:
+            self.hold.wait(30)
+        if self.fail:
+            raise RuntimeError("check_lab_data: a refresh that fails (expected in the output)")
+        return self.value
+
+
+def _settle(cache):
+    """Wait until the cache's refresh, if one runs, has finished."""
+    for _ in range(600):
+        with cache.lock:
+            if cache.job is None:
+                return
+        time.sleep(0.01)
+    fail("[caches] a refresh did not finish")
+
+
+def _age(cache, seconds):
+    """Make the cache's text SECONDS old, as if nobody had asked meanwhile."""
+    with cache.lock:
+        cache.at = time.monotonic() - seconds
+
+
+def check_summary_caches():
+    def bad(msg):
+        fail("[caches] " + msg)
+
+    # 1. What is cheap to read (max_age = ttl): an expired text is read again
+    #    before the answer, however old it is.
+    src = _Source()
+    cheap = server._SummaryCache("check cheap", src, 300.0, 30.0, "UNAVAILABLE")
+    if cheap.get(5) != "v1" or src.calls != 1:
+        bad("the first get() did not wait for the first reading")
+    if cheap.get(5) != "v1" or src.calls != 1:
+        bad("a fresh text was read again")
+    src.value = "v2"
+    _age(cheap, 3 * 86400.0)
+    got = cheap.get(5)
+    if got != "v2":
+        bad("a reading three days old was served (%r) instead of being read again" % got)
+    _settle(cheap)
+    _age(cheap, 301.0)
+    src.value = "v3"
+    got = cheap.get(5)
+    if got != "v3":
+        bad("a reading just past its cache time was served (%r)" % got)
+    # ... and when it cannot be read again, the old one is not passed off as
+    # the state now: the fixed text, and no new attempt for RETRY seconds.
+    _settle(cheap)
+    _age(cheap, 3 * 86400.0)
+    src.fail = True
+    calls = src.calls
+    got = cheap.get(5)
+    if got != "UNAVAILABLE":
+        bad("after a failed reading an expired text was served (%r)" % got)
+    _settle(cheap)
+    if cheap.get(5) != "UNAVAILABLE" or src.calls != calls + 1:
+        bad("a failed reading was tried again inside its retry time (%d calls, expected %d)"
+            % (src.calls, calls + 1))
+    with cheap.lock:
+        cheap.failed_at = time.monotonic() - 31.0
+    src.fail = False
+    src.value = "v4"
+    if cheap.get(5) != "v4":
+        bad("a reading was not tried again once its retry time had passed")
+
+    # 2. What is expensive (max_age > ttl): past its cache time the old text
+    #    is served while the refresh runs, but never past max_age.
+    src = _Source()
+    dear = server._SummaryCache("check dear", src, 300.0, 30.0, "UNAVAILABLE",
+                                max_age=3600.0)
+    if dear.get(5) != "v1":
+        bad("the first get() of the bounded cache did not wait")
+    src.value = "v2"
+    src.hold = threading.Event()
+    _age(dear, 400.0)
+    began = time.monotonic()
+    got = dear.get(5)
+    if got != "v1" or time.monotonic() - began > 2.0:
+        bad("a text 400 s old was not served at once while its refresh ran (%r)" % got)
+    src.hold.set()
+    _settle(dear)
+    src.hold = None
+    if dear.get(5) != "v2" or src.calls != 2:
+        bad("the refresh started in the background did not replace the text")
+    src.value = "v3"
+    src.hold = threading.Event()
+    _age(dear, 3601.0)
+    if dear.get(0) != "UNAVAILABLE":
+        bad("a text older than max_age was served by a get() that does not wait")
+    threading.Timer(0.3, src.hold.set).start()
+    got = dear.get(10)
+    if got != "v3":
+        bad("a text older than max_age was served (%r) instead of the refresh's" % got)
+    _settle(dear)
+    src.hold = None
+    # A failed refresh: the old text while it is inside max_age, the fixed
+    # text once it is not.
+    src.fail = True
+    _age(dear, 400.0)
+    if dear.get(5) != "v3":
+        bad("a text inside max_age was not served when its refresh failed")
+    _settle(dear)
+    with dear.lock:
+        dear.failed_at = None
+    _age(dear, 3601.0)
+    if dear.get(5) != "UNAVAILABLE":
+        bad("a text older than max_age was served after its refresh failed")
+    _settle(dear)
+
+    # 3. The server's own three, as it sets them up.
+    for cache, what in ((server._task_status, "the task status files"),
+                        (server._db_status, "the database status")):
+        if cache.max_age != cache.ttl:
+            bad("%s may be served %g s old, past its cache time of %g s"
+                % (what, cache.max_age, cache.ttl))
+    if (server._integrity.max_age != server.INTEGRITY_MAX_AGE_SECONDS
+            or not server._integrity.ttl < server._integrity.max_age <= 3600.0):
+        bad("the integrity summary's oldest served age is %g s" % server._integrity.max_age)
+    # The status files through the server's own cache: a file that changes
+    # while nobody asks is read again by the next request.
+    was = server.STATUS_DIR
+    cache = server._task_status
+    with tempfile.TemporaryDirectory() as folder:
+        server.STATUS_DIR = folder
+        try:
+            def write(code):
+                obj = fx_status("backup", exit_code=code, ok=code == 0,
+                                summary="ok" if code == 0 else "pg_dump failed")
+                with open(os.path.join(folder, "backup.json"), "w", encoding="utf-8",
+                          newline="\n") as fh:
+                    json.dump(obj, fh)
+
+            def backup_code():
+                files = json.loads(cache.get(10))["files"]
+                return [f["status"]["exit_code"] for f in files if f["file"] == "backup.json"]
+
+            write(0)
+            with cache.lock:
+                cache.at = cache.raw = cache.failed_at = None
+            if backup_code() != [0]:
+                bad("the status folder was not read: %r" % cache.get(10))
+            write(1)                # Saturday's backup fails; nobody looks
+            if backup_code() != [0]:
+                bad("the status files were read again inside their cache time")
+            _age(cache, 2 * 86400.0)
+            if backup_code() != [1]:
+                bad("Monday's first load shows the backup as it was before it failed")
+        finally:
+            _settle(cache)
+            server.STATUS_DIR = was
+            with cache.lock:
+                cache.at = cache.raw = cache.failed_at = None
+
+
+# A JSON row as PostgreSQL prints it: these three are line ends to
+# str.splitlines() and plain characters to JSON and to PostgreSQL.
+SEPARATORS = "\u2028\u2029\u0085"
+SEPARATOR_SQL = ("SELECT json_build_object('note', 'before' || chr(8232) || 'line' || chr(8233)"
+                 " || 'para' || chr(133) || 'after', 'n', 1);")
+
+
+def check_psql_lines():
+    def bad(msg):
+        fail("[psql output] " + msg)
+
+    row = json.dumps({"note": "before\u2028line\u2029para\u0085after \x0b\x0c\x1c\x1d\x1e",
+                      "n": 1}, ensure_ascii=False)
+    for name, out in (("LF", "BEGIN\n" + row + "\n\n"),
+                      ("CR LF", row + "\r\n\r\n"),
+                      ("no end", row)):
+        got = server.psql_lines(out)
+        if got[-1:] != [row]:
+            bad("%s: the row came back as %r" % (name, got))
+    if server.psql_lines("a\r\n \t\r\nb \n\n") != ["a", "b"]:
+        bad("blank lines or line ends were kept: %r" % server.psql_lines("a\r\n \t\r\nb \n\n"))
+    if server.psql_lines("") != [] or server.psql_lines("\n\r\n") != []:
+        bad("an empty output has rows")
+    if shutil.which("psql") is None:
+        return False
+    got = server._fetch_via_psql(SEPARATOR_SQL)
+    try:
+        note = json.loads(got)["note"]
+    except (ValueError, KeyError, TypeError):
+        bad("a payload holding U+2028, U+2029 and U+0085 was cut: %r" % got)
+    if note != "before\u2028line\u2029para\u0085after":
+        bad("the payload's note came back as %r" % note)
+    return True
+
+
 def main():
+    # The refreshes made to fail there are logged by the server with their
+    # tracebacks, as they should be; they are kept out of this check's output.
+    log = io.StringIO()
+    stderr, sys.stderr = sys.stderr, log
+    try:
+        check_summary_caches()
+    finally:
+        sys.stderr = stderr
+    if log.getvalue().count("check cheap failed:") != 1 or "Traceback" not in log.getvalue():
+        fail("[caches] a failed refresh was not logged once with its cause:\n" + log.getvalue())
+    check_psql_lines()
     data = json.loads(server.fetch_payload())
     check_shape(data, "database")
     summary = ("%d events, %d artifacts, %d tag assignments, %d variable values, %d checks, "

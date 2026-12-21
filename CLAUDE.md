@@ -188,13 +188,18 @@ data. This repository has these parts (the clients and the app are elsewhere):
   browser, in the same way as `tag_current`, `variable_current` and the
   `*_active` views. The `integrity` summary is not in `lab_data.sql`: it comes
   from `web/live/lab_integrity.sql`, which `server.py` runs on its own
-  5-minute cache and splices into the payload (`server.py --dump` prints the
+  5-minute cache and splices into the payload (served while it is refreshed,
+  but never more than an hour old, `INTEGRITY_MAX_AGE_SECONDS`: past that
+  the export waits for the refresh; `server.py --dump` prints the
   full payload). So is `status`: `database` from `web/live/lab_status.sql`
   (`archive_mode` + `pg_stat_archiver`, `lab.scan_directory_status`; 1-minute
   cache) and `tasks`, the scheduled tools' status files in `--status-dir`
   (`<task>.json`, format `caraslabdb-task-status/1`, a contract shared with
   `tools/`: do not change it; read on a 5-minute cache, every expected task
-  listed, a bad file reported with its problem, never dropped); and `links`
+  listed, a bad file reported with its problem, never dropped). The status
+  files and the database status are cheap to read, so an expired reading is
+  read again before the answer is sent, never shipped stale (a backup that
+  failed on Saturday is failed on Monday's first load); and `links`
   (`--forms-url`, default `forms/`, and `--link LABEL=URL`; relative or
   http(s) only). `web/live/lab-dashboard-live.html`
   is *generated* from the offline demo (swap the synthetic `<script>` for the
@@ -234,7 +239,13 @@ data. This repository has these parts (the clients and the app are elsewhere):
   Discard and `flush` hold one lock (`caraslab-forms-outbox`) and write back
   an item only if it is still there unchanged (`obIfStill`). A correction
   sends a datetime value or session time the person did not change as the
-  text the server gave. JSON bodies
+  text the server gave. A new entry sends the minute the form was opened at
+  as that instant; a typed session time that happens twice (clocks going
+  back) is asked about, never guessed. A note change names the
+  `note_value_id` the page showed (`expect_value_id`) and is refused (409,
+  nothing written) when the newest row of the entry's note is another,
+  compared under the locks `fn_set_entry_note` takes; the refused item stays
+  in the outbox until its author decides. JSON bodies
   refuse fractional numbers, since every
   value travels as the text typed. After each change `csv_export.py`
   regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`,
@@ -288,8 +299,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   change must keep: **the picker of an entry never makes a tag**
   (`allowNew` is for the builder and the tag list only, and the database
   refuses an unregistered tag on an entry whatever the page does); nothing
-  typed is rewritten beyond case and surrounding spaces (a spelling that
-  would fit is offered, never applied); the CSV's `Tags` column and every
+  typed is rewritten beyond the case of `A`-`Z` and surrounding spaces (a
+  spelling that would fit is offered, never applied); the CSV's `Tags` column and every
   list show `display_tag` (a bare tag without `tag:`).
   **Baseline weight** (`forms.md` §2.3; `GET`/`POST api/baseline`, the
   "baseline weight" section of `forms.js`): the subject variable
@@ -352,7 +363,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   raw SQL, and every list tool is bounded by `limit` (default 200, max 1000).
   Every tool is registered with `annotations=READ_ONLY` (`readOnlyHint`; a
   unit test fails for one without it, and a write tool must never carry it).
-  Values are exact: `numeric` as a string, `json`/`jsonb` as their JSON text
+  Values are exact: `numeric` as a string, `scan_file.mtime_ns` (a bigint
+  beyond 2^53) as text, `json`/`jsonb` as their JSON text
   (never decoded, which read their numbers as floats). `--conninfo` (a libpq
   string, refused with a password in it) and `--require-read-only-role` (a
   login with any way to write to `lab` -- a table or column write privilege,
@@ -425,7 +437,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `run` is the scheduled, unattended search of the directories that are due
   (`lab.fn_scan_due()`), needs a login inheriting `lab_rw` that also holds
   INSERT on the three scan logs (`lab_scanner`) or the owner, and exits 0 / 1
-  (a directory `failed` or `unreachable`, or a report that could not be
+  (a directory `failed` or `unreachable`, a due directory not searched
+  because the connection was lost on it, or a report that could not be
   written) / 2 (usage, connection, missing privilege); `check` is its
   monitor and only reads: exit 1 when a directory is overdue, two overlap,
   more than one directory that is not `off` names the same `pair_with`, a
@@ -631,13 +644,20 @@ records:
   `scan_file`) refuse a character outside space..`~` and the characters
   Windows does not allow in a name (`< > : " | ? *`), never rewriting it:
   outside ASCII one name has several spellings (NFC / NFD, case folding by
-  collation), so one file could be two rows. Variable and form names are
+  collation), so one file could be two rows. They also refuse a file or
+  folder name that ends in a period or a space (`[. ](/|$)`): Windows drops
+  both, so `REV-1.` and `REV-1` would be one folder there and two rows here.
+  Variable, form and tag names are
   ASCII too: `lab.fn_canonical_variable` folds only `A`-`Z` and ASCII white
   space (never `lower()` or `\s`, which follow the collation:
   `lower('İ')` is `i` under one, two characters under another) and the
-  name CHECKs refuse the rest; the clients' variable-name normalizers and the
+  name CHECKs refuse the rest; `lab.fn_canonical_tag` folds only `A`-`Z` the
+  same way and leaves any other letter for the tag CHECKs to refuse; the
+  clients' variable-name and tag normalizers and the
   forms page's `canonicalName` fold exactly that and refuse a no-break space
-  or an accented letter. The clients judge a path as the CHECKs do; the NAS
+  or an accented letter. NaN and the infinities are refused in every numeric
+  column of a detail table (`weight_g > 0` alone lets them in: NaN sorts
+  above every number), as `variable_value_number_ck` refuses them. The clients judge a path as the CHECKs do; the NAS
   importer's `layouts._common.unstorable_reason` (`path_not_storable`).
 - **Every function pins `search_path`** (`SET search_path = pg_catalog,
   pg_temp`), trigger or not, and refers to `lab` objects by qualified name.
@@ -659,6 +679,13 @@ records:
   `lab.project`). Checks that are triggers rather than
   constraints (tag policy, one active row per file, acyclic provenance) take
   a transaction-level advisory lock so they hold under concurrent writers.
+  **Lock, then read, is sound only in READ COMMITTED**: every function that
+  takes such a lock calls `lab.fn_require_read_committed()` first, which
+  refuses the write (SQLSTATE `0A000`) in a REPEATABLE READ or SERIALIZABLE
+  transaction, where the read after the lock would not see what the lock's
+  previous holder committed. A new function that takes
+  `pg_advisory_xact_lock` calls it too (`schema_test.sql` asserts it for
+  every function in `lab`; `check_schema_concurrency.py` shows the refusal).
 - **Renaming a subject** is `lab.fn_rename_subject` only. `grants.sql` gives
   `lab_rw` column-level `UPDATE` on `lab.subject` without `subject_id`, and
   `trg_subject_id_guard` refuses the change for any role that may not execute
@@ -700,7 +727,14 @@ records:
   `fn_variable_text` read one value inside a query. No stored `entity_id`,
   for the tag reason above. A correction's variables are carried forward **by
   trigger** (`trg_event_carry_variables` / `trg_artifact_carry_variables`),
-  not by the client — a client must not also copy them.
+  not by the client — a client must not also copy them. A value belongs to
+  the version in force: `trg_variable_value_policy` refuses a set or unset on
+  an event or artifact a correction has replaced (nothing would read it),
+  under the correction's own lock (`lab.supersedes:<kind>:<id>`, shared), so
+  a value is either written before the correction copies it or refused
+  after. The same trigger holds the text of a form entry (an `observation`
+  event's text values, its note included) to `lab.fn_formula_problem`
+  whichever way it is written.
 - **Forms** (`database-design.md` §3.9, `forms.md`). A template is `form`
   (mutable, in `row_history`; name never changes) with append-only versions
   in `form_version` (`trg_form_version_policy` numbers them and refuses a
@@ -727,8 +761,10 @@ records:
   value, an option, the note and the session label: `lab.fn_formula_problem`
   is the one rule (a start of `=`, `@`, tab, CR, or `+`/`-` not followed to
   the end by a plain number by `fn_form_number_ok`), never a rewrite. A
-  subject id and a project name are held to the same rule
-  (`trg_subject_formula_guard` / `trg_project_formula_guard`,
+  subject id, a project name and a person's name (the CSV's "Entered by")
+  are held to the same rule
+  (`trg_subject_formula_guard` / `trg_project_formula_guard` /
+  `trg_person_formula_guard`,
   `lab.fn_name_formula_guard`), a rename by `fn_rename_subject` too: they
   reach the forms CSV's cells, so `=x`, `@x` and `+3` are refused with the
   function's reason, `-12` is not. A
@@ -962,7 +998,7 @@ a new place, on a copy or a move), `fn_retract`, `fn_assign_protocol`,
 administrators only). Pure helpers they call: `fn_normalized_path`,
 `fn_canonical_tag`, `fn_canonical_variable`, `fn_tag_match`,
 `fn_tag_filter_problems`, `fn_find_by_tags`, `fn_artifact_lineage`,
-`fn_artifact_versions`, `fn_event_current`, `fn_current_person`,
+`fn_event_current`, `fn_current_person`,
 `fn_check_integrity`, `fn_scan_status`, `fn_protocol_expired`. Views:
 `event_active`, `event_version`, `artifact_active`, `artifact_version`,
 `artifact_present`, `artifact_disposition_latest`,
@@ -978,7 +1014,8 @@ detail tables, `artifact`, `event_input`, `artifact_verification`,
 tables (`species`, `probe`, `pipeline`, `event_type`, `artifact_role`,
 `acquisition_system`, `scan_layout`), `tag`, `tag_namespace`, `variable`,
 `variable_value`, `tag_assignment`, `retraction`, `artifact_copy`, `litter`, `breeder_pair`,
-`protocol`, `protocol_assignment`, `scan_directory`, `scan_run`,
+`protocol`, `protocol_species_limit`, `protocol_assignment`,
+`protocol_assignment_withdrawal`, `scan_directory`, `scan_run`,
 `scan_run_result`, `scan_file`, `schema_version` (checked at connect time),
 and `row_history`. The mutable tables' column privileges are in `grants.sql`.
 

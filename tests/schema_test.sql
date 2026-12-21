@@ -1752,15 +1752,21 @@ SELECT pg_temp.expect_error('DELETE FROM lab.artifact_copy', 'append-only log');
 SELECT pg_temp.expect_error('TRUNCATE lab.artifact_copy CASCADE', 'not allowed');
 
 -- fn_carry_variables onto a row that is not a correction (a copy, a move):
--- p_skip_existing leaves a variable the new row already has as it is.
-SELECT lab.fn_set_variable('artifact', '00000000-0000-0000-0000-000000000ac1', 'carry depth', 120.50,
+-- p_skip_existing leaves a variable the new row already has as it is. The
+-- values are set on ...bc1, the version in force of ...ac1: a value cannot be
+-- written to a row a correction replaced, where nothing would read it.
+SELECT pg_temp.expect_error($q$
+    SELECT lab.fn_set_variable('artifact', '00000000-0000-0000-0000-000000000ac1', 'carry depth',
+                               120.50, p_units => 'um')$q$,
+    'was corrected by 00000000-0000-0000-0000-000000000bc1');
+SELECT lab.fn_set_variable('artifact', '00000000-0000-0000-0000-000000000bc1', 'carry depth', 120.50,
                            p_units => 'um');
-SELECT lab.fn_set_variable('artifact', '00000000-0000-0000-0000-000000000ac1', 'carry side',
+SELECT lab.fn_set_variable('artifact', '00000000-0000-0000-0000-000000000bc1', 'carry side',
                            p_text => 'left');
 SELECT lab.fn_set_variable('artifact', '00000000-0000-0000-0000-000000000ac4', 'carry side',
                            p_text => 'right');
 SELECT pg_temp.assert(
-    lab.fn_carry_variables('artifact', '00000000-0000-0000-0000-000000000ac1',
+    lab.fn_carry_variables('artifact', '00000000-0000-0000-0000-000000000bc1',
                            '00000000-0000-0000-0000-000000000ac4', p_skip_existing => true) = 1,
     'with p_skip_existing only the variable the new row lacks is carried');
 SELECT pg_temp.assert(
@@ -1768,14 +1774,14 @@ SELECT pg_temp.assert(
     AND (SELECT value || '|' || to_char(set_at, 'YYYY') || '|' || note FROM lab.variable_current
           WHERE entity_kind = 'artifact' AND entity_id = '00000000-0000-0000-0000-000000000ac4'
             AND variable = 'carry depth')
-        = '120.50|' || to_char(now(), 'YYYY') || '|carried forward from 00000000-0000-0000-0000-000000000ac1',
+        = '120.50|' || to_char(now(), 'YYYY') || '|carried forward from 00000000-0000-0000-0000-000000000bc1',
     'the existing value is kept; the carried one keeps its digits and is noted');
 SELECT pg_temp.assert(
-    lab.fn_carry_variables('artifact', '00000000-0000-0000-0000-000000000ac1',
+    lab.fn_carry_variables('artifact', '00000000-0000-0000-0000-000000000bc1',
                            '00000000-0000-0000-0000-000000000ac6') = 2,
     'without it every current value is carried, as for a correction');
 SELECT pg_temp.expect_error($q$
-    SELECT lab.fn_carry_variables('artifact', '00000000-0000-0000-0000-000000000ac1',
+    SELECT lab.fn_carry_variables('artifact', '00000000-0000-0000-0000-000000000bc1',
                                   '00000000-0000-0000-0000-000000000ac6', NULL)$q$,
     'p_skip_existing must be true or false');
 
@@ -4676,6 +4682,198 @@ SELECT pg_temp.assert(
         AND NOT p.prosecdef
         AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']) = 4,
     'the record-event functions pin search_path and run with the caller''s privileges');
+
+-- ---------------------------------------------------------------------------
+-- Values that are not measurements, names two platforms read differently
+-- ---------------------------------------------------------------------------
+-- NaN and the infinities pass "> 0" in PostgreSQL (NaN sorts above every
+-- number): the numeric detail columns refuse them by name.
+DO $do$
+DECLARE
+    v_bad text;
+    v_sql text;
+BEGIN
+    FOREACH v_bad IN ARRAY ARRAY['NaN', 'Infinity', '-Infinity'] LOOP
+        FOREACH v_sql IN ARRAY ARRAY[
+            $q$WITH e AS (INSERT INTO lab.event (event_type, subject_id, occurred_at)
+                          VALUES ('husbandry', 'G2-renamed', now()) RETURNING event_id)
+               INSERT INTO lab.husbandry_event (event_id, measure, weight_g)
+               SELECT event_id, 'weight', %L FROM e$q$,
+            $q$WITH e AS (INSERT INTO lab.event (event_type, subject_id, occurred_at)
+                          VALUES ('husbandry', 'G2-renamed', now()) RETURNING event_id)
+               INSERT INTO lab.husbandry_event (event_id, measure, water_ml)
+               SELECT event_id, 'water', %L FROM e$q$,
+            $q$WITH e AS (INSERT INTO lab.event (event_type, subject_id, occurred_at)
+                          VALUES ('surgery', 'G2-renamed', now()) RETURNING event_id)
+               INSERT INTO lab.surgery_event (event_id, stereotax_dv_mm)
+               SELECT event_id, %L FROM e$q$,
+            $q$WITH e AS (INSERT INTO lab.event (event_type, subject_id, occurred_at)
+                          VALUES ('birth', 'G2-renamed', now()) RETURNING event_id)
+               INSERT INTO lab.birth_event (event_id, birth_weight_g)
+               SELECT event_id, %L FROM e$q$]
+        LOOP
+            PERFORM pg_temp.expect_error(format(v_sql, v_bad), 'violates check constraint');
+        END LOOP;
+    END LOOP;
+END
+$do$;
+-- Every numeric column of a detail table has the rule (a recording or a
+-- behavior event needs a session before its CHECKs are reached, so those are
+-- asserted from the catalog with the rest).
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM pg_attribute a
+     JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'lab' AND c.relname LIKE '%\_event' AND c.relkind = 'r'
+       AND a.attnum > 0 AND NOT a.attisdropped AND a.atttypid = 'numeric'::regtype
+       AND NOT EXISTS (
+           SELECT 1 FROM pg_constraint k
+           WHERE k.conrelid = c.oid AND k.contype = 'c' AND k.conkey = ARRAY[a.attnum]
+             AND pg_get_constraintdef(k.oid) LIKE '%NaN%'
+             AND pg_get_constraintdef(k.oid) LIKE '%-Infinity%')) = 0,
+    'a numeric column of a detail table takes NaN or an infinity');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM pg_attribute a
+     JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'lab' AND c.relname LIKE '%\_event' AND c.relkind = 'r'
+       AND a.attnum > 0 AND NOT a.attisdropped AND a.atttypid = 'numeric'::regtype) = 9,
+    'the numeric detail columns are the nine the rule was written for');
+SELECT pg_temp.expect_error($q$
+    SELECT lab.fn_record_event(jsonb_build_object(
+        'event_id', gen_random_uuid(), 'event_type', 'husbandry', 'occurred_at', now()::text,
+        'subject_id', 'G2-renamed',
+        'detail', '{"measure": "weight", "weight_g": "Infinity"}'::jsonb), repeat('a', 64))$q$,
+    'detail.weight_g');
+
+-- A tag is folded in ASCII only: a letter outside it is neither folded to an
+-- ASCII letter (lower() would, depending on the collation) nor accepted.
+SELECT pg_temp.assert(
+    lab.fn_canonical_tag(' Stage:RAW ') = 'stage:raw'
+    AND lab.fn_canonical_tag('Auditory_Cortex') = 'tag:auditory_cortex'
+    AND lab.fn_canonical_tag('QC:FA' || chr(304) || 'L') = 'qc:fa' || chr(304) || 'l'
+    AND lab.fn_canonical_tag('topic:' || chr(8490) || 'elvin') = 'topic:' || chr(8490) || 'elvin',
+    'fn_canonical_tag folds A-Z and nothing else');
+SELECT pg_temp.expect_error(
+    format('SELECT lab.fn_tag(%L, %L, %L)', 'subject', 'G2-renamed', 'topic:' || chr(8490) || 'elvin'),
+    '');
+SELECT pg_temp.expect_error(
+    format('INSERT INTO lab.tag (tag) VALUES (%L)', 'topic:fa' || chr(304) || 'l'), '');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.tag WHERE tag IN ('topic:kelvin', 'topic:fail', 'topic:fai' || chr(775) || 'l')),
+    'a tag typed with a letter outside ASCII did not become an ASCII tag');
+
+-- A file or folder name does not end in a period or a space: Windows drops
+-- both, so the name would be one folder there and two paths here.
+DO $do$
+DECLARE
+    v_root smallint := (SELECT min(root_id) FROM lab.storage_root);
+    v_path text;
+BEGIN
+    FOREACH v_path IN ARRAY ARRAY['WINFOLD-1./sess01', 'WINFOLD-1 /sess01', 'WINFOLD-1/sess01.',
+                                  'WINFOLD-1/a ./b', 'WINFOLD-1/.../x'] LOOP
+        PERFORM pg_temp.expect_error(format(
+            'INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path) '
+            'VALUES (%L, %L, %s, %L)', 'G2-renamed', 'winfold ' || v_path, v_root, v_path),
+            'session_path_ck');
+        PERFORM pg_temp.expect_error(format(
+            'INSERT INTO lab.project_artifact (project_id, title, storage_root_id, relative_path) '
+            'SELECT project_id, ''winfold'', %s, %L FROM lab.project LIMIT 1', v_root, v_path),
+            'project_artifact_path_ck');
+    END LOOP;
+    -- A name that begins with a period, or has one inside, is an ordinary name;
+    -- white space at the ends of the whole path is removed on the way in.
+    INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path)
+    VALUES ('G2-renamed', 'winfold ok 1', v_root, 'WINFOLD-1/.hidden/v1.2 final'),
+           ('G2-renamed', 'winfold ok 2', v_root, '  WINFOLD-1/sess02  ');
+    PERFORM pg_temp.assert(
+        EXISTS (SELECT 1 FROM lab.session WHERE relative_path = 'WINFOLD-1/sess02'),
+        'white space around a path is removed, as before');
+END
+$do$;
+
+-- A person's name is written into the "Entered by" cells of the forms' CSV
+-- files: one a spreadsheet would run as a formula is refused.
+SELECT pg_temp.expect_error($q$
+    INSERT INTO lab.person (full_name) VALUES ('=HYPERLINK("http://example.invalid","click")')$q$,
+    'person name =HYPERLINK');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.person (full_name) VALUES ('@SUM(1)')$q$,
+                            'which a spreadsheet opening the CSV would run as a formula');
+INSERT INTO lab.person (full_name) VALUES ('Formula Guard-Person');
+SELECT pg_temp.expect_error($q$
+    UPDATE lab.person SET full_name = '+1+1' WHERE full_name = 'Formula Guard-Person'$q$,
+    'person name \+1\+1 starts with');
+UPDATE lab.person SET email = 'formula.guard@example.invalid' WHERE full_name = 'Formula Guard-Person';
+
+-- An entry's text is held to the formula rule whichever way it is written:
+-- lab.fn_set_variable on the entry's event, and a raw INSERT, as well.
+DO $do$
+DECLARE
+    v_entry uuid := (SELECT event_id FROM lab.observation_active LIMIT 1);
+    v_other uuid;
+BEGIN
+    PERFORM pg_temp.assert(v_entry IS NOT NULL, 'the tests above left an active form entry');
+    PERFORM pg_temp.expect_error(format(
+        'SELECT lab.fn_set_variable(%L, %L, %L, p_text => %L)', 'event', v_entry,
+        'formula guard text', '=HYPERLINK("http://example.invalid","x")'),
+        'which a spreadsheet opening the CSV would run as a formula');
+    PERFORM pg_temp.expect_error(format(
+        'SELECT lab.fn_set_variable(%L, %L, %L, p_text => %L)', 'event', v_entry,
+        'entry note', '@SUM(1)'),
+        'which a spreadsheet opening the CSV would run as a formula');
+    -- The rule is about what reaches the CSV: text on another kind of event
+    -- is not an entry's.
+    INSERT INTO lab.event (event_type, subject_id, occurred_at)
+    VALUES ('husbandry', 'G2-renamed', now()) RETURNING event_id INTO v_other;
+    INSERT INTO lab.husbandry_event (event_id, measure) VALUES (v_other, 'health_check');
+    PERFORM lab.fn_set_variable('event', v_other::text, 'formula guard text', p_text => '=not an entry');
+    PERFORM pg_temp.assert(
+        lab.fn_variable_text('event', v_other::text, 'formula guard text') = '=not an entry',
+        'text on an event that is not an entry is stored as given');
+END
+$do$;
+
+-- A value belongs to the version in force: once an event is corrected, a
+-- value set or unset on the version it replaced is refused, and the values it
+-- had are on the correction.
+DO $do$
+DECLARE
+    v_old uuid;
+    v_new uuid := gen_random_uuid();
+BEGIN
+    INSERT INTO lab.event (event_type, subject_id, occurred_at)
+    VALUES ('husbandry', 'G2-renamed', now()) RETURNING event_id INTO v_old;
+    INSERT INTO lab.husbandry_event (event_id, measure, weight_g) VALUES (v_old, 'weight', 61.50);
+    PERFORM lab.fn_set_variable('event', v_old::text, 'superseded guard', 1.50, p_units => 'um');
+    INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at, supersedes)
+    VALUES (v_new, 'husbandry', 'G2-renamed', now(), v_old);
+    INSERT INTO lab.husbandry_event (event_id, measure, weight_g) VALUES (v_new, 'weight', 62);
+    PERFORM pg_temp.expect_error(format(
+        'SELECT lab.fn_set_variable(%L, %L, %L, 2)', 'event', v_old, 'superseded guard'),
+        'was corrected by ' || v_new);
+    PERFORM pg_temp.expect_error(format(
+        'SELECT lab.fn_unset_variable(%L, %L, %L)', 'event', v_old, 'superseded guard'),
+        'was corrected by ' || v_new);
+    PERFORM pg_temp.assert(
+        (SELECT value FROM lab.variable_current WHERE entity_kind = 'event'
+           AND entity_id = v_new::text AND variable = 'superseded guard') = '1.50',
+        'the correction has the value its predecessor had');
+    PERFORM lab.fn_set_variable('event', v_new::text, 'superseded guard', 2.25);
+END
+$do$;
+
+-- Every function that decides a rule under an advisory lock first requires
+-- READ COMMITTED (tests/check_schema_concurrency.py shows the refusal in a
+-- REPEATABLE READ transaction, which this one-transaction file cannot open).
+SELECT pg_temp.assert(
+    NOT EXISTS (
+        SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'lab' AND p.prosrc LIKE '%pg_advisory_xact_lock%'
+          AND p.prosrc NOT LIKE '%lab.fn_require_read_committed()%'),
+    'a function takes a policy lock without requiring READ COMMITTED: '
+    || coalesce((SELECT string_agg(p.proname, ', ') FROM pg_proc p
+                 JOIN pg_namespace n ON n.oid = p.pronamespace
+                 WHERE n.nspname = 'lab' AND p.prosrc LIKE '%pg_advisory_xact_lock%'
+                   AND p.prosrc NOT LIKE '%lab.fn_require_read_committed()%'), ''));
+SELECT lab.fn_require_read_committed();
 
 -- ---------------------------------------------------------------------------
 -- Client metadata probes

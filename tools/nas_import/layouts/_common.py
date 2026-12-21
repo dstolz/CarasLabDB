@@ -6,7 +6,8 @@ from ..ids import mtime_text, shown
 from ..model import GroupFile, HeldItem, ListedFile, Listing, ReportedItem
 
 # The characters Windows does not allow in a name; lab's path CHECKs refuse them,
-# and every character outside printable ASCII (space to '~').
+# every character outside printable ASCII (space to '~'), and a name that ends
+# in a period or a space (on the stored path: ``[. ](/|$)``).
 WINDOWS_RESERVED = '<>:"|?*'
 
 
@@ -14,7 +15,9 @@ def unstorable_reason(path: str) -> str | None:
     """Why PATH cannot be stored as a relative_path, checking EVERY component; or None.
 
     A component that is not UTF-8 text, holds a backslash or a control
-    character, has white space at either end (``SUBJ-ID-1255 ``), holds a
+    character, has white space at either end (``SUBJ-ID-1255 ``), ends in a
+    period (``REV-1.``, which Windows opens as ``REV-1``: one folder under
+    two spellings), holds a
     character outside printable ASCII (``café``) or one Windows does not
     allow in a name (``< > : " | ? *``) makes the whole path unstorable: the
     database would refuse it or store another spelling. Nothing is rewritten;
@@ -29,6 +32,9 @@ def unstorable_reason(path: str) -> str | None:
             return "%r holds a backslash" % part
         if part != part.strip():
             return "%r has white space at an end" % part
+        if part.endswith("."):
+            return ("%r ends in a period, which Windows drops from a name (it would be "
+                    "the same file or folder as %r)" % (part, part.rstrip(". ")))
         if any(ord(c) < 32 or ord(c) == 127 for c in part):
             return "%r holds a control character" % part
         outside = sorted({c for c in part if ord(c) > 126})

@@ -216,7 +216,9 @@ def register(app):
 
         Columns: scan_file_id, scan_run_id (the run that wrote the row, see
         get_scan_runs), storage_root_id, relative_path, size_bytes,
-        mtime_ns (modification time as whole nanoseconds since 1970),
+        mtime_ns (modification time as whole nanoseconds since 1970, as
+        text: its digits, e.g. "1798761600123456789"; a number that size
+        is not exact in a double, so it is never sent as a JSON number),
         group_key (the session's files it belongs to), status, reason_code,
         reason, artifact_id.
 
@@ -237,10 +239,17 @@ def register(app):
         relative_path = _path(relative_path, "relative_path")
         relative_path_prefix = _path(relative_path_prefix, "relative_path_prefix", prefix=True)
         table = "lab.scan_file_latest" if latest_per_file else "lab.scan_file"
-        return db.select_from(table, {
+        result = db.select_from(table, {
             "storage_root_id": storage_root_id, "relative_path": relative_path,
             "status": status, "reason_code": reason_code,
             "scan_run_id": scan_run_id, "group_key": group_key,
         }, limit=limit, order_by=db.ORDER_BY_SCAN_FILE,
             prefix_filters={"relative_path": relative_path_prefix},
             paged=True, cursor=cursor)
+        # mtime_ns is a bigint near 1.8e18, above 2**53: a consumer that
+        # reads JSON numbers as doubles would round it. It goes out as its
+        # digits, as the clients return this column.
+        for row in result["rows"]:
+            if row.get("mtime_ns") is not None:
+                row["mtime_ns"] = str(row["mtime_ns"])
+        return result

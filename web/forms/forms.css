@@ -363,6 +363,7 @@ label.row { display: flex; font-weight: 500; margin: 0; }
 .review-list { display: grid; gap: 8px; max-height: 55vh; overflow: auto; margin: 8px 0; }
 .review-item { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--bg); overflow-wrap: anywhere; }
 .review-item .title { font-weight: 600; }
+.review-item .note-text { white-space: pre-wrap; }
 .review-item.held { border-color: var(--negative); }
 .review-item .alert { margin: 6px 0 0; }
 
