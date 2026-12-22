@@ -1043,8 +1043,9 @@ and `row_history`. The mutable tables' column privileges are in `grants.sql`.
 
 ## Running things
 
-CI (`.github/workflows/tests.yml`) runs on PostgreSQL 14, 15, 16 and 17. It
-applies the schema, runs `tests/schema_test.sql` and, on a database of its
+CI (`.github/workflows/tests.yml`) runs on PostgreSQL 14, 15, 16 and 17 (the
+lint, code version, NAS parsing and live dashboard page checks once, without a
+database, in the `static` job). It applies the schema, runs `tests/schema_test.sql` and, on a database of its
 own, `tests/check_schema_concurrency.py` (two writers at once: the policy
 triggers' locks), applies `grants.sql` twice
 and runs `tests/roles_test.sql` (as members of `lab_rw` / `lab_ro`), runs the
@@ -1058,18 +1059,18 @@ checks that a dump cut short fails `--check` and restores it with
 container's own programs with `--pg-exec`, and with the runner's where they
 are the server's version), runs the point-in-time recovery drill once, with
 the runner's own PostgreSQL programs (`tests/check_pitr.py`), runs the NAS
-importer's parsing check (`tests/check_nas_import_parsing.py`, no database) and its `run`, `check`,
+importer's `run`, `check`,
 `scan` and `apply` end to end against its own database
 (`tests/check_import_nas_files.py`, as the superuser: it creates throw-away
 roles and backdates its own run rows), runs `lab_data.sql` and checks the JSON
-shape, checks that the live dashboard page is up to date with its generator,
+shape,
 runs the forms server end to end against its own database
 (`tests/check_forms_server.py`, as the superuser: it creates throw-away
 logins), runs the MCP server's pytest suite (a skipped test fails the
 step). The `forms-page` job drives the forms page in
 a headless browser (`tests/check_forms_page.py`, Playwright's Chromium)
-against a PostgreSQL 16 service. The clients' and the app's CI are in
-their own repositories. There is no package.json. Practical ways to exercise the
+against a PostgreSQL 16 service. The clients' and the app's CI are
+in their own repositories. There is no package.json. Practical ways to exercise the
 code:
 
 - **Database schema**: `createdb lab && psql -d lab -f design_docs/schema.sql`,

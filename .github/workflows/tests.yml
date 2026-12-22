@@ -1,7 +1,9 @@
-# Schema, privilege, migration, schema-drift, live-dashboard, verifier, backup
-# and restore, NAS importer, forms server and MCP server checks against every
-# supported PostgreSQL major version (job `tests`, which also runs the
-# point-in-time recovery drill once), and the forms page in a headless browser
+# The checks that need no database, once (job `static`: lint, code version, NAS
+# file interpretation, the generated live dashboard page); schema, privilege,
+# migration, schema-drift, live-dashboard, verifier, backup and restore, NAS
+# importer, forms server and MCP server checks against every supported
+# PostgreSQL major version (job `tests`, which also runs the point-in-time
+# recovery drill once); and the forms page in a headless browser
 # (`forms-page`). The clients (MATLAB, Python, R) and the app are in
 # CarasLabDB-client and CarasLabDB-app, with their own tests.
 
@@ -15,6 +17,40 @@ permissions:
   contents: read
 
 jobs:
+  static:
+    name: Checks without a database
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "ruff==0.15.20"
+
+      - name: Lint Python
+        run: ruff check mcp-server web/live web/forms tests tools
+
+      - name: The code version is stated the same everywhere
+        run: python tools/code_version.py
+
+      # No database: names, MAT 5.0 and .rhd headers, pairing, subjects, on a
+      # fixture tree built in a temporary folder.
+      - name: NAS importer, file interpretation
+        run: python tests/check_nas_import_parsing.py
+
+      - name: Live dashboard page is up to date with its generator
+        run: |
+          python web/live/build_live_page.py
+          # The generator writes CRLF; the repository stores LF.
+          sed -i 's/\r$//' web/live/lab-dashboard-live.html
+          git diff --exit-code web/live/lab-dashboard-live.html
+
   tests:
     name: tests (PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-latest
@@ -53,13 +89,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q postgresql-client
           python -m pip install --upgrade pip
-          python -m pip install -e "mcp-server[test]" "ruff==0.15.20"
-
-      - name: Lint Python
-        run: ruff check mcp-server web/live web/forms tests tools
-
-      - name: The code version is stated the same everywhere
-        run: python tools/code_version.py
+          python -m pip install -e "mcp-server[test]"
 
       - name: Apply schema.sql to a fresh database
         run: |
@@ -120,11 +150,6 @@ jobs:
           createdb lab_verify
           psql -X -q -v ON_ERROR_STOP=1 -d lab_verify -f design_docs/schema.sql
           PGDATABASE=lab_verify python tests/check_verify_artifacts.py
-
-      # No database: names, MAT 5.0 and .rhd headers, pairing, subjects, on a
-      # fixture tree built in a temporary folder.
-      - name: NAS importer, file interpretation
-        run: python tests/check_nas_import_parsing.py
 
       # The unattended search (run), its monitor (check) and the reviewed
       # path (scan, apply), end to end on fixture trees. Creates throw-away
@@ -201,13 +226,6 @@ jobs:
             sudo apt-get install -y -q postgresql
           fi
           python tests/check_pitr.py
-
-      - name: Live dashboard page is up to date with its generator
-        run: |
-          python web/live/build_live_page.py
-          # The generator writes CRLF; the repository stores LF.
-          sed -i 's/\r$//' web/live/lab-dashboard-live.html
-          git diff --exit-code web/live/lab-dashboard-live.html
 
   # The forms page (web/forms/) used as a person uses it, in a headless
   # browser: tests/check_forms_server.py, in the `tests` job, checks the
