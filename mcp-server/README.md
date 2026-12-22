@@ -2,7 +2,7 @@
 
 A small Model Context Protocol (MCP) server that lets an LLM agent (e.g.
 Claude Code/Desktop) query the CarasLabDB `lab` Postgres schema directly
-during a conversation — "what recordings exist for subject G-0421", "walk
+during a conversation — "what recordings exist for subject SUBJ-ID-0421", "walk
 the lineage of this artifact", "which artifact is this file", "how many
 sessions does each animal have" — without opening MATLAB or the dashboard.
 

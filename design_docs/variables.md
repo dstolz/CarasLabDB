@@ -107,7 +107,7 @@ definition, §5):
 
 ```sql
 SELECT lab.fn_set_variable('session', 'cccccccc-0000-0000-0000-000000000002', 'probe depth', 1350);
-SELECT lab.fn_set_variable('subject', 'G-0421', 'housing', p_text => 'pair');
+SELECT lab.fn_set_variable('subject', 'SUBJ-ID-0421', 'housing', p_text => 'pair');
 ```
 
 **Defining ahead of use**, for instance to restrict where a variable may be
@@ -118,7 +118,7 @@ definition unchanged if it agrees on type and units:
 ```sql
 SELECT lab.fn_define_variable('target frequency', 'number', 'kHz', 'Target Frequency',
                               'Best frequency targeted for the penetration', ARRAY['session','event']);
-SELECT lab.fn_set_variable('subject', 'G-0421', 'target frequency', 8);
+SELECT lab.fn_set_variable('subject', 'SUBJ-ID-0421', 'target frequency', 8);
 -- ERROR:  variable target frequency applies to session, event only, not to subject
 ```
 
@@ -256,13 +256,13 @@ SELECT s.subject_id, s.label,
        lab.fn_variable_number('session', s.session_id::text, 'probe depth') AS probe_depth_um
 FROM lab.session s
 ORDER BY s.subject_id, s.label;
---  subject_id |      label      | probe_depth_um
--- ------------+-----------------+----------------
---  G-0421     | 2026-07-02_pen1 |           1250
---  G-0421     | 2026-07-03_pen2 |           1350
---  G-0422     | 2026-07-03_pen1 |          980.5
+--   subject_id  |      label      | probe_depth_um
+-- --------------+-----------------+----------------
+--  SUBJ-ID-0421 | 2026-07-02_pen1 |           1250
+--  SUBJ-ID-0421 | 2026-07-03_pen2 |           1350
+--  SUBJ-ID-0422 | 2026-07-03_pen1 |          980.5
 
-SELECT lab.fn_variable_text('subject', 'G-0421', 'housing');   -- pair
+SELECT lab.fn_variable_text('subject', 'SUBJ-ID-0421', 'housing');   -- pair
 
 -- and in a WHERE clause
 SELECT s.label FROM lab.session s
@@ -340,7 +340,7 @@ and the value's MATLAB type decides number or text.
 db.setVariable("session", sid, "Probe Depth", 1200, Units="um", ...
                Label="Probe Depth", Description="Depth of the probe tip below the pia");
 db.setVariable("session", sid, "probe depth", 1250, Note="advanced 50 um");   % an update
-db.setVariable("subject", "G-0421", "housing", "pair");
+db.setVariable("subject", "SUBJ-ID-0421", "housing", "pair");
 T = db.getVariables("session", sid);                  % current values
 H = db.getVariables("session", sid, History=true);    % the log
 V = db.getVariableValues("probe depth", Kind="session");   % one variable across rows
@@ -385,7 +385,7 @@ variables and the entities with a given value (`get_variable_definitions`,
 ## 10. Worked example: probe depth on a session
 
 A recording session `2026-07-02_pen1` (session id
-`cccccccc-0000-0000-0000-000000000001`) of gerbil `G-0421`. The probe went in
+`cccccccc-0000-0000-0000-000000000001`) of gerbil `SUBJ-ID-0421`. The probe went in
 to 1200 µm, then was advanced 50 µm.
 
 ```sql

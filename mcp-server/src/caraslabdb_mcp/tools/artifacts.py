@@ -89,13 +89,13 @@ def register(app):
         "Which artifact is this file?": a file is identified by
         storage_root_id (see get_storage_roots) plus relative_path, the path
         under that root with forward slashes and no leading slash, e.g.
-        "G-0421/sess01/raw.dat". relative_path is matched exactly, case
+        "SUBJ-ID-0421/sess01/raw.dat". relative_path is matched exactly, case
         included, after backslashes are turned into forward slashes and
         surrounding whitespace is removed (the database stores paths that
-        way, so a Windows path such as "G-0421\\sess01\\raw.dat" can be
+        way, so a Windows path such as "SUBJ-ID-0421\\sess01\\raw.dat" can be
         passed as is -- but strip the storage root's own part, e.g. the
         drive or share, first). relative_path_prefix lists everything under
-        a folder ("G-0421/sess01/"); it is normalised the same way and
+        a folder ("SUBJ-ID-0421/sess01/"); it is normalised the same way and
         matched literally ("_" and "%" are ordinary characters, not
         wildcards). format is the file-format code ("dat", "npy", ...),
         matched exactly. Or pass the file's checksum.
