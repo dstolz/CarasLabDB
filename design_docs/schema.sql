@@ -2087,16 +2087,46 @@ CREATE TRIGGER trg_verification_observed
     BEFORE INSERT ON lab.artifact_verification
     FOR EACH ROW EXECUTE FUNCTION lab.fn_verification_observed();
 
+-- The id of a check is the database's. Between two checks of one file made
+-- at the same time, "latest" is the one with the greater id
+-- (lab.artifact_verification_latest), so an id a writer chose itself (INSERT
+-- ... OVERRIDING SYSTEM VALUE) could put its check in front of another: the
+-- row is given the sequence's next value whatever it came with, as the other
+-- logs' rows are.
+CREATE OR REPLACE FUNCTION lab.fn_verification_id() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    NEW.verification_id :=
+        nextval(pg_get_serial_sequence('lab.artifact_verification', 'verification_id'));
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_verification_id
+    BEFORE INSERT ON lab.artifact_verification
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_verification_id();
+
 -- lab.artifact_verification_repeat moves only forward (see the table): a
 -- repeat is counted once, its time is no earlier than the check it repeats
 -- and no later than five minutes ahead of the database's clock (as
 -- trg_verification_not_future holds a check), each change adds exactly one
 -- repeat no earlier than the latest one, the log row it counts against
--- never changes, and no row is deleted. The login is stamped and the person
+-- never changes, and no row is deleted. A repeat is of the file's LATEST
+-- result only, decided under the lock lab.fn_record_verification takes for
+-- the file: a repeat written by hand against an older result would date that
+-- result after the one that replaced it and make it the latest again (an
+-- 'ok' brought back over a later 'mismatch', with no row added to the log),
+-- which is not a check finding the latest result once more but another
+-- result, and that is a row of the log. The login is stamped and the person
 -- filled in as lab.fn_stamp_login does for the log.
 CREATE OR REPLACE FUNCTION lab.fn_verification_repeat_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
-DECLARE v_first timestamptz;
+DECLARE
+    v_first  timestamptz;
+    v_root   smallint;
+    v_path   text;
+    v_sum    text;
+    v_latest bigint;
 BEGIN
     IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
         RAISE EXCEPTION '% on lab.artifact_verification_repeat is not allowed: a repeat of a '
@@ -2134,6 +2164,32 @@ BEGIN
                 MESSAGE = format('a change of the repeats of check %s must add one repeat no '
                                  'earlier than %s', OLD.verification_id, OLD.last_verified_at),
                 HINT    = 'Record checks with lab.fn_record_verification.';
+        END IF;
+    END IF;
+    -- Only the latest result of the file is repeated (a row that names no
+    -- check is left to the foreign key).
+    SELECT a.storage_root_id, a.relative_path, a.checksum INTO v_root, v_path, v_sum
+    FROM lab.artifact_verification v JOIN lab.artifact a ON a.artifact_id = v.artifact_id
+    WHERE v.verification_id = NEW.verification_id;
+    IF FOUND THEN
+        PERFORM lab.fn_require_read_committed();
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.artifact_verification', v_root, v_path, v_sum), 0));
+        SELECT av.verification_id INTO v_latest
+        FROM lab.artifact f
+        JOIN lab.artifact_verification av ON av.artifact_id = f.artifact_id
+        LEFT JOIN lab.artifact_verification_repeat r ON r.verification_id = av.verification_id
+        WHERE f.storage_root_id = v_root AND f.relative_path = v_path AND f.checksum = v_sum
+        ORDER BY greatest(av.verified_at, r.last_verified_at) DESC, av.verification_id DESC
+        LIMIT 1;
+        IF v_latest IS DISTINCT FROM NEW.verification_id THEN
+            RAISE EXCEPTION USING
+                ERRCODE = 'check_violation',
+                MESSAGE = format('check %s is not the latest result of its file (check %s is): '
+                                 'only the latest result is found again',
+                                 NEW.verification_id, v_latest),
+                HINT    = 'Record checks with lab.fn_record_verification: a check that finds '
+                          'another result than the latest is a row of the log.';
         END IF;
     END IF;
     NEW.last_verified_login := session_user;

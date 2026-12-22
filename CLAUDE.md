@@ -634,8 +634,13 @@ records:
   `n_checks` and latest check, which the clients' and the MCP server's
   history reads use. The repeat table is mutable but only forward
   (`trg_verification_repeat_guard`: one more repeat per change, never an
-  earlier time or another log row, no DELETE / TRUNCATE, login stamped) and
-  is deliberately not in `row_history`. A plain `INSERT` into the log is
+  earlier time or another log row, no DELETE / TRUNCATE, login stamped, and
+  only of the file's latest result, decided under the file's lock: a repeat
+  written by hand against an older `ok` would bring it back over a later
+  `mismatch` with no row added to the log) and
+  is deliberately not in `row_history`. A check's `verification_id` is the
+  database's (`trg_verification_id`), whatever the row came with: it breaks
+  the tie between two checks of one file made at the same time. A plain `INSERT` into the log is
   still a check, appended; the NAS importer's unattended run records its
   first check of a file that way, since it only adds rows (its statement
   audit in `tests/check_import_nas_files.py` holds it to SELECT and INSERT).
