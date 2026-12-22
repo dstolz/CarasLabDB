@@ -571,11 +571,33 @@ records:
   file (through any of its rows), and no cycle. `provenance_edge` lists each
   as a `copy_of` edge (copy to source); `fn_artifact_lineage` does not follow
   them. `recorded_login` / `recorded_by` are stamped like the other logs'.
-  On a copy or a move the clients carry the file's current tags and
-  variables onto its row at the new place, in the same transaction;
+  On a copy or a move the file's current tags and variables are carried onto
+  its row at the new place, in the same transaction;
   `lab.fn_carry_variables(kind, old, new, p_skip_existing)` keeps each
   value's `set_at` / `set_by`, and with `p_skip_existing` leaves a variable
-  the row there already has as it is.- The mutable tables (reference, project, `subject`, `session`) are edited in
+  the row there already has as it is.
+- **A correction, a move and a copy are each one function**:
+  `lab.fn_supersede_event`, `fn_supersede_artifact`,
+  `fn_record_artifact_move`, `fn_record_artifact_copy` (their comments in
+  `schema.sql` are the full rule). They write the successor or the row at the
+  new place and everything it takes over (edges, files, tags, variables, the
+  check, the disposition or copy record), and answer what was carried and
+  what was not; none of it is in a client. Rules a change must keep: a
+  carried column never leaves the database (`INSERT ... SELECT` of the old
+  row through `jsonb_populate_record`, so a new column is carried without a
+  change here; one that is NOT NULL with a default is added to the defaults
+  of a correction given whole, and one of a new type to
+  `lab.fn_record_columns` -- `schema_test.sql` fails otherwise); a caller's
+  key is compared with the table's columns as data, never put into a
+  statement; the row that is made keeps the producing event its source row
+  names. Their errors are `CLB02` (as `fn_record_event`'s) and `CLB05` to
+  `CLB09`, each with a beginning no other error has, on which the R client
+  relies. **Lock order**, theirs, the triggers' and `fn_record_event`'s: the
+  event's `lab.supersedes` lock, the provenance lock (shared by a move or
+  copy), the artifacts' `lab.supersedes` locks by id, the file locks sorted
+  by key; what is carried is read after them (`check_schema_concurrency.py`
+  runs them against each other).
+- The mutable tables (reference, project, `subject`, `session`) are edited in
   place, and the `fn_log_row_change` triggers record every UPDATE/DELETE in
   `row_history`.
 - Two timestamps per event: `occurred_at` (when it happened) vs. `recorded_at`
@@ -691,8 +713,10 @@ records:
   first check of a file that way, since it only adds rows (its statement
   audit in `tests/check_import_nas_files.py` holds it to SELECT and INSERT).
 - **Nothing is written to a version a correction has replaced.** A value, a
-  tag (add or remove) or an input edge on a superseded event or artifact is
-  refused by `lab.fn_require_in_force`, the one definition (SQLSTATE `23514`,
+  tag (add or remove) or an input edge on a superseded event or artifact, and
+  a new artifact row (no `supersedes`) that names a superseded event as its
+  producer (unless an active file of that event has the same bytes: another
+  place of it), is refused by `lab.fn_require_in_force`, the one definition (SQLSTATE `23514`,
   message beginning `event <uuid> was corrected by <uuid>: ` or `artifact
   <uuid> was corrected by <uuid>: `, on which clients rely). It takes the
   correction's lock (`lab.supersedes:<kind>:<id>`), shared, and a caller takes
@@ -788,8 +812,9 @@ records:
   subject-rename hatch in `fn_forbid_mutation` passes only if every column
   except `subject_id` is unchanged under the cascade, so a stored copy of the
   id would make `fn_rename_subject` fail for tagged subjects — `entity_id` is
-  computed in the views and functions. A correction does not inherit tags: the
-  clients copy them forward, and `fn_check_integrity` warns
+  computed in the views and functions. A correction does not inherit tags by
+  itself: `lab.fn_supersede_event` / `fn_supersede_artifact` copy them forward
+  (raw SQL must, too), and `fn_check_integrity` warns
   `tag_not_carried_forward` otherwise.
 - **Variables** (user-defined named values, e.g. `probe depth` = 1200 um on
   a session) use the same pattern as tags: mutable definitions (`variable`,
@@ -1086,7 +1111,8 @@ must be byte-identical to `schema.sql`.
 CarasLabDB-client (MATLAB, Python, R) and the MATLAB app read and write only
 through these, found in their source; renaming or changing one is a change
 the clients must follow (a pull request there). Write paths (functions):
-`lab.fn_record_event`, `fn_record_verification`, `fn_tag`, `fn_set_variable`, `fn_unset_variable`,
+`lab.fn_record_event`, `fn_supersede_event`, `fn_supersede_artifact`,
+`fn_record_artifact_move`, `fn_record_artifact_copy`, `fn_record_verification`, `fn_tag`, `fn_set_variable`, `fn_unset_variable`,
 `fn_define_variable`, `fn_carry_variables` (a file's variables onto its row at
 a new place, on a copy or a move), `fn_retract`, `fn_add_litter_pups`,
 `fn_assign_protocol`,
