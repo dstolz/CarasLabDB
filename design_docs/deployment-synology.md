@@ -282,7 +282,8 @@ person who may view the dashboard. Redeploy the project (**Container Manager
 `https://<nas-name>:8443/`.
 
 A finished export is reused for 5 seconds, so page loads inside that window
-share one query.
+share one query, and after that while the database is unchanged (for up to an
+hour).
 
 ---
 

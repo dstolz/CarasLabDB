@@ -206,8 +206,11 @@ data. This repository has these parts (the clients and the app are elsewhere):
   loader, wrap the app IIFE as `window.__initDashboard`); regenerate it if the
   offline demo's app logic changes, rather than editing it by hand. The
   script writes CRLF line endings; the repository stores the file with LF.
-  `server.py` serves only the page and `/api/data`, caches the export for 5 s
-  and gzips it.
+  `server.py` serves only the page and `/api/data`, reuses an answer for 5 s,
+  then reuses the export of `lab_data.sql` while the database is unchanged
+  (`TOKEN_SQL`: the cluster's snapshot, the server's start time and the lab's
+  date; at most `EXPORT_MAX_AGE_SECONDS`), and gzips it. A member added to
+  `lab_data.sql` that depends on the clock must be covered there.
 - **`web/forms/`** — the browser data-entry tool (`design_docs/forms.md`).
   `server.py` (standard library plus psycopg 3) serves `forms.html` /
   `forms.js` / `forms.css` and a JSON API over the SQL write paths

@@ -209,8 +209,9 @@ time):
 A first load waits for the export (and, the very first time after the server
 starts, for the integrity summary, §5): 6.8 s at A, 125 s at B, where the
 integrity summary hit the server's 120 s statement timeout and the page came
-without it. The server reuses an export for 5 s only, so most loads pay the
-export time. Over the network add the gzip size at the link's rate (30 MB is
+without it. The server runs the export again only when the database has
+changed (or once it is an hour old), so the first load after a change pays the
+export time (these figures were measured before that, with a 5 s cache). Over the network add the gzip size at the link's rate (30 MB is
 about 2.5 s at 100 Mb/s).
 
 ### 4.2 Projected

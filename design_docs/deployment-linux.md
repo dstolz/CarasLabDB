@@ -282,9 +282,10 @@ etc.); no server-side runtime is required.
 
 `web/live/server.py` serves the generated `lab-dashboard-live.html` plus a
 single `/api/data` endpoint that runs `web/live/lab_data.sql` against the `lab`
-schema in a read-only transaction. A finished export is reused for 5 seconds,
-so page loads and refreshes inside that window share one query; otherwise
-the page reflects current data. It needs only Python 3 (standard library)
+schema in a read-only transaction. A finished answer is reused for 5 seconds,
+so page loads and refreshes inside that window share one query; after that the
+export is run again only when the database has changed (or once it is an hour
+old), so the page reflects current data. It needs only Python 3 (standard library)
 and access to Postgres. Connection settings come from the standard libpq
 environment variables (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, a password
 file). It uses `psycopg`/`psycopg2` if importable, otherwise shells out to

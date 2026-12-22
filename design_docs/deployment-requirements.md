@@ -186,7 +186,7 @@ recording while the server is down.
 `web/live/server.py` is a small Python 3 program (standard library only, no
 packages required if the `psql` command is present) that serves one web page
 and one JSON endpoint. It runs one read-only query against the database and
-reuses the result for 5 seconds, so page loads within that window share it;
+reuses the result while the database is unchanged (for up to an hour);
 the browser renders the charts.
 
 Preferably on the database machine. It needs:
