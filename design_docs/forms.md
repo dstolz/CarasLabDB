@@ -87,6 +87,12 @@ recorded under that login.
 8. **Save** (Ctrl+S). The entry goes to the database. If the server cannot
    be reached, the page keeps it (§7) and says so. The Save button stays
    at the bottom of the window while the form is longer than the window.
+   From the press until the answer, the form cannot be changed; pressing
+   twice makes one entry. Saving a form with nothing in it (no value, no
+   note, no tag) is asked about first. You need not wait: go on to the next
+   animal, and what became of the entry is said with its subject's name. An
+   entry the database refuses stays in the form, if it is still open, and on
+   the *Unsent* tab, with the reason.
 
 Under the form, **Entries on this form** lists the entries, newest first:
 the newest 500 at most. When there are more, the heading says *the newest
@@ -101,7 +107,14 @@ Each has these actions:
   variable has been retired since; a changed one of a retired variable is
   refused. The session time and a date-and-time field that you leave as
   shown are sent back exactly as stored (seconds, offset and all); only one
-  you change is taken from the box, to the minute, in your time zone. While a correction is being saved, a change of the same entry's
+  you change is taken from the box, to the minute, in your time zone.
+  A correction holds the whole note and tag list, so when someone has
+  changed either since you were shown the entry, nothing is written and the
+  page shows both, as they are now and as in your correction. **Save,
+  keeping the note as now** (or *the tags*) saves your values and leaves
+  theirs, **Save with my note** saves yours, and **Decide later** leaves the
+  correction on the Unsent tab, marked refused, with *See what changed and
+  decide…*. While a correction is being saved, a change of the same entry's
   note or tags waits for it, and is then refused: the entry has been
   corrected, so the change belongs on the correction.
 - **Note** (or Ctrl+E on a row that has focus) changes the note without a
@@ -534,15 +547,21 @@ with a byte-order mark, so Excel reads it as UTF-8, and has CRLF line
 endings.
 
 **The file is rewritten from the database after every change**: an entry, a
-correction, a note, a change of tags, a withdrawal. It always shows the current state; the
-database keeps the history. A file is written to a temporary file in the
+correction, a note, a change of tags, a withdrawal. It shows the current state; the
+database keeps the history. The save does not wait for it: the server answers
+once the database has the change, and one background writer then rewrites the
+file, usually within a second (later when the CSV folder is slow). When the server starts, the writer looks at every
+file once, so one that still waited when the server was stopped is written. A file is written to a temporary file in the
 same folder and then moved into place, so a reader never sees half a file.
 
 - **Open in Excel?** On Windows, Excel locks an open CSV. The entry is saved
-  in the database anyway, the page says the file is waiting, and the server
-  retries every minute until the file is closed (reading as the login in its
-  `PG*` settings, `lab_forms` in the deployment; without one, at the next
-  change to that subject).
+  in the database anyway, and the server retries every minute until the file
+  is closed. While it cannot write a file (or the file has waited for more
+  than a minute), the page says so, with the reason, on that subject's forms
+  and at the next save.
+- **The writer's login.** The server reads the database for the files as the
+  login in its `PG*` settings (`lab_forms` in the deployment). Without one
+  that can connect it writes no file; entries are saved all the same.
 - **Edited by hand?** The server remembers the SHA-256 of every file it
   wrote (`_manifest.json`). A file that differs is renamed
   `<subject>.edited-<UTC time>.csv`, never overwritten, before the new one
@@ -582,9 +601,21 @@ the database:
   minutes, when the network comes back, when the page is shown again, and
   on *Send now*.
 - Sending again is safe. The page gives the entry its id before the first
-  send, and the database recognises an entry it already has (§9). A send
+  send, and the database recognises an entry it already has (§9). **The id
+  belongs to the form as it was drawn**, not to a press of Save: every save of
+  that form is sent under it, and a form drawn again (after a save, *Clear*,
+  *Correct*, another subject) has a new one. So the same form saved twice is
+  one entry. A send
   with no answer after three minutes is given up like one that could not
   reach the server, and sent again later.
+- An entry the server refuses (a value, a tag, the template's version, a
+  correction of something changed since) was not stored. It stays in the
+  outbox, *refused*, with the reason and what was typed, and is never sent
+  again by itself. While its form is still open, correct it there and save
+  again: it takes the refused one's place, under the same id. Once the form
+  is gone, type it again from the *Unsent* tab and discard it there. Only a
+  refused entry is ever changed under its id; one that may have been stored
+  (no answer came) is sent again exactly as it was, and its form is cleared.
 - An entry is sent only while its author is signed in. Entries of another
   login wait for that login. A browser has one sign-in for all its tabs:
   when someone signs in in another tab, a tab still showing the earlier
@@ -901,6 +932,29 @@ database) whose subject form uses another version is `409` with `code`
 `form_version_changed` and the current `form_version`, and nothing is
 stored; the subject form's row is locked (`FOR SHARE`) from the check to the
 insert. A resend of an entry the database has is answered as always.
+A correction (`supersedes`) also says what it was made from:
+`expect_note_value_id`, the entry's `note_value_id` as `api/entries` gave it
+(`null` when it gave none, but always present), and, when it has `tags`,
+`expect_tags`, the entry's `tags` as given (without `tags` a correction keeps
+the tags its entry has). When the entry's newest note row or its tags are
+others by then, the answer is `409` with `code` `entry_changed`, `changed`
+(`note`, `tags` or both), `note_now` (as `api/entry/note` gives it) and
+`tags_now`, and nothing is written. The comparison is made in the
+correction's transaction, after `lab.fn_record_observation` has read what it
+carries, so no change that the correction would undo goes unseen. A
+correction the database has already is `existing` whatever changed since, and
+one of an entry corrected since is `CLB03`. The page keeps the refused
+correction in the outbox with both (`conflict`) until its author decides (§2).
+
+`csv`, in the answers of `api/entry/submit`, `api/entry/note`,
+`api/entry/tags` and `api/entry/withdraw`, is `status` and `message`:
+`queued` (the subject's file is rewritten next; nothing to report),
+`pending` or `conflict` (it is queued too, but before this change it could
+not be written, for the reason in `message`: locked, or a folder that does
+not answer; a name that differs from another's only in letter case),
+`unchanged` (nothing changed) or `disabled` (`--no-csv`). `api/context`
+gives `csv` as `pending` or `conflict` with its `message`, or `null`.
+
 `api/entries` lists the newest `limit` (500) active entries of a subject
 form, newest first, and `more` is `true` when there are older ones it does
 not list.
@@ -912,8 +966,8 @@ the namespaces. `api/tag/check` gives a text's canonical `tag`, its
 it writes nothing. `api/tag/register` makes a new tag
 (`lab.fn_register_tag`) and is what the tag list on the Templates tab
 calls. `api/entry/submit` takes `tags`, a list of texts, optionally;
-`api/entry/tags` takes `event_id` and `tags` and answers `outcome` and the
-CSV's status. Neither makes a tag.
+`api/entry/tags` takes `event_id` and `tags` and answers `outcome` and
+`csv`. Neither makes a tag.
 
 `api/series` is the plot's read (§2.1), and writes nothing. `compare` is
 `none` (the default: the subject form's own entries), `project` (every

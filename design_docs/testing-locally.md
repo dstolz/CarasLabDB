@@ -690,8 +690,8 @@ service worker) needs HTTPS or one of those, and the page says on its
       Correct an entry and change a note (Ctrl+E on the row): the CSV shows
       the current values, and *history* lists both notes.
 - [ ] *(browser check on Windows, with the file locked as Excel locks it)*
-      Open the CSV in Excel and save an entry: the page says the file is
-      waiting; close Excel and within a minute the file is rewritten.
+      Open the CSV in Excel and save an entry, then a second one: the page
+      says the file could not be updated; close Excel and within a minute the file is rewritten.
 - [ ] *(browser check: the tag list, the picker, saving, taking a tag off the row; the rest by hand)*
       Tags: Templates → *Tags*: type `Hardware Issue`; it is refused with
       the reason and *Use hardware_issue* is offered; choose it and *Add

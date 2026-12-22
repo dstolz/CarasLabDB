@@ -553,6 +553,11 @@ the session ends. It needs the `psycopg` package
 
 After every change it rewrites the subject's CSV file for the project under
 its CSV root: one file per subject per project (`<project>/<subject>.csv`).
+It does so in the background, after the member has been answered, so a slow
+or unreachable share delays the files and never a save. The files are read
+from the database as the launcher's `PGUSER` (`lab_forms`): if that login
+cannot connect, entries are saved but no CSV file is written, and the log
+and the page say so.
 Choose the CSV root and give the service account **write** access to it
 (it otherwise has read access only to the NAS share, §9):
 
@@ -568,7 +573,7 @@ A launcher, `C:\src\CarasLabDB\deploy\run-forms.cmd` (a file of your own):
 set PGHOST=localhost
 set PGPORT=5432
 set PGDATABASE=lab
-rem The login the CSV retries and the nightly rebuild read with (lab_ro):
+rem The login the CSV files are read from the database with (lab_ro):
 set PGUSER=lab_forms
 "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\web\forms\server.py --host 127.0.0.1 --port 8779 --csv-root \\nas\data\forms --csv-time-zone America/New_York --public-origin https://labserver.example.edu >> C:\ProgramData\CarasLabDB\forms.log 2>&1
 ```
@@ -625,7 +630,7 @@ server listens on 127.0.0.1 anyway).
   signed-in browser stays signed in.
 - **A CSV file open in Excel is locked** on Windows. The entry is still saved
   in the database; the server rewrites the file once it is closed (it tries
-  every minute, as `lab_forms`). A file someone edited by hand is renamed
+  every minute, as `lab_forms`, and looks at every file when it starts). A file someone edited by hand is renamed
   `<subject>.edited-<UTC time>.csv` before the new one is written, never
   overwritten. The database is the record; the CSV files can always be
   rebuilt from it, also while the server runs (the two take the same lock,

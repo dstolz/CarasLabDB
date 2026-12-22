@@ -248,15 +248,30 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `note_value_id` the page showed (`expect_value_id`) and is refused (409,
   nothing written) when the newest row of the entry's note is another,
   compared under the locks `fn_set_entry_note` takes; the refused item stays
-  in the outbox until its author decides. JSON bodies
+  in the outbox until its author decides. A correction carries the whole
+  note and tag list, so it names both as the page showed them
+  (`expect_note_value_id`, `expect_tags`) and is refused the same way (409
+  `entry_changed`, nothing written) when either is another by then; the
+  comparison that decides runs after `fn_record_observation`, before the
+  commit (`entry_changed` in `server.py`). **The event id belongs to the
+  drawn form** (`S.inst`, `renderEntry`), never to a press of Save: every
+  save of one drawing has it, a refused item (never stored) is replaced
+  under it, and the form cannot be changed from the press to the answer.
+  What an answer does to the screen it does only while the form it is about
+  is still there (`sendEntry`); a refused item is never deleted by the page.
+  An entry with no value, note or chosen tag is asked about. JSON bodies
   refuse fractional numbers, since every
-  value travels as the text typed. After each change `csv_export.py`
-  regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`,
+  value travels as the text typed. After each change, once it is committed
+  and answered, one background thread (`App.queue_csv`, `_csv_writer`; no
+  request and no session lock ever waits for the CSV folder) has
+  `csv_export.py` regenerate the subject's CSV for the project (`<root>/<project>/<subject>.csv`,
   each name made printable ASCII without what Windows forbids by
   `sanitize_component`, `~` and a hash added when it had to change)
   from the database: atomic replace, `_manifest.json` of the hashes it wrote,
-  hand-edited files renamed aside, locked files retried every minute as the
-  `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all (with
+  hand-edited files renamed aside, locked files retried every minute, every
+  file looked at when the server starts, all read as the
+  `PG*` login (`lab_forms`, `lab_ro`; without it no file is written),
+  `--rebuild-csv` for all (with
   `--status-dir`, its `caraslabdb-task-status/1` file, written by
   `tools/task_status.py`, loaded by path);
   `csv_export.root_lock` (a thread lock and a file lock on
