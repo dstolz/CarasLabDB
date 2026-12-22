@@ -45,6 +45,11 @@ jobs:
       - name: NAS importer, file interpretation
         run: python tests/check_nas_import_parsing.py
 
+      # No database, no network: hand-written status files in a temporary
+      # folder, and a fake SMTP server on a local port.
+      - name: Scheduled-task status check
+        run: python tests/check_task_status.py
+
       - name: Live dashboard page is up to date with its generator
         run: |
           python web/live/build_live_page.py
@@ -188,6 +193,14 @@ jobs:
         env:
           PGDATABASE: lab_test   # holds the rows the MCP tests seeded
         run: python tests/check_lab_data.py
+
+      # As a throw-away lab_ro login over TCP: it commits rows, and an export
+      # is reused only while nothing was committed and the lab's date has not
+      # changed.
+      - name: Live dashboard reuses an export only while nothing changed
+        env:
+          PGDATABASE: lab_test
+        run: python tests/check_dashboard_cache.py
 
       # A backup of the database the steps above filled, its --check, --check
       # failing on a dump cut short, a restore (--no-roles: the roles are on
