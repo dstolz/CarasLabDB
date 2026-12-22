@@ -530,7 +530,8 @@ of their own (`--pg-exec CMD` as for the backup check).
 `tests/check_migrations.py` without options checks that the migrations
 reproduce a fresh install ([migrations/README.md](migrations/README.md));
 before launch, with no migration, it only checks that `schema.sql` and the
-client constants say version 1, and needs no server. `--self-test` proves the
+client constants say version 1, and needs no server (from 2027-02-01 that
+mode fails: freeze the launched schema). `--self-test` proves the
 comparison on fixtures (and on the real schema launched as it is), in
 temporary folders with git:
 

@@ -400,11 +400,16 @@ data. This repository has these parts (the clients and the app are elsewhere):
   it, so both have the same rows; the dump is verified by reading it to its
   end, never `pg_restore --list` alone;
   prunes only after success, `--check HOURS` for monitoring, which reads
-  the newest dump to its end too, `--copy-to` for an off-machine copy;
+  the newest dump to its end too, `--copy-to` for an off-machine copy,
+  `--also-copy PATH` for the server's own files -- configuration, TLS key,
+  launchers -- into the set's `config_<db>_<stamp>` folder, listed with their
+  SHA-256 in the manifest and checked by `--check`, a path that is not there
+  failing the run;
   `--pg-exec` keeps working: every program goes through the prefix, and
   a dump made through it is written through a pipe, never given the file),
   `restore_lab.py` (roles +
-  database into a NEW database, checked against the manifest),
+  database into a NEW database, a role's settings in that database included,
+  checked against the manifest),
   `check_schema_drift.py` (the deployed database's `pg_dump --schema-only`,
   privileges included, against `schema.sql` + `grants.sql` installed in a
   scratch database it creates and drops, never one that existed; line
@@ -421,7 +426,9 @@ data. This repository has these parts (the clients and the app are elsewhere):
   login inheriting `lab_rw`;
   `missing` only for a path not found while its root still looks mounted --
   same device, not empty, looked at again before each `missing` -- any other
-  error skips the file, a root that drops skips its remaining files; exit 0
+  error skips the file, a root that drops skips its remaining files;
+  `--max-hours` ends a run between files, not a failure, and `--log-file`
+  keeps the lines about files; exit 0
   / 1 missing or mismatch / 3 a file not checked / 2 usage, connection or a
   database error),
   `pitr_lab.py` (point-in-time recovery, a tool of its own: `init-archive`
@@ -440,7 +447,10 @@ data. This repository has these parts (the clients and the app are elsewhere):
   are), `task_status.py` (the status files of the scheduled tasks,
   `--status-dir DIR` writes `DIR/<task>.json`, format
   `caraslabdb-task-status/1`, atomically, whatever the outcome; a failure to
-  write one never changes the exit code; `finished_at` is never earlier than
+  write one never changes the exit code; run as `task_status.py check
+  --status-dir DIR` it reads them and exits 1 for a task that failed, is
+  stale, missing or unreadable, with `--mail-to` mailing that report;
+  `finished_at` is never earlier than
   `started_at` (the writer clamps it: the wall clock can step back during a
   task); `run_task(task, body, argv)` and
   `write_status(...)` are its API, `DEFAULT_STALE_HOURS` the task names),
@@ -1082,9 +1092,11 @@ code:
   needs psycopg). It only reads files and appends verification rows. Exit
   0 all ok; 1 a file missing or mismatched; 3 none, but a file could not be
   checked; 2 usage, connection or a database error during the run.
+- **Status check**: `python tests/check_task_status.py` (no database, no
+  network; prints `check_task_status: OK`).
 - **Backup / restore**: as a PostgreSQL superuser, `python
   tools/backup_lab.py -d lab <dir>` (`--check 26` to test freshness,
-  `--copy-to <dir>` for a second copy), then `python tools/restore_lab.py
+  `--copy-to <dir>` for a second copy, `--also-copy PATH` for server files), then `python tools/restore_lab.py
   <dir>/lab_<stamp>.dump lab_restored` (never overwrites; exit 0 when the row
   counts match the manifest). End to end: `PGDATABASE=<scratch db with
   schema.sql and grants.sql> python tests/check_backup_restore.py
@@ -1098,7 +1110,9 @@ code:
   init-archive | archive-wal | restore-wal | base-backup | check |
   prepare-restore` (its docstring; deployment-windows.md §4.5, §5.1).
 - **Migrations and drift**: as a superuser, `python tests/check_migrations.py`
-  (prints `check_migrations: OK (...)`; before launch it reads files only),
+  (prints `check_migrations: OK (...)`; before launch it reads files only,
+  and from `FREEZE_DUE`, 2027-02-01, it fails until the launched schema is
+  frozen),
   `python tests/check_migrations.py --self-test` and `python
   tests/check_schema_drift.py [--pg-exec CMD]` (they create and drop their
   own databases; the last also throw-away roles). The tool: `python

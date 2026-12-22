@@ -31,6 +31,21 @@ change to them is a reviewed commit (a tag can be moved without one) and the
 check works in any checkout, shallow ones included, as long as it can read the
 named commit.
 
+**If the freeze is forgotten.** Without `launch/` the check only compares
+version numbers, so a later edit of `schema.sql` with no migration would
+pass. To stop that, `tests/check_migrations.py` holds a date, `FREEZE_DUE`
+(2027-02-01): from that day on the check fails until `launch/` is committed.
+If the database has been launched, run `--freeze-launch` and commit the
+folder; it freezes the files at `HEAD`, so when `schema.sql` or `grants.sql`
+changed since the server was installed, run it on the commit that was
+installed and make the later change migration `002`. If the launch has
+slipped, move `FREEZE_DUE` in a commit of its own.
+
+The check also prints the schema-version constants of the three clients and
+fails when one differs, if a CarasLabDB-client checkout is beside this
+repository (or `--client-dir DIR` names one); CI has none, so run it that way
+on a computer that has both before a release.
+
 ## Writing a migration
 
 A migration is `NNN_name.sql` directly in this folder: three digits, numbered

@@ -28,6 +28,9 @@ The guide covers, end to end:
 Commands are for **PowerShell**. Run an elevated (Administrator) PowerShell
 only where noted.
 
+**At launch**, and just after it, follow the checklist in
+[LAUNCH.md](../LAUNCH.md).
+
 > **What has been tested.** The SQL in this guide (roles, grants, onboarding,
 > offboarding, the maintenance lock-out, the upgrade and the integrity
 > report) and the Python tools (`tools\backup_lab.py`, `tools\restore_lab.py`,
@@ -130,6 +133,17 @@ $env:Path += ";C:\Program Files\PostgreSQL\16\bin"          # this session
 
 The data directory is `C:\Program Files\PostgreSQL\16\data` by default; it
 holds `postgresql.conf` and `pg_hba.conf`.
+
+**Before anything is stored**, set in `postgresql.conf`
+
+```
+max_locks_per_transaction = 1024
+```
+
+and restart the service (elevated: `Restart-Service postgresql-x64-16`):
+every transaction takes advisory locks for each file it writes, from a table all connections
+share, so at the default of 64 a correction of about 1,200 files or a record of about 3,000
+fails with `out of shared memory` and can make another member's small write fail meanwhile.
 
 ### 1.2 Create the owner role and the database
 
@@ -654,11 +668,9 @@ server listens on 127.0.0.1 anyway).
 testing; the commands each task runs were run on Linux.)*
 
 All of them run as `LAB\svc-caraslabdb` with the password file of §3.2,
-whether or not anyone is signed in. Register each like the dashboard task
-(§3.3), with the trigger shown and the default execution time limit. Nobody
-reads a scheduled task's console, so each job either logs to a file or is
-redirected to one, and each exits non-zero on failure: have Task Scheduler
-(or the monitoring IT uses) alert on a non-zero **Last Run Result**.
+whether or not anyone is signed in. Nobody reads a scheduled task's console,
+so each job either logs to a file or is redirected to one, and each exits
+non-zero on failure. Task Scheduler does not tell anybody: §4.8 does.
 
 | Task | Trigger | Runs |
 |---|---|---|
@@ -672,6 +684,46 @@ redirected to one, and each exits non-zero on failure: have Task Scheduler
 | NAS search check | daily | `tools\import_nas_files.py check` (§4.4) |
 | Forms CSV rebuild | daily 03:30 | `web\forms\server.py --rebuild-csv --status-dir C:\ProgramData\CarasLabDB\status` as `lab_forms` (§3.6): picks up corrections and withdrawals of form entries made from MATLAB, and leaves its status file |
 | Schema drift check | daily 07:30 | `tools\check_schema_drift.py` as `postgres` (§4.7): `lab` still has the repository's schema and privileges |
+| Status check | daily 09:00 | `tools\task_status.py check` (§4.8): tells somebody which job failed or did not run |
+
+**Registering them.** Each job is a launcher of your own,
+`C:\src\CarasLabDB\deploy\<name>.cmd`, holding the command of its section (in
+a `.cmd` file a line goes on with `^`, and the leading `&` is left out),
+ending in `exit /b %ERRORLEVEL%`. Register them all with this one function
+(elevated): a job missed while the machine was off or rebooting for
+maintenance runs afterwards, each has a time limit of its own, and a job that
+failed is not restarted over and over (the settings of §3.3 are for the two
+servers, which run for ever):
+
+```powershell
+$cred = Get-Credential "LAB\svc-caraslabdb"
+function Register-LabJob($Name, $Launcher, $Trigger, $LimitHours) {
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
+                    -ExecutionTimeLimit (New-TimeSpan -Hours $LimitHours)
+    Register-ScheduledTask -TaskName "CarasLabDB $Name" -Trigger $Trigger -Settings $settings `
+        -Action (New-ScheduledTaskAction -Execute "C:\src\CarasLabDB\deploy\$Launcher") `
+        -User $cred.UserName -Password $cred.GetNetworkCredential().Password -RunLevel Limited
+}
+$daily = { param($at) New-ScheduledTaskTrigger -Daily -At $at }
+$weekly = { param($at) New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At $at }
+$every15 = New-ScheduledTaskTrigger -Once -At (Get-Date) `
+    -RepetitionInterval (New-TimeSpan -Minutes 15) -RepetitionDuration (New-TimeSpan -Days 3650)
+
+Register-LabJob "backup"             run-backup.cmd         (& $daily 2:30am)  6
+Register-LabJob "backup check"       check-backup.cmd       (& $daily 8:00am)  6
+Register-LabJob "base backup"        base-backup.cmd        (& $weekly 4:15am) 12
+Register-LabJob "WAL check"          check-wal.cmd          (& $daily 8:05am)  6
+Register-LabJob "file verification"  verify-files.cmd       (& $weekly 6:00pm) 36
+Register-LabJob "integrity report"   integrity.cmd          (& $daily 6:45am)  4
+Register-LabJob "NAS search"         run-nas-search.cmd     $every15           72
+Register-LabJob "NAS search check"   check-nas-search.cmd   (& $daily 8:15am)  1
+Register-LabJob "forms CSV rebuild"  rebuild-forms-csv.cmd  (& $daily 3:30am)  4
+Register-LabJob "schema drift check" check-schema-drift.cmd (& $daily 7:30am)  2
+Register-LabJob "status check"       check-status.cmd       (& $daily 9:00am)  1
+```
+
+A job the limit stops writes no status file and is reported as stale, so
+raise the limit of one that comes close to it.
 
 ### 4.1 Backups
 
@@ -717,6 +769,49 @@ as the backup does, so a file cut short or damaged since fails it:
 Run a second check against the `--copy-to` directory if you want the
 off-machine copy monitored too.
 
+**The server's own files.** No dump holds what it takes to rebuild the
+server (§5.2). Give the backup task `--also-copy PATH` for each of them; a
+file or a folder is copied into the set's `config_lab_<stamp>` folder, listed
+with its SHA-256 in the manifest, copied to `--copy-to`, verified by
+`--check` and pruned with the set:
+
+```powershell
+    --also-copy "C:\Program Files\PostgreSQL\16\data\postgresql.conf" `
+    --also-copy "C:\Program Files\PostgreSQL\16\data\postgresql.auto.conf" `
+    --also-copy "C:\Program Files\PostgreSQL\16\data\pg_hba.conf" `
+    --also-copy "C:\Program Files\PostgreSQL\16\data\server.crt" `
+    --also-copy "C:\Program Files\PostgreSQL\16\data\server.key" `
+    --also-copy C:\src\CarasLabDB\deploy `
+    --also-copy C:\ProgramData\CarasLabDB\expected-grants.txt `
+    --also-copy C:\ProgramData\CarasLabDB\tasks `
+    --also-copy C:\inetpub\wwwroot\web.config `
+    --also-copy C:\Users\svc-caraslabdb\AppData\Roaming\postgresql\pgpass.conf `
+```
+
+These are lines to add to the command above, before the backup directory.
+Adjust the paths to the machine (the IIS site's `web.config`; the NAS
+search's overrides file, `C:\ProgramData\CarasLabDB\nas-overrides.csv`, once
+there is one). `tasks` holds the scheduled tasks' definitions, exported after
+they are registered and again after any change (§4):
+
+```powershell
+New-Item -ItemType Directory -Force C:\ProgramData\CarasLabDB\tasks | Out-Null
+Get-ScheduledTask -TaskName "CarasLabDB*" | ForEach-Object {
+    Export-ScheduledTask -TaskName $_.TaskName |
+        Set-Content "C:\ProgramData\CarasLabDB\tasks\$($_.TaskName).xml" }
+```
+
+- A path that does not exist, a folder with no file in it and a file that
+  cannot be read **fail the whole backup**, so that a key file never goes
+  missing unnoticed: list only what is there, and watch the first run.
+- The service account needs Read on each file, and the data directory
+  normally does not give it: `icacls <file> /grant "LAB\svc-caraslabdb:(R)"`
+  (elevated; *not verified in this repository's testing*). A renewed
+  certificate or key may need the grant again, which the backup then says.
+- The files are copied as they are. The backup folders now hold the private
+  key and the service passwords besides the password hashes, so their
+  permissions (above) are what protects them.
+
 ### 4.2 File verification
 
 `tools\verify_artifacts.py` reads every active artifact's file under the
@@ -730,8 +825,21 @@ name to where it is mounted on this machine:
 set PGHOST=localhost
 set PGDATABASE=lab
 set PGUSER=lab_verifier
-"C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\verify_artifacts.py --root nas-main=\\nas\data --status-dir C:\ProgramData\CarasLabDB\status
+"C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\verify_artifacts.py --root nas-main=\\nas\data ^
+    --older-than-days 28 --max-hours 24 ^
+    --log-file C:\ProgramData\CarasLabDB\verify.log ^
+    --status-dir C:\ProgramData\CarasLabDB\status
+exit /b %ERRORLEVEL%
 ```
+
+Reading every file can take days
+([performance-estimates.md](performance-estimates.md) estimates 22 to 223
+hours after five years), so a weekly run stops by itself after `--max-hours`,
+well inside its task's 36-hour limit, which leaves room to finish the file in
+hand; what is left is read first the next week (the oldest check comes
+first), and `--older-than-days 28` leaves alone what was read in the last
+four weeks. Stopping for time is not a failure; the status file says how many
+files remain. If that number stays high, run the task more often.
 
 The service account needs read access to the share; a mapped drive letter
 such as `Z:\` belongs to a signed-in user's session, so use the UNC path. A
@@ -743,8 +851,10 @@ root's remaining files are skipped (a `STOP` line). A file the account cannot
 reach or read (permission denied, an I/O error) is listed as `SKIP` and
 nothing is recorded for it. Only present files are checked: one
 recorded as replaced, moved or deleted (`lab.artifact_disposition`) is not
-where its row says, by design. `--older-than-days 7` checks only
-files not verified in the last week and `--limit N` caps one run. Exit code
+where its row says, by design. `--older-than-days N` checks only files not
+verified in the last N days, `--limit N` and `--max-hours H` cap one run, and
+`--log-file` keeps the `SKIP`, `STOP`, `MISMATCH` and `MISSING` lines, the
+only record of a file that could not be read. Exit code
 1 means at least one file is missing or mismatched; 3 that none is, but a
 file could not be checked (the `SKIP` and `STOP` lines say which and why: fix
 the access and run it again); 2 a usage, connection or database error (rows
@@ -858,26 +968,9 @@ set PGUSER=lab_dashboard
 exit /b %ERRORLEVEL%
 ```
 
-Register both as `LAB\svc-caraslabdb`, like the dashboard task (§3.3). The
-search task must not start a second instance while one is still running (the
-first search of a large tree reads every file once and can take hours):
-
-```powershell
-$cred     = Get-Credential "LAB\svc-caraslabdb"
-$action   = New-ScheduledTaskAction -Execute "C:\src\CarasLabDB\deploy\run-nas-search.cmd"
-$trigger  = New-ScheduledTaskTrigger -Once -At (Get-Date) `
-                -RepetitionInterval (New-TimeSpan -Minutes 15) `
-                -RepetitionDuration (New-TimeSpan -Days 3650)
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable
-Register-ScheduledTask -TaskName "CarasLabDB NAS search" -Action $action -Trigger $trigger `
-    -Settings $settings -User $cred.UserName -Password $cred.GetNetworkCredential().Password `
-    -RunLevel Limited
-
-$action   = New-ScheduledTaskAction -Execute "C:\src\CarasLabDB\deploy\check-nas-search.cmd"
-$trigger  = New-ScheduledTaskTrigger -Daily -At 8:15am
-Register-ScheduledTask -TaskName "CarasLabDB NAS search check" -Action $action -Trigger $trigger `
-    -User $cred.UserName -Password $cred.GetNetworkCredential().Password -RunLevel Limited
-```
+Register both with the function at the start of §4. The search task must not
+start a second instance while one is still running (`IgnoreNew`; the first
+search of a large tree reads every file once and can take hours).
 
 - The folder of `--log-file` must exist (`C:\ProgramData\CarasLabDB` does,
   from §3.3); `--report-dir` is created. A cache file that cannot be written
@@ -891,8 +984,9 @@ Register-ScheduledTask -TaskName "CarasLabDB NAS search check" -Action $action -
   not be listed, a share that is not mounted), or a report could not be
   written; 2 on a usage or connection error, including a login that may not
   write the scan logs. `check`: 0, or
-  1 for a problem, or 2 on a usage or connection error. Have Task Scheduler
-  alert on a non-zero **Last Run Result** for both. Files held for a person do
+  1 for a problem, or 2 on a usage or connection error. Neither writes a
+  status file, so §4.8 does not see them: the dashboard's *System status*
+  shows the searches, and `nas-check.log` the check. Files held for a person do
   not fail either task: read them in the dialog, the reports or
   `lab.scan_held` ([nas-import.md](nas-import.md) §9).
 - `--now --directory ID` searches one directory at once, by hand, whether or
@@ -1046,9 +1140,7 @@ no segment missing after the oldest base backup; and the newest base backup
 no older than `--max-base-age` (192 hours) and passing `pg_verifybackup`
 again. Exit 2 is a usage error.
 
-Register both like the dashboard task (§3.3), the base backup with
-`New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 4:15am` and the check
-with `New-ScheduledTaskTrigger -Daily -At 8:05am`.
+Register both with the function at the start of §4.
 
 ### 4.6 Status files for the dashboard
 
@@ -1073,8 +1165,8 @@ describes the format.
   to write it.
 - A file is replaced in one step (written beside it, then renamed), so the
   dashboard never reads half of one. A status file that cannot be written is
-  a warning in the task's output and never changes its exit code, so Task
-  Scheduler's result stays the alert.
+  a warning in the task's output and never changes its exit code; the file
+  then grows old, which §4.8 reports.
 
 ### 4.7 Schema drift check
 
@@ -1133,9 +1225,7 @@ set PGUSER=postgres
 exit /b %ERRORLEVEL%
 ```
 
-Register it as `LAB\svc-caraslabdb` like the NAS search check (§4.4), with
-`New-ScheduledTaskTrigger -Daily -At 7:30am` and the name "CarasLabDB schema
-drift check".
+Register it with the function at the start of §4.
 
 - **Exit codes.** 0 the same; 1 a difference: the output names each one and
   the report in `--report-dir` (the list and a unified diff of the two
@@ -1149,6 +1239,33 @@ drift check".
   the report, put `lab` (or the repository) right, and run the check by hand.
 - `--status-dir` writes `schema_drift.json` (format
   `caraslabdb-task-status/1`) when each run ends, for monitoring.
+
+### 4.8 Somebody is told when a job fails
+
+`tools\task_status.py check` reads the status folder (§4.6) and prints one
+line per task: ok, failed (with its exit code and summary), stale (no new
+file for its `stale_after_hours`), missing or unreadable. It exits 0 when
+every expected task is ok and 1 when one is not, and with `--mail-to` sends
+the report then, and only then, by plain SMTP without a sign-in (`--starttls`
+encrypts it; which server the university lets this use: **confirm with IT**).
+Standard library only:
+
+```powershell
+& "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\task_status.py check `
+    --status-dir \\labserver\caraslabdb-status `
+    --mail-to lab-admin@example.edu --smtp smtp.example.edu:25
+```
+
+Run it daily on a **second machine** that reads the status folder over a
+read-only share (`\\labserver\caraslabdb-status`; a server that is off or
+stopped cannot report itself), and on the server too (with the local folder)
+if there is no other. It expects every task that writes a file (`--expect
+TASK ...` names fewer, say while a job is not set up yet).
+
+What it cannot see: the dashboard and forms servers write no status file, nor
+do the integrity report and the NAS search. Watch the two servers with the
+proxy's health monitoring, or open `https://<server>/` and `/forms/` as part
+of a weekly look; read `integrity.log` and the NAS logs then too.
 
 ---
 
@@ -1164,6 +1281,18 @@ with the manifest, owners, grants and `fn_check_integrity()`. Exit code 0
 means the row counts match the manifest; 3 means restored but they differ,
 which needs investigating (the manifest was counted in the dump's own
 snapshot). Run it as `postgres`.
+
+**The password.** The tool calls `psql` with `-w` and never prompts, and only
+the service account has a password file. Either give the administrator's own
+account one, `%APPDATA%\postgresql\pgpass.conf` with the line
+`localhost:5432:*:postgres:POSTGRES_PASSWORD`, or set it for the one window
+and remove it afterwards:
+
+```powershell
+$env:PGPASSWORD = (Get-Credential postgres).GetNetworkCredential().Password
+# ... the restore commands ...
+Remove-Item Env:PGPASSWORD
+```
 
 **A restore drill** (after setup, then every few months), on the server or a
 spare machine with the same PostgreSQL major version or newer:
@@ -1195,9 +1324,7 @@ psql -U postgres -d postgres -c "DROP DATABASE lab_restored;"
    are not in it and must be re-entered.
 5. Keep `lab_broken` until you are sure; then drop it.
 
-On a new server, install the same PostgreSQL major version (or newer), then
-restore with the role step included: the `.globals.sql` brings back every
-login with its password.
+On a new server, follow §5.2.
 
 ### 5.1 Point-in-time recovery
 
@@ -1283,7 +1410,8 @@ production with `restore_lab.py`, as in §5. Use it
    (`pg_ctl.exe -D D:\CarasLabDB\pitr\lab_1405 stop`) and delete its folder.
 
 After a lost disk, on the repaired or new server, install PostgreSQL first
-(§1.1) and recover as above. The installer's new cluster has another system
+(§1.1, **the same major version**: a base backup and its WAL are read by no
+other) and recover as above (§5.2 has the whole list). The installer's new cluster has another system
 identifier: give it a new, empty archive folder (`init-archive` refuses the
 old one, which stays as it is until you are done) and take a base backup at
 once.
@@ -1291,6 +1419,56 @@ once.
 **A restore drill** (after setup, then every few months): steps 1 to 4 to a
 moment of yesterday, a look at an entry you know, then step 6.
 `tests/check_pitr.py` runs the same drill end to end on throw-away clusters.
+
+### 5.2 The server is gone
+
+*(Not verified in this repository's testing on Windows.)*
+
+From a bare Windows machine to a working server, in this order. It needs the
+newest backup set with its `config_lab_<stamp>` folder (§4.1, the `--copy-to`
+share) and, for what was written after it, the base backups and the WAL
+archive (§4.5).
+
+1. [ ] Have IT set up the machine as in §9: domain, service account, firewall,
+       certificate (for the new name, if it has one).
+2. [ ] Install Python 3 with `psycopg`, and PostgreSQL (§1.1): **the same
+       major version** for a point-in-time recovery; a restore of the dump
+       alone also takes a newer one.
+3. [ ] Check out this repository to `C:\src\CarasLabDB` at the commit the lost
+       server ran (the schema drift check compares against it).
+4. [ ] Put back the copied files from the newest `config_lab_<stamp>` (the
+       manifest's `copied_from|<n>|<path>` lines say where folder `<n>` came
+       from): `postgresql.conf`, `postgresql.auto.conf` and `pg_hba.conf`,
+       then the certificate and key, into the new data directory; `deploy\`,
+       `expected-grants.txt`, the overrides file, `web.config` and
+       `pgpass.conf`. Read them before use: paths, subnets and names of the old
+       machine may not hold. Restart the PostgreSQL service.
+5. [ ] Set the `postgres` password in your password file (§5, *The
+       password*).
+6. [ ] Bring the data back. **Do not** rename anything: there is no `lab` on a
+       new server, so §5 step 3 does not apply and the restore makes `lab`
+       itself. With the WAL archive, recover to its end (§5.1 steps 1 to 4),
+       take the set with `backup_lab.py` and restore that with target `lab`.
+       Without it, restore the newest set from the share:
+
+       ```powershell
+       & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\restore_lab.py `
+           --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost `
+           \\fileserver\labshare\caraslabdb-backups\lab_<stamp>.dump lab
+       ```
+
+       Keep the role step (no `--no-roles`): the `.globals.sql` brings back
+       every login with its password. It must end with `restore_lab: OK`.
+7. [ ] Redo what a new machine does not have: network access and firewall
+       (§1.5), TLS (§1.6), continuous archiving with a **new, empty** archive
+       folder and a base backup at once (§4.5), the dashboard and forms tasks
+       (§3.3, §3.6), IIS (§3.4, §3.6) and the scheduled jobs (§4; the exported
+       XML in `tasks\` shows what each was).
+8. [ ] Go through §8, run the backup, its check and §4.8 once by hand, and
+       tell the lab what was entered after the recovered moment.
+
+**Drill it before launch**: run steps 2 to 6 on a spare machine or virtual
+machine from the copies on the share alone, as if the server did not exist.
 
 ---
 
@@ -1434,6 +1612,11 @@ text) FROM jdoe;`.
 - [ ] `C:\ProgramData\CarasLabDB\status` holds a status file of each task
       given `--status-dir` (§4.6).
 - [ ] The verifier and integrity tasks ran and logged.
+- [ ] `SHOW max_locks_per_transaction;` says 1024 (§1.1).
+- [ ] The backup set has its `config_lab_<stamp>` folder (§4.1), and the
+      server-loss drill of §5.2 was run.
+- [ ] The status check (§4.8) exits 0, and a report of a failure arrives (try
+      it once with `--expect no_such_task`).
 - [ ] The NAS search task ran and logged, its runs ended `ok`
       (`lab.scan_directory_status.last_run_outcome`), and the check task
       exits 0. A login that is only in `lab_rw` is refused by `run` at start

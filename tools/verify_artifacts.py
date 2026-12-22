@@ -33,6 +33,15 @@ Storage roots are named in lab.storage_root; say where each is mounted here:
 
     python tools/verify_artifacts.py --root nas-main=/mnt/nas-main
 
+Files never checked come first, then those checked longest ago. Reading a
+whole NAS can take days: --older-than-days N leaves out what was checked
+lately, and --max-hours H ends the run cleanly after H hours (looked at
+between files, so the file being read is finished). What was checked is
+recorded one file at a time, the next run starts with what remains, and
+running out of time is not a failure. --log-file FILE keeps a line for every
+file skipped, mismatched or missing and one (OK or ERROR) for the run: nobody
+reads a scheduled task's console.
+
     # Windows
     python tools\\verify_artifacts.py --root nas-main=Z:\\
 
@@ -56,17 +65,20 @@ root, needs a checksum algorithm not available here, or is on a root that
 stopped looking mounted); 2 on a usage or connection error, or when a
 database or system error stops the run (the rows recorded before it stay).
 Files on roots not given with --root do not count. With --dry-run nothing is
-written.
+written; --max-hours ending the run changes none of this.
 
 --status-dir DIR writes DIR/verify_artifacts.json when the run ends, whatever
 the outcome, for the dashboard: see tools/task_status.py.
 """
 
 import argparse
+import datetime
 import hashlib
+import math
 import os
 import stat
 import sys
+import time
 
 import task_status
 
@@ -92,6 +104,45 @@ ORDER BY v.verified_at ASC NULLS FIRST, a.artifact_id
 RECORD_SQL = """
 SELECT outcome FROM lab.fn_record_verification(%s::uuid, %s, %s, NULL, %s::uuid)
 """
+
+
+clock = time.monotonic      # what --max-hours is measured with (the check replaces it)
+
+
+class Log:
+    """--log-file: lines appended as things happen, so that a run that is
+    killed keeps what it had said. A file that cannot be written is a warning."""
+
+    def __init__(self):
+        self.path = None
+
+    def line(self, text):
+        if not self.path:
+            return
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            with open(self.path, "a", encoding="utf-8", errors="backslashreplace") as out:
+                out.write("%s %s\n" % (stamp, " ".join(str(text).splitlines())))
+        except OSError as exc:
+            print("verify_artifacts: WARNING: cannot write the log file %s: %s"
+                  % (self.path, exc), file=sys.stderr)
+            self.path = None
+
+    def say(self, text, **kwargs):
+        """Print TEXT and log it."""
+        print(text, **kwargs)
+        self.line(text)
+
+
+def hours(value):
+    """argparse type of --max-hours: a finite number of hours above 0."""
+    try:
+        number = float(value)
+    except ValueError:
+        number = math.nan
+    if not (math.isfinite(number) and number > 0):
+        raise argparse.ArgumentTypeError("needs a number of hours > 0, not %r" % value)
+    return number
 
 
 def die(msg):
@@ -208,6 +259,21 @@ def main(argv=None):
 
 
 def _main(run, argv):
+    log = Log()
+    try:
+        code = _verify(run, argv, log)
+    except SystemExit as stop:
+        if stop.code:
+            log.line("ERROR %s" % (getattr(stop, "summary", None) or run.summary or stop.code))
+        raise
+    except BaseException as exc:
+        log.line("ERROR unexpected error: %s: %s" % (type(exc).__name__, exc))
+        raise
+    log.line("%s %s" % ("OK" if code == 0 else "ERROR", run.summary))
+    return code
+
+
+def _verify(run, argv, log):
     ap = argparse.ArgumentParser(
         description="Verify lab.artifact files against their registered checksums.",
         epilog="Connection settings come from the PG* environment variables.")
@@ -217,6 +283,11 @@ def _main(run, argv):
                     help="only files never verified or last verified more than N days ago")
     ap.add_argument("--limit", type=int, default=None, metavar="N",
                     help="check at most N files this run (oldest verification first)")
+    ap.add_argument("--max-hours", type=hours, default=None, metavar="H",
+                    help="end the run cleanly after H hours (looked at between files)")
+    ap.add_argument("--log-file", metavar="FILE",
+                    help="append to FILE a line per file skipped, mismatched or missing, "
+                         "and one (OK or ERROR) for the run")
     ap.add_argument("--verified-by-email", default=None, metavar="EMAIL",
                     help="lab.person email to record as verified_by (default: none; "
                          "the database records the login either way)")
@@ -228,6 +299,12 @@ def _main(run, argv):
         ap.error("give at least one --root NAME=PATH")
     if args.limit is not None and args.limit < 1:
         ap.error("--limit must be at least 1")
+    if args.log_file:
+        try:
+            open(args.log_file, "a", encoding="utf-8").close()
+        except OSError as exc:
+            ap.error("--log-file %s cannot be written: %s" % (args.log_file, exc))
+        log.path = args.log_file
     roots, devices = parse_roots(args.root)
 
     try:
@@ -268,9 +345,16 @@ def _main(run, argv):
     gone = set()        # storage roots that stopped looking mounted
     checked = 0
     stopped = None
+    remaining = None            # files left when --max-hours ended the run
+    deadline = None if args.max_hours is None else clock() + args.max_hours * 3600
     try:
-        for artifact_id, root_name, relative_path, checksum, algo, _size in artifacts:
+        for position, row in enumerate(artifacts):
+            artifact_id, root_name, relative_path, checksum, algo, _size = row
             if args.limit is not None and checked >= args.limit:
+                break
+            if deadline is not None and clock() >= deadline:
+                remaining = sum(1 for later in artifacts[position:]
+                                if later[1] in roots and later[1] not in gone)
                 break
             root = roots.get(root_name)
             if root is None:
@@ -281,8 +365,8 @@ def _main(run, argv):
                 continue
             path = resolve(root, relative_path)
             if path is None:
-                print("SKIP     %s  %s:%s resolves outside its storage root"
-                      % (artifact_id, root_name, relative_path), file=sys.stderr)
+                log.say("SKIP     %s  %s:%s resolves outside its storage root"
+                        % (artifact_id, root_name, relative_path), file=sys.stderr)
                 skipped_error += 1
                 continue
             # Missing only when the path, or a folder on it, is not found. Any
@@ -308,14 +392,14 @@ def _main(run, argv):
                 problem = root_problem(root, devices[root_name])
                 if problem:
                     gone.add(root_name)
-                    print("STOP     storage root %s (%s) no longer looks mounted: %s; "
-                          "its remaining files are not checked" % (root_name, root, problem),
-                          file=sys.stderr)
+                    log.say("STOP     storage root %s (%s) no longer looks mounted: %s; "
+                            "its remaining files are not checked" % (root_name, root, problem),
+                            file=sys.stderr)
                     skipped_gone += 1
                     continue
             if error is not None:
-                print("SKIP     %s  %s:%s cannot be read: %s"
-                      % (artifact_id, root_name, relative_path, error), file=sys.stderr)
+                log.say("SKIP     %s  %s:%s cannot be read: %s"
+                        % (artifact_id, root_name, relative_path, error), file=sys.stderr)
                 skipped_error += 1
                 continue
             if missing:
@@ -326,7 +410,8 @@ def _main(run, argv):
             else:
                 status = "ok" if observed == checksum else "mismatch"
             if status != "ok":
-                print("%-8s %s  %s:%s" % (status.upper(), artifact_id, root_name, relative_path))
+                log.say("%-8s %s  %s:%s"
+                        % (status.upper(), artifact_id, root_name, relative_path))
             if not args.dry_run:
                 cur.execute(RECORD_SQL, (artifact_id, status, observed, verified_by))
                 outcomes[cur.fetchone()[0]] += 1
@@ -339,6 +424,9 @@ def _main(run, argv):
     lines = ["checked %d file(s): %d ok, %d mismatch, %d missing%s"
              % (checked, counts["ok"], counts["mismatch"], counts["missing"],
                 " (dry run, nothing recorded)" if args.dry_run else "")]
+    if remaining is not None:
+        lines.append("stopped after --max-hours %g with %d file(s) still to check (the next "
+                     "run starts with the ones checked longest ago)" % (args.max_hours, remaining))
     if outcomes["recorded"] or outcomes["repeated"]:
         lines.append("%d new result(s) recorded, %d repeated a file's latest result"
                      % (outcomes["recorded"], outcomes["repeated"]))

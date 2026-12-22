@@ -14,8 +14,10 @@ What it does, in order:
    touched), so a restore drill on the live server cannot re-enable a login
    that was disabled after the backup was taken. Only missing roles are
    created.
-2. A new database TARGET_DB with the owner, settings and database-level
+2. A new database TARGET_DB with the owner, settings (those of one role in
+   the database too: ALTER ROLE ... IN DATABASE ... SET) and database-level
    privileges the original had. An existing database is never overwritten.
+   With --use-existing none of these are applied.
 3. The dump, in one transaction, stopping on the first error: either the
    whole database is restored or TARGET_DB is removed again.
 4. A report: schema version, row counts compared with <set>.manifest, object
@@ -27,7 +29,7 @@ into TARGET_DB, which exists and has no lab schema -- a database created for
 you by IT).
 
 Run it as a PostgreSQL superuser. It never prompts for a password (password
-file or peer authentication, as for backup_lab.py). Restore to the PostgreSQL
+file, PGPASSWORD or peer authentication, as for backup_lab.py). Restore to the PostgreSQL
 major version the dump came from, or a newer one. Standard library only;
 --pg-bin and --pg-exec work as in backup_lab.py.
 
@@ -189,8 +191,9 @@ def filter_roles(globals_sql, have):
 
 
 def database_statements(script, target_q):
-    """CREATE DATABASE, ALTER DATABASE and database-level GRANT/REVOKE from a
-    `pg_restore --create` script, renamed to the target database.
+    """CREATE DATABASE, ALTER DATABASE, ALTER ROLE ... IN DATABASE and
+    database-level GRANT/REVOKE from a `pg_restore --create` script, renamed to
+    the target database.
 
     pg_restore applies these only with --create, which would also force the
     original database name."""
@@ -211,6 +214,13 @@ def database_statements(script, target_q):
             create = renamed(line)
         elif line.startswith("ALTER DATABASE " + orig_q + " "):
             after.append(renamed(line))
+        elif line.startswith("ALTER ROLE "):
+            role = leading_ident(line[len("ALTER ROLE "):])
+            rest = line[len("ALTER ROLE ") + len(role):]
+            here = " IN DATABASE %s SET " % orig_q
+            if rest.startswith(here):
+                after.append("ALTER ROLE %s IN DATABASE %s SET %s"
+                             % (role, target_q, rest[len(here):]))
         elif re.match(r"(GRANT|REVOKE) ", line) and (" ON DATABASE " + orig_q + " ") in line:
             after.append(renamed(line))
     return create, after
@@ -238,8 +248,16 @@ def restore(pg, args):
     if b" TABLE DATA lab event " not in listing.stdout:
         raise Fail("%s holds no lab.event table: not a CarasLabDB dump" % dump)
 
-    exists = pg.sql("postgres", "SELECT count(*) FROM pg_database WHERE datname = :'t';",
-                    [("t", target)], "looking up the target database") == "1"
+    try:
+        exists = pg.sql("postgres", "SELECT count(*) FROM pg_database WHERE datname = :'t';",
+                        [("t", target)], "looking up the target database") == "1"
+    except Fail as failure:          # the first connection: say how a password is given
+        if re.search(r"no password supplied|password authentication failed", str(failure)):
+            raise Fail("%s\n%s: it never prompts for a password: put a line "
+                       "HOST:PORT:*:USER:PASSWORD in the password file of the account that "
+                       "runs it (%%APPDATA%%\\postgresql\\pgpass.conf on Windows, ~/.pgpass "
+                       "elsewhere), or set PGPASSWORD for this one command." % (failure, PROG))
+        raise
     if args.use_existing:
         if not exists:
             raise Fail("database %s does not exist (drop --use-existing to have it created)"
@@ -316,8 +334,11 @@ def restore(pg, args):
         print("%s: WARNING: no manifest %s; the row counts above were not compared"
               % (PROG, manifest_file), file=sys.stderr)
         return 3
-    with open(manifest_file, encoding="utf-8") as src:
+    with open(manifest_file, encoding="utf-8", errors="surrogateescape") as src:
         expected = parse_manifest(src.read())
+    # The files --also-copy added to the set are listed there too: not rows.
+    expected = {key: value for key, value in expected.items()
+                if key == "schema_version" or key.startswith("rows.")}
     if expected == counts:
         print("== manifest: schema version and every row count match %s" % manifest_file)
         print("%s: OK" % PROG)

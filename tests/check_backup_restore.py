@@ -12,6 +12,16 @@ PGUSER=postgres <container>" for a server in a container, whose own programs
 then do the work (pg_dump refuses a server newer than itself). The check
 connects for its own queries with the PG* environment variables.
 
+--also-copy: files and folders (two of one name) are copied beside the dump
+and listed in the manifest with their SHA-256, to --copy-to too; --check
+fails on a copied file that is changed or gone; a path that does not exist
+(or a folder with nothing in it, or one holding the backup folder) fails the
+backup and leaves nothing; the folder is pruned with its set.
+
+A setting of one role in the database (ALTER ROLE ... IN DATABASE ... SET)
+arrives in the restored database. A restore that no password was given to
+says how to give one.
+
 It backs the database up into a temporary directory and checks the set with
 --check; checks that --check fails on a copy of the set whose dump is cut
 short (by half, and by its last byte: pg_restore --list still reads both);
@@ -30,7 +40,11 @@ and leaves the exit code as it was. Needs psycopg. Exits non-zero on the
 first problem.
 """
 import argparse
+import contextlib
 import datetime
+import glob
+import hashlib
+import io
 import json
 import os
 import re
@@ -39,9 +53,11 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 import psycopg
+import psycopg.sql
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(HERE, "..", "tools")
@@ -99,6 +115,119 @@ def status(directory, task, code, stale, *texts):
     return doc
 
 
+def backup_folders():
+    return sorted(os.listdir(backups_dir))
+
+
+def check_also_copy(work, states):
+    """--also-copy: copied, listed, checked, carried to --copy-to, refused,
+    pruned. Returns the set's dump."""
+    global backups_dir
+    backups_dir, copy_to, sources = (os.path.join(work, name)
+                                     for name in ("also", "also_copy_to", "sources"))
+    for directory in (backups_dir, copy_to, os.path.join(sources, "deploy", "nested"),
+                      os.path.join(sources, "other"), os.path.join(sources, "empty")):
+        os.makedirs(directory)
+    contents = {("deploy", "run.cmd"): b"@echo off\r\n",
+                ("deploy", "nested", "web.config"): b"<configuration/>\n",
+                ("other", "web.config"): b"<other/>\n",
+                ("server.key",): b"-----BEGIN PRIVATE KEY-----\n\x00\xff\n"}
+    for parts, data in contents.items():
+        with open(os.path.join(sources, *parts), "wb") as out_file:
+            out_file.write(data)
+    paths = [os.path.join(sources, "server.key"), os.path.join(sources, "deploy"),
+             os.path.join(sources, "other", "web.config")]
+    given = [arg for path in paths for arg in ("--also-copy", path)]
+    code, out = tool("backup_lab", *pg_exec, "-d", db, backups_dir, "--copy-to", copy_to,
+                     *given, "--status-dir", states)
+    if code != 0 or "4 file(s) copied into config_" not in out:
+        fail("the backup with --also-copy gave exit %d: %s" % (code, out))
+    status(states, "backup", 0, 26, "4 file(s) copied into config_")
+    wanted = {"1/server.key": contents[("server.key",)],
+              "2/deploy/run.cmd": contents[("deploy", "run.cmd")],
+              "2/deploy/nested/web.config": contents[("deploy", "nested", "web.config")],
+              "3/web.config": contents[("other", "web.config")]}
+    for directory in (backups_dir, copy_to):
+        [folder] = glob.glob(os.path.join(directory, "config_*"))
+        [manifest] = glob.glob(os.path.join(directory, "*.manifest"))
+        with open(manifest, encoding="utf-8") as src:
+            lines = src.read().splitlines()
+        for relative, data in wanted.items():
+            with open(os.path.join(folder, *relative.split("/")), "rb") as src:
+                if src.read() != data:
+                    fail("%s in %s is not the file copied" % (relative, folder))
+            if "copied|%s|%s" % (hashlib.sha256(data).hexdigest(), relative) not in lines:
+                fail("the manifest does not list %s with its SHA-256: %s" % (relative, lines))
+        if "copied_from|1|%s" % paths[0] not in lines:
+            fail("the manifest does not say where the files came from: %s" % lines)
+        code, out = tool("backup_lab", *pg_exec, "--check", "1", "-d", db, directory)
+        if code != 0:
+            fail("--check of a set with copied files gave exit %d: %s" % (code, out))
+
+    [folder] = glob.glob(os.path.join(backups_dir, "config_*"))
+    key = os.path.join(folder, "1", "server.key")
+    for damage, said in ((lambda: open(key, "ab").write(b"x"), "does not have the SHA-256"),
+                         (lambda: os.remove(key), "is missing")):
+        damage()
+        code, out = tool("backup_lab", *pg_exec, "--check", "1", "-d", db, backups_dir)
+        if code != 1 or said not in out or "server.key" not in out:
+            fail("--check of a damaged config folder gave exit %d: %s" % (code, out))
+    with open(key, "wb") as out_file:
+        out_file.write(contents[("server.key",)])
+    dump = glob.glob(os.path.join(backups_dir, "*.dump"))[0]
+
+    before = backup_folders()
+    for path, said in ((os.path.join(sources, "gone.key"), "does not exist"),
+                       (os.path.join(sources, "empty"), "no file in it"),
+                       (work, "holds the backup folder")):
+        time.sleep(1.1)               # a new time stamp, so that nothing is overwritten
+        code, out = tool("backup_lab", *pg_exec, "-d", db, backups_dir, "--also-copy",
+                         paths[0], "--also-copy", path)
+        if code != 1 or said not in out or "backup_lab: ERROR" not in out:
+            fail("--also-copy %s gave exit %d: %s" % (path, code, out))
+        if backup_folders() != before:
+            fail("a failed --also-copy left %s" % backup_folders())
+
+    return dump
+
+
+def check_prune(work):
+    """An old set goes with its config folder; a newer one keeps it."""
+    old = time.time() - 40 * 86400
+    for name in os.listdir(backups_dir):
+        os.utime(os.path.join(backups_dir, name), (old, old))
+    old_names = set(os.listdir(backups_dir))
+    time.sleep(1.1)
+    code, out = tool("backup_lab", *pg_exec, "-d", db, backups_dir, "--also-copy",
+                     os.path.join(work, "sources", "server.key"))
+    left = set(os.listdir(backups_dir))
+    if code != 0 or old_names & left or len([n for n in left if n.startswith("config_")]) != 1:
+        fail("pruning with config folders (exit %d): %s; left %s" % (code, out, sorted(left)))
+
+
+def check_password_hint():
+    """A restore that no password was given to says how one is given."""
+    real_run = restore_lab.Pg.run
+
+    def refused(self, name, program_args, **kwargs):
+        if name != "psql":
+            return real_run(self, name, program_args, **kwargs)
+        return subprocess.CompletedProcess(
+            program_args, 2, b"", b'psql: error: connection to server at "localhost" (127.0.0.1),'
+            b" port 5432 failed: fe_sendauth: no password supplied")
+
+    restore_lab.Pg.run = refused
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(said):
+            code = restore_lab.main([*pg_exec, "--no-roles", check_dump, "check_restore_none"])
+    finally:
+        restore_lab.Pg.run = real_run
+    if code != 1 or "no password supplied" not in said.getvalue() \
+            or "pgpass.conf" not in said.getvalue() or "PGPASSWORD" not in said.getvalue():
+        fail("a restore with no password gave exit %d: %s" % (code, said.getvalue()))
+
+
 def count(dbname, sql, params=()):
     with psycopg.connect(dbname=dbname, autocommit=True) as conn:
         return conn.execute(sql, params).fetchone()[0]
@@ -121,6 +250,13 @@ if backup_lab.MANIFEST_SQL != restore_lab.MANIFEST_SQL:
 
 tag = uuid.uuid4().hex[:8]
 restored, restored_between = "check_restore_" + tag, "check_restore_between_" + tag
+# A role with a setting of its own in this database, which a restore must keep.
+setting_role = "check_restore_role_" + tag
+with psycopg.connect(dbname=db, autocommit=True) as conn:
+    conn.execute("CREATE ROLE %s" % setting_role)
+    conn.execute("ALTER ROLE %s IN DATABASE %s SET statement_timeout = '5min'"
+                 % (setting_role, psycopg.sql.Identifier(db).as_string(conn)))
+backups_dir = None
 work = tempfile.mkdtemp(prefix="check_backup_restore.")
 try:
     backups, cut, between, states = (os.path.join(work, name)
@@ -214,11 +350,27 @@ try:
                  % (keep, size, code, out))
         status(states, "backup_check", 1, 26, "ERROR", "not a readable CarasLabDB dump")
 
+    check_dump = check_also_copy(work, states)
+
     # The restore: a new database, every row count as in the manifest.
     code, out = tool("restore_lab", *pg_exec, "--no-roles", files["dump"], restored)
     if code != 0 or "restore_lab: OK" not in out:
         fail("the restore gave exit %d (0: every row count matches the manifest): %s"
              % (code, out))
+    setting = ("SELECT array_to_string(s.setconfig, ',') FROM pg_db_role_setting s "
+               "JOIN pg_database d ON d.oid = s.setdatabase JOIN pg_roles r ON r.oid = s.setrole "
+               "WHERE d.datname = %s AND r.rolname = %s")
+    with psycopg.connect(dbname="postgres", autocommit=True) as conn:
+        kept = conn.execute(setting, (restored, setting_role)).fetchone()
+    if kept != ("statement_timeout=5min",):
+        fail("the role's setting in the database is %r in the restored one" % (kept,))
+
+    # A set with --also-copy lines in its manifest restores as any other.
+    code, out = tool("restore_lab", *pg_exec, "--no-roles", check_dump, restored + "_also")
+    if code != 0 or "restore_lab: OK" not in out:
+        fail("the restore of a set with copied files gave exit %d: %s" % (code, out))
+    check_password_hint()
+    check_prune(work)
 
     # Rows written while the backup runs (as a scheduled NAS search or a member
     # may at any moment), just before pg_dump starts and just after it ends:
@@ -271,7 +423,11 @@ try:
 finally:
     shutil.rmtree(work, ignore_errors=True)
     with psycopg.connect(dbname="postgres", autocommit=True) as conn:
-        for target in (restored, restored_between):
+        for target in (restored, restored_between, restored + "_also"):
             conn.execute("DROP DATABASE IF EXISTS %s" % target)
+    with psycopg.connect(dbname=db, autocommit=True) as conn:
+        conn.execute("ALTER ROLE %s IN DATABASE %s RESET ALL"
+                     % (setting_role, psycopg.sql.Identifier(db).as_string(conn)))
+        conn.execute("DROP ROLE %s" % setting_role)
 
 print("check_backup_restore: OK")

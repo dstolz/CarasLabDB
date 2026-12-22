@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """The migrations reproduce a fresh install of design_docs/schema.sql.
 
-    python tests/check_migrations.py [--pg-exec CMD] [--db-prefix P]
+    python tests/check_migrations.py [--pg-exec CMD] [--db-prefix P] [--client-dir DIR]
     python tests/check_migrations.py --self-test [--pg-exec CMD] [--db-prefix P]
     python tests/check_migrations.py --freeze-launch
 
 Before launch (no launched schema in design_docs/migrations/launch/ and no
 migration NNN_name.sql directly in design_docs/migrations/; pre-launch/ is an
 archive and does not count) it only reads files: schema.sql must seed schema
-version 1 and every client constant must be 1. It needs no database.
+version 1 and every client constant must be 1. It needs no database. From
+FREEZE_DUE on (2027-02-01) this mode FAILS: a launch whose schema was never
+frozen would let a later edit of schema.sql with no migration pass.
+
+In both modes, when a CarasLabDB-client checkout is beside the repository (or
+--client-dir names one), the three clients' schema-version constants are
+printed and must equal the server's; without one it says so and passes.
 
 From launch on (design_docs/migrations/launch/ exists) it checks:
 
@@ -67,6 +73,7 @@ Exit status: 0 the check passed; 1 it failed; 2 usage or environment error.
 """
 
 import argparse
+import datetime
 import difflib
 import hashlib
 import json
@@ -87,6 +94,10 @@ import check_schema_drift as drift  # noqa: E402
 
 PROG = "check_migrations"
 PRE_LAUNCH_VERSION = 1
+# The day after which "not launched yet" is no longer believed: without
+# design_docs/migrations/launch/ the check fails from then on. Moved only in a
+# commit of its own, when the launch has slipped (migrations/README.md).
+FREEZE_DUE = datetime.date(2027, 2, 1)
 LAUNCH_FORMAT = "caraslabdb-migration-launch/1"
 MIGRATION_NAME = re.compile(r"(?P<number>[0-9]{3})_[a-z0-9][a-z0-9_]*\.sql\Z")
 DIFF_LINES_SHOWN = 1000
@@ -98,13 +109,31 @@ CLIENT_CONSTANTS = (
     ("SCHEMA_VERSION (forms server)", "web/forms/server.py",
      r"^SCHEMA_VERSION\s*=\s*([0-9]+)\s*$"),
 )
+# The same, in a checkout of CarasLabDB-client (another repository: CI has
+# none beside this one, so there these are not compared).
+SIBLING_CONSTANTS = (
+    ("SchemaVersionExpected (MATLAB client)", "matlab/@CarasLabDB/CarasLabDB.m",
+     r"^\s*SchemaVersionExpected\s*=\s*([0-9]+)\s*(?:%.*)?$"),
+    ("SCHEMA_VERSION_EXPECTED (Python client)", "python/src/caraslabdb/_base.py",
+     r"^\s*SCHEMA_VERSION_EXPECTED\s*=\s*([0-9]+)\s*(?:#.*)?$"),
+    ("schema_version_expected (R client)", "r/caraslabdb/R/client.R",
+     r"^\s*schema_version_expected\s*=\s*([0-9]+)\s*,?\s*(?:#.*)?$"),
+)
+
+
+def today():
+    """The date the FREEZE_DUE guard compares with (--self-test replaces it)."""
+    return datetime.date.today()
 
 
 class Layout:
     """Where the files are, relative to a repository root."""
 
-    def __init__(self, root, constants=CLIENT_CONSTANTS):
+    def __init__(self, root, constants=CLIENT_CONSTANTS, client_dir=None,
+                 sibling_constants=SIBLING_CONSTANTS):
         self.root = root
+        self.client_dir = client_dir          # a CarasLabDB-client checkout, or None
+        self.sibling_constants = sibling_constants
         self.schema = os.path.join(root, "design_docs", "schema.sql")
         self.grants = os.path.join(root, "design_docs", "grants.sql")
         self.migrations = os.path.join(root, "design_docs", "migrations")
@@ -452,6 +481,24 @@ def check_versions(layout, version, why, result):
     return seeded
 
 
+def check_siblings(layout, version, result):
+    """The clients' constants in layout.client_dir must equal VERSION."""
+    if layout.client_dir is None or version is None:
+        return
+    if not os.path.isdir(layout.client_dir):
+        result.notes.append("no CarasLabDB-client checkout at %s: the clients' schema-version "
+                            "constants are not compared" % layout.client_dir)
+        return
+    client = Layout(layout.client_dir, constants=layout.sibling_constants)
+    for what, rel, value in client_versions(client, result):
+        if value is None:
+            continue
+        result.notes.append("%s is %d (%s in %s)" % (what, value, rel, layout.client_dir))
+        if value != version:
+            result.problems.append("%s in %s of %s is %d; the server's schema version is %d"
+                                   % (what, rel, layout.client_dir, value, version))
+
+
 # ---------------------------------------------------------------------------
 # The migrations and the launched schema
 # ---------------------------------------------------------------------------
@@ -754,7 +801,22 @@ def check(layout, pg, options):
                 % (len(migrations), layout.rel(layout.migrations), layout.rel(layout.launch)))
             return result
         result.mode = "pre-launch"
-        check_versions(layout, PRE_LAUNCH_VERSION, "before launch (no migration)", result)
+        now = today()
+        if now >= FREEZE_DUE:
+            result.problems.append(
+                "today is %s, on or after FREEZE_DUE (%s), and %s does not exist.\n"
+                "If the database has been launched: run\n"
+                "    python tests/check_migrations.py --freeze-launch\n"
+                "and commit %s. It freezes schema.sql and grants.sql as committed at HEAD, so "
+                "if either changed since the server was installed, run it on the commit that "
+                "was installed and make the later change migration 002.\n"
+                "If the launch has slipped: move FREEZE_DUE in tests/check_migrations.py, in "
+                "a commit of its own."
+                % (now.isoformat(), FREEZE_DUE.isoformat(), layout.rel(layout.launch),
+                   layout.rel(layout.launch)))
+        seeded = check_versions(layout, PRE_LAUNCH_VERSION, "before launch (no migration)",
+                                result)
+        check_siblings(layout, seeded, result)
         return result
 
     result.mode = "launched"
@@ -765,6 +827,7 @@ def check(layout, pg, options):
     last = max([launch.version] + [number for number, _path in migrations])
     seeded = check_versions(layout, last, "with the migrations up to %03d" % last
                             if migrations else "with no migration since launch", result)
+    check_siblings(layout, seeded, result)
     check_definitions(layout, migrations, result)
     check_databases(pg, layout, launch, migrations, seeded, result, options)
     return result
@@ -1015,6 +1078,19 @@ def _prelaunch(root, files):
     return Layout(root, FIX_CONSTANTS)
 
 
+FIX_SIBLING = (("fixture client", "client.txt", r"^version = ([0-9]+)$"),)
+
+
+def _with_client(root, version):
+    """The pre-launch fixture with a client checkout whose constant is VERSION
+    (None: no checkout there)."""
+    write_files(root, PRELAUNCH_FILES)
+    client = os.path.join(root, "client-checkout")
+    if version is not None:
+        write_files(client, {"client.txt": "version = %d\n" % version})
+    return Layout(root, FIX_CONSTANTS, client_dir=client, sibling_constants=FIX_SIBLING)
+
+
 PRELAUNCH_FILES = {
     "design_docs/schema.sql": FIX_SCHEMA_V1,
     "design_docs/grants.sql": FIX_GRANTS_V1,
@@ -1038,6 +1114,19 @@ SELF_TEST_CASES = [
     ("pre-launch, a migration with no launched schema",
      lambda r: _prelaunch(r, dict(PRELAUNCH_FILES, **{MIGRATION_002: FIX_MIGRATION})),
      ["no launched schema"], []),
+    ("pre-launch, the day before the freeze is due",
+     lambda r: _prelaunch(r, PRELAUNCH_FILES), [], []),
+    ("pre-launch, on the day the freeze is due",
+     lambda r: _prelaunch(r, PRELAUNCH_FILES),
+     ["on or after FREEZE_DUE", "--freeze-launch", "launch has slipped"], []),
+    ("pre-launch, long after the freeze was due",
+     lambda r: _prelaunch(r, PRELAUNCH_FILES), ["on or after FREEZE_DUE"], []),
+    ("launched, long after the freeze was due",
+     lambda r: make_fixture(r, fixture_launched()), [], []),
+    ("a client checkout that agrees", lambda r: _with_client(r, 1), [], []),
+    ("a client checkout that differs", lambda r: _with_client(r, 2),
+     ["fixture client in client.txt", "is 2; the server's schema version is 1"], []),
+    ("no client checkout", lambda r: _with_client(r, None), [], []),
     ("a migration reproduces the fresh install",
      lambda r: make_fixture(r, fixture_launched()), [], []),
     ("after launch, no migration yet, schema.sql unchanged",
@@ -1120,6 +1209,15 @@ SELF_TEST_CASES = [
 ]
 
 
+# The date each case is run on; every other case the day before FREEZE_DUE, so
+# that the self-test means the same whenever it is run.
+CASE_DATES = {
+    "pre-launch, on the day the freeze is due": FREEZE_DUE,
+    "pre-launch, long after the freeze was due": FREEZE_DUE + datetime.timedelta(days=400),
+    "launched, long after the freeze was due": FREEZE_DUE + datetime.timedelta(days=400),
+}
+
+
 def self_test(pg, options):
     failures = []
 
@@ -1161,12 +1259,17 @@ def self_test(pg, options):
             print(indent(line, "       "))
         failures.extend("the real schema launched now: %s" % line for line in wrong)
 
+    global today
+    real_today = today
     for name, build, must, must_not in SELF_TEST_CASES:
         root = tempfile.mkdtemp(prefix="check_migrations_fixture.")
+        day = CASE_DATES.get(name, FREEZE_DUE - datetime.timedelta(days=1))
+        today = lambda day=day: day  # noqa: E731
         try:
             layout = build(root)
             result = check(layout, pg, options)
         finally:
+            today = real_today
             shutil.rmtree(root, ignore_errors=True)
         said = "\n".join(result.problems)
         wrong = []
@@ -1180,6 +1283,11 @@ def self_test(pg, options):
         for phrase in must_not:
             if phrase in said:
                 wrong.append("the problems say %r:\n%s" % (phrase, indent(said)))
+        if name == "no client checkout" and not any("not compared" in n for n in result.notes):
+            wrong.append("it does not say that the clients are not compared")
+        if name == "a client checkout that agrees" \
+                and not any("fixture client is 1" in n for n in result.notes):
+            wrong.append("it does not print the client's constant")
         if name == "a migration reproduces the fresh install":
             if not result.compared:
                 wrong.append("the two databases were not compared")
@@ -1211,6 +1319,10 @@ def main(argv=None):
                            "HEAD to design_docs/migrations/launch/")
     parser.add_argument("--no-history-check", dest="history", action="store_false",
                         help="do not compare launch/ with the commit launch.json names")
+    parser.add_argument("--client-dir", metavar="DIR",
+                        help="a CarasLabDB-client checkout whose schema-version constants are "
+                             "compared (default: CarasLabDB-client beside the repository, when "
+                             "there is one)")
     parser.add_argument("--pg-exec", metavar="CMD",
                         help="command put in front of psql and pg_dump, e.g. "
                              "'docker exec -i -e PGUSER=postgres <container>'")
@@ -1229,7 +1341,10 @@ def main(argv=None):
     if not re.fullmatch(r"[a-z_][a-z0-9_]{0,30}", options.db_prefix):
         parser.error("--db-prefix must be at most 31 lower-case letters, digits and _")
 
-    layout = Layout(REPO)
+    if options.client_dir and not os.path.isdir(options.client_dir):
+        parser.error("--client-dir %s is not a folder" % options.client_dir)
+    layout = Layout(REPO, client_dir=options.client_dir
+                    or os.path.join(os.path.dirname(REPO), "CarasLabDB-client"))
     if options.freeze_launch:
         problems = freeze_launch(layout)
         if problems:
