@@ -598,7 +598,7 @@ BEGIN
         VALUES ('CLD-LITTER', 'CLD-PAIR', 2, '2019-06-07', 0, '2019-07-01');
     INSERT INTO lab.protocol (code, title, approved_on, expires_on)
         VALUES ('CLD-OLD', 'check_lab_data old', '2010-01-01', '2011-01-01'),
-               ('CLD-NEW', NULL, NULL, '2999-12-31');
+               ('CLD-NEW', NULL, NULL, '2199-12-31');
     INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n, note)
         VALUES ('CLD-NEW', 'meriones_unguiculatus', 3, 'check_lab_data letter');
     UPDATE lab.subject SET species_code = 'meriones_unguiculatus'
@@ -912,7 +912,7 @@ def check_fixture(data, integrity_counts, stored_badges):
     prot = {r["code"]: (r["title"], r["approved_on"], r["expires_on"], r["is_expired"])
             for r in data["protocols"] if r["code"].startswith("CLD-")}
     if prot != {"CLD-OLD": ("check_lab_data old", "2010-01-01", "2011-01-01", True),
-                "CLD-NEW": (None, None, "2999-12-31", False)}:
+                "CLD-NEW": (None, None, "2199-12-31", False)}:
         bad("the fixture's protocols came back as %r" % prot)
     lim = [(r["protocol_code"], r["species_code"], r["approved_n"], r["note"])
            for r in data["protocolLimits"] if r["protocol_code"].startswith("CLD-")]

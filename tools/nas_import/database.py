@@ -21,9 +21,9 @@ clock is never compared with them.
 
 Never sent: a ``*_login`` column, ``recorded_by`` / ``created_by`` /
 ``verified_by`` of the append-only tables (the database's stamp triggers
-fill them from the login). ``lab.session`` has no such trigger, so its
+fill them from the login). ``lab.session`` is not one of them; its
 ``created_by`` is sent as ``lab.fn_current_person()``, evaluated by the
-database.
+database, which is what its stamp trigger fills in as well.
 """
 
 from __future__ import annotations
