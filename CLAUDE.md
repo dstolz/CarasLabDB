@@ -144,7 +144,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   never called the moment of the insert: a client may supply it). Rules a
   change must keep: search, *User* (person, login or none), *Activity*,
   *From* / *To* and the sort redraw the table at each change and are in the
-  URL; the dashboard's filters do not apply and no row is left out for
+  URL (a text box, this search and every other, once about 200 ms after the
+  last key, at once on Enter or on leaving it: `drawLater`); the dashboard's filters do not apply and no row is left out for
   being superseded or retracted; a sort by user or login keeps each user's
   rows newest first and puts a row without one last in both directions; at
   most `ACT_PAGE` rows are drawn at a time and the count is said.
@@ -206,8 +207,11 @@ data. This repository has these parts (the clients and the app are elsewhere):
   loader, wrap the app IIFE as `window.__initDashboard`); regenerate it if the
   offline demo's app logic changes, rather than editing it by hand. The
   script writes CRLF line endings; the repository stores the file with LF.
-  `server.py` serves only the page and `/api/data`, caches the export for 5 s
-  and gzips it.
+  `server.py` serves only the page and `/api/data`, reuses an answer for 5 s,
+  then reuses the export of `lab_data.sql` while the database is unchanged
+  (`TOKEN_SQL`: the cluster's snapshot, the server's start time and the lab's
+  date; at most `EXPORT_MAX_AGE_SECONDS`), and gzips it. A member added to
+  `lab_data.sql` that depends on the clock must be covered there.
 - **`web/forms/`** — the browser data-entry tool (`design_docs/forms.md`).
   `server.py` (standard library plus psycopg 3) serves `forms.html` /
   `forms.js` / `forms.css` and a JSON API over the SQL write paths

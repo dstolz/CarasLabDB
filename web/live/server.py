@@ -40,10 +40,15 @@ The payload is lab_data.sql's JSON with three more keys:
     guide's reverse proxy serves it at, relative to the dashboard) and any
     ``--link LABEL=URL``.
 
-A finished export is reused for CACHE_SECONDS (5 s), counted from the moment
+A finished answer is reused for CACHE_SECONDS (5 s), counted from the moment
 it finished, so page loads and refreshes inside that window share it however
-long the query took. Requests that arrive while an export is running wait for
-that one instead of starting their own. The export runs in a READ ONLY
+long the query took, and ask the database nothing. After that the server asks
+only whether the database has changed (TOKEN_SQL): while it has not, the
+export of lab_data.sql is used again, with ``NOW`` and the three keys above
+brought up to date; a change, the lab's date (America/New_York) moving on, a
+restart of PostgreSQL, or an export older than EXPORT_MAX_AGE_SECONDS (1 h)
+runs it again. Requests that arrive while an export is running wait for that
+one instead of starting their own. The export runs in a READ ONLY
 transaction that is rolled back, with a connect timeout and a statement
 timeout; a request never waits longer than those two together, and an export
 that still has not returned by then is abandoned so that the next request
@@ -89,7 +94,6 @@ Usage:
 
 import argparse
 import datetime
-import gzip
 import json
 import os
 import re
@@ -98,6 +102,7 @@ import sys
 import threading
 import time
 import traceback
+import zlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -106,6 +111,29 @@ INTEGRITY_SQL_PATH = os.path.join(HERE, "lab_integrity.sql")
 STATUS_SQL_PATH = os.path.join(HERE, "lab_status.sql")
 PAGE = "/lab-dashboard-live.html"
 CACHE_SECONDS = 5.0
+# Whether the database changed since an export, read before every export and,
+# past CACHE_SECONDS, before an export is used again. The snapshot names
+# exactly the transactions whose work a query sees, for the whole cluster: a
+# commit in any database changes it (another database's costs one needless
+# export), one still committing is listed in it until it can be seen, and
+# every login may read it. (The WAL position moves as soon as the commit
+# record is written, which can be before the commit is visible: an export
+# made in between would miss it and still be taken for current.) A restart,
+# after which transaction ids may repeat (a restore), changes the start time.
+# Of what lab_data.sql computes, only NOW and protocols[].is_expired depend on
+# the clock: NOW is replaced each time, and is_expired changes with the lab's
+# date (lab.fn_protocol_expired: America/New_York), which is part of the key.
+TOKEN_SQL = """SELECT json_build_object(
+    'started', pg_postmaster_start_time()::text,
+    'snapshot', pg_current_snapshot()::text,
+    'lab_date', (now() AT TIME ZONE 'America/New_York')::date::text,
+    'now', (extract(epoch FROM now()) * 1000)::bigint)::text;
+"""
+# An export is not used for longer than this, whatever TOKEN_SQL says: the
+# bound for anything it does not cover.
+EXPORT_MAX_AGE_SECONDS = 3600.0
+# lab_data.sql's first member, taken off a kept export (see _Export.data).
+NOW_MEMBER = re.compile(r'\A\s*\{\s*"NOW"\s*:\s*(\d+)\s*,')
 # After a failed export, answer from the failure for this long instead of
 # making every queued request wait out its own connect timeout.
 ERROR_RETRY_SECONDS = 2.0
@@ -576,10 +604,20 @@ def merge_payload(data_json, integrity_json, status_text, links_json):
     Every part is JSON text and stays text: the payload is spliced, not
     parsed and re-serialised (see _fetch_via_psycopg).
     """
+    return _open_object(data_json) + payload_tail(integrity_json, status_text, links_json)
+
+
+def _open_object(data_json):
+    """lab_data.sql's JSON object without its closing brace."""
     body = data_json.rstrip()
     if not body.endswith("}"):
         raise ValueError("lab_data.sql did not return a JSON object")
-    return (body[:-1] + ',"integrity":' + integrity_json.strip()
+    return body[:-1]
+
+
+def payload_tail(integrity_json, status_text, links_json):
+    """What follows lab_data.sql's members in the payload."""
+    return (',"integrity":' + integrity_json.strip()
             + ',"status":' + status_text.strip() + ',"links":' + links_json.strip() + "}")
 
 
@@ -702,40 +740,95 @@ class ExportBusy(Exception):
     """The export did not finish within export_deadline()."""
 
 
+class _Data:
+    """One run of lab_data.sql, kept while the database does not change.
+
+    ``head`` is its JSON object without NOW and without the closing brace,
+    ``gz_head`` what the compressor has put out for it so far, and
+    ``compressor`` that compressor, never fed again, only copied: each answer
+    compresses its own few kilobytes onto a copy, not the whole export.
+    """
+
+    def __init__(self, key, data_json):
+        now = NOW_MEMBER.match(data_json)
+        if now is None:
+            raise ValueError("lab_data.sql's object does not begin with NOW")
+        self.key, self.now = key, int(now.group(1))
+        self.built_at = _clock()
+        self.head = ("{" + _open_object(data_json[now.end():])).encode("utf-8")
+        self.compressor = zlib.compressobj(6, zlib.DEFLATED, 31)    # 31: a gzip stream
+        self.gz_head = self.compressor.compress(self.head)
+
+
+class _Payload:
+    """One answer: a kept export and what was read for it."""
+
+    def __init__(self, data, tail):
+        self.data, self.tail = data, tail.encode("utf-8")
+
+    def raw(self):
+        return self.data.head + self.tail
+
+    def gz(self):
+        compressor = self.data.compressor.copy()
+        return b"".join((self.data.gz_head, compressor.compress(self.tail), compressor.flush()))
+
+
 class _Export:
-    """One run of the export, and the event its waiters block on."""
+    """One preparation of the answer, and the event its waiters block on."""
 
     def __init__(self):
         self.started = time.monotonic()
         self.done = threading.Event()
-        self.raw = None
-        self.gz = None
+        self.payload = None
         self.failed = False
 
 
-_lock = threading.Lock()      # guards _cache and _inflight; never held across the query
-_cache = {"at": None, "raw": None, "gz": None, "failed_at": None}
+_clock = time.monotonic       # the age of a kept export (a test replaces it)
+_lock = threading.Lock()      # guards the three below; never held across a query
+_cache = {"at": None, "payload": None, "failed_at": None}
+_data = None                  # the _Data of the last good export
 _inflight = None
 
 
+def _current_data(job):
+    """(the export to answer with, its NOW): the kept one while TOKEN_SQL says
+    nothing changed, else a new one."""
+    global _data
+    # Read BEFORE the export: what is committed while the export runs makes
+    # the next comparison differ.
+    token = json.loads(fetch_lab_data(TOKEN_SQL))
+    key = (token["started"], token["snapshot"], token["lab_date"])
+    with _lock:
+        data = _data
+    if (data is not None and data.key == key
+            and _clock() - data.built_at < EXPORT_MAX_AGE_SECONDS):
+        return data, token["now"]
+    with _lock:
+        if _inflight is job:    # let the old one go before the new one is read
+            _data, data = None, None
+            _cache.update(at=None, payload=None)
+    data = _Data(key, fetch_lab_data(SQL))
+    return data, data.now
+
+
 def _run_export(job):
-    global _inflight
+    global _data, _inflight
     try:
         for part in (_integrity, _db_status, _task_status):
             part.get(0)         # start a refresh, if one is due, alongside the export
         # Below, each part is asked again once the export has returned: one
         # whose cached text may still be shipped answers at once, and one
         # that has none, or only one too old to ship, is waited for.
-        data = fetch_lab_data(SQL)
+        data, now = _current_data(job)
 
         def left():
             return max(1.0, export_deadline() - (time.monotonic() - job.started))
 
-        raw = merge_payload(data, _integrity.get(left()),
-                            status_json(_db_status.get(left()), _task_status.get(left())),
-                            json.dumps(LINKS))
-        raw = raw.encode("utf-8")
-        job.raw, job.gz = raw, gzip.compress(raw, compresslevel=6)
+        job.payload = _Payload(data, ',"NOW":%d' % now + payload_tail(
+            _integrity.get(left()),
+            status_json(_db_status.get(left()), _task_status.get(left())),
+            json.dumps(LINKS)))
     except Exception:  # DB down, bad creds, missing schema, timeout, ...
         # The driver's message can name the host, port and login; it stays in
         # the server log.
@@ -753,12 +846,13 @@ def _run_export(job):
                 # Stamped when the export FINISHED: stamping the start would
                 # make any export slower than CACHE_SECONDS stale on arrival,
                 # i.e. no caching at all exactly when it matters most.
-                _cache.update(at=time.monotonic(), raw=job.raw, gz=job.gz, failed_at=None)
+                _data = job.payload.data
+                _cache.update(at=time.monotonic(), payload=job.payload, failed_at=None)
     job.done.set()
 
 
 def cached_payload():
-    """(raw bytes, gzip bytes) of the export, at most CACHE_SECONDS old.
+    """The answer to /api/data, as a _Payload at most CACHE_SECONDS old.
 
     Concurrent callers share one export. Raises ExportFailed if it failed and
     ExportBusy if it has not finished within export_deadline().
@@ -768,7 +862,7 @@ def cached_payload():
     with _lock:
         now = time.monotonic()
         if _cache["at"] is not None and now - _cache["at"] < CACHE_SECONDS:
-            return _cache["raw"], _cache["gz"]
+            return _cache["payload"]
         if _cache["failed_at"] is not None and now - _cache["failed_at"] < ERROR_RETRY_SECONDS:
             raise ExportFailed()
         job = _inflight
@@ -783,7 +877,7 @@ def cached_payload():
         raise ExportBusy()
     if job.failed:
         raise ExportFailed()
-    return job.raw, job.gz
+    return job.payload
 
 
 def accepts_gzip(header):
@@ -882,7 +976,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def handle_api_data(self, send_body=True):
         try:
-            raw, gz = cached_payload()
+            payload = cached_payload()
         except ExportBusy:
             body = json.dumps({
                 "error": "The database export is taking too long.",
@@ -900,10 +994,10 @@ class Handler(SimpleHTTPRequestHandler):
             self._send(503, body, [("Retry-After", "5")], send_body)
             return
         if accepts_gzip(self.headers.get("Accept-Encoding", "")):
-            self._send(200, gz, [("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")],
-                       send_body)
+            self._send(200, payload.gz(),
+                       [("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")], send_body)
         else:
-            self._send(200, raw, [("Vary", "Accept-Encoding")], send_body)
+            self._send(200, payload.raw(), [("Vary", "Accept-Encoding")], send_body)
 
     def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
@@ -972,10 +1066,11 @@ def main():
     print("  database : %s" % os.environ.get("PGDATABASE"))
     print("  data API : %sapi/data" % url)
     print("  timeouts : connect %d s, export %d s" % (connect_timeout(), statement_timeout()))
-    print("  caches   : payload %g s, integrity summary %g s (never older than %g s), "
-          "database status %g s, status files %g s"
-          % (CACHE_SECONDS, INTEGRITY_CACHE_SECONDS, INTEGRITY_MAX_AGE_SECONDS,
-             DB_STATUS_CACHE_SECONDS, TASK_STATUS_CACHE_SECONDS))
+    print("  caches   : payload %g s, export %g s at most while the database is unchanged, "
+          "integrity summary %g s (never older than %g s), database status %g s, "
+          "status files %g s"
+          % (CACHE_SECONDS, EXPORT_MAX_AGE_SECONDS, INTEGRITY_CACHE_SECONDS,
+             INTEGRITY_MAX_AGE_SECONDS, DB_STATUS_CACHE_SECONDS, TASK_STATUS_CACHE_SECONDS))
     print("  status   : %s" % (STATUS_DIR or "no --status-dir (the panel says so)"))
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         print("  WARNING  : listening on %s with no authentication and no TLS -- "

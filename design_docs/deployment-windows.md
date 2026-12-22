@@ -390,7 +390,7 @@ fails (`schemaVersionMismatch`, `personNotFound`, ...).
 `web/live/server.py` serves the dashboard page and one JSON endpoint,
 `/api/data`, which runs `web/live/lab_data.sql` in a read-only transaction. A
 finished export is reused for 5 seconds, so a burst of page loads costs one
-query. Only the page and `/api/data` are served, and it has **no
+query, and after that while the database is unchanged (for up to an hour). Only the page and `/api/data` are served, and it has **no
 authentication**: it must be bound to `127.0.0.1` (its default) and reached
 only through the reverse proxy in §3.4.
 
