@@ -2846,8 +2846,14 @@ RETURNS bigint LANGUAGE sql STABLE AS $$
 $$;
 
 SELECT pg_temp.assert(
-    (SELECT string_agg(code, ',' ORDER BY code) FROM lab.scan_layout) = 'epsych,intan,openephys',
-    'the three layouts of the tool are seeded');
+    (SELECT string_agg(code, ',' ORDER BY code) FROM lab.scan_layout) = 'epsych,intan',
+    'the two layouts checked on the lab''s files are seeded');
+-- 'openephys' is a module of the tool without its row: it cannot be chosen until
+-- the owner adds the row.
+SELECT pg_temp.expect_error($q$
+    INSERT INTO lab.scan_directory (storage_root_id, relative_path, layout, time_zone, scan_interval_min)
+    VALUES (pg_temp.scan_root(), 'openephys_files/Data', 'openephys', 'UTC', 60)$q$,
+    'violates foreign key constraint');
 
 -- ---------------------------------------------------------------------------
 -- A directory: what its columns accept
