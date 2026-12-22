@@ -45,7 +45,10 @@ way; an answer that arrives after a later pick; a send that never answers
 stored time as it is; a sign-in in another tab; the page with the server
 unreachable (the service worker, the stated end of the sign-in, one send
 after reconnection); Send now; Import (JSON); a CSV file locked as Excel
-locks it (Windows only); the network dropping and coming back; and that the
+locks it (Windows only), and a CSV folder that does not answer; Save pressed
+twice, an empty form, a refused entry saved again, and going on to the next
+animal while a save is on its way; a correction of an entry whose note or
+tags were changed meanwhile; the network dropping and coming back; and that the
 browser's console and the server's log stay clean (no script error, no CSP
 violation, no traceback).
 
@@ -99,6 +102,9 @@ except ImportError as e:
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(REPO, "web", "forms"))
+import csv_export  # noqa: E402  (its lock on the CSV root)
+
 ZONE = "America/New_York"
 BASE = ""          # the server's address, set by main() once its port is chosen
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -198,6 +204,9 @@ class Api:
 
     def ok(self, method, path, body=None):
         st, out = self.call(method, path, body)
+        if st == 401 and path != "api/login":     # the offline checks started the server again
+            self.sign_in()
+            st, out = self.call(method, path, body)
         check(st == 200, "setup: %s %s answered %s: %r" % (method, path, st, out))
         return out
 
@@ -207,7 +216,7 @@ class Api:
     def entry(self, sf, occurred, values, note=None, label=None, supersedes=None, tags=None):
         body = {"event_id": str(uuid.uuid4()), "subject_form_id": sf, "occurred_at": occurred,
                 "session_label": label or occurred[:16].replace("T", " "), "values": values, "note": note,
-                "supersedes": supersedes,
+                "supersedes": supersedes, **({"expect_note_value_id": None} if supersedes else {}),
                 "entered_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")}
         if tags is not None:
             body["tags"] = tags
@@ -348,7 +357,7 @@ class Run:
         self.project_id = self.sql("INSERT INTO lab.project (name) VALUES (%s) RETURNING project_id::text",
                                    (self.project,))[0][0]
         for key in ("A", "B", "Q", "U", "W", "G", "P", "R", "K", "D", "H", "C", "X", "O", "Y", "N", "I", "L", "V",
-                    "T", "E", "Z", "M", "J"):
+                    "T", "E", "Z", "M", "J", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"):
             sid = "FP%s-%s" % (key, self.tag)
             self.subjects[key] = sid
             self.sql("INSERT INTO lab.subject (subject_id, project_id, species_code, sex, strain, date_of_birth) "
@@ -373,7 +382,9 @@ class Run:
                           ("K", "fp all"), ("D", "fp all"), ("H", "fp all"), ("C", "fp all"), ("X", "fp all"),
                           ("O", "fp all"), ("Y", "fp all"), ("N", "fp all"), ("I", "fp all"), ("L", "fp all"),
                           ("V", "fp all"), ("T", "fp all"), ("E", "fp all"), ("Z", "fp all"), ("M", "fp all"),
-                          ("J", "fp all")):
+                          ("J", "fp all"), ("S1", "fp all"), ("S2", "fp all"), ("S3", "fp all"),
+                          ("S4", "fp all"), ("S5", "fp all"), ("S6", "fp all"), ("S7", "fp all"),
+                          ("S8", "fp all")):
             out = api.ok("POST", "api/subject-form/add", {"subject_id": S[key], "form_name": self.form(form),
                                                           "project_id": None})
             self.sf[(key, form)] = str(out["subject_form_id"])
@@ -501,6 +512,22 @@ class Run:
         check(files, "no CSV file for %s under %s" % (sid, self.csv_root))
         with open(files[0], newline="", encoding="utf-8-sig") as fh:
             return list(csv.reader(fh))
+
+    def csv_wait(self, sid, fn, what, timeout=15.0):
+        """The server writes the CSV after it has answered: wait until FN is
+        true of its rows."""
+        seen = []
+
+        def there():
+            try:
+                seen[:] = self.csv_of(sid)
+            except (AssertionError, OSError):    # not there yet; on Windows, being replaced
+                return False
+            return fn(seen)
+        try:
+            self.wait_until(there, what, timeout=timeout)
+        except AssertionError:
+            raise AssertionError("%s: %r" % (what, seen))
 
     # ==================================================================
     # Checks
@@ -641,6 +668,7 @@ class Run:
         sid = self.subjects["A"]
         if not self.entries_of(sid):
             raise Skip("no entry was made (entry_field_types failed)")
+        self.csv_wait(sid, lambda rows: len(rows) == 2, "the entry is not in the CSV")
         rows = self.csv_of(sid)
         head = rows[0]
         check(len(rows) == 2, "the CSV has %d data rows: %r" % (len(rows) - 1, rows))
@@ -1757,8 +1785,7 @@ class Run:
             check(new[0][2] == {"fp volume": "6", "fp moment": self.corr_moment},
                   "the corrected entry stores %r" % new[0][2])
             check(new[0][3] == "orig note", "the note became %r" % new[0][3])
-            rows = self.csv_of(sid)
-            check(len(rows) == 2 and "6" in rows[1], "the CSV does not show the correction: %r" % rows)
+            self.csv_wait(sid, lambda rows: len(rows) == 2 and "6" in rows[1], "the CSV does not show the correction")
         finally:
             self.close(ctx)
 
@@ -2044,6 +2071,320 @@ class Run:
         finally:
             self.close(ctx)
 
+    # ---------------------------------------------- one entry per form
+    PRESS_JS = """(gap) => { const press = () => document.dispatchEvent(new KeyboardEvent("keydown",
+      { key: "s", ctrlKey: true, bubbles: true, cancelable: true })); press(); setTimeout(press, gap); }"""
+
+    def _settled(self, p, key):
+        """What the page did after a double save: a second press that met the
+        empty form asked first (declined here). The entries stored."""
+        p.wait_for_timeout(2000)
+        if p.locator("#dialog").evaluate("(d) => d.open"):
+            expect(p.locator("#dialog h2")).to_have_text("Save an empty entry?")
+            p.keyboard.press("Enter")        # the focus is on "Do not save"
+            p.wait_for_timeout(500)
+        return [r[2] for r in self.entries_of(self.subjects[key])]
+
+    def c_double_save(self):
+        """Save pressed twice (Ctrl+S, or the button) is one entry, with the
+        values typed, whatever the gap and however slow the answers are."""
+        ctx = self.context()
+        wrong = []
+        try:
+            p = self.page(ctx, "double-save")
+            self.sign_in(p, self.A)
+            delay = {"ms": 0}
+
+            def slow(route):
+                time.sleep(delay["ms"] / 1000)
+                route.continue_()
+            p.route("**/api/context*", slow)
+            self.open_subject(p, "S1")
+            want = []
+            for n, (gap, ms) in enumerate(((60, 0), (120, 0), (250, 0), (300, 400), (700, 800))):
+                delay["ms"] = 0
+                self.fill_in(p, "FP all types")
+                p.fill("#f-0", "3.%d" % n)
+                p.fill("#f-label", "keys %d" % n)
+                want.append({"fp volume": "3.%d" % n})
+                delay["ms"] = ms
+                p.evaluate(self.PRESS_JS, gap)
+                got = self._settled(p, "S1")
+                if sorted(map(str, got)) != sorted(map(str, want)):
+                    wrong.append("Ctrl+S twice, %d ms apart, context +%d ms: %r" % (gap, ms, got))
+                    want = got
+            delay["ms"] = 0
+            self.open_subject(p, "S2")
+            want = []
+            for n, gap in enumerate((20, 100, 200, 300)):
+                self.fill_in(p, "FP all types")
+                p.fill("#f-0", "4.%d" % n)
+                p.fill("#f-label", "clicks %d" % n)
+                want.append({"fp volume": "4.%d" % n})
+                box = p.locator(".entry-actions button.primary").bounding_box()
+                x, y = box["x"] + 10, box["y"] + 10
+                p.mouse.click(x, y)
+                p.wait_for_timeout(gap)
+                p.mouse.click(x, y)
+                got = self._settled(p, "S2")
+                if sorted(map(str, got)) != sorted(map(str, want)):
+                    wrong.append("two clicks, %d ms apart: %r" % (gap, got))
+                    want = got
+            check(not wrong, "; ".join(wrong))
+        finally:
+            self.close(ctx)
+
+    def c_empty_entry_asked(self):
+        """Save on a form with nothing in it asks, and stores one only on a yes."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "empty")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "S3")
+            self.fill_in(p, "FP all types")
+            dlg = p.locator("#dialog")
+            p.keyboard.press("Control+s")
+            expect(dlg.locator("h2")).to_have_text("Save an empty entry?")
+            dlg.get_by_role("button", name="Do not save").click()
+            p.wait_for_timeout(500)
+            check(self.entries_of(sid) == [] and self.outbox(p) == [], "an empty entry was stored unasked")
+            p.keyboard.press("Control+s")
+            dlg.get_by_role("button", name="Save it empty").click()
+            self.wait_toast(p, "Saved.")
+            check([r[2] for r in self.entries_of(sid)] == [{}], "the empty entry: %r" % self.entries_of(sid))
+        finally:
+            self.close(ctx)
+
+    def c_refused_then_saved(self):
+        """An entry the database refuses stays in the outbox beside the form;
+        corrected on the form and saved again it takes its own place there,
+        and is one entry under the id it had."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "refused")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "S4")
+            self.fill_in(p, "FP all types")
+            tag = "fp_gone_" + self.tag
+            self.api.ok("POST", "api/tag/register", {"tag": tag})
+            p.reload()                        # (the page reads the tags at most once a minute)
+            self.fill_in(p, "FP all types")
+            bodies = self.submits(p)
+            p.fill("#f-0", "8")
+            p.fill("#f-note", "typed once")
+            p.fill("#f-tags", tag)
+            p.locator(".tag-picker .results li").first.wait_for()
+            p.keyboard.press("Enter")
+            self.sql("UPDATE lab.tag SET retired_at = now() WHERE tag = %s", ("tag:" + tag,))
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Not saved")
+            items = self.outbox(p)
+            check(len(items) == 1 and items[0]["state"] == "attention", "after the refusal the outbox has %r" % items)
+            check(p.input_value("#f-0") == "8" and p.input_value("#f-note") == "typed once", "the form lost what was typed")
+            expect(p.locator(".entry-actions button.primary")).to_be_enabled()
+            p.locator(".tag-picker .chip-x").first.click()
+            p.fill("#f-0", "8.5")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Saved.")
+            rows = self.entries_of(sid)
+            check(len(rows) == 1 and rows[0][2] == {"fp volume": "8.5"} and rows[0][3] == "typed once", "stored: %r" % rows)
+            check(len(bodies) == 2 and bodies[0]["event_id"] == bodies[1]["event_id"] == rows[0][0],
+                  "the entry was sent under %r" % [b["event_id"] for b in bodies])
+            expect(p.locator("#outbox-count")).to_have_text("0")
+        finally:
+            self.close(ctx)
+
+    def _next_animal(self, p, key):
+        """With a send held back: go on to the next animal and type there."""
+        self.open_subject(p, key)
+        self.fill_in(p, "FP all types")
+        p.fill("#f-0", "77.7")
+        p.fill("#f-note", "typed for the next animal")
+
+    def _still_typed(self, p, key):
+        expect(p.locator("#subject-card h2")).to_have_text(self.subjects[key])
+        got = (p.input_value("#f-0"), p.input_value("#f-note"))
+        check(got == ("77.7", "typed for the next animal"), "the next animal's form now holds %r" % (got,))
+
+    def c_moved_on_saved(self):
+        """The answer to a save arrives when the next animal's form is being
+        filled in: that form is left alone, and saved as its own entry (also
+        when it is saved before the first answer is here)."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "moved-on")
+            self.sign_in(p, self.A)
+            held, item = self._held_send(p, "S5")
+            self._next_animal(p, "S6")
+            held[0].continue_()
+            self.wait_toast(p, "Saved")
+            p.wait_for_timeout(1500)
+            self._still_typed(p, "S6")
+            self.wait_toast(p, "Saved: " + self.subjects["S5"])
+            check([r[0] for r in self.entries_of(self.subjects["S5"])] == [item["id"]], "the first entry is not stored")
+            # saved while the next one is still on its way
+            p.unroute("**/api/entry/submit")
+            held.clear()
+            p.route("**/api/entry/submit", lambda r: r.continue_() if held else held.append(r))
+            p.keyboard.press("Control+s")
+            self.wait_until(lambda: len(held) == 1, "the second save did not send", page=p)
+            self.open_subject(p, "S5")
+            self.fill_in(p, "FP all types")
+            p.fill("#f-0", "5.5")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "an earlier one is still being sent")
+            held[0].continue_()
+            expect(p.locator("#outbox-count")).to_have_text("0")
+            rows = [(r[2], r[3]) for k in ("S5", "S6") for r in self.entries_of(self.subjects[k])]
+            check(sorted(map(str, rows)) == sorted(map(str, [({"fp volume": "2"}, None), ({"fp volume": "5.5"}, None),
+                                                             ({"fp volume": "77.7"}, "typed for the next animal")])),
+                  "stored: %r" % rows)
+        finally:
+            self.close(ctx)
+
+    def c_moved_on_refused(self):
+        """... and when the answer is a refusal, the entry, by now nowhere on
+        the screen, stays on the Unsent tab with the reason and what was typed."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "moved-on-refused")
+            self.sign_in(p, self.A)
+            held = []
+            p.route("**/api/entry/submit", lambda r: held.append(r))
+            sid = self.open_subject(p, "S7")
+            self.fill_in(p, "FP all types")
+            p.fill("#f-0", "42.42")
+            p.fill("#f-note", "the only copy")
+            p.keyboard.press("Control+s")
+            self.wait_until(lambda: len(held) == 1, "the save did not send", page=p)
+            # meanwhile the subject's form moves to another version of the template
+            d = json.loads(json.dumps(DEF_ALL))
+            d["sections"][0]["fields"][0]["help"] = "another version"
+            v = self.api.ok("POST", "api/form/publish", {"name": self.form("fp all"), "label": "FP all types", "definition": d})
+            self.api.ok("POST", "api/subject-form/update", {"subject_form_id": self.sf[("S7", "fp all")],
+                                                            "form_version": v["version"]})
+            self._next_animal(p, "S6")
+            held[0].continue_()
+            self.wait_toast(p, "Not saved")
+            p.wait_for_timeout(500)
+            self._still_typed(p, "S6")
+            items = self.outbox(p)
+            check(len(items) == 1 and items[0]["state"] == "attention" and items[0]["payload"]["note"] == "the only copy"
+                  and items[0]["payload"]["values"] == {"fp volume": "42.42"}, "the outbox has %r" % items)
+            self.wait_toast(p, "Not saved: " + sid)
+            check(self.entries_of(sid) == [], "the refused entry is stored")
+            p.keyboard.press("Alt+3")
+            for text in (sid, "now uses version", "42.42", "the only copy"):
+                expect(p.locator("#outbox-list tbody tr")).to_contain_text(text)
+        finally:
+            self.close(ctx)
+
+    def c_correction_conflict(self):
+        """A correction names the note and tags it was made from: when someone
+        changed them since, nothing is written and its author decides."""
+        sf = self.sf[("S8", "fp all")]
+        sid = self.subjects["S8"]
+        eid = self.api.entry(sf, "2026-11-07T14:00:00Z", {"fp volume": "2"}, note="note v1", label="S8", tags=[])
+        bob = Api(self.B, self.PW)
+        bob.sign_in()
+
+        def newest():
+            return bob.ok("GET", "api/entries?subject_form=" + sf)["entries"][0]
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "correction-conflict")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "S8")
+            self.fill_in(p, "FP all types")
+            dlg = p.locator("#dialog")
+
+            def correct(value):
+                p.locator("#history-panel tbody tr").first.get_by_role("button", name="Correct").click()
+                expect(p.locator("#entry-panel h2")).to_contain_text("Correct the entry of S8")
+                expect(p.locator("#f-tags")).to_be_visible()
+                p.fill("#f-0", value)
+            correct("2.5")
+            bob.ok("POST", "api/entry/note", {"event_id": eid, "note": "implant loose, stop training",
+                                              "expect_value_id": newest()["note_value_id"]})
+            p.keyboard.press("Control+s")
+            p.wait_for_timeout(1000)
+            row = self.entries_of(sid)[0]
+            check(row[0] == eid and row[3] == "implant loose, stop training",
+                  "the correction put the old note back: %r" % (row,))
+            expect(dlg.locator("#corr-note-now")).to_contain_text("implant loose, stop training")
+            expect(dlg.locator("#corr-note-now")).to_contain_text("FP Beta")
+            expect(dlg.locator("#corr-note-mine")).to_contain_text("note v1")
+            check(dlg.locator("#corr-tags-now").count() == 0, "the tags, unchanged, are asked about")
+            dlg.get_by_role("button", name="Decide later").click()
+            items = self.outbox(p)
+            check(len(items) == 1 and items[0]["state"] == "attention" and items[0]["conflict"], "the outbox has %r" % items)
+            check(p.input_value("#f-0") == "2.5", "the form lost the correction")
+            p.keyboard.press("Alt+3")
+            p.locator("#outbox-list").get_by_role("button", name="See what changed and decide").click()
+            dlg.get_by_role("button", name="keeping the note as now").click()
+            self.wait_toast(p, "Correction saved")
+            expect(p.locator("#outbox-count")).to_have_text("0")
+            row = self.entries_of(sid)[0]
+            check(row[6] == eid and row[2] == {"fp volume": "2.5"} and row[3] == "implant loose, stop training",
+                  "the decided correction is %r" % (row,))
+            # the tags, and the author's own choice
+            p.keyboard.press("Alt+1")
+            expect(p.locator("#entry-panel h2")).to_contain_text("FP all types")
+            expect(p.locator("#history-panel tbody tr").first).to_contain_text("2.5")
+            correct("2.6")
+            bob.ok("POST", "api/entry/tags", {"event_id": newest()["event_id"], "tags": [self.k_tag]})
+            p.keyboard.press("Control+s")
+            expect(dlg.locator("#corr-tags-now")).to_contain_text(self.k_tag)
+            check("tag:" + self.k_tag in self.entries_of(sid)[0][4], "the tag was taken off unasked")
+            dlg.get_by_role("button", name="Save with my tags").click()
+            self.wait_until(lambda: self.entries_of(sid)[0][2] == {"fp volume": "2.6"}, "the correction was not stored", page=p)
+            check(self.entries_of(sid)[0][4] == ["tag:fp_formtag"], "the author's tags: %r" % self.entries_of(sid)[0][4])
+        finally:
+            self.close(ctx)
+
+    def c_withdraw_keeps_form(self):
+        """Withdrawing an entry does not empty the form being filled in."""
+        self.api.entry(self.sf[("S6", "fp all")], "2026-11-08T14:00:00Z", {"fp volume": "1"}, label="wrong one")
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "withdraw")
+            self.sign_in(p, self.A)
+            self._next_animal(p, "S6")
+            row = p.locator("#history-panel tbody tr").filter(has_text="wrong one")
+            row.get_by_role("button", name="Withdraw").click()
+            p.locator("#dialog input").fill("entered twice")
+            p.locator("#dialog").get_by_role("button", name="Withdraw").click()
+            self.wait_toast(p, "Entry withdrawn")
+            expect(row).to_have_count(0)
+            p.wait_for_timeout(500)
+            self._still_typed(p, "S6")
+        finally:
+            self.close(ctx)
+
+    def c_csv_folder_stalled(self):
+        """A save does not wait for the CSV folder: with its lock held (as a
+        slow share holds it) the page says Saved, and the file follows."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "csv-stalled")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "S3")
+            self.fill_in(p, "FP all types")
+            p.fill("#f-0", "9.25")
+            with csv_export.root_lock(self.csv_root):
+                t0 = time.monotonic()
+                p.keyboard.press("Control+s")
+                self.wait_toast(p, "Saved.", timeout=4000)
+                took = time.monotonic() - t0
+                expect(p.locator("#history-panel tbody")).to_contain_text("9.25", timeout=4000)
+                check(p.locator("#entry-panel").get_by_text("waiting to be rewritten").count() == 0,
+                      "a CSV file queued a moment ago is reported as a problem")
+                time.sleep(3)
+            check(took < 3, "the save took %.1f s" % took)
+            self.csv_wait(sid, lambda rows: any("9.25" in r for r in rows), "the CSV was not written afterwards")
+        finally:
+            self.close(ctx)
+
     def c_csv_locked(self):
         """The subject's CSV file locked as Excel locks it: the page says it is waiting; the server rewrites it later."""
         if os.name != "nt":
@@ -2065,6 +2406,7 @@ class Run:
             p.fill("#f-label", "L1")
             p.keyboard.press("Control+s")
             self.wait_toast(p, "Saved.")
+            self.csv_wait(sid, lambda rows: len(rows) == 2, "the CSV was not written")
             path = glob.glob(os.path.join(self.csv_root, "**", sid + ".csv"), recursive=True)[0]
             # GENERIC_READ, share read only (no write, no delete), OPEN_EXISTING
             h = k32.CreateFileW(path, 0x80000000, 0x1, None, 3, 0, None)
@@ -2072,11 +2414,19 @@ class Run:
             p.fill("#f-0", "2")
             p.fill("#f-label", "L2")
             p.keyboard.press("Control+s")
+            self.wait_until(lambda: len(self.entries_of(sid)) == 2, "the second entry was not stored", page=p)
+            # the server tried once it had answered: the page learns of it with the form, and at the next save
+            self.wait_until(lambda: (p.evaluate(GET_JS, "api/context?subject_form=" + self.sf[("L", "fp all")])["data"]["csv"]
+                                     or {}).get("status") == "pending", "the locked file is not reported", page=p)
+            p.fill("#f-0", "3")
+            p.fill("#f-label", "L3")
+            p.keyboard.press("Control+s")
             self.wait_toast(p, "could not be updated")
+            expect(p.locator("#entry-panel")).to_contain_text("CSV file is waiting to be rewritten")
             check(len(self.csv_of(sid)) == 2, "the locked file was written")
             k32.CloseHandle(h)
             h = None
-            self.wait_until(lambda: len(self.csv_of(sid)) == 3,
+            self.wait_until(lambda: len(self.csv_of(sid)) == 4,
                             "the CSV was not rewritten within 75 s of being closed", timeout=75)
         finally:
             if h:
@@ -2182,6 +2532,14 @@ class Run:
         ("offline_stated_login", "c_offline_stated_login"),
         ("send_now_after_network_error", "c_send_now_after_network_error"),
         ("import_json", "c_import_json"),
+        ("double_save", "c_double_save"),
+        ("empty_entry_asked", "c_empty_entry_asked"),
+        ("refused_then_saved", "c_refused_then_saved"),
+        ("moved_on_saved", "c_moved_on_saved"),
+        ("moved_on_refused", "c_moved_on_refused"),
+        ("correction_changed_meanwhile", "c_correction_conflict"),
+        ("withdraw_keeps_form", "c_withdraw_keeps_form"),
+        ("csv_folder_stalled", "c_csv_folder_stalled"),
         ("csv_locked", "c_csv_locked"),
         ("network_back_autosend", "c_network_back_autosend"),
         ("integrity_no_observation_invalid", "c_integrity"),
