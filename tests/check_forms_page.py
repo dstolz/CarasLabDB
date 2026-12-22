@@ -36,7 +36,8 @@ What it covers: sign-in and sign-out; the template builder; an entry with
 every field type, and its CSV; the refusals (1e3, text a spreadsheet would
 run as a formula); tags, and that a typed tag is folded in A-Z only; a note
 changed by someone else before a queued change of it is sent; the hour the
-clocks pass twice; the baseline weight and a change made elsewhere
+clocks pass twice and the hour they leave out, in the session time and in a
+date-and-time field; the baseline weight and a change made elsewhere
 meanwhile; the weight colours at 85% and 80%; the plot; the keyboard
 shortcuts; Discard and other writers of the outbox while a send is on its
 way; an answer that arrives after a later pick; a send that never answers
@@ -347,7 +348,7 @@ class Run:
         self.project_id = self.sql("INSERT INTO lab.project (name) VALUES (%s) RETURNING project_id::text",
                                    (self.project,))[0][0]
         for key in ("A", "B", "Q", "U", "W", "G", "P", "R", "K", "D", "H", "C", "X", "O", "Y", "N", "I", "L", "V",
-                    "T", "E", "Z"):
+                    "T", "E", "Z", "M", "J"):
             sid = "FP%s-%s" % (key, self.tag)
             self.subjects[key] = sid
             self.sql("INSERT INTO lab.subject (subject_id, project_id, species_code, sex, strain, date_of_birth) "
@@ -371,7 +372,8 @@ class Run:
                           ("W", "fp weight"), ("G", "fp weight"), ("P", "fp plot"), ("R", "fp plot"),
                           ("K", "fp all"), ("D", "fp all"), ("H", "fp all"), ("C", "fp all"), ("X", "fp all"),
                           ("O", "fp all"), ("Y", "fp all"), ("N", "fp all"), ("I", "fp all"), ("L", "fp all"),
-                          ("V", "fp all"), ("T", "fp all"), ("E", "fp all"), ("Z", "fp all")):
+                          ("V", "fp all"), ("T", "fp all"), ("E", "fp all"), ("Z", "fp all"), ("M", "fp all"),
+                          ("J", "fp all")):
             out = api.ok("POST", "api/subject-form/add", {"subject_id": S[key], "form_name": self.form(form),
                                                           "project_id": None})
             self.sf[(key, form)] = str(out["subject_form_id"])
@@ -1004,6 +1006,182 @@ class Run:
             expect(twice).to_have_text("")
             sent = save("Z5", 5)
             check(sent == "2026-10-31T05:30:00.000Z", "01:30 of the day before was sent as %s" % sent)
+        finally:
+            self.close(ctx)
+
+    def saver(self, p, sid, bodies):
+        """save(label, n): fill in the volume and the label, save, wait until
+        the entry is the N-th sent and stored, and return its body."""
+        def save(label, n):
+            p.fill("#f-0", "1")
+            p.fill("#f-label", label)
+            p.keyboard.press("Control+s")
+            self.wait_until(lambda: len(bodies) == n, "the entry %s was not sent (%d sent)" % (label, len(bodies)),
+                            page=p)
+            self.wait_until(lambda: any(r[7] == label for r in self.entries_of(sid)),
+                            "the entry %s was not stored" % label, page=p)
+            expect(p.locator("#f-label")).not_to_have_value(label)      # the form is new again
+            return bodies[-1]
+        return save
+
+    def not_saved(self, p, sid, bodies, label, n):
+        """Fill in the volume and LABEL and save: nothing is sent, stored or
+        kept in the outbox (N entries were sent before)."""
+        p.fill("#f-0", "1")
+        p.fill("#f-label", label)
+        p.keyboard.press("Control+s")
+        expect(p.locator("#entry-panel .entry-actions .small")).to_have_text("Fix the marked fields.")
+        p.wait_for_timeout(400)
+        check(len(bodies) == n and not [r for r in self.entries_of(sid) if r[7] == label] and self.outbox(p) == [],
+              "the entry %s was saved: %d sent, outbox %r" % (label, len(bodies), self.outbox(p)))
+
+    def c_repeated_hour_field(self):
+        """A date-and-time field's value typed in the hour the clocks pass
+        twice (America/New_York, 2026-11-01, 01:00-02:00) is asked about
+        under the field, the first or the second, and the entry is not saved
+        before the answer; each answer stores its own instant. A stored value
+        in that hour is not asked about when a correction leaves it."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "repeated-hour-field")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "M")
+            self.fill_in(p, "FP all types")
+            bodies = self.submits(p)
+            save = self.saver(p, sid, bodies)
+            twice = p.locator("#f-8-twice")
+            msg = p.locator(".field", has=p.locator("#f-8")).locator(".msg:not(.warn)")
+            utc = dt.timezone.utc
+
+            def moment(label):
+                got = [r[2].get("fp moment") for r in self.entries_of(sid) if r[7] == label]
+                check(len(got) == 1 and got[0], "the entry %s stores %r for the date and time" % (label, got))
+                return got[0], dt.datetime.fromisoformat(got[0]).astimezone(utc)
+            p.fill("#f-8", "2026-11-01T01:15")
+            expect(twice).to_contain_text("01:15 happens twice on 2026-11-01")
+            expect(twice.locator("input[type=radio]")).to_have_count(2)
+            check(twice.locator("input[type=radio]:checked").count() == 0, "one of the two was chosen for the person")
+            expect(twice).to_contain_text("the first 01:15, UTC-04:00")
+            expect(twice).to_contain_text("the second 01:15, UTC-05:00")
+            # leaving the field does not call the question an error; saving without an answer does
+            p.locator("#f-8").press("Tab")
+            p.wait_for_timeout(200)
+            expect(msg).to_have_text("")
+            self.not_saved(p, sid, bodies, "M1", 0)
+            expect(msg).to_contain_text("01:15 happens twice on 2026-11-01: choose the first or the second")
+            twice.locator("input[value=second]").check()
+            expect(msg).to_have_text("")
+            sent = save("M1", 1)["values"].get("fp moment")
+            check(sent == "2026-11-01T01:15-05:00" and moment("M1") == (sent, dt.datetime(2026, 11, 1, 6, 15, tzinfo=utc)),
+                  "the second 01:15 was sent as %r and stored as %r" % (sent, moment("M1")))
+            # another time: the earlier answer does not carry over
+            p.fill("#f-8", "2026-11-01T01:45")
+            twice.locator("input[value=second]").check()
+            p.fill("#f-8", "2026-11-01T01:50")
+            check(twice.locator("input[type=radio]:checked").count() == 0, "the answer for 01:45 was kept for 01:50")
+            twice.locator("input[value=first]").check()
+            sent = save("M2", 2)["values"].get("fp moment")
+            check(sent == "2026-11-01T01:50-04:00" and moment("M2") == (sent, dt.datetime(2026, 11, 1, 5, 50, tzinfo=utc)),
+                  "the first 01:50 was sent as %r and stored as %r" % (sent, moment("M2")))
+            # a time that happens once is not asked about
+            for label, n, typed, want in (("M3", 3, "2026-11-01T02:00", "2026-11-01T02:00-05:00"),
+                                          ("M4", 4, "2026-11-01T00:59", "2026-11-01T00:59-04:00")):
+                p.fill("#f-8", "2026-11-01T01:30")
+                expect(twice).to_be_visible()
+                p.fill("#f-8", typed)
+                expect(twice).to_be_hidden()
+                sent = save(label, n)["values"].get("fp moment")
+                check(sent == want and moment(label)[0] == want, "%s was sent as %r, stored %r" % (typed, sent, moment(label)))
+            # a correction that leaves the stored second 01:15: not asked, sent as stored
+            row = p.locator("#history-panel tbody tr").filter(has=p.locator("td", has_text=re.compile(r"^M1(corrected)?$")))
+            row.get_by_role("button", name="Correct").click()
+            expect(p.locator("#entry-panel h2")).to_contain_text("Correct the entry of M1")
+            expect(p.locator("#f-8")).to_have_value("2026-11-01T01:15")
+            expect(twice).to_be_hidden()
+            p.fill("#f-0", "2")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Correction saved")
+            check(len(bodies) == 5 and bodies[-1]["values"] == {"fp volume": "2", "fp moment": "2026-11-01T01:15-05:00"},
+                  "the correction sent %r" % (bodies[-1]["values"] if len(bodies) == 5 else bodies))
+            check(moment("M1")[0] == "2026-11-01T01:15-05:00", "the corrected entry stores %r" % (moment("M1"),))
+            # ... and one that changes it to another time of that hour is asked
+            expect(row.locator(".chip", has_text="corrected")).to_have_count(1)     # the list is read again
+            row.get_by_role("button", name="Correct").click()
+            expect(p.locator("#entry-panel h2")).to_contain_text("Correct the entry of M1")
+            p.fill("#f-8", "2026-11-01T01:20")
+            expect(twice).to_contain_text("01:20 happens twice on 2026-11-01")
+            p.keyboard.press("Control+s")
+            expect(msg).to_contain_text("01:20 happens twice on 2026-11-01: choose the first or the second")
+            p.wait_for_timeout(400)
+            check(len(bodies) == 5, "a correction was saved at a time that happens twice, unasked")
+            twice.locator("input[value=first]").check()
+            p.keyboard.press("Control+s")
+            self.wait_until(lambda: len(bodies) == 6, "the correction was not sent", page=p)
+            self.wait_until(lambda: moment("M1")[0] == "2026-11-01T01:20-04:00",
+                            "the first 01:20 was sent as %r" % bodies[-1]["values"].get("fp moment"), page=p)
+        finally:
+            self.close(ctx)
+
+    def c_skipped_hour(self):
+        """The hour the clocks leave out (America/New_York, 2026-03-08,
+        02:00-03:00). A session time or a date-and-time value typed in it is
+        refused beside its field, with the reason, and the entry is not
+        saved until it is changed; it is never moved to a time that exists."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "skipped-hour")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "J")
+            self.fill_in(p, "FP all types")
+            bodies = self.submits(p)
+            save = self.saver(p, sid, bodies)
+            never = p.locator("#f-occurred-never")
+            msg = p.locator(".field", has=p.locator("#f-8")).locator(".msg:not(.warn)")
+            said = "02:30 does not happen on 2026-03-08: the clocks go forward"
+
+            def stored(label):
+                return [(r[1], r[2].get("fp moment")) for r in self.entries_of(sid) if r[7] == label]
+            # the session time
+            p.fill("#f-occurred", "2026-03-08T02:30")
+            expect(never).to_contain_text(said)
+            expect(p.locator("#f-occurred-twice")).to_have_text("")
+            self.not_saved(p, sid, bodies, "J1", 0)
+            self.wait_toast(p, "02:30 does not happen on that date")
+            expect(never).to_contain_text(said)
+            check(p.input_value("#f-occurred") == "2026-03-08T02:30", "the time typed was changed to %r"
+                  % p.input_value("#f-occurred"))
+            # the times around it happen once: the last minute before, the first after
+            p.fill("#f-occurred", "2026-03-08T01:59")
+            expect(never).to_have_text("")
+            sent = save("J1", 1)["occurred_at"]
+            check(sent == "2026-03-08T06:59:00.000Z" and stored("J1") == [("2026-03-08 06:59:00+00", None)],
+                  "01:59 was sent as %s, stored %r" % (sent, stored("J1")))
+            p.fill("#f-occurred", "2026-03-08T02:00")
+            expect(never).to_contain_text("02:00 does not happen on 2026-03-08")
+            p.fill("#f-occurred", "2026-03-08T03:00")
+            expect(never).to_have_text("")
+            sent = save("J2", 2)["occurred_at"]
+            check(sent == "2026-03-08T07:00:00.000Z" and stored("J2") == [("2026-03-08 07:00:00+00", None)],
+                  "03:00 was sent as %s, stored %r" % (sent, stored("J2")))
+            # a date-and-time field: said when the field is left, and refused
+            p.fill("#f-occurred", "2026-03-09T10:00")
+            p.fill("#f-8", "2026-03-08T02:30")
+            p.locator("#f-8").press("Tab")
+            expect(msg).to_contain_text(said)
+            expect(p.locator("#f-8-twice")).to_be_hidden()
+            self.not_saved(p, sid, bodies, "J3", 2)
+            expect(msg).to_contain_text(said)
+            check(p.input_value("#f-8") == "2026-03-08T02:30", "the value typed was changed to %r" % p.input_value("#f-8"))
+            p.fill("#f-8", "2026-03-08T03:30")
+            sent = save("J3", 3)
+            check(sent["values"].get("fp moment") == "2026-03-08T03:30-04:00"
+                  and stored("J3") == [("2026-03-09 14:00:00+00", "2026-03-08T03:30-04:00")],
+                  "03:30 was sent as %r, stored %r" % (sent["values"].get("fp moment"), stored("J3")))
+            p.fill("#f-occurred", "2026-03-09T11:00")
+            p.fill("#f-8", "2026-03-08T01:30")
+            sent = save("J4", 4)
+            check(sent["values"].get("fp moment") == "2026-03-08T01:30-05:00",
+                  "01:30 was sent as %r" % sent["values"].get("fp moment"))
         finally:
             self.close(ctx)
 
@@ -1901,6 +2079,8 @@ class Run:
         ("tags_ascii_fold_only", "c_tags_ascii"),
         ("note_changed_meanwhile", "c_note_conflict"),
         ("repeated_hour", "c_repeated_hour"),
+        ("repeated_hour_field", "c_repeated_hour_field"),
+        ("skipped_hour", "c_skipped_hour"),
         ("baseline_stale_409", "c_baseline_409"),
         ("colony", "c_colony"),
         ("weight_colours", "c_weight_colours"),

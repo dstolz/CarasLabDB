@@ -67,12 +67,19 @@ recorded under that login.
    asked about under the box (*01:30 happens twice on 2026-11-01 … the
    first 01:30, UTC-04:00 (EDT) / the second 01:30, UTC-05:00 (EST)*), and
    the entry is saved once you have chosen: the page never picks one for
-   you.
+   you. A time you type in the hour the clocks leave out when they go
+   forward is refused under the box (*02:30 does not happen on 2026-03-08:
+   the clocks go forward and skip it. Change the time.*), and the entry is
+   not saved until you change it: the page never moves it to a time that
+   exists.
 5. Fill in the fields. Required fields are marked `*`. A field can show
    the previous entry's value under it. Mistakes are shown when you leave
-   the field: a number must be written plainly, see §5. Fields sit side by
-   side in columns, in the template's order, left to right and then down;
-   Tab follows the same order (§3, *Layout*).
+   the field: a number must be written plainly, see §5. A **date and time**
+   field follows the session time's two rules: a time that happens twice
+   on its date is asked about under the field, the first or the second,
+   and one that does not happen on its date is refused there. Fields sit
+   side by side in columns, in the template's order, left to right and then
+   down; Tab follows the same order (§3, *Layout*).
 6. Choose **tags** if the session needs any (§2.2): click the box and pick
    from the list, or type part of a tag and press Enter. Only existing
    tags can be chosen. The form's own tags are already there.
@@ -379,7 +386,7 @@ The MATLAB app (CarasLabDB-app) shows and changes the same records.
 | Yes / no | two buttons | `yes` or `no` |
 | Date | date picker | `YYYY-MM-DD` |
 | Time | time picker | `HH:MM` |
-| Date and time | date and time picker | `YYYY-MM-DDTHH:MM±hh:mm`, with the offset of the time chosen |
+| Date and time | date and time picker | `YYYY-MM-DDTHH:MM±hh:mm`, with the offset of the time chosen (a time that happens twice on its date: of the one chosen, §2 step 5) |
 
 **Layout.** The page arranges the fields itself; a template has no layout
 setting. Each section's fields fill a grid of columns at least 220 pixels
@@ -459,6 +466,8 @@ Trailing zeros are kept: `1350.50` is stored, shown and exported as
 - A whole number has no decimal point.
 - A number must lie within the field's min and max.
 - A date or time must exist, and a date and time carries its UTC offset.
+  A date and time typed in the hour the clocks leave out when they go
+  forward does not exist, in your time zone, and is refused, never moved.
 - One-line text has no line breaks.
 - A blank value is no value; a required field must have one.
 - Text, a choice option, the note and the session label may not start
