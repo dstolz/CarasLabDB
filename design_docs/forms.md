@@ -320,6 +320,26 @@ login, or not at all (no outbox).
   an assignment entered in error and needs the reason. It stays in the log,
   marked, and the one before it is current again. Moving an animal is a new
   assignment, not a withdrawal.
+- **Adding a litter.** *Add litter…*, on the Litters card or on a pair's row,
+  opens one dialog for the litter and, if wanted, its pups. The dashboard's
+  *Add litter →* links (Colony tab, a pair's dialog) open the same dialog:
+  the address is `#colony/add-litter`, or `#colony/add-litter/<pair code>`
+  for a pair. The dialog shows the pair's dam and sire and suggests the
+  litter's number (one more than the pair's highest; none when a litter of
+  the pair has no number recorded) and its id (one more than the highest
+  of the ids written like that of the litter entered last). Both are suggestions, in fields to be changed where the
+  breeding record says otherwise, with what they follow from beside them.
+  *Pups to register now* takes how many and the first subject id; the other
+  ids count on from it, and each pup's id, sex and birth weight can be
+  changed in its row. The litter and its pups are written together or not at
+  all. *Add pups…* on a litter's row registers pups later, for instance at
+  weaning.
+- **What a registered pup is** (`lab.fn_add_litter_pups`,
+  `database-design.md` §3.11): a subject and its birth event, born on the
+  litter's date, of the pair's dam and sire. The species is the parents'
+  unless one is chosen; the project has to be chosen. A litter with no date
+  of birth is refused, and so is a subject id that exists. The litter's own
+  pup count is not changed.
 - **Breeder pairs and litters.** *Add pair…*, *Add litter…* and *Edit…*
   write `lab.breeder_pair` and `lab.litter`; a pair is retired by giving it a
   retirement date. A litter's pups are the count the breeding record gives
@@ -962,8 +982,8 @@ refused, with `note_now` (`conflict`), until its author decides (§2).
 `api/colony` is the colony (§2.4): `pairs`, `litters` (each with `births`),
 `protocols` (each with `is_expired`), `limits`, `usage`
 (`lab.protocol_usage`), `assignments` (`lab.protocol_assignment_history`,
-with the subject's `is_endpointed`), and `species` and `people` for the
-pickers. Dates, counts and ids of the editable columns are the text
+with the subject's `is_endpointed`), and `species`, `people` and `projects`
+(the active ones) for the pickers. Dates, counts and ids of the editable columns are the text
 PostgreSQL prints. `POST api/colony/save` takes `kind` (`pair`, `litter` or
 `protocol`), `mode` (`add` or `update`), `key` (the pair code, litter id or
 protocol code), `values` (column to text, or `null` for not recorded; only
@@ -971,7 +991,12 @@ the record's own columns) and, for an update, `expect`: every editable column
 as the page read it. It answers `409` with `row` as it now is when the record
 is not so (nothing written), `404` for a key that matches nothing, and
 otherwise `outcome` (`added`, `updated` with `changed`, or `unchanged`) and
-`row`. `POST api/colony/limit` takes `protocol_code`, `species_code`,
+`row`. A litter being added may carry `pups`: `project_id`, `species_code`
+(or `null`: the parents') and `pups`, a list of `subject_id`, `sex` and
+`birth_weight_g`, all text; litter and pups are one transaction, and the
+answer's `pups` lists each `subject_id` with its birth's `event_id`. `POST
+api/colony/pups` takes the same with `litter_id`, for a litter already
+recorded. `POST api/colony/limit` takes `protocol_code`, `species_code`,
 `approved_n` (plain digits), `note` and `expect` (the row as shown,
 `{approved_n, note}`, or `null` when there was none; `409` otherwise).
 `POST api/colony/assign` takes `subject_id`, `protocol_code`, `assigned_on`

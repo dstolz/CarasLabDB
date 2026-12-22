@@ -3355,7 +3355,19 @@
       ["title", "Title", "text"], ["description", "Description", "area"], ["approved_on", "Approved on", "date"],
       ["expires_on", "Expires on (the last day it is in force)", "date"]] },
   };
-  const CO = { data: null, full: false, filter: "" };
+  // CO.addLitter: a litter dialog to open once the colony is read, asked for
+  // by the address "#colony/add-litter" or "#colony/add-litter/<pair code>"
+  // (the dashboard's links); the pair code, "" for none, null for no dialog.
+  const CO = { data: null, full: false, filter: "", addLitter: null };
+  function colonyHash() {
+    const m = /^#colony(?:\/(add-litter)(?:\/(.*))?)?$/.exec(location.hash);
+    if (!m) return false;
+    if (m[1]) {
+      try { CO.addLitter = decodeURIComponent(m[2] || ""); } catch (e) { CO.addLitter = ""; }
+      history.replaceState(null, "", "#colony");   // a reload does not ask again
+    }
+    return true;
+  }
   async function loadColony() {
     const box = clear($("colony-body"));
     let data;
@@ -3365,6 +3377,11 @@
     }
     CO.data = data;
     paintColony();
+    if (CO.addLitter !== null && !$("dialog").open) {
+      const pair = CO.addLitter;
+      CO.addLitter = null;
+      if (S.session && S.session.can_write) colonyLitter(pair);
+    }
   }
   const speciesName = (code) => { const sp = CO.data && CO.data.species.find((x) => x.code === code); return code == null ? "no species recorded" : sp ? sp.common_name : code; };
   const personName = (id) => { const pp = CO.data && CO.data.people.find((x) => x.person_id === id); return id == null ? "" : pp ? pp.full_name : id; };
@@ -3443,22 +3460,25 @@
         el("strong", { text: p.pair_code }), p.dam_subject_id || "—", p.sire_subject_id || "—", p.arrived_on || "—",
         p.retired_on ? el("span", { class: "chip", text: "retired " + p.retired_on }) : el("span", { class: "chip ok", text: "breeding" }),
         String(litOf(p.pair_code).length), el("span", { class: "note-cell", text: p.notes || "" }),
-        write ? rowButtons(el("button", { type: "button", text: "Edit…", onclick: () => colonyRecord("pair", p) })) : ""])));
+        write ? rowButtons(p.retired_on ? null : el("button", { type: "button", text: "Add litter…", title: "Record a litter of this pair", onclick: () => colonyLitter(p.pair_code) }),
+          el("button", { type: "button", text: "Edit…", onclick: () => colonyRecord("pair", p) })) : ""])));
 
     // litters
     box.appendChild(el("div", { class: "card" },
       el("div", { class: "row gap" }, el("h2", { class: "grow", text: "Litters" }),
-        write ? el("button", { type: "button", text: "Add litter…", onclick: () => colonyRecord("litter", null) }) : null),
+        write ? el("button", { type: "button", text: "Add litter…", onclick: () => colonyLitter("") }) : null),
       el("p", { class: "muted small", text: "Pups as the breeding record counts them; births filed are the active birth events naming the litter. The wean date is the one planned, not a wean that happened." }),
       colonyTable(["Litter", "Pair", "No.", "Born", "Pups", "Births filed", "Wean planned", "Claimed by", "Notes", ""], d.litters.filter((l) => hit(l.litter_id, l.pair_code, l.notes)), (l) => [
         el("strong", { text: l.litter_id }), l.pair_code || "—", l.litter_number || "—", l.born_on || "—", l.n_pups == null ? "—" : l.n_pups,
         String(l.births), l.scheduled_wean_on || "—", personName(l.claimed_by), el("span", { class: "note-cell", text: l.notes || "" }),
-        write ? rowButtons(el("button", { type: "button", text: "Edit…", onclick: () => colonyRecord("litter", l) })) : ""])));
+        write ? rowButtons(el("button", { type: "button", text: "Add pups…", title: "Register pups of this litter as subjects, with their births", onclick: () => colonyPups(l) }),
+          el("button", { type: "button", text: "Edit…", onclick: () => colonyRecord("litter", l) })) : ""])));
   }
 
   // A form in the dialog: FIELDS [name, label, kind]; SAVE(values) resolves
   // to true when done, or throws (the message is shown, the dialog stays).
-  function colonyForm(title, intro, fields, row, save) {
+  // MORE(box, inputs), when given, adds to the form below the fields.
+  function colonyForm(title, intro, fields, row, save, more) {
     return openDialog((dlg, done) => {
       // the dialog element is reused by every dialog: what this one listens
       // to is on a box of its own, which goes with it
@@ -3478,13 +3498,18 @@
         inputs[name] = inp;
         d.appendChild(el("label", null, label, inp));
       }
+      if (more) more(d, inputs);
       const msg = el("p", { class: "error", hidden: true });
+      let busy = false;
       const go = async () => {
+        if (busy) return;   // a second press while the first is being written
+        busy = true;
         msg.hidden = true;
         const values = {};
         for (const [name, , kind] of fields) if (kind !== "fixed") values[name] = inputs[name].value;
         try { if (await save(values)) done(true); }
         catch (e) { msg.textContent = e instanceof NetError ? "The server cannot be reached; nothing was written." : e.message; msg.hidden = false; }
+        finally { busy = false; }
       };
       const ok = el("button", { type: "button", class: "primary", text: "Save", title: "Ctrl+S", onclick: go });
       d.appendChild(msg);
@@ -3493,11 +3518,143 @@
       setTimeout(() => { const first = Object.values(inputs).find((i) => !i.readOnly); if (first) first.focus(); }, 0);
     });
   }
+  const colonyFields = (kind) => COLONY_FIELDS[kind].fields.map(([n, l, k]) =>
+    k === "pair" ? [n, l, "select", [["", "—"]].concat(CO.data.pairs.map((p) => [p.pair_code, p.pair_code + (p.retired_on ? " (retired)" : "")]))]
+      : k === "person" ? [n, l, "select", [["", "—"]].concat(CO.data.people.map((x) => [x.person_id, x.full_name]))] : [n, l, k]);
+
+  // The id N after ID: its last run of digits counted on, at the same width
+  // ("SUBJ-ID-0099" -> "SUBJ-ID-0100"); "" for an id that ends in no digit.
+  function idAfter(id, n) {
+    const m = /^(.*?)([0-9]+)$/.exec(id);
+    return m ? m[1] + String(BigInt(m[2]) + BigInt(n)).padStart(m[2].length, "0") : "";
+  }
+  // What the records suggest for a new litter. A suggestion only: it is put
+  // in the fields where the person sees and changes it, and the reason is
+  // shown. The id follows the highest of the ids written like the litter's
+  // entered last (the commonest kind, of several entered at once); the
+  // number follows the pair's highest, unless a litter of the pair has none
+  // recorded, when the next cannot be told.
+  function litterIdSuggestion() {
+    const kinds = new Map();
+    for (const l of CO.data.litters) {
+      const m = /^(.*?)([0-9]+)$/.exec(l.litter_id);
+      if (!m) continue;
+      const k = kinds.get(m[1]) || { n: 0, at: -Infinity, top: null, digits: -1n };
+      k.n += 1;
+      k.at = Math.max(k.at, Date.parse(l.created_at));
+      if (BigInt(m[2]) > k.digits) { k.digits = BigInt(m[2]); k.top = l.litter_id; }
+      kinds.set(m[1], k);
+    }
+    const best = [...kinds.values()].sort((a, b) => b.at - a.at || b.n - a.n)[0];
+    return best ? { id: idAfter(best.top, 1), after: best.top } : null;
+  }
+  function litterNumberSuggestion(code) {
+    const of = CO.data.litters.filter((l) => l.pair_code === code);
+    if (!of.length) return { number: "1", why: `no litter of pair ${code} is recorded yet` };
+    if (of.some((l) => l.litter_number == null)) return { number: "", why: `pair ${code} has a litter with no number recorded, so the next is not suggested` };
+    const top = Math.max(...of.map((l) => Number(l.litter_number)));
+    return { number: String(top + 1), why: `the highest recorded for pair ${code} is ${top}` };
+  }
+  // The part of a dialog that registers pups: how many, the first subject id
+  // (the others count on from it, each changed in its row), their project and
+  // species. Returns a function giving what the server takes, or null when no
+  // pup is asked for.
+  const MAX_PUPS = 50;
+  function pupsEditor(box, optional) {
+    const d = CO.data;
+    const count = el("input", { type: "text", inputmode: "numeric", autocomplete: "off" });
+    const first = el("input", { type: "text", autocomplete: "off", spellcheck: "false", placeholder: "SUBJ-ID-0123" });
+    const project = el("select", null, [["", "— choose —"]].concat(d.projects.map((p) => [p.project_id, p.name])).map(([v, t]) => el("option", { value: v, text: t })));
+    const species = el("select", null, [["", "the parents’ species"]].concat(d.species.map((x) => [x.code, x.common_name])).map(([v, t]) => el("option", { value: v, text: t })));
+    const body = el("tbody"), table = el("div", { class: "table-wrap", hidden: true }, el("table", { class: "pup-rows" },
+      el("thead", null, el("tr", null, ["Subject id", "Sex", "Birth weight (g)"].map((h) => el("th", { text: h })))), body));
+    const details = el("div", { hidden: optional }, el("label", null, "Project of the pups", project), el("label", null, "Species", species));
+    const pups = [];
+    const wanted = () => { const t = count.value.trim(); return t === "" ? 0 : /^[1-9][0-9]{0,2}$/.test(t) && Number(t) <= MAX_PUPS ? Number(t) : NaN; };
+    const resize = () => {
+      const n = wanted() || 0;
+      while (pups.length > n) { pups.pop(); body.lastChild.remove(); }
+      while (pups.length < n) {
+        const k = pups.length + 1, before = pups.length ? pups[pups.length - 1].id.value.trim() : "";
+        const p = { id: el("input", { type: "text", autocomplete: "off", spellcheck: "false", "aria-label": `Subject id of pup ${k}` }),
+          sex: el("select", { "aria-label": `Sex of pup ${k}` }, [["U", "undetermined"], ["F", "female"], ["M", "male"]].map(([v, t]) => el("option", { value: v, text: t }))),
+          weight: el("input", { type: "text", inputmode: "decimal", autocomplete: "off", "aria-label": `Birth weight of pup ${k} in g` }) };
+        p.id.value = k === 1 ? first.value.trim() : idAfter(before, 1);
+        pups.push(p);
+        body.appendChild(el("tr", null, el("td", null, p.id), el("td", null, p.sex), el("td", null, p.weight)));
+      }
+      table.hidden = !n;
+      if (optional) details.hidden = !n;
+    };
+    count.addEventListener("input", resize);
+    first.addEventListener("input", () => pups.forEach((p, i) => { p.id.value = i ? idAfter(first.value.trim(), i) : first.value.trim(); }));
+    box.appendChild(el("h3", { text: optional ? "Pups to register now (optional)" : "Pups to register" }));
+    box.appendChild(el("p", { class: "muted small", text: "Each pup becomes a subject with its birth event: born on the litter’s date, of the pair’s dam and sire. " +
+      (optional ? "Leave the number empty to register them later (Add pups…). " : "") + "The litter’s own pup count is not changed." }));
+    box.appendChild(el("label", null, "How many to register", count));
+    box.appendChild(el("label", null, "First subject id (the next ones count on from it)", first));
+    box.appendChild(details);
+    box.appendChild(table);
+    return () => {
+      const n = wanted();
+      if (Number.isNaN(n)) throw new Error(`How many pups to register is a whole number from 1 to ${MAX_PUPS}.`);
+      if (!n) { if (optional && !first.value.trim()) return null; throw new Error("Say how many pups to register."); }
+      if (pups.some((p) => !p.id.value.trim())) throw new Error("Give every pup its subject id.");
+      if (!project.value) throw new Error("Choose the project of the pups.");
+      return { project_id: project.value, species_code: species.value || null,
+        pups: pups.map((p) => ({ subject_id: p.id.value.trim(), sex: p.sex.value, birth_weight_g: p.weight.value.trim() || null })) };
+    };
+  }
+  const pupsWritten = (out) => out.pups && out.pups.length ? ` ${out.pups.length} ${out.pups.length === 1 ? "pup" : "pups"} registered: ${out.pups[0].subject_id}${out.pups.length > 1 ? " to " + out.pups[out.pups.length - 1].subject_id : ""}.` : "";
+  async function colonyLitter(pair) {
+    const d = CO.data, spec = COLONY_FIELDS.litter, known = d.pairs.some((p) => p.pair_code === pair);
+    const sid = litterIdSuggestion(), [pairField, ...rest] = colonyFields("litter");
+    let pups = null;
+    if (pair && !known) toast(`There is no breeder pair ${pair}: choose the pair.`, "error");
+    const done = await colonyForm("Add a litter", "Dates are written YYYY-MM-DD; a field left empty is not recorded.",
+      [pairField, [spec.key[0], spec.key[1], "text"]].concat(rest),
+      { pair_code: known ? pair : "", litter_id: sid ? sid.id : "" },
+      async (values) => {
+        const add = pups(), key = values.litter_id;
+        delete values.litter_id;
+        const out = await api("POST", "api/colony/save", { kind: "litter", mode: "add", key, values, pups: add });
+        toast(`Litter ${key} added.${pupsWritten(out)}`);
+        return true;
+      },
+      (box, inputs) => {
+        const hint = el("p", { class: "muted small", id: "litter-hint" });
+        let put = "";   // the number this page put in the field, if it did
+        const suggest = () => {
+          const p = d.pairs.find((x) => x.pair_code === inputs.pair_code.value), say = [];
+          const s = p ? litterNumberSuggestion(p.pair_code) : { number: "" };
+          if (inputs.litter_number.value === put) inputs.litter_number.value = put = s.number;
+          if (p) say.push(`Dam ${p.dam_subject_id || "not recorded"}, sire ${p.sire_subject_id || "not recorded"}.`);
+          if (sid) say.push(`The id is a suggestion: the highest like it is ${sid.after}.`);
+          if (p) say.push(`Litter number: ${s.why}.`);
+          if (p || sid) say.push("Change them where the breeding record says otherwise.");
+          hint.textContent = say.join(" ");
+        };
+        inputs.pair_code.addEventListener("change", suggest);
+        inputs.litter_number.closest("label").after(hint);
+        suggest();
+        pups = pupsEditor(box, true);
+      });
+    if (done) loadColony();
+  }
+  async function colonyPups(l) {
+    let pups = null;
+    const done = await colonyForm(`Add pups of litter ${l.litter_id}`,
+      `Pair ${l.pair_code || "not recorded"}, born ${l.born_on || "on a date not recorded"}. Pups by the breeding record: ${l.n_pups == null ? "not recorded" : l.n_pups}; births filed: ${l.births}.`,
+      [], null, async () => {
+        const out = await api("POST", "api/colony/pups", Object.assign({ litter_id: l.litter_id }, pups()));
+        toast(`Litter ${l.litter_id}:${pupsWritten(out)}`);
+        return true;
+      }, (box) => { pups = pupsEditor(box, false); setTimeout(() => box.querySelector("input").focus(), 0); });
+    if (done) loadColony();
+  }
   async function colonyRecord(kind, row) {
-    const spec = COLONY_FIELDS[kind], d = CO.data;
-    const fields = [[spec.key[0], spec.key[1], row ? "fixed" : "text"]].concat(spec.fields.map(([n, l, k]) =>
-      k === "pair" ? [n, l, "select", [["", "—"]].concat(d.pairs.map((p) => [p.pair_code, p.pair_code + (p.retired_on ? " (retired)" : "")]))]
-        : k === "person" ? [n, l, "select", [["", "—"]].concat(d.people.map((x) => [x.person_id, x.full_name]))] : [n, l, k]));
+    const spec = COLONY_FIELDS[kind];
+    const fields = [[spec.key[0], spec.key[1], row ? "fixed" : "text"]].concat(colonyFields(kind));
     const expect = row ? Object.fromEntries(spec.fields.map(([n]) => [n, row[n] == null ? null : String(row[n])])) : null;
     const done = await colonyForm(row ? `Change ${spec.title} ${row[spec.key[0]]}` : `Add a ${spec.title}`,
       row ? "Only what you change is written; the database keeps the earlier record (lab.row_history)." : "Dates are written YYYY-MM-DD; a field left empty is not recorded.",
@@ -3724,8 +3881,8 @@
     await completeLogout();
     let sess = null;
     try { sess = await api("GET", "api/session", null, null, PROBE_TIMEOUT_MS); } catch (e) { sess = null; }
-    if (location.hash === "#colony") S.view = "colony";
-    window.addEventListener("hashchange", () => { if (location.hash === "#colony" && S.session) showView("colony"); });
+    if (colonyHash()) S.view = "colony";
+    window.addEventListener("hashchange", () => { if (colonyHash() && S.session) showView("colony"); });
     const last = lsGet("caraslab-forms-subject", "");
     if (sess && sess.signed_in) {
       await signedIn(sess);

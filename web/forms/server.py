@@ -703,6 +703,10 @@ LEFT JOIN lab.subject_current sc ON sc.subject_id = h.subject_id
 ORDER BY h.assignment_id
 """
 SQL_COLONY_SPECIES = "SELECT code, common_name FROM lab.species ORDER BY common_name, code"
+SQL_COLONY_PROJECTS = """
+SELECT project_id::text AS project_id, name FROM lab.project WHERE is_active
+ORDER BY lower(name), project_id
+"""
 SQL_COLONY_PEOPLE = """
 SELECT person_id::text AS person_id, full_name FROM lab.person
 WHERE is_active OR person_id IN (SELECT claimed_by FROM lab.litter WHERE claimed_by IS NOT NULL)
@@ -1822,7 +1826,34 @@ def make_handler(app):
                 "limits": app.rows(c, SQL_COLONY_LIMITS), "usage": app.rows(c, SQL_COLONY_USAGE),
                 "assignments": app.rows(c, SQL_COLONY_ASSIGNMENTS),
                 "species": app.rows(c, SQL_COLONY_SPECIES),
-                "people": app.rows(c, SQL_COLONY_PEOPLE)}
+                "people": app.rows(c, SQL_COLONY_PEOPLE),
+                "projects": app.rows(c, SQL_COLONY_PROJECTS)}
+
+    def colony_pups(s, litter_id, spec):
+        """Register the pups of a litter (lab.fn_add_litter_pups): a subject
+        and a birth event each, all or none. SPEC is {project_id,
+        species_code, pups: [{subject_id, sex, birth_weight_g}]}, all text; a
+        blank sex or weight is not given. What a pup may be is the
+        database's to say."""
+        project = as_uuid(need(spec, "project_id"), "project_id")
+        species = colony_value(spec, "species_code", "text")
+        pups = spec.get("pups")
+        if not isinstance(pups, list) or not pups:
+            raise ApiError(400, "pups must be a list of at least one pup.")
+        out = []
+        for pup in pups:
+            if not isinstance(pup, dict) or set(pup) - {"subject_id", "sex", "birth_weight_g"}:
+                raise ApiError(400, "A pup has a subject_id, a sex and a birth_weight_g.")
+            given = {k: colony_value(pup, k, "text") for k in pup}
+            out.append({k: v for k, v in given.items() if v is not None})
+        return app.rows(s.conn, "SELECT subject_id, event_id::text AS event_id FROM "
+                                "lab.fn_add_litter_pups(%s, %s::jsonb, %s::uuid, %s, %s::uuid)",
+                        [litter_id, json.dumps(out), project, species, s.person_id])
+
+    @writes
+    def r_colony_pups(h, s, body, extra):
+        """Register pups of a litter that is recorded already."""
+        return {"pups": colony_pups(s, need(body, "litter_id"), body)}
 
     @writes
     def r_colony_save(h, s, body, extra):
@@ -1830,12 +1861,17 @@ def make_handler(app):
         the row as the page read it (expect: every editable column as text,
         null for none); when the row is not so any more, nothing is written
         (409, with the row as it now is). Only the columns that differ from
-        the row are written, so an unchanged form writes nothing."""
+        the row are written, so an unchanged form writes nothing. A litter
+        added may come with its pups (pups: as colony_pups takes them), in
+        the one transaction."""
         kind = need(body, "kind")
         if kind not in COLONY_KINDS:
             raise ApiError(400, "kind must be one of %s." % ", ".join(sorted(COLONY_KINDS)))
         table, key, cols = COLONY_KINDS[kind]
         mode = need(body, "mode")
+        pups = opt(body, "pups", dict)
+        if pups is not None and (kind, mode) != ("litter", "add"):
+            raise ApiError(400, "pups may only come with a litter being added.")
         ident = need(body, "key")
         values = need(body, "values", dict)
         unknown = sorted(set(values) - {c for c, _ in cols})
@@ -1855,7 +1891,8 @@ def make_handler(app):
                     table, ", ".join(names), ", ".join(casts)),
                     [ident] + list(new.values()) + [s.person_id])
                 row = app.one(s.conn, colony_select(kind), [ident])
-            return {"outcome": "added", "row": row}
+                added = None if pups is None else colony_pups(s, ident, pups)
+            return {"outcome": "added", "row": row, "pups": added or []}
         if mode != "update":
             raise ApiError(400, "mode must be add or update.")
         expect = need(body, "expect", dict)
@@ -1970,6 +2007,7 @@ def make_handler(app):
         ("POST", "/api/baseline"): r_baseline_set,
         ("GET", "/api/colony"): r_colony,
         ("POST", "/api/colony/save"): r_colony_save,
+        ("POST", "/api/colony/pups"): r_colony_pups,
         ("POST", "/api/colony/limit"): r_colony_limit,
         ("POST", "/api/colony/assign"): r_colony_assign,
         ("POST", "/api/colony/withdraw"): r_colony_withdraw,

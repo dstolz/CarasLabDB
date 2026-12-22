@@ -996,6 +996,14 @@ RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION rt_member;
 INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, sire_subject_id) VALUES ('RT-A', 'R1', 'R2-renamed');
 INSERT INTO lab.litter (litter_id, pair_code, litter_number, n_pups) VALUES ('RT-L1', 'RT-A', 1, 4);
+INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on) VALUES ('RT-L3', 'RT-A', 3, '2025-05-01');
+SELECT lab.fn_add_litter_pups('RT-L3', '[{"subject_id": "RT-PUP-1"}]',
+    (SELECT project_id FROM lab.subject WHERE subject_id = 'R1'), 'meriones_unguiculatus');
+SELECT pg_temp.assert(
+    (SELECT e.recorded_login || '|' || e.recorded_by || '|' || s.created_by
+     FROM lab.event e JOIN lab.subject s USING (subject_id) WHERE subject_id = 'RT-PUP-1')
+        = 'rt_member|00000000-0000-0000-0000-0000000000a1|00000000-0000-0000-0000-0000000000a1',
+    'a member registers a litter''s pups, under their own login and person');
 INSERT INTO lab.protocol (code, title, approved_on, expires_on)
 VALUES ('RT-P1', 'Roles test', '2025-01-01', '2099-01-01');
 INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n)
@@ -1042,7 +1050,7 @@ RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION rt_reader;
 SELECT pg_temp.assert(
     (SELECT count(*) FROM lab.breeder_pair) = 2
-    AND (SELECT count(*) FROM lab.litter) = 1
+    AND (SELECT count(*) FROM lab.litter) = 2
     AND (SELECT count(*) FROM lab.protocol) = 2
     AND (SELECT count(*) FROM lab.protocol_species_limit) = 1
     AND (SELECT count(*) FROM lab.protocol_assignment_history WHERE protocol_code = 'RT-P1') = 3
@@ -1060,6 +1068,10 @@ SELECT pg_temp.expect_error(
     $q$INSERT INTO lab.breeder_pair (pair_code) VALUES ('RT-B')$q$, 'permission denied');
 SELECT pg_temp.expect_error(
     $q$INSERT INTO lab.litter (litter_id) VALUES ('RT-L2')$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('RT-L3', '[{"subject_id": "RT-PUP-2"}]',
+       (SELECT project_id FROM lab.subject WHERE subject_id = 'R1'), 'meriones_unguiculatus')$q$,
+    'permission denied');
 SELECT pg_temp.expect_error(
     $q$UPDATE lab.protocol SET title = 'x' WHERE code = 'RT-P1'$q$, 'permission denied');
 SELECT pg_temp.expect_error(

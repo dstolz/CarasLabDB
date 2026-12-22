@@ -4033,6 +4033,10 @@ try{
   function colonyEditHref(){ const f=formsLink(); if(!f) return null; const h=toolHref(f.href); return h ? h.replace(/#.*$/,'')+'#colony' : null; }
   function colonyEditLink(text){ const h=colonyEditHref(); return h ? `<a class="link" href="${esc(h)}" title="Change colony records on the forms page, signed in as yourself">${esc(text||'Edit on the forms page →')}</a>` : ''; }
 
+  // the forms page's litter dialog, for a pair when one is named: the record
+  // is written there, as the member, never by this page
+  function addLitterLink(pair){ const h=colonyEditHref(); return h ? `<a class="link" href="${esc(h+'/add-litter'+(pair==null?'':'/'+encodeURIComponent(pair)))}" title="Record a new litter${pair==null?'':' of this pair'}, and its pups, on the forms page, signed in as yourself">Add litter →</a>` : ''; }
+
   function renderColony(){
     const q=(document.getElementById('colony-search').value||'').toLowerCase().split(/\s+/).filter(Boolean);
     const hit = text => q.every(w=>String(text).toLowerCase().includes(w));
@@ -4092,7 +4096,7 @@ try{
 
     // litters
     const lits=D.litters.filter(l=>hit([l.litter_id,l.pair_code,l.notes,l.born_on].join(' ')));
-    document.getElementById('colony-litters-sub').innerHTML=`${plural(lits.length,'litter','litters')} · pups as the breeding record counts them; births filed are the active birth events naming the litter · the wean date is the one planned, not a wean that happened`;
+    document.getElementById('colony-litters-sub').innerHTML=`${plural(lits.length,'litter','litters')} · pups as the breeding record counts them; births filed are the active birth events naming the litter · the wean date is the one planned, not a wean that happened`+(addLitterLink()?` · ${addLitterLink()}`:'');
     sortableTable('colony-litters',[
       {key:'litter_id',label:'Litter',render:l=>`<span class="mono" style="font-weight:600">${esc(l.litter_id)}</span>`},
       {key:'pair_code',label:'Pair',render:l=>pairLink(l.pair_code)},
@@ -4131,7 +4135,7 @@ try{
   function openPair(code){
     const p=pairByCode.get(code); if(!p) return;
     const ls=(littersByPair.get(code)||[]).slice().sort((a,b)=>(a.litter_number||0)-(b.litter_number||0));
-    let body=`<div class="export-bar">${colonyEditLink()}</div>`+kv([
+    let body=`<div class="export-bar">${addLitterLink(p.pair_code)} ${colonyEditLink()}</div>`+kv([
       ['Pair',`<span class="mono">${esc(p.pair_code)}</span>`,true], ['Dam',subjOrText(p.dam_subject_id),true], ['Sire',subjOrText(p.sire_subject_id),true],
       ['Set up',p.arrived_on||'—'], ['Retired',p.retired_on||'— (breeding)'], ['Notes',p.notes||'—'],
       ['Created',p.created_at?`${esc(fmtDateTime(p.created_at))}${p.created_by?' · '+esc(personName(p.created_by)):''}`:null,true]]);

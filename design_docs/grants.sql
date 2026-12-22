@@ -215,10 +215,10 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA lab GRANT USAGE, SELECT ON SEQUENCES TO lab_r
 -- lab.fn_project_badge_on_insert, which schema.sql REVOKEs from PUBLIC
 -- (tests/roles_test.sql holds every SECURITY DEFINER function in schema lab
 -- to that). The rest, lab.fn_tag, lab.fn_register_tag, lab.fn_set_variable,
--- lab.fn_unset_variable, lab.fn_retract, lab.fn_assign_protocol and
--- lab.fn_withdraw_protocol_assignment among them, write with the caller's
--- privileges: lab_rw can use them, and lab_ro calling them is refused at the
--- INSERT.
+-- lab.fn_unset_variable, lab.fn_retract, lab.fn_add_litter_pups,
+-- lab.fn_assign_protocol and lab.fn_withdraw_protocol_assignment among
+-- them, write with the caller's privileges: lab_rw can use them, and lab_ro
+-- calling them is refused at the INSERT.
 --
 -- lab.fn_rename_subject is REVOKEd from PUBLIC in schema.sql. Grant EXECUTE
 -- on it only to the administrator who performs identity maintenance; it is

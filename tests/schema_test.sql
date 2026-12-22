@@ -4129,6 +4129,81 @@ SELECT pg_temp.assert(
         = :pa4,
     'a subject rename carries its protocol assignments along, withdrawals included');
 
+-- The pups of a litter, registered in one call (lab.fn_add_litter_pups): a
+-- subject and a birth event each, with what the litter and its pair record,
+-- or nothing at all.
+INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on, n_pups)
+VALUES ('LITTER-ID-8', 'AA', 8, '2025-07-04', 5), ('LITTER-ID-9', 'AA', 9, NULL, NULL),
+       ('LITTER-ID-10', NULL, NULL, '2025-01-15', NULL);
+CREATE TEMP TABLE lp_out ON COMMIT DROP AS
+SELECT * FROM lab.fn_add_litter_pups('LITTER-ID-8',
+    '[{"subject_id": "SUBJ-ID-9002", "sex": "F", "birth_weight_g": "2.90"},
+      {"subject_id": "SUBJ-ID-9001"},
+      {"subject_id": "SUBJ-ID-9003", "sex": "M", "birth_weight_g": 3.1000000000000000001}]',
+    '00000000-0000-0000-0000-0000000000b1', NULL, '00000000-0000-0000-0000-0000000000a1')
+    WITH ORDINALITY AS t(subject_id, event_id, n);
+SELECT pg_temp.assert(
+    (SELECT string_agg(concat_ws('|', o.subject_id, s.sex, s.species_code, s.source, s.date_of_birth,
+                                 b.dam_subject_id, b.sire_subject_id, b.litter_id,
+                                 coalesce(b.birth_weight_g::text, '-'),
+                                 e.occurred_at = '2025-07-04 16:00Z',
+                                 e.attributes ->> 'occurred_precision',
+                                 s.created_by = e.recorded_by), E'\n' ORDER BY o.n)
+     FROM lp_out o JOIN lab.subject s USING (subject_id)
+     JOIN lab.event_active e ON e.event_id = o.event_id AND e.subject_id = o.subject_id
+     JOIN lab.birth_event b ON b.event_id = o.event_id)
+    = 'SUBJ-ID-9002|F|meriones_unguiculatus|bred_in_house|2025-07-04|BF-T1x|BM-T2|LITTER-ID-8|2.90|t|day|t' || E'\n' ||
+      'SUBJ-ID-9001|U|meriones_unguiculatus|bred_in_house|2025-07-04|BF-T1x|BM-T2|LITTER-ID-8|-|t|day|t' || E'\n' ||
+      'SUBJ-ID-9003|M|meriones_unguiculatus|bred_in_house|2025-07-04|BF-T1x|BM-T2|LITTER-ID-8|3.1000000000000000001|t|day|t',
+    'fn_add_litter_pups files each pup with the litter''s date and the pair''s parents, in order');
+SELECT pg_temp.assert((SELECT n_pups FROM lab.litter WHERE litter_id = 'LITTER-ID-8') = 5,
+    'registering pups leaves the breeding record''s count as it is');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[{"subject_id": "SUBJ-ID-9004"},
+       {"subject_id": "SUBJ-ID-9001"}]', '00000000-0000-0000-0000-0000000000b1')$q$,
+    'in the database already: SUBJ-ID-9001');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[{"subject_id": "SUBJ-ID-9004"},
+       {"subject_id": "SUBJ-ID-9004"}]', '00000000-0000-0000-0000-0000000000b1')$q$,
+    'named more than once: SUBJ-ID-9004');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[{"sex": "F"}, {"subject_id": "SUBJ-ID-9004", "sex": "f"},
+       {"subject_id": "SUBJ-ID-9005", "birth_weight_g": "1e1"}, {"subject_id": "SUBJ-ID-9006", "strain": "x"}, 7,
+       {"subject_id": "SUBJ-ID-9007", "birth_weight_g": 0.0}]',
+       '00000000-0000-0000-0000-0000000000b1')$q$,
+    'pup 1 has no subject id; pup 2 \(SUBJ-ID-9004\) has the sex "f": it is M, F or U; '
+    'pup 3 \(SUBJ-ID-9005\) has the birth weight "1e1": it is a number of grams above 0; '
+    'pup 4 has a member other than subject_id, sex and birth_weight_g; pup 5 is not an object; '
+    'pup 6 \(SUBJ-ID-9007\) has the birth weight "0.0"');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[]', '00000000-0000-0000-0000-0000000000b1')$q$,
+    'at least one object');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[{"subject_id": "SUBJ-ID-9004"}]', NULL)$q$,
+    'a project is required');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-404', '[{"subject_id": "SUBJ-ID-9004"}]',
+       '00000000-0000-0000-0000-0000000000b1')$q$, 'there is no litter LITTER-ID-404');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-9', '[{"subject_id": "SUBJ-ID-9004"}]',
+       '00000000-0000-0000-0000-0000000000b1')$q$, 'litter LITTER-ID-9 has no date of birth');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-10', '[{"subject_id": "SUBJ-ID-9004"}]',
+       '00000000-0000-0000-0000-0000000000b1')$q$, 'give the species of the pups');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[{"subject_id": "SUBJ-ID-9004"},
+       {"subject_id": "=1+1"}]', '00000000-0000-0000-0000-0000000000b1')$q$, '=1\+1');
+SELECT lab.fn_add_litter_pups('LITTER-ID-10', '[{"subject_id": "SUBJ-ID-9005"}]',
+    '00000000-0000-0000-0000-0000000000b1', 'meriones_unguiculatus');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.subject WHERE subject_id = 'SUBJ-ID-9004')
+    AND (SELECT count(*) FROM lab.event WHERE subject_id LIKE 'SUBJ-ID-90%') = 4
+    AND (SELECT e.occurred_at = '2025-01-15 17:00Z' AND b.dam_subject_id IS NULL
+                AND b.sire_subject_id IS NULL
+         FROM lab.event e JOIN lab.birth_event b USING (event_id)
+         WHERE e.subject_id = 'SUBJ-ID-9005'),
+    'a refused call registers no pup; a litter of no pair records no parent, at noon EST');
+
 -- ---------------------------------------------------------------------------
 -- "Latest" is the database's order: the policy triggers draw the ids
 -- ---------------------------------------------------------------------------

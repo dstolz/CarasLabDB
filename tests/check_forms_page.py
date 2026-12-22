@@ -1280,6 +1280,81 @@ class Run:
         finally:
             self.close(ctx)
 
+    def c_litter(self):
+        """A litter added from the dashboard's link (#colony/add-litter/<pair>):
+        the pair's next number and the next litter id are suggested and can be
+        changed, its pups are listed from a count and a first subject id and
+        written with it; a refused pup leaves nothing written and the dialog
+        open; pups are added to it later from its row."""
+        ctx = self.context()
+        try:
+            tag = self.subjects["W"]
+            pair, dam, sire = "FP/P " + tag, "FPD-" + tag, "FPS-" + tag
+            for s, x in ((dam, "F"), (sire, "M")):
+                self.sql("INSERT INTO lab.subject (subject_id, project_id, species_code, sex) "
+                         "VALUES (%s, %s, 'meriones_unguiculatus', %s)", (s, self.project_id, x))
+            self.sql("INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, sire_subject_id) VALUES (%s, %s, %s)", (pair, dam, sire))
+            base = "FPL-" + tag + "-"
+            for n in (8, 9):
+                self.sql("INSERT INTO lab.litter (litter_id, pair_code, litter_number) VALUES (%s, %s, %s)", (base + "%03d" % n, pair, n - 7))
+            p = self.page(ctx, "litter")
+            self.sign_in(p, self.A)
+            p.evaluate("h => { location.hash = h; }", "#colony/add-litter/" + pair.replace("/", "%2F").replace(" ", "%20"))
+            dlg = p.locator("#dialog")
+            expect(dlg.get_by_role("heading", name="Add a litter")).to_be_visible()
+            # (a select's label holds the text of its options, so it is found by its beginning)
+            pairs = dlg.locator("label").filter(has_text=re.compile("^Pair")).locator("select")
+            project = dlg.locator("label").filter(has_text=re.compile("^Project of the pups")).locator("select")
+            check(p.evaluate("location.hash") == "#colony", "the address still asks for the dialog")
+            expect(pairs).to_have_value(pair)
+            expect(dlg.get_by_label("Litter id")).to_have_value(base + "010")
+            number = dlg.get_by_label("Litter number of the pair")
+            expect(number).to_have_value("3")
+            expect(dlg.locator("#litter-hint")).to_contain_text("Dam %s, sire %s" % (dam, sire))
+            # a number the person typed is not replaced by a suggestion
+            number.fill("4")
+            pairs.select_option("")
+            pairs.select_option(pair)
+            expect(number).to_have_value("4")
+            dlg.get_by_label("Born on").fill("2026-05-01")
+            dlg.get_by_label("Pups, as the breeding record").fill("5")
+            pre = "FPP-" + tag + "-"
+            dlg.get_by_label("How many to register").fill("3")
+            dlg.get_by_label("First subject id").fill(pre + "0099")
+            expect(dlg.get_by_label("Subject id of pup 3")).to_have_value(pre + "0101")
+            dlg.get_by_label("Subject id of pup 3").fill(dam)
+            dlg.get_by_label("Sex of pup 1").select_option("F")
+            dlg.get_by_label("Birth weight of pup 2").fill("2.90")
+            dlg.get_by_role("button", name="Save").click()
+            expect(dlg.locator(".error")).to_contain_text("Choose the project")
+            project.select_option(self.project_id)
+            dlg.get_by_role("button", name="Save").click()
+            expect(dlg.locator(".error")).to_contain_text("in the database already: " + dam)
+            check(self.sql("SELECT count(*) FROM lab.litter WHERE litter_id = %s", (base + "010",)) == [(0,)],
+                  "a litter whose pup was refused was written")
+            dlg.get_by_label("Subject id of pup 3").fill(pre + "0201")
+            dlg.get_by_label("Subject id of pup 3").press("Control+s")
+            self.wait_toast(p, "3 pups registered")
+            got = self.sql("SELECT s.subject_id, s.sex, s.date_of_birth::text, s.species_code, b.dam_subject_id, "
+                           "b.sire_subject_id, b.birth_weight_g::text, l.litter_number, l.n_pups "
+                           "FROM lab.birth_event b JOIN lab.event e USING (event_id) JOIN lab.subject s USING (subject_id) "
+                           "JOIN lab.litter l USING (litter_id) WHERE l.litter_id = %s ORDER BY 1", (base + "010",))
+            g = "meriones_unguiculatus"
+            check(got == [(pre + "0099", "F", "2026-05-01", g, dam, sire, None, 4, 5),
+                          (pre + "0100", "U", "2026-05-01", g, dam, sire, "2.90", 4, 5),
+                          (pre + "0201", "U", "2026-05-01", g, dam, sire, None, 4, 5)], "stored as %r" % got)
+            card = p.locator("#colony-body .card").filter(has=p.get_by_role("heading", name="Litters", exact=True))
+            row = card.locator("tr").filter(has=p.get_by_text(base + "010", exact=True))
+            row.get_by_role("button", name="Add pups…").click()
+            dlg.get_by_label("How many to register").fill("1")
+            dlg.get_by_label("First subject id").fill(pre + "0300")
+            project.select_option(self.project_id)
+            dlg.get_by_role("button", name="Save").click()
+            self.wait_toast(p, "1 pup registered: %s0300" % pre)
+            expect(row.locator("td").nth(5)).to_have_text("4")
+        finally:
+            self.close(ctx)
+
     def c_weight_colours(self):
         ctx = self.context()
         try:
@@ -2083,6 +2158,7 @@ class Run:
         ("skipped_hour", "c_skipped_hour"),
         ("baseline_stale_409", "c_baseline_409"),
         ("colony", "c_colony"),
+        ("litter", "c_litter"),
         ("weight_colours", "c_weight_colours"),
         ("plot", "c_plot"),
         ("keyboard_shortcuts", "c_keyboard_shortcuts"),
