@@ -171,7 +171,8 @@ def test_tag_filters_emit_the_fixed_template(captured):
     sql, params, _ = captured[0]
     assert sql == (
         "SELECT * FROM lab.event_active WHERE subject_id = %s "
-        "AND lab.fn_tag_match(%s, event_id::text, %s::text[], %s::text[], %s::text[]) "
+        "AND event_id IN (SELECT f.entity_id::uuid FROM lab.fn_find_by_tags("
+        "%s, %s::text[], %s::text[], %s::text[], false) f) "
         "ORDER BY occurred_at DESC, event_id"
     )
     assert params == ["G1", "event", ["stage:raw", "cohort:a"], ["qc:*"], ["qc:fail"]]
@@ -179,19 +180,20 @@ def test_tag_filters_emit_the_fixed_template(captured):
     assert captured.tag_checks == [("event", ["stage:raw", "cohort:a", "qc:*", "qc:fail"])]
 
 
-@pytest.mark.parametrize("kind, table, pk", [
-    ("event", "lab.event", "event_id"),
-    ("artifact", "lab.artifact_active", "artifact_id"),
-    ("subject", "lab.subject", "subject_id"),
-    ("session", "lab.session", "session_id"),
-    ("project", "lab.project", "project_id"),
+@pytest.mark.parametrize("kind, table, pk, found", [
+    ("event", "lab.event", "event_id", "f.entity_id::uuid"),
+    ("artifact", "lab.artifact_active", "artifact_id", "f.entity_id::uuid"),
+    ("subject", "lab.subject", "subject_id", "f.entity_id"),     # text already
+    ("session", "lab.session", "session_id", "f.entity_id::uuid"),
+    ("project", "lab.project", "project_id", "f.entity_id::uuid"),
 ])
-def test_tag_filters_pk_comes_from_the_fixed_map(captured, kind, table, pk):
+def test_tag_filters_pk_comes_from_the_fixed_map(captured, kind, table, pk, found):
     db.select_from(table, {}, tag_filters=(kind, None, ["x"], None))
     sql, params, _ = captured[0]
     assert sql == (
         f"SELECT * FROM {table} WHERE "
-        f"lab.fn_tag_match(%s, {pk}::text, %s::text[], %s::text[], %s::text[]) "
+        f"{pk} IN (SELECT {found} FROM lab.fn_find_by_tags("
+        "%s, %s::text[], %s::text[], %s::text[], false) f) "
         f"ORDER BY {db.DEFAULT_ORDER_BY[table]}"
     )
     # Unused lists are sent as NULL; the kind and tokens are bound, not inlined.

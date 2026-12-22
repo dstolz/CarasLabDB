@@ -1687,6 +1687,22 @@ CREATE INDEX ix_artifact_subject  ON lab.artifact (subject_id);
 CREATE INDEX ix_artifact_session  ON lab.artifact (session_id);
 CREATE INDEX ix_artifact_role     ON lab.artifact (role);
 CREATE INDEX ix_artifact_checksum ON lab.artifact (checksum);
+-- A file looked up by where it is: the exact path (the clients' RelativePath=,
+-- every lookup through lab.fn_normalized_path) and starts_with(relative_path,
+-- ...) (PathPrefix=), with or without a storage root, which is why the path
+-- comes first. uq_artifact_file_original cannot serve them: it holds only the
+-- rows that correct nothing, and no query says so. text_pattern_ops compares
+-- byte by byte, so the prefix search can use the index whatever the
+-- database's collation is (from PostgreSQL 15 on; 14 has no index support for
+-- starts_with and filters); equality is the same under it.
+CREATE INDEX ix_artifact_path ON lab.artifact (relative_path text_pattern_ops, storage_root_id);
+-- The same two lookups without regard to case, which the NAS importer makes
+-- for every group of files it looks at.
+CREATE INDEX ix_artifact_path_lower
+    ON lab.artifact (lower(relative_path) text_pattern_ops, storage_root_id);
+-- The order the clients and the MCP server list files in, newest first, so
+-- that a page or a limit reads that many rows and not all of them.
+CREATE INDEX ix_artifact_created ON lab.artifact (created_at DESC, artifact_id);
 
 CREATE INDEX ix_event_input_artifact ON lab.event_input (artifact_id);
 CREATE INDEX ix_analysis_params_gin  ON lab.analysis_event USING gin (parameters);
@@ -1710,11 +1726,12 @@ CREATE INDEX ix_subject_project          ON lab.subject (project_id);
 CREATE INDEX ix_project_member_person    ON lab.project_member (person_id);
 CREATE INDEX ix_project_artifact_project ON lab.project_artifact (project_id);
 
--- Tag assignments are read per entity ("this artifact's tags", which every
--- tag filter asks once per candidate row) and per tag ("everything tagged
--- qc:fail"). The entity index is on the same expression lab.tag_current
--- computes entity_id from, so the planner can use it through the view. The
--- per-column indexes serve the foreign keys (a subject rename cascades here).
+-- Tag assignments are read per entity ("this artifact's tags",
+-- lab.fn_tag_match) and per tag ("everything tagged qc:fail",
+-- lab.fn_find_by_tags). The entity index is on the same expression
+-- lab.tag_current computes entity_id from, so the planner can use it through
+-- the view. The per-column indexes serve reads of the view by event_id,
+-- artifact_id, ... and the foreign keys (a subject rename cascades here).
 CREATE INDEX ix_tag_assignment_entity
     ON lab.tag_assignment (entity_kind, coalesce(event_id::text, artifact_id::text, subject_id,
                                                  session_id::text, project_id::text));
@@ -4609,12 +4626,30 @@ CREATE VIEW lab.artifact_disposition_latest AS
 
 -- Active artifacts whose file is where the row says it is: not replaced,
 -- moved or deleted since (or restored since). Where to find a file; the
--- integrity checks of files read this, not artifact_active.
+-- integrity checks of files read this, not artifact_active. A file is gone
+-- when its latest disposition (lab.artifact_disposition_latest: across every
+-- row describing the same root, path and checksum) is not 'restored'. It is
+-- written here as "a disposition that is not 'restored', with none later for
+-- the same file", starting from the dispositions, which are few: asked of
+-- artifact_disposition_latest per artifact, the planner cannot estimate the
+-- answer, expects one present file and joins this view by nested loops over
+-- the whole table (quadratic, design_docs/performance-estimates.md §5).
 CREATE VIEW lab.artifact_present AS
     SELECT a.* FROM lab.artifact_active a
     WHERE NOT EXISTS (
-        SELECT 1 FROM lab.artifact_disposition_latest d
-        WHERE d.artifact_id = a.artifact_id AND d.disposition <> 'restored');
+        SELECT 1 FROM lab.artifact_disposition ad
+        JOIN lab.artifact f ON f.artifact_id = ad.artifact_id
+        WHERE f.storage_root_id = a.storage_root_id
+          AND f.relative_path   = a.relative_path
+          AND f.checksum        = a.checksum
+          AND ad.disposition <> 'restored'
+          AND NOT EXISTS (
+              SELECT 1 FROM lab.artifact_disposition ld
+              JOIN lab.artifact lf ON lf.artifact_id = ld.artifact_id
+              WHERE lf.storage_root_id = f.storage_root_id
+                AND lf.relative_path   = f.relative_path
+                AND lf.checksum        = f.checksum
+                AND ld.disposition_id > ad.disposition_id));
 
 -- Uniform edge list for graph tooling: an event produces an artifact, an
 -- artifact is consumed by an event, and an artifact is a copy of another
@@ -4673,6 +4708,12 @@ CREATE VIEW lab.subject_current AS
 -- earlier applied_at than the 'add' it removes and would then do nothing.
 -- trg_tag_assignment_policy serialises writers per (entity, namespace), so
 -- insertion order is the order in which the policy accepted the rows.
+-- The five id columns are in the DISTINCT ON for the planner alone: entity_id
+-- is computed from them, so within a kind they are the same for every row of
+-- an entity and the groups are those of (entity_kind, entity_id, tag). But a
+-- caller's condition is applied before a DISTINCT ON only when it is on the
+-- DISTINCT ON's own columns, and callers ask by event_id, artifact_id, ... --
+-- without these columns, one file's tags are found by sorting the whole log.
 CREATE VIEW lab.tag_current AS
     SELECT c.assignment_id, c.entity_kind, c.entity_id,
            c.event_id, c.artifact_id, c.subject_id, c.session_id, c.project_id,
@@ -4680,14 +4721,16 @@ CREATE VIEW lab.tag_current AS
            CASE WHEN t.namespace = 'tag' THEN t.value ELSE t.tag END AS display_tag,
            c.note, c.applied_at, c.applied_by, c.applied_login
     FROM (
-        SELECT DISTINCT ON (x.entity_kind, x.entity_id, x.tag) x.*
+        SELECT DISTINCT ON (x.entity_kind, x.entity_id, x.tag, x.event_id,
+                            x.artifact_id, x.subject_id, x.session_id, x.project_id) x.*
         FROM (
             SELECT ta.*,
                    coalesce(ta.event_id::text, ta.artifact_id::text, ta.subject_id,
                             ta.session_id::text, ta.project_id::text) AS entity_id
             FROM lab.tag_assignment ta
         ) x
-        ORDER BY x.entity_kind, x.entity_id, x.tag, x.assignment_id DESC
+        ORDER BY x.entity_kind, x.entity_id, x.tag, x.event_id, x.artifact_id,
+                 x.subject_id, x.session_id, x.project_id, x.assignment_id DESC
     ) c
     JOIN lab.tag t ON t.tag = c.tag
     WHERE c.op = 'add';
@@ -4705,7 +4748,8 @@ CREATE VIEW lab.entity_tags AS
 -- it is a 'set'. "Latest" is insertion order (value_id), as for tags. value
 -- is the value as text whichever kind it is, units and label come from the
 -- definition, and set_at is when this value was set -- the variable's "last
--- updated" time. The full history is lab.variable_value.
+-- updated" time. The full history is lab.variable_value. The id columns are in
+-- the DISTINCT ON for the reason lab.tag_current gives.
 CREATE VIEW lab.variable_current AS
     SELECT c.value_id, c.entity_kind, c.entity_id,
            c.event_id, c.artifact_id, c.subject_id, c.session_id, c.project_id,
@@ -4714,14 +4758,16 @@ CREATE VIEW lab.variable_current AS
            coalesce(c.value_text, c.value_num::text) AS value,
            c.note, c.set_at, c.set_by, c.set_login
     FROM (
-        SELECT DISTINCT ON (x.entity_kind, x.entity_id, x.variable) x.*
+        SELECT DISTINCT ON (x.entity_kind, x.entity_id, x.variable, x.event_id,
+                            x.artifact_id, x.subject_id, x.session_id, x.project_id) x.*
         FROM (
             SELECT vv.*,
                    coalesce(vv.event_id::text, vv.artifact_id::text, vv.subject_id,
                             vv.session_id::text, vv.project_id::text) AS entity_id
             FROM lab.variable_value vv
         ) x
-        ORDER BY x.entity_kind, x.entity_id, x.variable, x.value_id DESC
+        ORDER BY x.entity_kind, x.entity_id, x.variable, x.event_id, x.artifact_id,
+                 x.subject_id, x.session_id, x.project_id, x.value_id DESC
     ) c
     JOIN lab.variable v ON v.name = c.variable
     WHERE c.op = 'set';
@@ -4899,9 +4945,14 @@ END;
 $$;
 
 -- ... and these return every version in the chain an id belongs to, the
--- current one first.
+-- current one first. ROWS 1 is what they return for a row never corrected,
+-- which is nearly every row. It matters: without it the planner assumes 1000
+-- rows a call, takes each level of the 'down' walk of lab.fn_artifact_lineage
+-- for hundreds of millions of rows, and reads the whole artifact table at
+-- every level -- also in trg_artifact_acyclic, which asks for that walk once
+-- per corrected file while it holds the provenance lock.
 CREATE OR REPLACE FUNCTION lab.fn_event_versions(p_event_id uuid) RETURNS SETOF uuid
-LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE sql STABLE PARALLEL SAFE ROWS 1 SET search_path = pg_catalog, pg_temp AS $$
     WITH RECURSIVE v AS (
         SELECT e.event_id, e.supersedes FROM lab.event e
         WHERE e.event_id = lab.fn_event_current(p_event_id)
@@ -4912,7 +4963,7 @@ LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 CREATE OR REPLACE FUNCTION lab.fn_artifact_versions(p_artifact_id uuid) RETURNS SETOF uuid
-LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE sql STABLE PARALLEL SAFE ROWS 1 SET search_path = pg_catalog, pg_temp AS $$
     WITH RECURSIVE v AS (
         SELECT a.artifact_id, a.supersedes FROM lab.artifact a
         WHERE a.artifact_id = lab.fn_artifact_current(p_artifact_id)
@@ -5297,6 +5348,24 @@ $$;
 -- query finds them. For events and artifacts p_active_only (the default)
 -- skips superseded and retracted rows, like the *_active views; it has no
 -- effect on the other kinds.
+--
+-- lab.fn_tag_match is the definition of the semantics and answers for one
+-- entity; called for every row of a large table it takes seconds, also for a
+-- tag nothing carries. This gives the same answer for all of them at once,
+-- from the rows of lab.tag_current that carry a tag of the filter
+-- (tests/schema_test.sql compares the two over every form of token). Each
+-- token stands for the registered tags it matches -- itself, or for 'ns:*'
+-- those of the namespace; none when nothing is registered under it, and then
+-- nothing carries it. A query filters its own rows by tags with
+--
+--     WHERE a.artifact_id IN (SELECT f.entity_id::uuid
+--                             FROM lab.fn_find_by_tags('artifact', p_all, p_any,
+--                                                      p_none, false) f)
+--
+-- (no cast for 'subject'); false there, because the query says itself which
+-- rows it reads. plan_cache_mode: the best plan depends on how many entities
+-- the tags of this call have, from none to all of them. ROWS is a middle
+-- value for the same reason (measured from 100 to 20000: no difference).
 CREATE OR REPLACE FUNCTION lab.fn_find_by_tags(
     p_kind        text,
     p_all         text[] DEFAULT NULL,
@@ -5304,40 +5373,100 @@ CREATE OR REPLACE FUNCTION lab.fn_find_by_tags(
     p_none        text[] DEFAULT NULL,
     p_active_only boolean DEFAULT true
 ) RETURNS TABLE (entity_id text)
-LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql STABLE ROWS 1000 SET search_path = pg_catalog, pg_temp
+SET plan_cache_mode = force_custom_plan AS $$
+DECLARE
+    v_n_all integer;     -- how many distinct tokens p_all, and p_any, have
+    v_n_any integer;
+    v_list  text[];      -- parallel arrays: token v_token[i] of list v_list[i] ('all', 'any'
+    v_token text[];      -- or 'none') matches the registered tag v_tag[i]
+    v_tag   text[];
+    v_ids   text[];
 BEGIN
+    IF p_kind IS NULL OR p_kind NOT IN ('event', 'artifact', 'subject', 'session', 'project') THEN
+        RAISE EXCEPTION 'entity kind must be event, artifact, subject, session or project, got %',
+            p_kind;
+    END IF;
+
+    -- The tokens, read as lab.fn_tag_match reads them, and the tags of each.
+    WITH tok AS (
+        SELECT DISTINCT v.list, lab.fn_canonical_tag(u.t) AS t
+        FROM (VALUES ('all', p_all), ('any', p_any), ('none', p_none)) v(list, arr)
+        CROSS JOIN LATERAL unnest(v.arr) u(t)
+        WHERE btrim(u.t) <> ''
+    ), hit AS (
+        SELECT k.list, k.t, g.tag
+        FROM tok k
+        JOIN lab.tag g ON CASE WHEN k.t LIKE '%:*' THEN g.namespace = left(k.t, -2)
+                               ELSE g.tag = k.t END
+    )
+    SELECT (SELECT count(*) FROM tok WHERE tok.list = 'all'),
+           (SELECT count(*) FROM tok WHERE tok.list = 'any'),
+           (SELECT array_agg(h.list ORDER BY h.list, h.t, h.tag) FROM hit h),
+           (SELECT array_agg(h.t    ORDER BY h.list, h.t, h.tag) FROM hit h),
+           (SELECT array_agg(h.tag  ORDER BY h.list, h.t, h.tag) FROM hit h)
+    INTO v_n_all, v_n_any, v_list, v_token, v_tag;
+
+    IF v_n_all > 0 OR v_n_any > 0 THEN
+        -- Something must be carried, so only tagged entities can match (and
+        -- an entity with a tag exists: the log's foreign keys).
+        SELECT array_agg(m.entity_id) INTO v_ids
+        FROM (SELECT c.entity_id
+              FROM lab.tag_current c
+              JOIN unnest(v_list, v_token, v_tag) h(list, token, tag) ON h.tag = c.tag
+              WHERE c.entity_kind = p_kind AND c.tag = ANY (v_tag)
+              GROUP BY c.entity_id
+              HAVING count(DISTINCT h.token) FILTER (WHERE h.list = 'all') = v_n_all
+                 AND (v_n_any = 0 OR count(*) FILTER (WHERE h.list = 'any') > 0)
+                 AND count(*) FILTER (WHERE h.list = 'none') = 0) m;
+        IF p_kind = 'event' AND p_active_only IS NOT FALSE THEN
+            RETURN QUERY
+            SELECT i.id FROM unnest(v_ids) i(id)
+            JOIN lab.event_active e ON e.event_id = i.id::uuid ORDER BY 1;
+        ELSIF p_kind = 'artifact' AND p_active_only IS NOT FALSE THEN
+            RETURN QUERY
+            SELECT i.id FROM unnest(v_ids) i(id)
+            JOIN lab.artifact_active a ON a.artifact_id = i.id::uuid ORDER BY 1;
+        ELSE
+            RETURN QUERY
+            SELECT i.id FROM unnest(v_ids) i(id) ORDER BY 1;
+        END IF;
+        RETURN;
+    END IF;
+
+    -- At most tags that must not be carried: every entity but those with one.
+    SELECT array_agg(DISTINCT c.entity_id) INTO v_ids
+    FROM lab.tag_current c
+    WHERE c.entity_kind = p_kind AND c.tag = ANY (v_tag);
     IF p_kind = 'event' THEN
         RETURN QUERY
         SELECT e.event_id::text FROM lab.event e
-        WHERE (NOT p_active_only
-               OR EXISTS (SELECT 1 FROM lab.event_active x WHERE x.event_id = e.event_id))
-          AND lab.fn_tag_match('event', e.event_id::text, p_all, p_any, p_none)
+        WHERE (p_active_only IS FALSE
+               OR e.event_id IN (SELECT x.event_id FROM lab.event_active x))
+          AND NOT EXISTS (SELECT 1 FROM unnest(v_ids) i(id) WHERE i.id::uuid = e.event_id)
         ORDER BY 1;
     ELSIF p_kind = 'artifact' THEN
         RETURN QUERY
         SELECT a.artifact_id::text FROM lab.artifact a
-        WHERE (NOT p_active_only
-               OR EXISTS (SELECT 1 FROM lab.artifact_active x WHERE x.artifact_id = a.artifact_id))
-          AND lab.fn_tag_match('artifact', a.artifact_id::text, p_all, p_any, p_none)
+        WHERE (p_active_only IS FALSE
+               OR a.artifact_id IN (SELECT x.artifact_id FROM lab.artifact_active x))
+          AND NOT EXISTS (SELECT 1 FROM unnest(v_ids) i(id) WHERE i.id::uuid = a.artifact_id)
         ORDER BY 1;
     ELSIF p_kind = 'subject' THEN
         RETURN QUERY
         SELECT s.subject_id FROM lab.subject s
-        WHERE lab.fn_tag_match('subject', s.subject_id, p_all, p_any, p_none)
+        WHERE NOT EXISTS (SELECT 1 FROM unnest(v_ids) i(id) WHERE i.id = s.subject_id)
         ORDER BY 1;
     ELSIF p_kind = 'session' THEN
         RETURN QUERY
         SELECT s.session_id::text FROM lab.session s
-        WHERE lab.fn_tag_match('session', s.session_id::text, p_all, p_any, p_none)
-        ORDER BY 1;
-    ELSIF p_kind = 'project' THEN
-        RETURN QUERY
-        SELECT p.project_id::text FROM lab.project p
-        WHERE lab.fn_tag_match('project', p.project_id::text, p_all, p_any, p_none)
+        WHERE NOT EXISTS (SELECT 1 FROM unnest(v_ids) i(id) WHERE i.id::uuid = s.session_id)
         ORDER BY 1;
     ELSE
-        RAISE EXCEPTION 'entity kind must be event, artifact, subject, session or project, got %',
-            p_kind;
+        RETURN QUERY
+        SELECT p.project_id::text FROM lab.project p
+        WHERE NOT EXISTS (SELECT 1 FROM unnest(v_ids) i(id) WHERE i.id::uuid = p.project_id)
+        ORDER BY 1;
     END IF;
 END;
 $$;
@@ -8378,9 +8507,13 @@ $$;
 -- instead. Run it from cron / a monitoring job; an empty result means healthy.
 --
 --     SELECT * FROM lab.fn_check_integrity();
+--
+-- jit is off for it: the checks are one statement of about 20 parts, whose
+-- total cost passes jit_above_cost, and compiling them all took longer
+-- (about 5 s) than running them.
 CREATE OR REPLACE FUNCTION lab.fn_check_integrity()
 RETURNS TABLE (severity text, check_name text, subject text, detail text)
-LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET jit = off AS $$
     -- Typed events whose detail row was never written.
     SELECT 'error', 'event_missing_detail', e.event_id::text,
            format('%s event has no row in lab.%s_event', e.event_type, e.event_type)

@@ -501,6 +501,137 @@ SELECT pg_temp.assert(
     'fn_find_by_tags returns the matching entities, untagged ones included');
 SELECT pg_temp.expect_error($q$SELECT * FROM lab.fn_find_by_tags('animal')$q$,
                             'entity kind must be');
+SELECT pg_temp.expect_error($q$SELECT * FROM lab.fn_find_by_tags(NULL)$q$,
+                            'entity kind must be');
+
+-- lab.fn_find_by_tags answers for all entities at once; lab.fn_tag_match is
+-- the definition. The two agree, order included, on a generated set of every
+-- kind (tagged, untagged, tags removed and added again, superseded and
+-- retracted rows) for every form of token and combination of lists.
+SAVEPOINT find_by_tags;
+SELECT lab.fn_register_tag('topic:g_unused');
+INSERT INTO lab.subject (subject_id, project_id)
+SELECT 'G-find-' || n, '00000000-0000-0000-0000-0000000000b1' FROM generate_series(1, 8) n;
+INSERT INTO lab.project (name) SELECT 'find ' || n FROM generate_series(1, 8) n;
+INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path)
+SELECT 'G-find-1', 'f' || n, (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'),
+       'G-find-1/f' || n FROM generate_series(1, 8) n;
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at)
+SELECT md5('find e' || n)::uuid, 'analysis', 'G-find-1', '2026-09-05 10:00-04'
+FROM generate_series(1, 10) n;
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum)
+SELECT md5('find a' || n)::uuid, md5('find e1')::uuid,
+       (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), 'G-find-1/a' || n,
+       md5(n::text) || md5(n::text) FROM generate_series(1, 10) n;
+CREATE TEMP TABLE find_entity AS
+SELECT x.kind, x.id, row_number() OVER (PARTITION BY x.kind ORDER BY x.id) AS n
+FROM (SELECT 'subject' AS kind, subject_id AS id FROM lab.subject WHERE subject_id LIKE 'G-find-%'
+      UNION ALL SELECT 'project', project_id::text FROM lab.project WHERE name LIKE 'find %'
+      UNION ALL SELECT 'session', session_id::text FROM lab.session WHERE label LIKE 'f_'
+      UNION ALL SELECT 'event', md5('find e' || g)::uuid::text FROM generate_series(1, 10) g
+      UNION ALL SELECT 'artifact', md5('find a' || g)::uuid::text FROM generate_series(1, 10) g) x;
+SELECT lab.fn_tag(kind, id, 'topic:g1') FROM find_entity WHERE n % 2 = 0;
+SELECT lab.fn_tag(kind, id, 'topic:g2') FROM find_entity WHERE n % 3 = 0;
+SELECT lab.fn_tag(kind, id, 'g_bare') FROM find_entity WHERE n % 4 = 0;
+SELECT lab.fn_tag(kind, id, 'topic:g1', 'remove') FROM find_entity WHERE n IN (4, 6);
+SELECT lab.fn_tag(kind, id, 'topic:g1') FROM find_entity WHERE n = 6;
+INSERT INTO lab.event (event_type, subject_id, occurred_at, supersedes)
+SELECT 'analysis', 'G-find-1', '2026-09-05 10:00-04', id::uuid
+FROM find_entity WHERE kind = 'event' AND n = 2;
+INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path, checksum, supersedes)
+SELECT a.produced_by_event_id, a.storage_root_id, a.relative_path, a.checksum, a.artifact_id
+FROM lab.artifact a JOIN find_entity f ON f.kind = 'artifact' AND f.n = 2 AND f.id::uuid = a.artifact_id;
+SELECT lab.fn_retract(kind, id::uuid, 'test') FROM find_entity
+WHERE kind IN ('event', 'artifact') AND n = 3;
+DO $$
+DECLARE
+    v_lists constant jsonb := '[null, [], ["", null, " "], ["topic:g1"], [" Topic:G1 ", "topic:g1"],
+        ["topic:g1", "topic:g2"], ["g_bare", "topic:*"], ["*"], ["topic:g_unused"],
+        ["nosuch:x", "topic:g2"], ["nosuch:*"]]';
+    v_kind  text;
+    v_f     record;
+    v_found text[];
+    v_match text[];
+    v_seen  integer := 0;
+    v_sizes integer[] := '{}';
+BEGIN
+    FOR v_f IN
+        WITH l AS (
+            SELECT o.i, CASE WHEN o.l <> 'null'::jsonb
+                             THEN ARRAY(SELECT t FROM jsonb_array_elements_text(o.l)
+                                             WITH ORDINALITY e(t, k) ORDER BY k) END AS arr
+            FROM jsonb_array_elements(v_lists) WITH ORDINALITY o(l, i)
+        )
+        SELECT a.arr AS all_of, b.arr AS any_of, c.arr AS none_of
+        FROM l a, l b, l c WHERE a.i = 1 OR b.i = 1 OR c.i = 1 OR (a.i = 7 AND b.i = 6)
+    LOOP
+        FOREACH v_kind IN ARRAY ARRAY['event', 'artifact', 'subject', 'session', 'project'] LOOP
+            SELECT array_agg(f.entity_id) INTO v_found
+            FROM lab.fn_find_by_tags(v_kind, v_f.all_of, v_f.any_of, v_f.none_of, false) f;
+            SELECT array_agg(x.id ORDER BY x.id) INTO v_match
+            FROM (SELECT event_id::text AS id FROM lab.event WHERE v_kind = 'event'
+                  UNION ALL SELECT artifact_id::text FROM lab.artifact WHERE v_kind = 'artifact'
+                  UNION ALL SELECT subject_id FROM lab.subject WHERE v_kind = 'subject'
+                  UNION ALL SELECT session_id::text FROM lab.session WHERE v_kind = 'session'
+                  UNION ALL SELECT project_id::text FROM lab.project WHERE v_kind = 'project') x
+            WHERE lab.fn_tag_match(v_kind, x.id, v_f.all_of, v_f.any_of, v_f.none_of);
+            IF v_found IS DISTINCT FROM v_match THEN
+                RAISE EXCEPTION 'ASSERTION FAILED: fn_find_by_tags(%, %, %, %) gives %, fn_tag_match %',
+                    v_kind, v_f.all_of, v_f.any_of, v_f.none_of, v_found, v_match;
+            END IF;
+            -- Active rows only, by default and for a NULL p_active_only.
+            IF v_kind IN ('event', 'artifact') THEN
+                SELECT array_agg(m ORDER BY m) INTO v_match FROM unnest(v_match) m
+                WHERE m IN (SELECT event_id::text FROM lab.event_active
+                            UNION ALL SELECT artifact_id::text FROM lab.artifact_active);
+            END IF;
+            SELECT array_agg(f.entity_id) INTO v_found
+            FROM lab.fn_find_by_tags(v_kind, v_f.all_of, v_f.any_of, v_f.none_of) f;
+            IF v_found IS DISTINCT FROM v_match THEN
+                RAISE EXCEPTION 'ASSERTION FAILED: fn_find_by_tags(%, %, %, %), active only, gives %, not %',
+                    v_kind, v_f.all_of, v_f.any_of, v_f.none_of, v_found, v_match;
+            END IF;
+            v_seen := v_seen + 1;
+            v_sizes := v_sizes || coalesce(cardinality(v_found), 0);
+        END LOOP;
+    END LOOP;
+    PERFORM pg_temp.assert(
+        v_seen > 1500 AND (SELECT count(DISTINCT s) FROM unnest(v_sizes) s) > 8
+        AND (SELECT array_agg(f) FROM lab.fn_find_by_tags('event', ARRAY['topic:g1'], NULL, NULL, NULL) f)
+            = (SELECT array_agg(f) FROM lab.fn_find_by_tags('event', ARRAY['topic:g1']) f),
+        'fn_find_by_tags and fn_tag_match agree on filters that select differently');
+END;
+$$;
+ROLLBACK TO SAVEPOINT find_by_tags;
+
+-- A condition on any of the id columns reaches the log itself, not only the
+-- finished view: the clients ask for one entity's tags and variables by
+-- event_id, artifact_id, ..., and a condition left above the DISTINCT ON (on
+-- its output, alias c) would mean working out every entity's to answer for
+-- one. Read from the plan, since the rows are right either way.
+DO $$
+DECLARE
+    v_col text; v_view text; v_line text; v_plan text;
+BEGIN
+    FOREACH v_view IN ARRAY ARRAY['tag_current', 'variable_current'] LOOP
+        FOREACH v_col IN ARRAY ARRAY['event_id', 'artifact_id', 'subject_id', 'session_id',
+                                     'project_id'] LOOP
+            v_plan := '';
+            FOR v_line IN EXECUTE format(
+                'EXPLAIN (COSTS OFF) SELECT * FROM lab.%I WHERE entity_kind = %L AND %I = %L',
+                v_view, split_part(v_col, '_', 1), v_col,
+                CASE v_col WHEN 'subject_id' THEN 'G1'
+                           ELSE '00000000-0000-0000-0000-0000000000f1' END) LOOP
+                v_plan := v_plan || v_line || E'\n';
+            END LOOP;
+            PERFORM pg_temp.assert(
+                v_plan LIKE '%' || v_col || ' = %' AND v_plan NOT LIKE '%c.' || v_col || ' = %',
+                format('a condition on %s.%s is applied to the log, not to the whole view: %s',
+                       v_view, v_col, v_plan));
+        END LOOP;
+    END LOOP;
+END;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- Correcting an event re-points its artifacts (finding 2)
@@ -518,6 +649,11 @@ SELECT pg_temp.assert(
             WHERE check_name = 'artifact_producer_superseded'
               AND subject = '00000000-0000-0000-0000-0000000000f1'),
     'integrity check reports f1 stranded on superseded e1');
+-- Compiling its 20 parts would take longer than running them.
+SELECT pg_temp.assert(
+    (SELECT proconfig @> ARRAY['jit=off'] FROM pg_proc
+      WHERE oid = 'lab.fn_check_integrity()'::regprocedure),
+    'fn_check_integrity runs without JIT');
 
 -- e1's current tags were not copied onto e7.
 SELECT pg_temp.assert(
@@ -1100,6 +1236,15 @@ SELECT pg_temp.assert(
     = '00000000-0000-0000-0000-0000000000e7|'
       || (SELECT artifact_id FROM lab.artifact_active WHERE relative_path = 'G1/s1/raw.dat'),
     'following corrections, lineage up from f2 names current e7 and the current raw row');
+-- A chain of versions is short, and the planner is told so: at the default of
+-- 1000 rows a call it takes one level of the walk for millions of rows and
+-- reads the whole artifact table at each, while trg_artifact_acyclic holds
+-- the provenance lock.
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM pg_proc
+      WHERE oid IN ('lab.fn_event_versions(uuid)'::regprocedure,
+                    'lab.fn_artifact_versions(uuid)'::regprocedure) AND prorows = 1) = 2,
+    'fn_event_versions and fn_artifact_versions are declared ROWS 1');
 -- NULL is not a direction, nor a choice of walk: refused, never read as one.
 SELECT pg_temp.expect_error(
     $q$SELECT * FROM lab.fn_artifact_lineage('00000000-0000-0000-0000-0000000000f2', NULL)$q$,
@@ -2005,6 +2150,97 @@ SELECT pg_temp.expect_error($q$
     INSERT INTO lab.artifact_disposition (artifact_id, disposition, occurred_at)
     VALUES ('00000000-0000-0000-0000-0000000009a5', 'restored', now())$q$,
     'nothing to restore');
+
+-- lab.artifact_present is the active rows whose file's latest disposition, if
+-- any, is 'restored' (lab.artifact_disposition_latest), for every sequence of
+-- dispositions, also of a file that several rows describe and whichever of
+-- them each was recorded against.
+SAVEPOINT present_sequences;
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum)
+SELECT md5('present ' || n)::uuid, '00000000-0000-0000-0000-0000000009e1',
+       (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'),
+       'G3/s1/seq/' || CASE WHEN n = 9 THEN 1 ELSE n END || '.dat',    -- 9: other bytes at 1's path
+       md5(n::text) || md5(n::text)
+FROM generate_series(0, 9) n;
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum)
+SELECT md5('present moved')::uuid, produced_by_event_id, storage_root_id, 'G3/s1/seq/moved/3.dat', checksum
+FROM lab.artifact WHERE artifact_id = md5('present 3')::uuid;
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum,
+                          supersedes)
+SELECT md5('present ' || n || ' corrected')::uuid, produced_by_event_id, storage_root_id,
+       relative_path, checksum, artifact_id
+FROM generate_series(5, 8) n JOIN lab.artifact ON artifact_id = md5('present ' || n)::uuid;
+INSERT INTO lab.artifact_disposition (artifact_id, disposition, successor_artifact_id, occurred_at)
+SELECT md5('present ' || v.row)::uuid, v.disposition,
+       CASE WHEN v.successor IS NOT NULL THEN md5('present ' || v.successor)::uuid END,
+       '2026-10-06 09:00+00'::timestamptz + v.i * interval '1 minute'
+FROM (VALUES (1,  '1', 'replaced', '9'),
+             (2,  '2', 'deleted', NULL), (3,  '2', 'restored', NULL), (4, '2', 'deleted', NULL),
+             (5,  '3', 'moved', 'moved'),
+             (6,  '4', 'deleted', NULL), (7,  '4', 'restored', NULL), (8, '4', 'deleted', NULL),
+             (9,  '4', 'restored', NULL),
+             (10, '5', 'deleted', NULL),                                   -- told of the old row
+             (11, '6 corrected', 'deleted', NULL), (12, '6', 'restored', NULL),
+             (13, '7', 'deleted', NULL), (14, '7 corrected', 'restored', NULL),
+             (15, '7', 'deleted', NULL),
+             (16, '8 corrected', 'deleted', NULL))
+     AS v(i, row, disposition, successor)
+ORDER BY v.i;
+SELECT pg_temp.assert(
+    (SELECT string_agg(v.name, ',' ORDER BY v.name)
+     FROM (SELECT n::text AS name FROM generate_series(0, 9) n
+           UNION ALL SELECT n || ' corrected' FROM generate_series(5, 8) n
+           UNION ALL SELECT 'moved') v
+     JOIN lab.artifact_present p ON p.artifact_id = md5('present ' || v.name)::uuid)
+    = '0,4,6 corrected,9,moved',
+    'the files present after sequences of dispositions, over every row of each file');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.artifact_present) =
+        (SELECT count(*) FROM lab.artifact_active a
+         LEFT JOIN lab.artifact_disposition_latest d ON d.artifact_id = a.artifact_id
+         WHERE coalesce(d.disposition, 'restored') = 'restored')
+    AND NOT EXISTS (
+        SELECT 1 FROM lab.artifact_present p
+        JOIN lab.artifact_disposition_latest d ON d.artifact_id = p.artifact_id
+        WHERE d.disposition <> 'restored'),
+    'artifact_present agrees with artifact_disposition_latest on every active row');
+ROLLBACK TO SAVEPOINT present_sequences;
+
+-- A file is looked up by its path (exactly, by prefix, and without case, with
+-- its storage root) and listed newest first by index. The rows are right
+-- either way, so this reads the plans, with the alternatives a table this
+-- small would prefer priced out. PostgreSQL 14 has no index support for
+-- starts_with.
+SAVEPOINT artifact_indexes;
+SET LOCAL enable_seqscan = off;
+SET LOCAL enable_sort = off;
+DO $$
+DECLARE
+    v record; v_line text; v_plan text;
+BEGIN
+    FOR v IN
+        SELECT * FROM (VALUES
+            ('ix_artifact_path', 140000, 'relative_path = lab.fn_normalized_path(''G3\s1\raw.dat'') '
+                                 'AND storage_root_id = 1'),
+            ('ix_artifact_path', 150000, 'starts_with(relative_path, ''G3/s1/'') AND storage_root_id = 1'),
+            ('ix_artifact_path_lower', 140000, 'lower(relative_path) = lower(''G3/S1/raw.dat'') '
+                                 'AND storage_root_id = 1'),
+            ('ix_artifact_path_lower', 150000, 'starts_with(lower(relative_path), lower(''G3/S1/'')) '
+                                 'AND storage_root_id = 1'),
+            ('ix_artifact_created', 140000, 'true ORDER BY created_at DESC, artifact_id LIMIT 5'))
+            AS t(index_name, since, condition)
+    LOOP
+        CONTINUE WHEN current_setting('server_version_num')::integer < v.since;
+        v_plan := '';
+        FOR v_line IN EXECUTE 'EXPLAIN (COSTS OFF) SELECT * FROM lab.artifact WHERE ' || v.condition LOOP
+            v_plan := v_plan || v_line || E'\n';
+        END LOOP;
+        PERFORM pg_temp.assert(v_plan ~ (v.index_name || '\M'),
+            format('%s serves %s: %s', v.index_name, v.condition, v_plan));
+    END LOOP;
+END;
+$$;
+ROLLBACK TO SAVEPOINT artifact_indexes;
 
 -- The log is append-only.
 SELECT pg_temp.expect_error('UPDATE lab.artifact_disposition SET note = ''x''', 'append-only log');

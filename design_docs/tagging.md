@@ -217,8 +217,9 @@ add and remove, who and when, with the note.
 ## 7. Filtering
 
 `lab.fn_tag_match(kind, id, all_of, any_of, none_of)` is the single definition
-of filter semantics; the MATLAB getters, the GUI and the MCP server all call it
-rather than re-implementing it. An entity matches when it currently has:
+of filter semantics; no client re-implements it. It answers for one entity;
+`lab.fn_find_by_tags` (below) gives the same answer for all of a kind at once.
+An entity matches when it currently has:
 
 * **every** tag in `all_of`,
 * **at least one** tag in `any_of` (when `any_of` has tokens),
@@ -242,6 +243,11 @@ returns the matching `entity_id`s (text, id order). Untagged entities are
 candidates too, so a `none_of`-only query finds them. For events and artifacts
 `active_only` skips superseded and retracted rows, like the `*_active`
 views; it has no effect on the other kinds. An unknown `kind` raises.
+A query that filters many rows by tags compares its key with this function's
+result, as in the example below: `fn_tag_match` called per row takes seconds
+on a table of 100,000 files, this milliseconds to about a second. It passes
+`active_only => false` and leaves which versions to read to the table it
+selects from.
 
 **Typos in a filter.** `fn_tag_match` treats a token that nothing carries as
 simply unmatched. That is the right rule for matching, but it makes a typo
@@ -264,8 +270,10 @@ SELECT * FROM lab.fn_tag_filter_problems('artifact', ARRAY['stage:raw', 'qc:fial
 -- sorted artifacts about tonotopy that are not marked failed
 SELECT a.*
 FROM lab.artifact_active a
-WHERE lab.fn_tag_match('artifact', a.artifact_id::text,
-                       ARRAY['stage:sorted', 'topic:tonotopy'], NULL, ARRAY['qc:fail']);
+WHERE a.artifact_id IN (
+    SELECT f.entity_id::uuid        -- no cast for 'subject'
+    FROM lab.fn_find_by_tags('artifact', ARRAY['stage:sorted', 'topic:tonotopy'], NULL,
+                             ARRAY['qc:fail'], false) f);
 
 SELECT * FROM lab.fn_find_by_tags('subject', ARRAY['cohort:a']);
 ```
