@@ -2371,7 +2371,8 @@ CREATE TRIGGER trg_verification_repeat_no_truncate
 --     <kind> <id> was corrected by <successor>: <p_what>
 -- (SQLSTATE 23514; clients rely on that beginning). Called with p_kind 'event'
 -- or 'artifact' by trg_variable_value_policy, trg_tag_assignment_policy,
--- lab.fn_tag and trg_event_input_acyclic. A retracted row is not refused: it
+-- lab.fn_tag, trg_event_input_acyclic and, for a new file's producer,
+-- trg_artifact_acyclic. A retracted row is not refused: it
 -- has no successor that would be read in its place.
 --
 -- The lock is the one a correction of the row holds to the end of its
@@ -2427,8 +2428,8 @@ $$;
 -- supersedes are checked too: the new producer must not consume any version
 -- of the file or of anything below it (lineage 'down', which walks every
 -- consumer, retracted or not). A new file without supersedes has no
--- consumers, so it cannot close a loop and takes no lock. The as-recorded
--- graph needs no check here: no edge names the new row yet.
+-- consumers, so it cannot close a loop and takes no provenance lock. The
+-- as-recorded graph needs no check here: no edge names the new row yet.
 --
 -- Both kinds of insert are serialised by one advisory lock held to the end of
 -- the transaction, so two concurrent transactions cannot each add one half of
@@ -2441,12 +2442,22 @@ $$;
 -- shared, and takes it before the provenance lock: a correction holds the row
 -- lock when it copies its edges, which asks for the provenance lock.
 --
+-- So is a new file (no supersedes) that names such an event as its producer: a
+-- correction passes the files of the event on to the new version when it is
+-- written, and one registered afterwards would stay with the version nobody
+-- reads. The one exception is another place of a file the event still has: an
+-- active row of the same bytes that names that event (a file that was
+-- retracted when the event was corrected, and restored since). The row of a
+-- copied or moved file names the producer its row names, whichever version
+-- that is, and lab.fn_check_integrity reports both
+-- (artifact_producer_superseded).
+--
 -- An artifact correction takes, after the provenance lock, the lock per
 -- corrected row that trg_retraction_policy takes (key
 -- 'lab.supersedes:artifact:<id>'), so that a retraction of the row cannot pass
 -- its "not superseded" check while the correction is uncommitted (see
 -- lab.fn_retraction_policy). The order is always: the event's row lock (a
--- correction of it, or shared an edge added to it), this provenance lock, an
+-- correction of it, or shared an edge or a file added to it), this provenance lock, an
 -- artifact correction's row lock, the file lock of trg_artifact_unique_active
 -- (which fires after this trigger: BEFORE triggers fire in name order). A
 -- retraction takes its row lock and nothing after it, so a correction and a
@@ -2457,10 +2468,20 @@ DECLARE
     v_producer uuid;
 BEGIN
     IF TG_TABLE_NAME = 'artifact' THEN
+        PERFORM lab.fn_require_read_committed();
         IF NEW.supersedes IS NULL THEN
+            PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+                concat_ws(':', 'lab.supersedes', 'event', NEW.produced_by_event_id), 0));
+            IF EXISTS (SELECT 1 FROM lab.event s WHERE s.supersedes = NEW.produced_by_event_id)
+               AND NOT EXISTS (SELECT 1 FROM lab.artifact_active a
+                               WHERE a.produced_by_event_id = NEW.produced_by_event_id
+                                 AND a.checksum = lower(btrim(NEW.checksum))) THEN
+                PERFORM lab.fn_require_in_force('event', NEW.produced_by_event_id,
+                    'a file cannot be registered as produced by the version it replaced',
+                    'Register it as a file of the current version (lab.fn_event_current).');
+            END IF;
             RETURN NEW;
         END IF;
-        PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended('lab.event_input', 0));
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.supersedes', 'artifact', NEW.supersedes), 0));
@@ -7147,8 +7168,10 @@ $$;
 -- provenance lock, in the order trg_event_input_acyclic takes them; then the file locks of
 -- trg_artifact_unique_active and trg_artifact_disposition_policy for every
 -- file the record names, sorted by key. The triggers take the same locks again
--- as they fire, which costs nothing. The order holds between calls of this
--- function. A transaction that inserts several lab.artifact rows itself, one
+-- as they fire, which costs nothing (trg_artifact_acyclic also takes, shared,
+-- the row lock of the event a new file names: this record's own, which no
+-- other transaction can see yet, let alone correct). The order holds between
+-- calls of this function and with the corrections, moves and copies below. A transaction that inserts several lab.artifact rows itself, one
 -- statement after the other, holds the first file's lock while it asks for
 -- the next: against a record that names the same files it waits in a circle
 -- when its order is not the sorted one, and PostgreSQL ends one of the two
@@ -7723,6 +7746,689 @@ BEGIN
     RETURN jsonb_build_object('event_id', v_id, 'outcome', 'inserted', 'outputs', v_res,
                               'skipped_inputs', v_skip_in, 'skipped_replaces', v_skip_rep);
 END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Corrections, moves and copies, each written whole
+-- ---------------------------------------------------------------------------
+-- What a client's supersede_event / supersede_artifact (and supersedes= on an
+-- add method), record_artifact_move and record_artifact_copy write, in one
+-- call and so in one transaction. A client checks what needs no database,
+-- calls the function and returns its answer; no rule about what a correction
+-- or a file at a new place takes over is in a client.
+--
+--     SELECT lab.fn_supersede_event('<event_id>', '{"notes": "scale was off"}',
+--                                   '{"weight_g": 71.90}');
+--     SELECT lab.fn_supersede_artifact('<artifact_id>', '{"role": "derived"}');
+--     SELECT lab.fn_record_artifact_move('{"artifact_id": "...", "storage_root_id": 1,
+--         "relative_path": "SUBJ-ID-0123/archive/raw.dat",
+--         "occurred_at": "2027-02-01T09:00:00-05:00"}');
+--
+-- A column that is carried never leaves the database: the new row is an
+-- INSERT ... SELECT from the old one, so it keeps every digit and every
+-- microsecond. A column that is given arrives as JSON and is read from its
+-- text by the column's own type, never through a double.
+--
+-- Errors they raise themselves (nothing is written). The R client has no
+-- SQLSTATE and tells them apart by how the message begins: no other error of
+-- these functions begins like one of these.
+--   CLB02 'the record cannot be stored: '    what was sent is not valid; DETAIL
+--         a JSON array of {"field", "problem"}, all reported together, as
+--         lab.fn_record_event does
+--   CLB05 'no event with id '                nothing to correct
+--   CLB06 'no artifact with id ' / 'no active artifact with id '
+--         nothing to correct / to move or copy
+--   CLB07 'the file at '                     a move or copy: the checksum
+--         observed there is not the artifact's
+--   CLB08 'the file is recorded as gone: '   a move or copy: an active row
+--         describes the bytes at the new place, but its file is replaced,
+--         moved or deleted
+--   CLB09 'no detail row for event '         the event has no detail row
+-- Anything else (only the version in force can be corrected:
+-- uq_event_supersedes; one active row per file; a CHECK) is the constraint's
+-- or trigger's own error.
+--
+-- Locks, always in this order, which is that of lab.fn_record_event and of
+-- the triggers, so that no two writers wait for each other in a circle:
+--   1. the event's row lock ('lab.supersedes:event:<id>'): of the event
+--      corrected; shared, of the event that produced a file moved or copied;
+--   2. the provenance lock ('lab.event_input'): by a correction that carries
+--      edges or files; shared, by a move or copy, so that no artifact is
+--      corrected while it decides which row describes which file;
+--   3. the row locks of the artifacts ('lab.supersedes:artifact:<id>'), by id:
+--      of the files a correction carries; shared, of a move's or copy's rows;
+--   4. the file locks ('lab.artifact:...', 'lab.artifact_disposition:...'),
+--      sorted by key;
+--   5. what the triggers and lab.fn_record_verification take for the one row
+--      they write: of a check, a copy record, a tag, a variable.
+-- What is carried is read after the locks that keep it from changing: an
+-- edge, a tag, a value or a file written to the old version by another
+-- transaction is either committed before and carried, or refused.
+
+-- The members of one JSON object that are columns of p_table, held to the
+-- type of the column: o_clean holds what each column takes, o_problems the
+-- JSON array of {"field", "problem"} for the rest. The names are compared with
+-- the table's columns as data, never put into a statement; one that is in
+-- p_refused is the database's to set. JSON null is NULL for the column with
+-- p_keep_null, else "not given". A jsonb column takes an object, or its JSON
+-- text; a text column the text of any scalar.
+CREATE OR REPLACE FUNCTION lab.fn_record_columns(
+    p_table regclass, p_obj jsonb, p_refused text[], p_keep_null boolean, p_prefix text,
+    OUT o_clean jsonb, OUT o_problems jsonb
+) LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_key     text;
+    v_val     jsonb;
+    v_kind    text;
+    v_out     jsonb;
+    v_problem text;
+BEGIN
+    o_clean := '{}'::jsonb;
+    o_problems := '[]'::jsonb;
+    IF p_obj IS NULL OR p_obj = 'null'::jsonb THEN
+        RETURN;
+    END IF;
+    IF jsonb_typeof(p_obj) <> 'object' THEN
+        o_problems := jsonb_build_array(jsonb_build_object(
+            'field', p_prefix, 'problem', 'must be a JSON object'));
+        RETURN;
+    END IF;
+    FOR v_key, v_val IN SELECT j.key, j.value FROM jsonb_each(p_obj) j ORDER BY j.key COLLATE "C" LOOP
+        v_out := NULL;
+        v_problem := NULL;
+        SELECT format_type(a.atttypid, NULL) INTO v_kind
+        FROM pg_attribute a
+        WHERE a.attrelid = p_table AND a.attname::text = v_key
+          AND a.attnum > 0 AND NOT a.attisdropped;
+        IF NOT FOUND THEN
+            v_problem := format('is not a column of %s', p_table);
+        ELSIF v_key = ANY (p_refused) THEN
+            v_problem := 'is set by the database, not given';
+        ELSIF v_val = 'null'::jsonb THEN
+            IF p_keep_null THEN
+                o_clean := o_clean || jsonb_build_object(v_key, NULL);
+            END IF;
+            CONTINUE;
+        ELSIF v_kind = 'text' THEN
+            v_out := to_jsonb(v_val #>> '{}');
+        ELSIF v_kind = 'boolean' THEN
+            BEGIN
+                IF jsonb_typeof(v_val) IN ('boolean', 'string') THEN
+                    v_out := to_jsonb((v_val #>> '{}')::boolean);
+                END IF;
+            EXCEPTION WHEN data_exception THEN
+                NULL;
+            END;
+            IF v_out IS NULL THEN
+                v_problem := 'must be true or false';
+            END IF;
+        ELSE
+            IF v_kind = 'jsonb' THEN
+                v_kind := 'object';
+                IF jsonb_typeof(v_val) = 'string' THEN
+                    BEGIN
+                        v_val := (v_val #>> '{}')::jsonb;
+                    EXCEPTION WHEN data_exception THEN
+                        NULL;           -- still a string: refused as no object
+                    END;
+                END IF;
+            ELSIF v_kind = 'timestamp with time zone' THEN
+                v_kind := 'timestamptz';
+            END IF;
+            SELECT k.o_value, k.o_problem INTO v_out, v_problem
+            FROM lab.fn_record_value_check(v_kind, v_val) k;
+        END IF;
+        IF v_problem IS NOT NULL THEN
+            o_problems := o_problems || jsonb_build_array(jsonb_build_object(
+                'field', p_prefix || '.' || v_key, 'problem', v_problem));
+        ELSE
+            o_clean := o_clean || jsonb_build_object(v_key, v_out);
+        END IF;
+    END LOOP;
+END;
+$$;
+
+-- Raise CLB02 for the problems of what was sent, if there are any.
+CREATE OR REPLACE FUNCTION lab.fn_record_refuse(p_problems jsonb) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF jsonb_array_length(p_problems) > 0 THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB02',
+            MESSAGE = 'the record cannot be stored: ' ||
+                      (SELECT string_agg(p->>'field' || ': ' || (p->>'problem'), '; ' ORDER BY n)
+                       FROM jsonb_array_elements(p_problems) WITH ORDINALITY e(p, n)),
+            DETAIL  = p_problems::text;
+    END IF;
+END;
+$$;
+
+-- Copy the current tags of a corrected event or artifact onto its successor,
+-- a new row that has none: one 'add' per tag, noted "carried forward from
+-- <old id>", applied by p_by (default: the login's person). A retired tag
+-- cannot be assigned and is left out (o_retired);
+-- lab.fn_check_integrity reports it as tag_not_carried_forward. Both answers
+-- are JSON arrays of tags.
+CREATE OR REPLACE FUNCTION lab.fn_carry_tags(
+    p_kind text, p_old_id uuid, p_new_id uuid, p_by uuid, OUT o_carried jsonb, OUT o_retired jsonb
+) LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    WITH ins AS (
+        INSERT INTO lab.tag_assignment (entity_kind, event_id, artifact_id, tag, op, note, applied_by)
+        SELECT p_kind,
+               CASE WHEN p_kind = 'event'    THEN p_new_id END,
+               CASE WHEN p_kind = 'artifact' THEN p_new_id END,
+               c.tag, 'add', format('carried forward from %s', p_old_id), p_by
+        FROM lab.tag_current c
+        JOIN lab.tag t ON t.tag = c.tag
+        WHERE c.entity_kind = p_kind AND c.entity_id = p_old_id::text AND t.retired_at IS NULL
+        ORDER BY c.tag
+        RETURNING tag, assignment_id
+    )
+    SELECT coalesce(jsonb_agg(ins.tag ORDER BY ins.assignment_id), '[]'::jsonb) INTO o_carried
+    FROM ins;
+    SELECT coalesce(jsonb_agg(c.tag ORDER BY c.tag), '[]'::jsonb) INTO o_retired
+    FROM lab.tag_current c
+    WHERE c.entity_kind = p_kind AND c.entity_id = p_old_id::text AND NOT o_carried ? c.tag;
+END;
+$$;
+
+-- Correct an event: the successor and its detail row, and what the corrected
+-- event passes on to it.
+--   p_event_id       the event to correct
+--   p_event          {column of lab.event: value}
+--   p_detail         {column of lab.<type>_event: value}
+--   p_carry_columns  true: the two objects are changes. Every column they do
+--                    not name is the old row's as stored, and null sets a
+--                    column to NULL. false: they are the whole new record
+--                    (event_type and occurred_at included), as an ordinary
+--                    insert: a column not given, or null, takes its default.
+--   p_carry_inputs   false: the old event's input edges are not copied (they
+--                    were what was wrong)
+--   p_by             the person making the correction: recorded_by of the new
+--                    event unless p_event names one, created_by of the files'
+--                    new rows, applied_by of the tags. NULL: the login's.
+-- p_event may give event_id, an id the caller minted; supersedes and the
+-- stamped recorded_login it may not, nor p_detail an event_id. event_id and
+-- recorded_at are new unless given. The successor takes over, in this order:
+-- the old event's input edges (artifact and role; when and by whom an edge
+-- was recorded is the database's to say); its current tags
+-- (lab.fn_carry_tags); every active artifact it produced, superseded by a row
+-- produced by the new event and filed under the new event's subject and
+-- session where it names one (so a correction that moves the event moves its
+-- files), with that artifact's current tags. Current variables are carried by
+-- trg_event_carry_variables and trg_artifact_carry_variables. The answer:
+--   {event_id, inputs_carried: count, tags_carried: [tag], retired_tags: [tag],
+--    artifacts: [{old_artifact_id, artifact_id, tags_carried, retired_tags}]}
+-- with the files in the order of old_artifact_id. Errors and locks: above.
+CREATE OR REPLACE FUNCTION lab.fn_supersede_event(
+    p_event_id      uuid,
+    p_event         jsonb DEFAULT '{}',
+    p_detail        jsonb DEFAULT '{}',
+    p_carry_columns boolean DEFAULT true,
+    p_carry_inputs  boolean DEFAULT true,
+    p_by            uuid DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_carry    boolean := coalesce(p_carry_columns, true);
+    v_type     text;
+    v_ev       jsonb;
+    v_dt       jsonb := '{}'::jsonb;
+    v_problems jsonb;
+    v_probs    jsonb;
+    v_new      uuid;
+    v_subject  text;
+    v_session  uuid;
+    v_n        integer;
+    v_inputs   integer := 0;
+    v_tags     record;
+    v_id       uuid;
+    v_file     uuid;
+    v_key      text;
+    v_files    jsonb := '[]'::jsonb;
+BEGIN
+    SELECT e.event_type INTO v_type FROM lab.event e WHERE e.event_id = p_event_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB05',
+            MESSAGE = format('no event with id %s', coalesce(p_event_id::text, 'NULL'));
+    END IF;
+
+    -- ---- what was sent, reported together ----------------------------------
+    SELECT m.o_clean, m.o_problems INTO v_ev, v_problems
+    FROM lab.fn_record_columns('lab.event', p_event, ARRAY['supersedes', 'recorded_login'],
+                               v_carry, 'event') m;
+    IF NOT v_carry THEN
+        v_type := v_ev->>'event_type';
+        IF v_type IS NULL OR v_type NOT IN ('birth', 'surgery', 'recording', 'behavior', 'husbandry',
+                                            'endpoint', 'histology', 'analysis', 'observation') THEN
+            v_problems := v_problems || jsonb_build_array(jsonb_build_object(
+                'field', 'event.event_type',
+                'problem', 'must name one of the event types that have a detail table'));
+            v_type := NULL;
+        END IF;
+    END IF;
+    IF v_type IS NOT NULL THEN
+        SELECT m.o_clean, m.o_problems INTO v_dt, v_probs
+        FROM lab.fn_record_columns(format('lab.%I', v_type || '_event')::regclass, p_detail,
+                                   ARRAY['event_id'], v_carry, 'detail') m;
+        v_problems := v_problems || v_probs;
+    END IF;
+    PERFORM lab.fn_record_refuse(v_problems);
+
+    -- ---- the event and its detail row ---------------------------------------
+    PERFORM lab.fn_require_read_committed();
+    PERFORM pg_advisory_xact_lock(hashtextextended(
+        concat_ws(':', 'lab.supersedes', 'event', p_event_id), 0));
+    v_ev := jsonb_build_object('event_id', gen_random_uuid(), 'recorded_at', now(),
+                               'recorded_by', p_by, 'recorded_login', NULL)
+            || CASE WHEN v_carry THEN '{}'::jsonb ELSE '{"attributes": {}}'::jsonb END
+            || v_ev || jsonb_build_object('supersedes', p_event_id);
+    INSERT INTO lab.event
+    SELECT r.* FROM (SELECT 1) one
+    LEFT JOIN lab.event o ON v_carry AND o.event_id = p_event_id
+    CROSS JOIN LATERAL jsonb_populate_record(o, v_ev) r
+    RETURNING event_id, subject_id, session_id INTO v_new, v_subject, v_session;
+
+    -- One static statement per detail table: the old row as stored with the
+    -- changes over it, or a new one with the defaults of the columns that are
+    -- NOT NULL. A member that is no column of the table was refused above.
+    v_dt := CASE WHEN v_carry THEN '{}'::jsonb
+                 ELSE jsonb_build_object('event_type', v_type, 'parameters', '{}'::jsonb,
+                                         'modality', 'ephys') END
+            || v_dt || jsonb_build_object('event_id', v_new);
+    CASE v_type
+        WHEN 'birth' THEN
+            INSERT INTO lab.birth_event
+            SELECT r.* FROM (SELECT 1) one
+            LEFT JOIN lab.birth_event o ON v_carry AND o.event_id = p_event_id
+            CROSS JOIN LATERAL jsonb_populate_record(o, v_dt) r
+            WHERE o.event_id IS NOT NULL OR NOT v_carry;
+        WHEN 'surgery' THEN
+            INSERT INTO lab.surgery_event
+            SELECT r.* FROM (SELECT 1) one
+            LEFT JOIN lab.surgery_event o ON v_carry AND o.event_id = p_event_id
+            CROSS JOIN LATERAL jsonb_populate_record(o, v_dt) r
+            WHERE o.event_id IS NOT NULL OR NOT v_carry;
+        WHEN 'recording' THEN
+            INSERT INTO lab.recording_event
+            SELECT r.* FROM (SELECT 1) one
+            LEFT JOIN lab.recording_event o ON v_carry AND o.event_id = p_event_id
+            CROSS JOIN LATERAL jsonb_populate_record(o, v_dt) r
+            WHERE o.event_id IS NOT NULL OR NOT v_carry;
+        WHEN 'behavior' THEN
+            INSERT INTO lab.behavior_event
+            SELECT r.* FROM (SELECT 1) one
+            LEFT JOIN lab.behavior_event o ON v_carry AND o.event_id = p_event_id
+            CROSS JOIN LATERAL jsonb_populate_record(o, v_dt) r
+            WHERE o.event_id IS NOT NULL OR NOT v_carry;
+        WHEN 'husbandry' THEN
+            INSERT INTO lab.husbandry_event
+            SELECT r.* FROM (SELECT 1) one
+            LEFT JOIN lab.husbandry_event o ON v_carry AND o.event_id = p_event_id
+            CROSS JOIN LATERAL jsonb_populate_record(o, v_dt) r
+            WHERE o.event_id IS NOT NULL OR NOT v_carry;
+        WHEN 'endpoint' THEN
+            INSERT INTO lab.endpoint_event
+            SELECT r.* FROM (SELECT 1) one
+            LEFT JOIN lab.endpoint_event o ON v_carry AND o.event_id = p_event_id
+            CROSS JOIN LATERAL jsonb_populate_record(o, v_dt) r
+            WHERE o.event_id IS NOT NULL OR NOT v_carry;
+        WHEN 'histology' THEN
+            INSERT INTO lab.histology_event
+            SELECT r.* FROM (SELECT 1) one
+            LEFT JOIN lab.histology_event o ON v_carry AND o.event_id = p_event_id
+            CROSS JOIN LATERAL jsonb_populate_record(o, v_dt) r
+            WHERE o.event_id IS NOT NULL OR NOT v_carry;
+        WHEN 'analysis' THEN
+            INSERT INTO lab.analysis_event
+            SELECT r.* FROM (SELECT 1) one
+            LEFT JOIN lab.analysis_event o ON v_carry AND o.event_id = p_event_id
+            CROSS JOIN LATERAL jsonb_populate_record(o, v_dt) r
+            WHERE o.event_id IS NOT NULL OR NOT v_carry;
+        WHEN 'observation' THEN
+            INSERT INTO lab.observation_event
+            SELECT r.* FROM (SELECT 1) one
+            LEFT JOIN lab.observation_event o ON v_carry AND o.event_id = p_event_id
+            CROSS JOIN LATERAL jsonb_populate_record(o, v_dt) r
+            WHERE o.event_id IS NOT NULL OR NOT v_carry;
+        ELSE
+            RAISE EXCEPTION 'lab.fn_supersede_event is not defined for event type %', v_type;
+    END CASE;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n = 0 THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB09',
+            MESSAGE = format('no detail row for event %s (type %s): it cannot be corrected',
+                             p_event_id, v_type);
+    END IF;
+
+    -- ---- what it takes over -------------------------------------------------
+    IF coalesce(p_carry_inputs, true) THEN
+        INSERT INTO lab.event_input (event_id, artifact_id, role)
+        SELECT v_new, ei.artifact_id, ei.role
+        FROM lab.event_input ei WHERE ei.event_id = p_event_id
+        ORDER BY ei.artifact_id;
+        GET DIAGNOSTICS v_inputs = ROW_COUNT;
+    END IF;
+    SELECT t.o_carried, t.o_retired INTO v_tags
+    FROM lab.fn_carry_tags('event', p_event_id, v_new, p_by) t;
+
+    IF EXISTS (SELECT 1 FROM lab.artifact_active a WHERE a.produced_by_event_id = p_event_id) THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('lab.event_input', 0));
+        FOR v_id IN SELECT a.artifact_id FROM lab.artifact_active a
+                    WHERE a.produced_by_event_id = p_event_id ORDER BY a.artifact_id LOOP
+            PERFORM pg_advisory_xact_lock(hashtextextended(
+                concat_ws(':', 'lab.supersedes', 'artifact', v_id), 0));
+        END LOOP;
+        FOR v_key IN SELECT f.k FROM (
+                         SELECT concat_ws(':', 'lab.artifact', a.storage_root_id, a.relative_path,
+                                          a.checksum) AS k
+                         FROM lab.artifact_active a WHERE a.produced_by_event_id = p_event_id) f
+                     ORDER BY f.k COLLATE "C" LOOP
+            PERFORM pg_advisory_xact_lock(hashtextextended(v_key, 0));
+        END LOOP;
+        -- Read once more: one retracted before its lock was held is not carried.
+        FOR v_id IN SELECT a.artifact_id FROM lab.artifact_active a
+                    WHERE a.produced_by_event_id = p_event_id ORDER BY a.artifact_id LOOP
+            INSERT INTO lab.artifact
+            SELECT r.* FROM lab.artifact o
+            CROSS JOIN LATERAL jsonb_populate_record(o, jsonb_build_object(
+                'artifact_id', gen_random_uuid(), 'produced_by_event_id', v_new,
+                'subject_id', coalesce(v_subject, o.subject_id),
+                'session_id', coalesce(v_session, o.session_id),
+                'supersedes', o.artifact_id, 'created_at', now(), 'created_by', p_by,
+                'created_login', NULL)) r
+            WHERE o.artifact_id = v_id
+            RETURNING artifact_id INTO v_file;
+            v_files := v_files || (
+                SELECT jsonb_build_array(jsonb_build_object(
+                    'old_artifact_id', v_id, 'artifact_id', v_file,
+                    'tags_carried', t.o_carried, 'retired_tags', t.o_retired))
+                FROM lab.fn_carry_tags('artifact', v_id, v_file, p_by) t);
+        END LOOP;
+    END IF;
+    RETURN jsonb_build_object('event_id', v_new, 'inputs_carried', v_inputs,
+                              'tags_carried', v_tags.o_carried, 'retired_tags', v_tags.o_retired,
+                              'artifacts', v_files);
+END;
+$$;
+
+-- Correct an artifact: the successor row, with the current tags of the row it
+-- replaces (its variables are carried by trg_artifact_carry_variables).
+-- p_columns is {column of lab.artifact: value}; p_carry_columns and p_by as in
+-- lab.fn_supersede_event (p_by: created_by unless p_columns names one, and
+-- applied_by of the tags). artifact_id and created_at are new unless given;
+-- supersedes and the stamped created_login may not be given. It may describe
+-- the same file or another. The answer: {artifact_id, tags_carried: [tag],
+-- retired_tags: [tag]}. The triggers take the locks, in the order above: the
+-- provenance lock, the corrected row's, the file's.
+CREATE OR REPLACE FUNCTION lab.fn_supersede_artifact(
+    p_artifact_id   uuid,
+    p_columns       jsonb DEFAULT '{}',
+    p_carry_columns boolean DEFAULT true,
+    p_by            uuid DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_carry    boolean := coalesce(p_carry_columns, true);
+    v_row      jsonb;
+    v_problems jsonb;
+    v_new      uuid;
+BEGIN
+    PERFORM 1 FROM lab.artifact a WHERE a.artifact_id = p_artifact_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB06',
+            MESSAGE = format('no artifact with id %s', coalesce(p_artifact_id::text, 'NULL'));
+    END IF;
+    SELECT m.o_clean, m.o_problems INTO v_row, v_problems
+    FROM lab.fn_record_columns('lab.artifact', p_columns, ARRAY['supersedes', 'created_login'],
+                               v_carry, 'artifact') m;
+    PERFORM lab.fn_record_refuse(v_problems);
+
+    v_row := jsonb_build_object('artifact_id', gen_random_uuid(), 'created_at', now(),
+                                'created_by', p_by, 'created_login', NULL)
+             || CASE WHEN v_carry THEN '{}'::jsonb
+                     ELSE '{"checksum_algo": "sha256", "attributes": {}}'::jsonb END
+             || v_row || jsonb_build_object('supersedes', p_artifact_id);
+    INSERT INTO lab.artifact
+    SELECT r.* FROM (SELECT 1) one
+    LEFT JOIN lab.artifact o ON v_carry AND o.artifact_id = p_artifact_id
+    CROSS JOIN LATERAL jsonb_populate_record(o, v_row) r
+    RETURNING artifact_id INTO v_new;
+    RETURN (SELECT jsonb_build_object('artifact_id', v_new, 'tags_carried', t.o_carried,
+                                      'retired_tags', t.o_retired)
+            FROM lab.fn_carry_tags('artifact', p_artifact_id, v_new, p_by) t);
+END;
+$$;
+
+-- An artifact's file at another place, with the same bytes: moved there
+-- (p_what 'move') or copied there and kept ('copy'). What
+-- lab.fn_record_artifact_move and lab.fn_record_artifact_copy, below, do; call
+-- those.
+CREATE OR REPLACE FUNCTION lab.fn_record_artifact_place(p_what text, p_record jsonb) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_move       boolean := p_what = 'move';
+    v_id_name    text := CASE WHEN v_move THEN 'artifact_id' ELSE 'source_artifact_id' END;
+    v_rec        jsonb;
+    v_problems   jsonb;
+    v_old        lab.artifact%ROWTYPE;
+    v_root       smallint;
+    v_path       text;
+    v_observed   text;
+    v_by         uuid;
+    v_there      uuid;
+    v_id         uuid;
+    v_key        text;
+    v_registered boolean := false;
+    v_check      bigint;
+    v_log        bigint;
+    v_t          record;
+    v_tags       jsonb := '[]'::jsonb;
+    v_not        jsonb := '[]'::jsonb;
+    v_n          integer;
+BEGIN
+    SELECT m.o_clean, m.o_problems INTO v_rec, v_problems
+    FROM lab.fn_record_members(p_record, jsonb_build_array(
+        jsonb_build_array(v_id_name, 'uuid', true),
+        jsonb_build_array('storage_root_id', 'smallint', true),
+        jsonb_build_array('relative_path', 'text', true),
+        jsonb_build_array('observed_checksum', 'text', false),
+        jsonb_build_array('verified_at', 'timestamptz', false),
+        jsonb_build_array('note', 'text', false),
+        jsonb_build_array('recorded_by', 'uuid', false))
+        || CASE WHEN v_move THEN '[["occurred_at", "timestamptz", true]]'::jsonb
+                ELSE '[]'::jsonb END, '') m;
+    IF jsonb_typeof(p_record) = 'object'
+       AND (coalesce(p_record->'observed_checksum', 'null') = 'null'::jsonb)
+           <> (coalesce(p_record->'verified_at', 'null') = 'null'::jsonb) THEN
+        v_problems := v_problems || jsonb_build_array(jsonb_build_object(
+            'field', 'verified_at',
+            'problem', 'is given with observed_checksum, and only with it: when the checksum '
+                       'was computed'));
+    END IF;
+    PERFORM lab.fn_record_refuse(v_problems);
+    v_root     := (v_rec->>'storage_root_id')::smallint;
+    v_path     := lab.fn_normalized_path(v_rec->>'relative_path');
+    v_observed := lower(btrim(v_rec->>'observed_checksum'));
+    v_by       := (v_rec->>'recorded_by')::uuid;
+
+    -- ---- the locks; what a row says of its file never changes ---------------
+    SELECT * INTO v_old FROM lab.artifact a WHERE a.artifact_id = (v_rec->>v_id_name)::uuid;
+    IF FOUND THEN
+        PERFORM lab.fn_require_read_committed();
+        PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+            concat_ws(':', 'lab.supersedes', 'event', v_old.produced_by_event_id), 0));
+        PERFORM pg_advisory_xact_lock_shared(hashtextextended('lab.event_input', 0));
+        FOR v_id IN SELECT a.artifact_id FROM lab.artifact_active a
+                    WHERE a.artifact_id = v_old.artifact_id
+                       OR (a.storage_root_id = v_root AND a.relative_path = v_path
+                           AND a.checksum = v_old.checksum)
+                    ORDER BY a.artifact_id LOOP
+            PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+                concat_ws(':', 'lab.supersedes', 'artifact', v_id), 0));
+        END LOOP;
+        FOR v_key IN SELECT k FROM unnest(ARRAY[
+                         concat_ws(':', 'lab.artifact', v_root, v_path, v_old.checksum),
+                         concat_ws(':', 'lab.artifact_disposition', v_root, v_path, v_old.checksum),
+                         concat_ws(':', 'lab.artifact_disposition', v_old.storage_root_id,
+                                   v_old.relative_path, v_old.checksum)]) k
+                     ORDER BY k COLLATE "C" LOOP
+            PERFORM pg_advisory_xact_lock(hashtextextended(v_key, 0));
+        END LOOP;
+    END IF;
+
+    PERFORM 1 FROM lab.artifact_active a WHERE a.artifact_id = v_old.artifact_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB06',
+            MESSAGE = format('no active artifact with id %s: a %s is recorded against the '
+                             'current row', v_rec->>v_id_name, p_what);
+    END IF;
+    IF v_old.storage_root_id = v_root AND v_old.relative_path = v_path THEN
+        PERFORM lab.fn_record_refuse(jsonb_build_array(jsonb_build_object(
+            'field', 'relative_path',
+            'problem', format(CASE WHEN v_move
+                                   THEN '%s is the path artifact %s already has: a move is to '
+                                        'another path'
+                                   ELSE '%s is the place of artifact %s itself: a copy is at '
+                                        'another path' END,
+                              v_rec->>'relative_path', v_old.artifact_id))));
+    END IF;
+    IF v_observed <> v_old.checksum THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB07',
+            MESSAGE = format('the file at %s has checksum %s, not the %s of artifact %s: it is '
+                             'not the same bytes, so it is not %s', v_rec->>'relative_path',
+                             v_observed, v_old.checksum, v_old.artifact_id,
+                             CASE WHEN v_move THEN 'where that file moved'
+                                  ELSE 'a copy of that file' END);
+    END IF;
+
+    -- ---- 1. the row of the bytes at the new place ---------------------------
+    SELECT a.artifact_id INTO v_there FROM lab.artifact_active a
+    WHERE a.storage_root_id = v_root AND a.relative_path = v_path AND a.checksum = v_old.checksum
+    ORDER BY a.created_at DESC, a.artifact_id LIMIT 1;
+    IF NOT FOUND THEN
+        INSERT INTO lab.artifact
+        SELECT r.* FROM lab.artifact o
+        CROSS JOIN LATERAL jsonb_populate_record(o, jsonb_build_object(
+            'artifact_id', gen_random_uuid(), 'storage_root_id', v_root, 'relative_path', v_path,
+            'supersedes', NULL, 'created_at', now(), 'created_by', v_by, 'created_login', NULL)) r
+        WHERE o.artifact_id = v_old.artifact_id
+        RETURNING artifact_id INTO v_there;
+        v_registered := true;
+    ELSIF NOT EXISTS (SELECT 1 FROM lab.artifact_present a WHERE a.artifact_id = v_there) THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB08',
+            MESSAGE = format('the file is recorded as gone: artifact %s describes these bytes at '
+                             '%s, but its file is recorded as replaced, moved or deleted. Record '
+                             'it ''restored'' first, then the %s', v_there, v_path, p_what);
+    END IF;
+
+    -- ---- 2. the check of them the caller made -------------------------------
+    IF v_observed IS NOT NULL THEN
+        SELECT c.verification_id INTO v_check
+        FROM lab.fn_record_verification(v_there, 'ok', v_observed,
+                                        (v_rec->>'verified_at')::timestamptz, v_by) c;
+    END IF;
+
+    -- ---- 3. what happened ---------------------------------------------------
+    IF v_move THEN
+        INSERT INTO lab.artifact_disposition (artifact_id, disposition, successor_artifact_id,
+                                              occurred_at, note, recorded_by)
+        VALUES (v_old.artifact_id, 'moved', v_there, (v_rec->>'occurred_at')::timestamptz,
+                v_rec->>'note', v_by)
+        RETURNING disposition_id INTO v_log;
+    ELSE
+        INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id, note, recorded_by)
+        VALUES (v_there, v_old.artifact_id, v_rec->>'note', v_by)
+        RETURNING copy_id INTO v_log;
+    END IF;
+
+    -- ---- 4. the old row's tags and variables, overwriting nothing -----------
+    FOR v_t IN
+        SELECT c.tag, t.retired_at IS NOT NULL AS retired,
+               (SELECT string_agg(n.tag, ', ' ORDER BY n.tag) FROM lab.tag_current n
+                WHERE ns.cardinality = 'single' AND n.entity_kind = 'artifact'
+                  AND n.entity_id = v_there::text AND n.namespace = c.namespace) AS other
+        FROM lab.tag_current c
+        JOIN lab.tag t ON t.tag = c.tag
+        JOIN lab.tag_namespace ns ON ns.namespace = t.namespace
+        WHERE c.entity_kind = 'artifact' AND c.entity_id = v_old.artifact_id::text
+          AND NOT EXISTS (SELECT 1 FROM lab.tag_current n
+                          WHERE n.entity_kind = 'artifact' AND n.entity_id = v_there::text
+                            AND n.tag = c.tag)
+        ORDER BY c.tag
+    LOOP
+        IF v_t.retired THEN
+            v_not := v_not || to_jsonb(format(
+                'tag %s: it is retired, and a retired tag cannot be assigned', v_t.tag));
+        ELSIF v_t.other IS NOT NULL THEN
+            v_not := v_not || to_jsonb(format(
+                'tag %s: the row at the new place has %s in that single-valued namespace',
+                v_t.tag, v_t.other));
+        ELSE
+            PERFORM lab.fn_tag('artifact', v_there::text, v_t.tag, 'add',
+                               format('carried forward from %s', v_old.artifact_id), v_by);
+            v_tags := v_tags || to_jsonb(v_t.tag);
+        END IF;
+    END LOOP;
+    v_not := v_not || coalesce((
+        SELECT jsonb_agg(format('variable %s: the row at the new place has %s (kept), not %s',
+                                s.variable, n.value, s.value) ORDER BY s.variable)
+        FROM lab.variable_current s
+        JOIN lab.variable_current n ON n.entity_kind = 'artifact' AND n.entity_id = v_there::text
+                                   AND n.variable = s.variable
+        WHERE s.entity_kind = 'artifact' AND s.entity_id = v_old.artifact_id::text
+          AND n.value IS DISTINCT FROM s.value), '[]'::jsonb);
+    v_n := lab.fn_carry_variables('artifact', v_old.artifact_id, v_there, true);
+
+    RETURN jsonb_build_object(
+               CASE WHEN v_move THEN 'successor_artifact_id' ELSE 'copy_artifact_id' END, v_there,
+               CASE WHEN v_move THEN 'disposition_id' ELSE 'copy_id' END, v_log,
+               'registered', v_registered, 'verification_id', v_check, 'tags_carried', v_tags,
+               'variables_carried', v_n, 'not_carried', v_not);
+END;
+$$;
+
+-- Record that an artifact's file is now at another path, with the same bytes.
+-- p_record: {artifact_id, storage_root_id, relative_path, occurred_at (when it
+-- moved), and optionally observed_checksum with verified_at (the check the
+-- caller made of the file at the new path), note, recorded_by (default: the
+-- login's person; also created_by, verified_by and applied_by of what is
+-- written)}. A time states its offset. In one transaction:
+--   1. The row of the file at its new path: an active one that describes it
+--      there (the same root, path and checksum) if its file is present, else a
+--      new one, the row of artifact_id as stored but for its place, producing
+--      event included. It is not a correction of the old row.
+--   2. With observed_checksum: an 'ok' check of that row
+--      (lab.fn_record_verification).
+--   3. A 'moved' disposition of the old file, successor that row.
+--   4. The old row's current tags and variables, onto that row. Nothing it has
+--      is overwritten: a tag of a single-valued namespace in which it has
+--      another, a retired tag and a variable it has with another value are
+--      left out, and listed in not_carried, one sentence each.
+-- The answer: {successor_artifact_id, registered (step 1 made the row),
+-- verification_id (null: no check), disposition_id, tags_carried: [tag],
+-- variables_carried: count, not_carried: [text]}.
+CREATE OR REPLACE FUNCTION lab.fn_record_artifact_move(p_record jsonb) RETURNS jsonb
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+    SELECT lab.fn_record_artifact_place('move', p_record);
+$$;
+
+-- Record a copy of an artifact's file, kept beside it: as
+-- lab.fn_record_artifact_move, but p_record names the row copied from as
+-- source_artifact_id and has no occurred_at, step 3 is one lab.artifact_copy
+-- row, and the source's row and file stay as they are. The answer has
+-- copy_artifact_id and copy_id in place of successor_artifact_id and
+-- disposition_id.
+CREATE OR REPLACE FUNCTION lab.fn_record_artifact_copy(p_record jsonb) RETURNS jsonb
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+    SELECT lab.fn_record_artifact_place('copy', p_record);
 $$;
 
 -- Change the note of an entry without correcting it: the note is the entry's
