@@ -156,7 +156,7 @@ FROM lab.storage_root WHERE name = 'nas-rig3';
 |---|---|---|
 | `storage_root_id` | The root the directory lies under. | required |
 | `relative_path` | The directory, relative to the root. Stored in one spelling (`lab.fn_normalized_path`): `\` is read as `/`, and `.` segments, `//` and a trailing `/` are removed (`a/./b/` is `a/b`). A `..` segment, an absolute path or a drive letter is refused, and so is an empty path: the root itself cannot be listed, list its folders. | required |
-| `layout` | Which module reads it: `epsych`, `intan` or `openephys` (§12). | required |
+| `layout` | Which module reads it: `epsych` or `intan`, or `openephys` once the owner has enabled it (§12.3). | required |
 | `rig` | Recorded on the sessions registered from it. | none |
 | `pair_with` | Another directory on the **same root** whose files belong with this one's. Set it on the Intan directory, naming the ePsych directory (§6.5). Both must have the same `time_zone`. | none |
 | `time_zone` | The zone of the wall-clock times in the file names, and of the window. A name from `pg_timezone_names`, spelled as it is there (`America/New_York`), not an abbreviation or an offset. | required |
@@ -281,7 +281,7 @@ directory that is missing, empty or not listed completely: the run is
 |---|---|
 | A file whose name a layout recognises, not yet registered | Its **start**: for a `.mat` file the beginning of each variable, for an `.rhd` (an `info.rhd` too) its header, for a `.ts` its first packets, for a `.continuous` its 1024-byte header and the sample count of its first and last record, for a `.nwb` its first 8 bytes; a `structure.oebin` is read whole. This is how the content check is made. Files whose size alone is checked (`time.dat`, `amplifier.dat`, `amp-*.dat`, `continuous.dat`) are not opened. |
 | A registered file whose size and modification time are as the memory says, whose artifact is still active and present | **Nothing**, when the cache holds its header (§11). Without a cache entry its start is read again, as for a new file. |
-| A file of a stable group, in `register` mode, not yet registered | **All of it**, once: SHA-256 in 4 MiB chunks (and the MD5 as well, when another client registered a file at that path with an MD5 checksum). Its size and modification time are checked before, during and after the read. An ePsych `.mat` file is read a second time for a structural check: every variable is walked to its end, nested matrices included, and a compressed one is inflated. A damaged file holds its group, and only held rows are written for it. |
+| A file of a stable group, in `register` mode, not yet registered | **All of it**, once: SHA-256 in 4 MiB chunks (and the MD5 as well, when another client registered a file at that path with an MD5 checksum). Its size and modification time are checked before, during and after the read, and those of every file of the group once more when the last one was read, immediately before the group is written. An ePsych `.mat` file is read a second time for a structural check: every variable is walked to its end, nested matrices included, and a compressed one is inflated. A damaged file holds its group, and only held rows are written for it. |
 | A file held after it was read to its end | Not read again while it and every other unregistered file of its group keep their size and modification time: the hold stands until a person acts or a file of the group is added, changed or gone. |
 
 A registered file whose size or modification time changed is treated like a
@@ -293,7 +293,8 @@ checksum is compared by its MD5; one registered with a BLAKE3 checksum cannot
 be compared, and is held `checksum_unsupported` before it is read.
 
 A file that is not what the listing said when it is read (its size or
-modification time differs before, during or after the read, or it is gone)
+modification time differs before, during or after the read, or by the time
+the last file of its group was read, or it is gone)
 is not registered, and neither is its group. Its memory row (none, when the
 file is gone) is `pending` with the reason code `changed_during_scan` and a
 sentence giving both states; this is not a hold. The group is looked at again
@@ -494,7 +495,9 @@ Nothing inside a file names the subject: the tool does not read
 Names carry lab wall-clock time. The tool sends that text with the
 directory's `time_zone` and PostgreSQL converts it. A time that does not
 exist in the zone (skipped by a daylight-saving change) or occurs twice is
-held, never converted by guessing. A file known by its date only gets
+held, never converted by guessing. So is one whose start or end is not at or
+after 1990-01-01 and before 2200-01-01 (UTC), the times the database accepts
+(`time_out_of_range`). A file known by its date only gets
 `occurred_at` of 12:00 on that date, with `occurred_precision: "day"` in the
 event's attributes.
 
@@ -519,12 +522,19 @@ with that reader's "bad file" code (`mat_corrupt`, `rhd_bad_header`,
 the directory is searched as usual. Such a hold is not kept in the header
 cache, so a later version of the tool that reads the file reads it again.
 
+A reason may quote the file (a variable's name, a stream's folder). What a
+database text cannot hold or a report should not is written visibly there: a
+control character or a byte that is not UTF-8 as `\xNN`, a lone surrogate as
+`\uNNNN`. Only what is told is written so; a path or a value that cannot be
+stored as it is holds its file, and is never stored under another spelling.
+
 | Code | Why | What resolves it |
 |---|---|---|
 | **Any layout** | | |
 | `symbolic_link` | A symbolic link, junction or reparse point. Never followed. | Replace it by the real file or folder on the NAS. |
 | `not_a_regular_file` | Neither a regular file nor a folder (device, FIFO, socket). | Remove it on the NAS. |
-| `path_not_storable` | The path is not UTF-8, holds a backslash or a control character, has white space at the end of a name, a name that ends in a period (`REV-1.`, which Windows opens as `REV-1`), or holds a character outside printable ASCII (`é`, a no-break space) or one of `< > : " \| ? *`. No memory row can name it, so none is written: the file is told in the report (action `not_storable`) and in the run's `details.not_storable`, and its group is held. | Rename it on the NAS. |
+| `path_not_storable` | The path is not UTF-8, holds a backslash or a control character, has white space at the end of a name, a name that ends in a period (`REV-1.`, which Windows opens as `REV-1`), or holds a character outside printable ASCII (`é`, a no-break space) or one of `< > : " \| ? *`. No memory row can name it, so none is written: the file is told in the report (action `not_storable`) and in the run's `details.not_storable`, and the group it belongs to is held. | Rename it on the NAS. |
+| `mtime_not_storable` | The file's modification time is outside the years 1677 to 2262, which is all the scan memory's column (nanoseconds since 1970, a `bigint`) can hold: a damaged timestamp, or a Windows one of zero (1601). As for `path_not_storable` no memory row is written: the file is told in the report (`not_storable`) and in `details.not_storable`, and its group is held. | Set the file's time on the NAS. |
 | `unreadable_file` | The file could not be opened or read. Not kept in the header cache: tried again at every run. | Fix the permission or the lock; nothing else is needed. |
 | `changed_during_scan` | Its size or modification time changed between the listing and reading its start, or (as a `pending` row, not a hold) between the listing and reading it to its end (§6.2). | Wait; it is looked at again at the next run, and the wait starts again (§6.3). |
 | `zero_byte` | The file holds zero bytes. Held alone; the rest of its group is registered. | The file is written; it is then added to its event. |
@@ -553,6 +563,7 @@ cache, so a later version of the tool that reads the file reads it again.
 | **Intan and Open Ephys groups** | | |
 | `not_in_recording_folder` | A file directly in a subject folder. | Move it. |
 | `unrecognised_folder` | A folder whose name is not the layout's recording folder name (`intan`: `<name>_<yyMMdd>_<HHmmss>`; `openephys`: `[<text>_]<yyyy-MM-dd_HH-mm-ss>[_<text>]`). | Rename it. |
+| `not_acquisition_output` | A file in a recording folder, at any depth, that the acquisition system does not write there (§12.2, §12.3): a spike sorter's output, a manifest, typed notes. It is no part of the recording: it never holds the recording's own files, nor restarts their wait, and `scan` never offers to register it. A file that another client registered at its path is not held: nothing is left to decide. | A person registers it, for example as an output of the analysis that wrote it; or it stays held. |
 | **Intan groups** | | |
 | `recording_folder_without_rhd` | A recording-named folder with no `.rhd` directly in it. Still takes part in pairing. | It is registered once an `.rhd` arrives. |
 | `rhd_in_subfolder` | An `.rhd` in a subfolder of a recording folder. | Move it. |
@@ -568,7 +579,7 @@ cache, so a later version of the tool that reads the file reads it again.
 | `rhd_bad_magic`, `rhd_truncated`, `rhd_bad_header`, `rhd_partial_block` | An `.rhd` that is not one, ends inside its header, holds a value the reader will not accept (a sample rate RHX does not offer; in a version 3 file, a signal group whose amplifier-channel count differs from its channel records), or is not a whole number of data blocks. Holds the whole recording. | Copy the recording again. |
 | `rhd_header_mismatch` | The `.rhd` files of one recording disagree on sample rate or channel count. | A person looks at the recording. |
 | `rhd_no_amplifier_channels` | The header (or `info.rhd`) has no enabled amplifier channel. | None in the tool. |
-| `rhd_duration_inexact` | The duration has no exact decimal value. At 30 kS/s and 15 kS/s most recordings have none (§13). | None in the tool. |
+| `rhd_duration_inexact` | Retired: nothing produces it any more (the recording is registered with the duration left empty, §12.2). | — |
 | **Open Ephys groups** | | |
 | `openephys_no_data` | A recording folder with no `structure.oebin`, `.continuous` or `.nwb` file. | It is registered once a data file arrives. |
 | `openephys_oebin_bad` | A `structure.oebin` that is not UTF-8 JSON, is over 16 MiB, or names a stream without a usable folder name, a positive rate (at most 10^12 Hz and at least 10^-6 Hz, written with at most 32 digits) or a channel, with a `num_channels` that disagrees, or twice. | Copy the recording again, or a person looks at it. |
@@ -601,13 +612,17 @@ cache, so a later version of the tool that reads the file reads it again.
 | `duplicate_content` | The group's raw files, or some of them, hold bytes this tool registered already under another name. | A person looks at the paths named in the reason. |
 | `session_conflict` | The session the group needs cannot be used: another session holds its label or path, or belongs to another subject, or (a paired session) the session of its recording does not exist or has none. For a session of another client with the folder's label this is decided after the files are read, and only when they are not a copy of that session's files. | A person relabels or moves the other session, then `scan` and `apply`. |
 | `local_time_nonexistent`, `local_time_ambiguous` | The name's wall-clock time does not exist in the zone, or occurs twice (§6.6). | A person decides the time. |
+| `time_out_of_range` | The recording or session starts, or ends (its start plus its duration), outside the times the database accepts: from 1990-01-01 up to, not including, 2200-01-01, UTC. Held before anything is read to its end; the reason gives the time. | Correct the folder's name; for a duration from a damaged header, copy the recording again. |
 | `group_too_large` | The group has more than 2000 files (`engine.MAX_GROUP_FILES`). One transaction takes an advisory lock per file, and more would fail with "out of shared memory" at PostgreSQL's default `max_locks_per_transaction` of 64 with `max_connections` 100. It is held before anything is read. | A person registers it in parts, or raises `max_locks_per_transaction`. |
 | `checksum_unsupported` | A file is registered at this path with a checksum algorithm this tool cannot compute (BLAKE3; it compares SHA-256 and MD5). | A person compares the file. |
 
 Not held, only reported: an empty folder (`empty_folder`), the files under a
 folder an override skips (`override_skip`), names ignored on purpose
 (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `@eaDir`, `#recycle`, `_gsdata_`,
-names that start with `~$`, in any letter case, and the root marker) and
+names that start with `~$`, in any letter case, the root marker, and a file
+named `.<name>.caraslabdb-partial-<8 hexadecimal digits>`: the hidden name
+under which the MATLAB app writes a copy until it is verified, left when that
+copy was cut off) and
 registered files that are not in the listing (`missing`: recording a deletion
 is a person's decision, `lab.artifact_disposition`). The code
 `not_a_subject_folder` is retired: nothing produces it any more
@@ -684,7 +699,7 @@ the listing). The CSV has one row per line of that, with these columns:
 | Column | Meaning |
 |---|---|
 | `what` | `file`, `group` or `directory` |
-| `action` | For a file: the row written (`pending`, `held`, `cleared`, `registered`, `known`), `missing`, or `not_storable` (a path the database cannot store: nothing is recorded, its group is held). For a group: `registered`, `would_register` (stable; `report` mode or `--dry-run`), `waiting`, `held`, `would_correct`, `changed` (a file changed while it was read) or `error`. For a directory: `failed` or `unreachable`. |
+| `action` | For a file: the row written (`pending`, `held`, `cleared`, `registered`, `known`), `missing`, or `not_storable` (a path or a modification time the database cannot store: nothing is recorded, its group is held). For a group: `registered`, `would_register` (stable; `report` mode or `--dry-run`), `waiting`, `held`, `would_correct`, `changed` (a file changed while it was read) or `error`. For a directory: `failed` or `unreachable`. |
 | `root`, `path` | The storage root's name and the path under it (a group's folder or base path). |
 | `group_key` | The group the file belongs to. |
 | `reason_code`, `detail` | Why it is held, and the sentence for people. |
@@ -703,7 +718,7 @@ undo anything: what was applied stands, and `apply` exits 1.
 
 The result row of every run (`lab.scan_run_result`) holds the counts as
 columns and the rest in `details`: `totals` (the files now, by state, and
-`not_storable`: listed files whose path no row can name),
+`not_storable`: listed files whose path or modification time no row can hold),
 `files_opened` and `files_read` (files opened for their start, files read to
 their end), `files_repointed`, and lists with `count`, `digest` and the first
 50 entries (`missing`, `not_storable` (paths as told: bytes of a name that
@@ -1031,7 +1046,8 @@ Delete the file at any time.
 
 A layout is a module of the tool that turns a directory tree into **groups**
 (one session and one event each, with its files). `lab.scan_layout` lists
-the layouts the tool implements: `epsych`, `intan` and `openephys`. The
+the layouts a directory may be given: `epsych` and `intan`. The tool also
+implements `openephys`, which the owner enables (§12.3). The
 walker lists the tree; a layout only interprets the listing. TDT Synapse
 tanks have no layout yet: the lab's TDT folders have not been profiled.
 
@@ -1092,24 +1108,49 @@ digital inputs and outputs, filtered or spike outputs) are registered with
 the recording and their sizes are not checked. The values inside `time.dat`
 are not read.
 
-- **Every** file in the folder, recursively, belongs to the recording: one
-  session, one `recording` event, and one artifact per file, role `raw`,
-  attributes `{"kind": "raw", "reader": "intan"}` plus `source_mtime`.
-  `settings.xml` and a `_manifest.json` written later by a lab tool are
-  included. A zero-byte file other than an `.rhd` is held alone.
+- **What RHX writes** into the folder is the recording: one session, one
+  `recording` event, and one artifact per file, role `raw`, attributes
+  `{"kind": "raw", "reader": "intan"}` plus `source_mtime`. These are, by
+  name (compared without regard to letter case) and directly in the folder:
+  the `.rhd` files, `settings.xml`, the live notes
+  `notes_<yyMMdd>_<HHmmss>.txt`, and, when an `info.rhd` is there (or no
+  `.rhd` at all yet), the `.dat` files of the split formats: `time`,
+  `amplifier`, `lowpass`, `highpass`, `spike`, `auxiliary`, `supply`,
+  `analogin`, `analogout`, `digitalin` and `digitalout`, or
+  `amp-`, `low-`, `high-`, `spike-`, `aux-`, `vdd-` and `board-` with the
+  channel's name. (The names are those of RHX's source,
+  `Engine/Processing/SaveManagers`.) A zero-byte file of these other than an
+  `.rhd` is held alone.
+- **Anything else** in the folder, at any depth, is no part of the recording:
+  a spike sorter's folder, a `_manifest.json`, `notes.txt`, a `.dat`
+  converted for a sorter. Each such file is held by itself
+  (`not_acquisition_output`, §7). It never holds the recording or restarts
+  its wait, whichever comes first, and a file another client registered (the
+  output of an analysis event) is left alone. The one exception is an `.rhd`
+  in a subfolder: it is recorded data in an unexpected place and holds the
+  recording (`rhd_in_subfolder`).
 - Session: `label` is the folder name, `relative_path` the folder,
   `started_at` from the name and `ended_at` that plus the duration. Event:
   `acquisition_system_code` `intan_rhx`, `modality` `ephys`, and from the
   headers `sample_rate_hz`, `n_channels` (enabled amplifier channels) and
   `duration_s` (the samples over the sample rate, exact; in the traditional
   format the sum of each file's samples).
+- **A duration without a finite decimal** (most recordings at 30 kS/s and
+  15 kS/s) is never rounded: `duration_s` and the session's `ended_at` are
+  left empty, and the event says why in `attributes.left_empty`, with the
+  exact number of samples and rate, as does the report (note
+  `duration_inexact`). A sample rate without one (3333 1/3 S/s) is left empty
+  in the same way (`sample_rate_inexact`). The pairing (§6.5) compares the
+  exact fraction.
 - Held: files directly in the listed directory or in a subject folder; a
   folder of another name; a recording whose `.rhd` files cannot be read or
   disagree; an `.rhd` (an `info.rhd` too) in a subfolder; a split-format
   recording whose files are missing or of other sizes than `info.rhd` and
   `time.dat` give, or two formats in one folder (the `intan_*` codes of §7).
-  A link, a special entry or an unstorable name anywhere in a recording
-  folder holds the whole recording.
+  A link, a special entry, an unstorable name or an unstorable modification
+  time holds the whole recording when the entry's name is one of the
+  recording's files (`b.rhd` followed by a space); any other is held by
+  itself.
 - Which files are the recording's data, for the copy rule (§6.4): the
   `.rhd` files other than `info.rhd`, `amplifier.dat` and `amp-*.dat`.
   `settings.xml`, `info.rhd` and `time.dat` can be byte for byte the same in
@@ -1119,6 +1160,23 @@ are not read.
 
 ### 12.3 `openephys`
 
+**Not enabled as installed.** This layout has never read a real folder of
+the lab (§13), and a registration is permanent, so `lab.scan_layout` has no
+row for it and a directory cannot be given it (the database refuses it: no
+such layout). The schema's owner enables it:
+
+1. In a database restored from a backup (`tools/restore_lab.py`), not in
+   production, insert the row, list the directory that holds a real folder in
+   `report` mode, and make a plan with `scan` (§10.3), which writes nothing.
+2. Compare the plan with what the lab knows of those recordings: the files
+   taken as the recording's, the start, the sample rate, the channel count,
+   the duration.
+3. When they agree, insert the row in production:
+
+```sql
+INSERT INTO lab.scan_layout (code, label) VALUES ('openephys', 'Open Ephys recording folders');
+```
+
 Tree: `<directory>/<subject folder>/<recording folder>/<files>`, where the
 recording folder is named as the Open Ephys GUI names it,
 `[<text>_]<yyyy-MM-dd_HH-mm-ss>[_<text>]`: its date-and-time folder with the
@@ -1126,11 +1184,27 @@ optional prepended and appended text, each joined by one `_` and itself
 without `_` or white space. The time is the recording's start, in the
 directory's time zone.
 
-- **Every** file in the folder, recursively, belongs to the recording: one
-  session, one `recording` event, one artifact per file, role `raw`,
-  attributes `{"kind": "raw", "reader": "openephys"}` plus `source_mtime`
-  (`Record Node` folders, `settings.xml`, events, spikes and `.npy` files
-  included). A zero-byte file other than a data file is held alone.
+- **What the GUI writes** into the folder is the recording: one session, one
+  `recording` event, one artifact per file, role `raw`, attributes
+  `{"kind": "raw", "reader": "openephys"}` plus `source_mtime`. By name
+  (without regard to letter case) and place:
+
+  | Where | Files |
+  |---|---|
+  | the recording folder or a `Record Node <N>` folder in it | `settings.xml`, `settings_<n>.xml`, `*.events`, `*.spikes`, `*.openephys` |
+  | any depth | `structure.oebin`, `*.continuous`, `experiment<n>.nwb`, `experiment_<n>.nwb` |
+  | a segment folder (one with a `structure.oebin`, or `experimentK/recordingM`) | `sync_messages.txt` |
+  | `continuous/<stream>/` of a segment | `continuous.dat`, `sample_numbers.npy`, `timestamps.npy`, `synchronized_timestamps.npy` |
+  | `events/` of a segment | `states`, `channel_states`, `channels`, `text`, `data_array`, `full_words`, `metadata`, `sample_numbers`, `timestamps` (`.npy`) |
+  | `spikes/` of a segment | `waveforms`, `electrode_indices`, `clusters`, `metadata`, `sample_numbers`, `timestamps` (`.npy`); in a `spike_group_<n>` folder also GUI 0.5's `spike_waveforms`, `spike_times`, `spike_electrode_indices`, `spike_clusters` |
+
+  (The names are those of the GUI's record engines, versions 0.4.6, 0.5.5 and
+  the current source.) A zero-byte file of these other than a data file is
+  held alone.
+- **Anything else** in the folder, at any depth, is held by itself
+  (`not_acquisition_output`), exactly as in `intan`: a sorter's output beside
+  a `continuous.dat` or in a folder of its own, another `.nwb`, typed notes.
+  A link whose name is one of the GUI's folders holds the recording.
 - Subject: the subject folder, as in every layout. A prepended or appended
   text that differs from the folder (other than in letter case) is taken as
   the subject the name gives: the recording is held `subject_mismatch` until
@@ -1140,7 +1214,7 @@ directory's time zone.
   `started_at` from the name, `ended_at` that plus the duration when the
   duration is set. Event: `acquisition_system_code` `open_ephys`, `modality`
   `ephys`.
-- Data files, at any depth (at least one, else `openephys_no_data`):
+- Data files (at least one, else `openephys_no_data`):
 
 | Format | Files | Read |
 |---|---|---|
@@ -1159,7 +1233,8 @@ directory's time zone.
   ADC channels of the stream included, unlike `intan`, which counts enabled
   amplifier channels); `duration_s` when every stream gives the same exact
   duration. Otherwise the value is left empty, never one chosen among
-  several, and the report's note says why (`detail_not_single`; a duration
+  several, and the report and the event's `attributes.left_empty` say why
+  (`detail_not_single`; a duration
   with no exact decimal, `duration_inexact`; an NWB stream,
   `openephys_nwb_not_read`). Two Record Nodes recording the same stream
   agree, so their values are set. Within one segment of an Open Ephys format
@@ -1169,7 +1244,7 @@ directory's time zone.
   `continuous.dat`, a `continuous.dat` no `structure.oebin` names, a
   `.continuous` file of another name (the `openephys_*` codes of §7), and
   as in `intan` files outside a recording folder, folders of another name,
-  links, special entries and unstorable names.
+  links, special entries and what the database cannot store.
 - Not read: timestamps and sample numbers, so gaps between records or
   between segments are not detected (the duration is samples over rate, and
   `ended_at` is start plus that duration, which is earlier than the wall
@@ -1182,7 +1257,9 @@ directory's time zone.
 ### 12.4 Adding a layout
 
 A layout is a module `tools/nas_import/layouts/<name>.py` with a function
-that turns a listing into groups, held items and reported items, registered
+that turns a listing into groups, held items and reported items (a file the
+acquisition system does not write is held by itself,
+`_common.not_acquisition`), registered
 in `tools/nas_import/layouts/__init__.py`, and a row in `lab.scan_layout`
 inserted by the schema's owner:
 
@@ -1190,8 +1267,9 @@ inserted by the schema's owner:
 INSERT INTO lab.scan_layout (code, label) VALUES ('newlayout', 'Label shown in the dialog');
 ```
 
-The module and the row arrive together: a row without its module names a
-layout nothing can read, and a module without its row cannot be chosen.
+A row without its module names a layout nothing can read, and a module
+without its row cannot be chosen: the row is what enables a layout, and it is
+inserted once the layout has read real folders of the lab correctly (§12.3).
 Pairing is defined only for `intan` with `epsych`. Each new layout needs its
 own tests (`tests/check_nas_import_parsing.py`), and its data files a line
 in `engine.is_data_file` (the copy rule, §6.4).
@@ -1206,7 +1284,8 @@ in `engine.is_data_file` (the copy rule, §6.4).
   formats as the readers of the neo package (0.14.6, `intanrawio.py`,
   `openephysbinaryrawio.py`, `openephysrawio.py`) read them, and are tested
   only on files built in the tests. The lab's Open Ephys folders have not
-  been profiled either; the layout follows the GUI's own folder names.
+  been profiled either; the layout follows the GUI's own folder names. It is
+  therefore not enabled as installed (§12.3).
 - **What the checks used.** The repository's MAT 5.0 fixtures
   (`tests/testdata/nas_import`) are written by scipy, and the tests of the
   `.rhd` reader use synthetic headers built in the tests. Separately, an
@@ -1240,9 +1319,15 @@ in `engine.is_data_file` (the copy rule, §6.4).
 - **A group of more than 2000 files is held** (`group_too_large`, §7).
 - **Checksums.** A file another client registered with MD5 is compared by
   MD5; one registered with BLAKE3 is held (`checksum_unsupported`).
-- **Recordings at 30 kS/s or 15 kS/s are held** (`rhd_duration_inexact`):
-  the duration has no finite decimal for most block counts, `duration_s` is
-  a numeric column, and the tool never rounds. The usual 25 kS/s is exact.
+- **Durations at 30 kS/s and 15 kS/s are mostly left empty**
+  (`duration_inexact`, both recording layouts): the duration has no finite
+  decimal for most sample counts, `duration_s` is a numeric column, and the
+  tool never rounds. The exact numbers are in the event's
+  `attributes.left_empty`. The usual 25 kS/s is exact.
+- **What the acquisition system writes is known by name** (§12.2, §12.3). A
+  file of a later version of RHX or the GUI under a new name is held
+  `not_acquisition_output`, beside its registered recording, until the layout
+  knows it.
 - **A subject id containing `_` is not recognised** in ePsych names or in
   Intan folder names.
 - **Pairing compares wall-clock times**, as `findCopySessions.m` does. Across
@@ -1251,13 +1336,10 @@ in `engine.is_data_file` (the copy rule, §6.4).
 - **Date-only ePsych sessions are never paired** and get a session of their
   own.
 - Only `.mat`, `.ts`, `_conv.mp4` (ePsych) and recording folders (Intan,
-  Open Ephys) are recognised. Other files are held. TDT Synapse, miniscope
+  Open Ephys) with the files their system writes are recognised. Other files
+  are held. TDT Synapse, miniscope
   and the folders beside `Data` have no layout yet, nor do RIG1 and RIG2
   until their trees are profiled.
-- **Open Ephys durations at 30 kS/s are mostly left empty**
-  (`duration_inexact`, §12.3), while an Intan recording in the same case is
-  held (`rhd_duration_inexact`). The Open Ephys layout registers the
-  recording and leaves the value empty; it never rounds either.
 - **Open Ephys `n_channels`** counts every channel of the stream, auxiliary
   and ADC channels included; for Intan it is the enabled amplifier channels.
 - **NWB files** are registered without their content being read: their

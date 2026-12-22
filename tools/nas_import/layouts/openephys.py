@@ -3,12 +3,30 @@
 A recording folder is a folder directly under a subject folder named as the
 Open Ephys GUI names one: ``[<text>_]<yyyy-MM-dd_HH-mm-ss>[_<text>]``
 (:func:`..names.parse_openephys_folder`); the time in it is the start, in
-the directory's time zone. EVERY file in it, recursively, belongs to the
-recording: one session, one ``recording`` event (``acquisition_system_code``
-``open_ephys``, ``modality`` ``ephys``), one ``raw`` artifact per file
-(``{"kind": "raw", "reader": "openephys"}`` plus ``source_mtime``), the
-``Record Node`` folders, ``settings.xml``, events, spikes and ``.npy`` files
-included.
+the directory's time zone. What the GUI writes into it is the recording: one
+session, one ``recording`` event (``acquisition_system_code`` ``open_ephys``,
+``modality`` ``ephys``), one ``raw`` artifact per file (``{"kind": "raw",
+"reader": "openephys"}`` plus ``source_mtime``).
+
+**What the GUI writes** (:func:`acquisition_file`; the file names of its record
+engines -- ``BinaryRecording.cpp`` of versions 0.4.6, 0.5.5 and the main branch of
+December 2026, ``RecordNode.cpp``, the NWB plugin -- and of neo's readers, compared without ASCII case):
+
+* in the recording folder or a ``Record Node <N>`` folder of it:
+  ``settings.xml`` / ``settings_<n>.xml``, ``.events``, ``.spikes`` and
+  ``.openephys`` files; ``.continuous`` files and ``structure.oebin`` at any
+  depth, ``experiment<n>.nwb`` / ``experiment_<n>.nwb`` too;
+* in a segment folder (one with a ``structure.oebin``, or
+  ``experimentK/recordingM``): ``sync_messages.txt``; under its
+  ``continuous/<stream>/`` ``continuous.dat`` and the arrays of
+  :data:`STREAM_ARRAYS`; under ``events/`` those of :data:`EVENT_ARRAYS`; under
+  ``spikes/`` those of :data:`SPIKE_ARRAYS` (GUI 0.5's own names only in its
+  ``spike_group_<n>`` folders: a spike sorter writes ``spike_times.npy`` too).
+
+Anything else in the folder, at any depth -- a sorter's output beside a
+``continuous.dat`` or in a folder of its own, notes, a manifest -- is no part of
+the recording: it is held by itself (``not_acquisition_output``) and neither
+holds nor changes the recording's group.
 
 **Subject.** The subject folder, as in every layout. A prepended or appended
 text is checked against it: when one differs from the folder (other than in
@@ -49,9 +67,11 @@ unreadable data files hold the whole recording; streams that are valid but
 do not agree do not.
 
 Files directly in the listed directory or in a subject folder and folders of
-another name are held; a link, a special entry or an unstorable name inside
-a recording folder holds the recording; a zero-byte file other than a data
-file is held on its own (``zero_byte``); empty folders are reported.
+another name are held; a link, a special entry or an unstorable name or
+modification time that is one of the recording's files or folders by its name
+holds the recording (any other is held by itself); a zero-byte file of the
+recording other than a data file is held on its own (``zero_byte``); empty
+folders are reported.
 Pairing with ePsych is not defined for this layout.
 """
 
@@ -67,8 +87,9 @@ from ..content import ContentProblem
 from ..model import Group, Hold, HeldItem, LayoutResult, ListedFile, Listing, Note
 from ..names import BadNameTime, ascii_fold, parse_openephys_folder
 from ..rhd import decimal_text
-from ._common import (empty_folders, file_format, group_file, held, odd_hold_sentence,
-                      parts_under, split_listing, unstorable_reason)
+from ._common import (empty_folders, file_format, group_file, held, not_acquisition,
+                      odd_hold_sentence, parts_under, split_listing, told_name,
+                      unstorable_reason)
 
 NAME = "openephys"
 ACQUISITION_SYSTEM = "open_ephys"
@@ -77,6 +98,74 @@ ATTRIBUTES = {"kind": "raw", "reader": "openephys"}
 _SEGMENT = re.compile(r"recording[0-9]+\Z")
 _EXPERIMENT = re.compile(r"experiment[0-9]+\Z")
 _CHANNEL = re.compile(r"[A-Za-z]+[0-9]+\Z")
+
+# What the GUI writes, lower case (see the module docstring).
+STREAM_ARRAYS = frozenset({"sample_numbers.npy", "timestamps.npy",
+                           "synchronized_timestamps.npy"})
+EVENT_ARRAYS = frozenset({"states.npy", "channel_states.npy", "channels.npy", "text.npy",
+                          "data_array.npy", "full_words.npy", "metadata.npy",
+                          "sample_numbers.npy", "timestamps.npy"})
+SPIKE_ARRAYS = frozenset({"waveforms.npy", "electrode_indices.npy", "clusters.npy",
+                          "metadata.npy", "sample_numbers.npy", "timestamps.npy"})
+SPIKE_ARRAYS_05 = frozenset({"spike_waveforms.npy", "spike_times.npy",
+                             "spike_electrode_indices.npy", "spike_clusters.npy",
+                             "metadata.npy"})
+_NODE = re.compile(r"record node [0-9]+\Z")
+_SETTINGS = re.compile(r"settings(?:_[0-9]+)?\.xml\Z")
+_NWB = re.compile(r"experiment_?[0-9]+\.nwb\Z")
+_SPIKE_GROUP = re.compile(r"spike_group_[0-9]+\Z")
+WRITES = "Open Ephys: settings.xml, structure.oebin, sync_messages.txt, the arrays of " \
+         "continuous/, events/ and spikes/, .continuous, .events, .spikes, .openephys and " \
+         "experiment<n>.nwb files, in their places"
+
+
+def _segment_of(dirs: list[str], segments: frozenset) -> int | None:
+    """How many of DIRS (folded names below the recording folder) lead to the segment folder
+    they lie in; None outside any. SEGMENTS: the folders holding a structure.oebin."""
+    for k in range(len(dirs), -1, -1):
+        if tuple(dirs[:k]) in segments or (k >= 2 and _SEGMENT.match(dirs[k - 1])
+                                           and _EXPERIMENT.match(dirs[k - 2])):
+            return k
+    return None
+
+
+def acquisition_file(parts: list[str], segments: frozenset, streams: frozenset) -> bool:
+    """Whether the file at PARTS (its path below the recording folder) is one the GUI writes.
+
+    SEGMENTS and STREAMS: the folders (tuples of folded names below the
+    recording folder) in which a ``structure.oebin`` / a ``continuous.dat`` is listed.
+    """
+    folded = [ascii_fold(told_name(p)) for p in parts]
+    dirs, name = folded[:-1], folded[-1]
+    if name == "structure.oebin" or file_format(name) == "continuous" or _NWB.match(name):
+        return True
+    if not dirs or (len(dirs) == 1 and _NODE.match(dirs[0])):
+        if _SETTINGS.match(name) or file_format(name) in ("events", "spikes", "openephys"):
+            return True
+    if name == "continuous.dat":
+        return "continuous" in dirs
+    k = _segment_of(dirs, segments)
+    if k is None:
+        return False
+    below = dirs[k:]
+    if not below:
+        return name == "sync_messages.txt"
+    if below[0] == "continuous":
+        return name in STREAM_ARRAYS and (len(below) == 2 or tuple(dirs) in streams)
+    if below[0] == "events":
+        return name in EVENT_ARRAYS
+    if below[0] == "spikes":
+        return name in SPIKE_ARRAYS or (name in SPIKE_ARRAYS_05
+                                        and _SPIKE_GROUP.match(below[-1]) is not None)
+    return False
+
+
+def acquisition_folder(parts: list[str]) -> bool:
+    """Whether a link or special entry at PARTS stands where the GUI has a folder of data."""
+    folded = [ascii_fold(told_name(p)) for p in parts]
+    return (folded[-1] in ("continuous", "events", "spikes")
+            or any(r.match(folded[-1]) for r in (_NODE, _SEGMENT, _EXPERIMENT))
+            or (len(folded) > 1 and folded[-2] in ("continuous", "events", "spikes")))
 
 
 def interpret_listing(listing: Listing, reader: HeaderReader) -> LayoutResult:
@@ -121,6 +210,19 @@ def interpret_listing(listing: Listing, reader: HeaderReader) -> LayoutResult:
             loose += [held(f, "unrecognised_folder", "the folder %s is not named "
                            "[<text>_]<yyyy-MM-dd_HH-mm-ss>[_<text>]" % rec) for f in files] + odd_here
             continue
+        below = {p: p[len(folder_path) + 1:].split("/")
+                 for p in [f.path for f in files] + [h.path for h in odd_here]}
+        folds = [tuple(ascii_fold(x) for x in parts) for parts in below.values()]
+        segments = frozenset(x[:-1] for x in folds if x[-1] == "structure.oebin")
+        streams = frozenset(x[:-1] for x in folds if x[-1] == "continuous.dat")
+        ours = {p for p, parts in below.items() if acquisition_file(parts, segments, streams)}
+        ours |= {h.path for h in odd_here if h.reason_code in ("symbolic_link",
+                                                               "not_a_regular_file")
+                 and acquisition_folder(below[h.path])}
+        loose += [not_acquisition(f, WRITES) for f in files if f.path not in ours]
+        loose += [h for h in odd_here if h.path not in ours]
+        files = [f for f in files if f.path in ours]
+        odd_here = [h for h in odd_here if h.path in ours]
         groups.append(_group(listing, reader, subject_folder, rec, parsed, folder_path, files,
                              odd_here))
     return LayoutResult(tuple(groups), tuple(sorted(loose, key=lambda x: x.path)),

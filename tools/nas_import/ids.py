@@ -46,7 +46,8 @@ import hashlib
 import json
 import uuid
 
-from .model import TOOL_NAME, Group
+from .model import TOOL_NAME, Group, left_empty
+from .names import shown      # noqa: F401  (ids.shown: how a name is told)
 
 NAMESPACE = uuid.UUID("8061b6cb-00dc-44fb-b6a9-c3f8ac5ab649")
 DIGEST_FORMAT = 1
@@ -85,25 +86,6 @@ def text_bytes(text: str) -> bytes:
 
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text_bytes(text)).hexdigest()
-
-
-def shown(text: str) -> str:
-    """TEXT as it may be written to a report, a plan or the database.
-
-    Itself when it is valid text. A name that is not valid UTF-8 on disk
-    (lone surrogates from the walker) cannot be written as text: its bytes
-    that are not UTF-8 are written as ``\\xNN``. Used only where a path is
-    told, never where one is stored or compared with the disk.
-    """
-    try:
-        text.encode("utf-8")
-        return text
-    except UnicodeEncodeError:
-        pass
-    try:
-        return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
-    except UnicodeEncodeError:
-        return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _uuid5(name: str) -> str:
@@ -189,7 +171,9 @@ def event_attributes(group: Group, code_version: str, session_id: str | None = N
     ``captured_by_tool`` is the tool name, ``code_version`` the caller's
     version text (not in the digest), ``occurred_at_source`` says where the
     time came from, ``occurred_precision`` is ``day`` for a date-only session
-    (absent otherwise, as in the master-log import). SESSION_ID as in
+    (absent otherwise, as in the master-log import). ``left_empty`` says why a
+    value of the detail row is empty, with the exact numbers a decimal column
+    cannot hold (``model.left_empty``; absent when none is). SESSION_ID as in
     :func:`digest_source`.
     """
     attrs = {
@@ -201,4 +185,6 @@ def event_attributes(group: Group, code_version: str, session_id: str | None = N
     }
     if group.precision == "day":
         attrs["occurred_precision"] = "day"
+    if left_empty(group):
+        attrs["left_empty"] = left_empty(group)
     return attrs

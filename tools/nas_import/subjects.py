@@ -82,6 +82,9 @@ def parse_overrides(text: str) -> tuple[Override, ...]:
         for name, value in zip(OVERRIDE_HEADER, row):
             if value == "":
                 raise OverrideError("line %d: %s is empty" % (line, name))
+            if "\0" in value:
+                raise OverrideError("line %d: %s holds a NUL character, which the database "
+                                    "cannot store" % (line, name))
             if value != value.strip():
                 raise OverrideError("line %d: %s has white space at an end" % (line, name))
         root, path, subject, reason = row
@@ -212,11 +215,19 @@ def resolve_subjects(groups: Sequence[Group], known_subjects: Collection[str],
         else:
             out.append(resolve_group(g, known, None))
 
+    # A file in a skipped recording's folder that is not the recording's (held by itself)
+    # is skipped with it.
+    skipped = {(g.root, g.source_path): chosen[g.key] for g in groups
+               if g.key in chosen and chosen[g.key].skip}
     keep: list[HeldItem] = []
     reported: list[ReportedItem] = []
     for root, directory, h in loose:
         f = subject_folder_of(directory, h.path)
         o = folder_skip.get((root, directory, f)) if f is not None else None
+        if o is None and skipped:
+            parts = h.path.split("/")
+            o = next((skipped[k] for k in ((root, "/".join(parts[:n]))
+                                           for n in range(1, len(parts))) if k in skipped), None)
         if o is not None:
             reported.append(ReportedItem(h.path, "override_skip", "the folder is skipped by the "
                                          "override on line %d (%s); held as: %s"
