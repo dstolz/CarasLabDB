@@ -707,6 +707,17 @@ SQL_COLONY_PROJECTS = """
 SELECT project_id::text AS project_id, name FROM lab.project WHERE is_active
 ORDER BY lower(name), project_id
 """
+# The highest number among the subject ids written SUBJ-ID-0123 (0: none). A
+# pup's id is the next one: PUP_ID and four digits, never one below it.
+PUP_ID, PUP_ID_LAST = "SUBJ-ID-%04d", 9999
+SQL_PUP_ID_HIGHEST = """
+SELECT coalesce(max(right(subject_id, 4)::integer), 0) AS highest
+FROM lab.subject WHERE subject_id ~ '^SUBJ-ID-[0-9]{4}$'
+"""
+SQL_LITTER_PUPS_NAMED = """
+SELECT DISTINCT e.subject_id FROM lab.birth_event b JOIN lab.event e USING (event_id)
+WHERE b.litter_id = %s AND e.subject_id = ANY (%s::text[]) ORDER BY 1
+"""
 SQL_COLONY_PEOPLE = """
 SELECT person_id::text AS person_id, full_name FROM lab.person
 WHERE is_active OR person_id IN (SELECT claimed_by FROM lab.litter WHERE claimed_by IS NOT NULL)
@@ -1827,14 +1838,20 @@ def make_handler(app):
                 "assignments": app.rows(c, SQL_COLONY_ASSIGNMENTS),
                 "species": app.rows(c, SQL_COLONY_SPECIES),
                 "people": app.rows(c, SQL_COLONY_PEOPLE),
-                "projects": app.rows(c, SQL_COLONY_PROJECTS)}
+                "projects": app.rows(c, SQL_COLONY_PROJECTS),
+                "pup_id_highest": app.one(c, SQL_PUP_ID_HIGHEST)["highest"]}
 
     def colony_pups(s, litter_id, spec):
         """Register the pups of a litter (lab.fn_add_litter_pups): a subject
         and a birth event each, all or none. SPEC is {project_id,
         species_code, pups: [{subject_id, sex, birth_weight_g}]}, all text; a
-        blank sex or weight is not given. What a pup may be is the
-        database's to say."""
+        blank sex or weight is not given. The ids are assigned: they must be
+        the next ones after the highest SUBJ-ID-0123 in the database, as the
+        page listed them. When another subject took one meanwhile nothing is
+        written (409, with pup_id_highest as it now is); when they are pups of
+        this litter already (the request was sent before, its answer lost)
+        the 409 says so and gives no number to go on from. What else a pup
+        may be is the database's to say."""
         project = as_uuid(need(spec, "project_id"), "project_id")
         species = colony_value(spec, "species_code", "text")
         pups = spec.get("pups")
@@ -1846,6 +1863,22 @@ def make_handler(app):
                 raise ApiError(400, "A pup has a subject_id, a sex and a birth_weight_g.")
             given = {k: colony_value(pup, k, "text") for k in pup}
             out.append({k: v for k, v in given.items() if v is not None})
+        ids = [p.get("subject_id") for p in out]
+        highest = app.one(s.conn, SQL_PUP_ID_HIGHEST)["highest"]
+        if highest + len(out) > PUP_ID_LAST:
+            raise ApiError(422, "Only %d subject id(s) of the form SUBJ-ID-0123 are left after "
+                                "the highest in use." % (PUP_ID_LAST - highest))
+        if ids != [PUP_ID % (highest + k) for k in range(1, len(out) + 1)]:
+            there = [r["subject_id"] for r in app.rows(
+                s.conn, SQL_LITTER_PUPS_NAMED, [litter_id, [i for i in ids if i]])]
+            if there:
+                raise ApiError(409, "Registered as pups of litter %s already: %s. Nothing was "
+                                    "written now. Close this and look at the litter before "
+                                    "adding more." % (litter_id, ", ".join(there)))
+            raise ApiError(409, "The next subject id is now %s: other subjects were registered "
+                                "since this page read them, so nothing was written. Look at the "
+                                "pups, then save again." % (PUP_ID % (highest + 1)),
+                           pup_id_highest=highest)
         return app.rows(s.conn, "SELECT subject_id, event_id::text AS event_id FROM "
                                 "lab.fn_add_litter_pups(%s, %s::jsonb, %s::uuid, %s, %s::uuid)",
                         [litter_id, json.dumps(out), project, species, s.person_id])

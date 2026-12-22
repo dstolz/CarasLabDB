@@ -1283,9 +1283,10 @@ class Run:
     def c_litter(self):
         """A litter added from the dashboard's link (#colony/add-litter/<pair>):
         the pair's next number and the next litter id are suggested and can be
-        changed, its pups are listed from a count and a first subject id and
-        written with it; a refused pup leaves nothing written and the dialog
-        open; pups are added to it later from its row."""
+        changed, its pups are listed from a count, with the next SUBJ-ID-0123
+        ids, which cannot be typed, and written with it; an id another subject
+        took meanwhile leaves nothing written, the dialog open and the rows
+        with the ids free now; pups are added to it later from its row."""
         ctx = self.context()
         try:
             tag = self.subjects["W"]
@@ -1318,39 +1319,45 @@ class Run:
             expect(number).to_have_value("4")
             dlg.get_by_label("Born on").fill("2026-05-01")
             dlg.get_by_label("Pups, as the breeding record").fill("5")
-            pre = "FPP-" + tag + "-"
+            high = self.sql("SELECT coalesce(max(right(subject_id, 4)::int), 0) FROM lab.subject "
+                            "WHERE subject_id ~ '^SUBJ-ID-[0-9]{4}$'")[0][0]
+            ids = ["SUBJ-ID-%04d" % (high + k) for k in range(6)]   # ids[1] is the next
             dlg.get_by_label("How many to register").fill("3")
-            dlg.get_by_label("First subject id").fill(pre + "0099")
-            expect(dlg.get_by_label("Subject id of pup 3")).to_have_value(pre + "0101")
-            dlg.get_by_label("Subject id of pup 3").fill(dam)
+            expect(dlg.get_by_label("Subject id of pup 1")).to_have_value(ids[1])
+            expect(dlg.get_by_label("Subject id of pup 3")).to_have_value(ids[3])
+            expect(dlg.get_by_label("Subject id of pup 3")).not_to_be_editable()
             dlg.get_by_label("Sex of pup 1").select_option("F")
             dlg.get_by_label("Birth weight of pup 2").fill("2.90")
             dlg.get_by_role("button", name="Save").click()
             expect(dlg.locator(".error")).to_contain_text("Choose the project")
             project.select_option(self.project_id)
+            self.sql("INSERT INTO lab.subject (subject_id, project_id, species_code) "
+                     "VALUES (%s, %s, 'meriones_unguiculatus')", (ids[1], self.project_id))
             dlg.get_by_role("button", name="Save").click()
-            expect(dlg.locator(".error")).to_contain_text("in the database already: " + dam)
+            expect(dlg.locator(".error")).to_contain_text("The next subject id is now " + ids[2])
+            expect(dlg.get_by_label("Subject id of pup 1")).to_have_value(ids[2])
+            expect(dlg.get_by_label("Sex of pup 1")).to_have_value("F")
+            expect(dlg.get_by_label("Birth weight of pup 2")).to_have_value("2.90")
             check(self.sql("SELECT count(*) FROM lab.litter WHERE litter_id = %s", (base + "010",)) == [(0,)],
-                  "a litter whose pup was refused was written")
-            dlg.get_by_label("Subject id of pup 3").fill(pre + "0201")
-            dlg.get_by_label("Subject id of pup 3").press("Control+s")
+                  "a litter whose pups were refused was written")
+            dlg.get_by_label("Birth weight of pup 3").press("Control+s")
             self.wait_toast(p, "3 pups registered")
             got = self.sql("SELECT s.subject_id, s.sex, s.date_of_birth::text, s.species_code, b.dam_subject_id, "
                            "b.sire_subject_id, b.birth_weight_g::text, l.litter_number, l.n_pups "
                            "FROM lab.birth_event b JOIN lab.event e USING (event_id) JOIN lab.subject s USING (subject_id) "
                            "JOIN lab.litter l USING (litter_id) WHERE l.litter_id = %s ORDER BY 1", (base + "010",))
             g = "meriones_unguiculatus"
-            check(got == [(pre + "0099", "F", "2026-05-01", g, dam, sire, None, 4, 5),
-                          (pre + "0100", "U", "2026-05-01", g, dam, sire, "2.90", 4, 5),
-                          (pre + "0201", "U", "2026-05-01", g, dam, sire, None, 4, 5)], "stored as %r" % got)
+            check(got == [(ids[2], "F", "2026-05-01", g, dam, sire, None, 4, 5),
+                          (ids[3], "U", "2026-05-01", g, dam, sire, "2.90", 4, 5),
+                          (ids[4], "U", "2026-05-01", g, dam, sire, None, 4, 5)], "stored as %r" % got)
             card = p.locator("#colony-body .card").filter(has=p.get_by_role("heading", name="Litters", exact=True))
             row = card.locator("tr").filter(has=p.get_by_text(base + "010", exact=True))
             row.get_by_role("button", name="Add pups…").click()
             dlg.get_by_label("How many to register").fill("1")
-            dlg.get_by_label("First subject id").fill(pre + "0300")
+            expect(dlg.get_by_label("Subject id of pup 1")).to_have_value(ids[5])
             project.select_option(self.project_id)
             dlg.get_by_role("button", name="Save").click()
-            self.wait_toast(p, "1 pup registered: %s0300" % pre)
+            self.wait_toast(p, "1 pup registered: " + ids[5])
             expect(row.locator("td").nth(5)).to_have_text("4")
         finally:
             self.close(ctx)
