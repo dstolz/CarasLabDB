@@ -1069,7 +1069,10 @@ runs the forms server end to end against its own database
 logins), runs the MCP server's pytest suite (a skipped test fails the
 step). The `forms-page` job drives the forms page in
 a headless browser (`tests/check_forms_page.py`, Playwright's Chromium)
-against a PostgreSQL 16 service. The clients' and the app's CI are
+against a PostgreSQL 16 service. The `windows` job runs the NAS importer,
+verifier, backup and restore, drift, forms server and forms page checks on
+Windows with the runner image's PostgreSQL (not the point-in-time recovery
+drill, nor the schema and role assertions). The clients' and the app's CI are
 in their own repositories. There is no package.json. Practical ways to exercise the
 code:
 
