@@ -60,8 +60,8 @@ of the per-channel format); the layout checks the ``.dat`` sizes against it.
 amplifier channel count and sample rate (``rhd_header_mismatch`` otherwise);
 the duration is the sum of each file's samples over the sample rate, kept
 exact as a Fraction. At 30 kHz and 15 kHz most block counts give a duration
-with no finite decimal; such recordings are held ``rhd_duration_inexact``
-(documented; ``duration_s`` is a numeric column and is never rounded).
+with no finite decimal; the layout then leaves ``duration_s`` empty and keeps
+the exact numbers in a note (a numeric column, never rounded).
 """
 
 from __future__ import annotations

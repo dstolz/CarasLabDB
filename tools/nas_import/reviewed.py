@@ -420,6 +420,12 @@ def scan_group(db: Database, s, g: Group, by_key: dict, conflicts: set, planned:
     hosts = sorted({s.events[s.settled[f.path].event_id].event_id for f in g.files
                     if f.path in s.settled})
 
+    # A new event at a time the database does not accept is held before its files are read.
+    if own is None and not hosts:
+        hold = engine.time_hold(db, s, g)
+        if hold is not None and hold[0] == "time_out_of_range":
+            return _held_record(s, g, files + held_files() + unread(), *hold), None
+
     # Read what an action would write.
     readings, md5s = {}, {}
     try:
@@ -432,6 +438,8 @@ def scan_group(db: Database, s, g: Group, by_key: dict, conflicts: set, planned:
                 return _held_record(s, g, files + held_files() + unread(), problem[0],
                                     "%s: %s" % (f.path.rsplit("/", 1)[1], problem[1])), None
             readings[f.path], md5s[f.path] = reading.checksum, reading.md5
+        if todo:
+            engine.look_again(s.root_path, g)
     except engine.FileChanged as exc:
         return _held_record(s, g, files + held_files() + unread(), "changed_during_scan",
                             "%s changed while it was read" % exc.path), None
@@ -533,7 +541,7 @@ def scan_group(db: Database, s, g: Group, by_key: dict, conflicts: set, planned:
         event.update({"supersedes": own.event_id, "occurred_local": g.occurred_local,
                       "time_zone": g.time_zone, "detail": dict(g.detail),
                       "attributes": engine.event_attributes(g, session_id, version),
-                      "drop_attributes": ["occurred_precision"]})
+                      "drop_attributes": ["occurred_precision", "left_empty"]})
         return _group_record(s, g, "move_session" if move else "correct", files + held + written(),
                              expect=expect, event=event, session=session, supersede=supersede,
                              changes=changes, session_note=note, carried=CARRIED), read_us
@@ -627,8 +635,9 @@ def scan_directory(db: Database, d: Directory, root_path: str, overrides, cache,
     records.append(directory_record(d, s.partners))
     records.append({"type": "time", "directory": d.id, "listed_us": listed_us,
                     "listed": engine.us_text(listed_us)})
+    apart = engine.registered_apart(db, s)
     for h in s.interp.held:
-        if h.path in s.stat_of:
+        if h.path in s.stat_of and h.path not in apart:
             records.append({"type": "held", "directory": d.id, "path": ids.shown(h.path),
                             "code": h.reason_code, "sentence": h.sentence})
     conflicts = engine.case_conflicts(s.stat_of)
@@ -1023,6 +1032,7 @@ def apply_directory(db: Database, plan: PlanFile, record: dict, root_path: str, 
                 read_us = plan.read.get(rec["key"])
                 if reread:
                     reread_files(root_path, record, rec)
+                    check_files(root_path, rec)       # none changed while a later one was read
                     read_us = db.now_us()
                 recording = paired_recording(plan, s, now, g, rec, dry_run)
                 one: dict = {}
@@ -1084,6 +1094,7 @@ def what_is_written(g: dict) -> list[tuple[str, str, str, str, str]]:
             said.append("%s trial(s)" % detail["trials_completed"])
         said += ["%s %s" % (k, v) for k, v in sorted(detail.items())
                  if k not in ("duration_s", "trials_completed")]
+        said += (event.get("attributes") or {}).get("left_empty", [])
         verb = "a new %s event" % g["kind"] if g["action"] == "register" else (
             "a %s event superseding %s" % (g["kind"], event.get("supersedes")))
         out.append(("event", "new", g["source_path"], event.get("id", ""),

@@ -424,6 +424,7 @@ def build_tree(root):
     rec("SUBJ-ID-1255/SUBJ-ID-1255_260307_101800/SUBJ-ID-1255_260307_102000.rhd", rhd_file(200))
     rec("SUBJ-ID-1255/SUBJ-ID-1255_260307_101800/settings.xml", b"<xml/>")
     rec("SUBJ-ID-1255/SUBJ-ID-1255_260307_101800/_manifest.json", b"{}")
+    rec("SUBJ-ID-1255/SUBJ-ID-1255_260307_101800/notes_260307_101805.txt")   # RHX's, zero bytes
     rec("SUBJ-ID-1255/SUBJ-ID-1255_260307_101800/empty.txt")
     rec("SUBJ-ID-1255/SUBJ-ID-1255_260307_101800/sub/notes.txt", b"nested")
     rec("SUBJ-ID-1225/SUBJ-ID-1255_260709_095155/SUBJ-ID-1255_260709_095155.rhd", rhd_file(1000))
@@ -534,17 +535,21 @@ def check_tree(root, symlinked):
     check(g.source_value == "SUBJ-ID-1255_260307T101500", "source value %s" % g.source_value)
     check(any(n.code == "epsych_suffix" for n in g.notes), "suffix noted")
 
-    # The recording: every file, recursively, raw/intan; zero-byte file held inside it.
+    # The recording: what RHX writes, raw/intan; a zero-byte file of it held inside it; any
+    # other file, at any depth, held by itself, outside the group.
     check(rec.status == "ready" and rec.subject_id == "SUBJ-ID-1255", "recording ready")
     check(rec.detail == {"acquisition_system_code": "intan_rhx", "modality": "ephys",
                          "sample_rate_hz": "1000", "n_channels": 4, "duration_s": "128"},
           "recording detail %s" % rec.detail)
     check(rec.duration == Fraction(128) and rec.start_local == "2026-03-07 10:18:00", "duration/start")
-    check(len(rec.files) == 6, "recording files %s" % [f.path for f in rec.files])
+    check(len(rec.files) == 4, "recording files %s" % [f.path for f in rec.files])
+    for name in ("_manifest.json", "empty.txt", "sub/notes.txt"):
+        check(H.get("%s/%s" % (rec.source_path, name)) == "not_acquisition_output",
+              "%s in a recording folder: %s" % (name, H.get("%s/%s" % (rec.source_path, name))))
     check(all(f.role == "raw" and f.attributes["kind"] == "raw" and f.attributes["reader"] == "intan"
               for f in rec.files), "recording artifact attributes")
     fmts = sorted(f.format for f in rec.files)
-    check(fmts == ["json", "rhd", "rhd", "rhd", "txt", "xml"], "formats %s" % fmts)
+    check(fmts == ["rhd", "rhd", "rhd", "xml"], "formats %s" % fmts)
     check([h.reason_code for h in rec.held_files] == ["zero_byte"], "zero-byte file held in group")
     check(rec.pairing.status == "paired", "recording paired")
 
@@ -757,7 +762,11 @@ def check_ids_and_stability(root, first):
 
     # A file added to an Intan folder: signature changes, key and digest do not.
     folder = os.path.join(root, *path.split("/"))
-    write(os.path.join(folder, "added.txt"), b"later")
+    write(os.path.join(folder, "kilosort4", "spike_times.npy"), b"a sorter's")
+    _l, res = scan(root)
+    check(ids.signature(by_key(res)[rec.key]) == ids.signature(rec),
+          "a file that is not the acquisition system's changed the recording's signature")
+    write(os.path.join(folder, "notes_260307_102100.txt"), b"later")
     _l, res = scan(root)
     rec2 = by_key(res)[rec.key]
     check(rec2.key == rec.key and ids.signature(rec2) != ids.signature(rec),
@@ -1280,6 +1289,16 @@ def check_minor():
           "M13 shown")
     for name in (".ds_store", "THUMBS.DB", "desktop.ini", "Desktop.INI", "@EADIR", "~$x.docx"):
         check(walk.is_ignored_name(name), "M12 %s ignored" % name)
+    for name, want in ((".a.rhd.caraslabdb-partial-0123abcd", True),
+                       (".A.RHD.CarasLabDB-Partial-0123ABCD", True),
+                       ("..x.caraslabdb-partial-00000000", True),
+                       ("a.rhd.caraslabdb-partial-0123abcd", False),         # not hidden
+                       (".a.rhd.caraslabdb-partial-0123abc", False),         # 7 digits
+                       (".a.rhd.caraslabdb-partial-0123abcde", False),
+                       (".a.rhd.caraslabdb-partial-0123abcg", False),
+                       (".caraslabdb-partial-0123abcd", False),              # no name
+                       (".a.rhd.caraslabdb-partial-0123abcd.rhd", False)):
+        check(walk.is_partial_copy(name) == want, "a cut-off copy: %s" % name)
     check(not walk.is_ignored_name("data.mat"), "M12 ordinary name")
     for bad in ("SUBJ-ID-1255_07-Mar-0026.mat", "SUBJ-ID-1255_07-Mar-2100.mat",
                 "SUBJ-ID-1255_07-Mar-1989.mat"):
@@ -1747,6 +1766,13 @@ def check_intan_split(tmp):
     def g(day):
         return G["recording:%s:%s" % (ROOT, base % day)]
 
+    x = g(11)                                    # 1000 samples at 30 kHz: 1/30 s
+    check(x.status == "ready" and x.detail == {
+        "acquisition_system_code": "intan_rhx", "modality": "ephys", "sample_rate_hz": "30000",
+        "n_channels": 4} and x.duration == Fraction(1, 30), "split 11: %s %s" % (x.hold, x.detail))
+    check([n.sentence for n in x.notes if n.code == "duration_inexact"]
+          == ["the duration, 1000 samples at 30000 Hz, has no exact decimal and is left empty"],
+          "the exact numbers of a duration left empty: %s" % (x.notes,))
     for day in (1, 2, 15):
         x = g(day)
         check(x.status == "ready", "split %d: %s %s" % (day, x.status, x.hold))
@@ -1761,7 +1787,7 @@ def check_intan_split(tmp):
                       (5, "intan_dat_channel_mismatch"), (6, "intan_dat_channel_mismatch"),
                       (7, "intan_mixed_format"), (8, "intan_mixed_format"),
                       (9, "intan_info_has_data"), (10, "intan_split_no_amplifier_data"),
-                      (11, "rhd_duration_inexact"), (12, "rhd_no_amplifier_channels"),
+                      (12, "rhd_no_amplifier_channels"),
                       (13, "intan_dat_size_mismatch"), (14, "intan_split_no_time"),
                       (16, "rhd_in_subfolder")):
         x = g(day)
@@ -1987,7 +2013,9 @@ def build_openephys(root):
            [(1, 1, {RHYTHM: 15000}), (1, 2, {RHYTHM: 7500})], rhythm)
     binary("SUBJ-ID-1255_2026-03-02_12-00-00", "Record Node 101", [(1, 1, {RHYTHM: 3000})], rhythm)
     binary("SUBJ-ID-1255_2026-03-02_12-00-00", "Record Node 102", [(1, 1, {RHYTHM: 3000})], rhythm)
-    put_oe("SUBJ-ID-1255_2026-03-02_12-00-00/notes.txt", b"")               # zero bytes
+    put_oe("SUBJ-ID-1255_2026-03-02_12-00-00/notes.txt", b"")               # not the GUI's
+    put_oe("SUBJ-ID-1255_2026-03-02_12-00-00/Record Node 101/experiment1/recording1/events/"
+           "%s/TTL/full_words.npy" % RHYTHM, b"")                            # zero bytes
     binary("2026-03-03_12-00-00", "Record Node 101", [(1, 1, {RHYTHM: 30000, NIDAQ: 40000})],
            {RHYTHM: ("30000", 4), NIDAQ: ("40000", 8)})
     binary("2026-03-18_12-00-00", "", [(1, 1, {RHYTHM: 30000})], {RHYTHM: ("30000", 2)})
@@ -2062,7 +2090,9 @@ def check_openephys(tmp):
     check(x.status == "ready" and x.detail == dict(base, sample_rate_hz="30000", n_channels=4,
                                                     duration_s="0.1"),
           "two record nodes agreeing: %s %s" % (x.hold, x.detail))
-    check([h.reason_code for h in x.held_files] == ["zero_byte"], "zero-byte notes.txt held alone")
+    check([h.reason_code for h in x.held_files] == ["zero_byte"], "a zero-byte array held alone")
+    check(H[pre + "SUBJ-ID-1255_2026-03-02_12-00-00/notes.txt"] == "not_acquisition_output",
+          "a notes.txt in a recording folder")
 
     x = g("2026-03-03_12-00-00")
     check(x.status == "ready" and x.detail == dict(base, duration_s="1")
@@ -2302,6 +2332,244 @@ def check_zone_mismatch(tmp):
           "two directories both off are not told")
 
 
+def check_what_is_a_recordings_file(tmp):
+    """What the acquisition system writes is the recording; anything else in its folder is
+    held by itself, whatever its depth, and neither holds nor changes the recording."""
+    root = mini(tmp, "ours")
+    n = 2000
+    info = rhd_header(fs=1000.0, n_amp=1)
+    time_dat = struct.pack("<%di" % n, *range(n))
+    base = I + "/SUBJ-ID-1255/SUBJ-ID-1255_2607%02d_095155"
+    own = {
+        1: {"a.rhd": rhd_file(10), "B.RHD": rhd_file(10), "settings.xml": b"<xml/>",
+            "notes_260701_095200.txt": b"x"},
+        2: {"info.rhd": info, "time.dat": time_dat, "amplifier.dat": b"\1" * (2 * n),
+            "lowpass.dat": b"l", "highpass.dat": b"h", "spike.dat": b"s", "auxiliary.dat": b"a",
+            "supply.dat": b"v", "analogin.dat": b"i", "analogout.dat": b"o", "digitalin.dat": b"d",
+            "digitalout.dat": b"e", "settings.xml": b"<xml/>"},
+        3: {"info.rhd": info, "time.dat": time_dat, "amp-A-000.dat": b"\1" * (2 * n),
+            "low-A-000.dat": b"l", "high-A-000.dat": b"h", "spike-A-000.dat": b"s",
+            "aux-A-AUX1.dat": b"a", "vdd-A-VDD1.dat": b"v", "board-ANALOG-IN-1.dat": b"b",
+            "board-DIGITAL-IN-00.dat": b"\4"}}
+    foreign = ("kilosort4/spike_times.npy", "kilosort4/amplifier.dat", "kilosort4/settings.xml",
+               "_manifest.json", "notes.txt", "notes_mine.txt", "temp_wh.dat", "empty.bin",
+               "analysis/deep/er/x.png")
+    for day, files in own.items():
+        for name, data in files.items():
+            put(root, base % day + "/" + name, data)
+    clean = by_key(scan_root(root, specs=[I_ALONE]))
+    linked = True
+    for day in own:
+        for name in foreign:
+            put(root, base % day + "/" + name, b"" if name == "empty.bin" else b"foreign")
+        try:                                      # a link and an unstorable name: not RHX's
+            os.symlink(os.path.join(root, "nowhere"),
+                       os.path.join(root, *(base % day).split("/"), "sorted"))
+        except (OSError, NotImplementedError):
+            linked = False
+        put(root, base % day + "/kilosort4/caf\u00e9.npy", b"x")
+    # The split formats' names mean nothing beside a traditional recording's files.
+    put(root, base % 1 + "/amplifier.dat", b"converted for a sorter")
+    res = scan_root(root, specs=[I_ALONE])
+    G, H = by_key(res), held_codes(res)
+    for day, files in own.items():
+        key = "recording:%s:%s" % (ROOT, base % day)
+        g = G[key]
+        check(g.status == "ready" and {f.path.rsplit("/", 1)[1] for f in g.files} == set(files)
+              and not g.held_files and all(f.role == "raw" for f in g.files),
+              "the files of recording %d: %s %s" % (day, g.hold, [f.path for f in g.files]))
+        check(g == clean[key] and ids.signature(g) == ids.signature(clean[key]),
+              "foreign files changed recording %d" % day)
+        for name in foreign:
+            check(H.get(base % day + "/" + name) == "not_acquisition_output", "%s: %s"
+                  % (name, H.get(base % day + "/" + name)))
+        check(H.get(base % day + "/sorted") == ("symbolic_link" if linked else None)
+              and H[base % day + "/kilosort4/caf\u00e9.npy"] == "path_not_storable",
+              "odd entries that are not RHX's are loose")
+    check(H.get(base % 1 + "/amplifier.dat") == "not_acquisition_output",
+          "an amplifier.dat beside a traditional recording")
+    # A recording's folder with only foreign files is still in sight (pairing), held.
+    put(root, base % 4 + "/kilosort4/spike_times.npy", b"foreign")
+    g = by_key(scan_root(root, specs=[I_ALONE]))["recording:%s:%s" % (ROOT, base % 4)]
+    check(g.hold.reason_code == "recording_folder_without_rhd" and not g.all_paths(),
+          "a folder with a sorter's files only: %s" % (g.hold,))
+    # An override that skips the recording settles what lies in its folder.
+    ov = subjects.parse_overrides("root,relative_path,subject_id,reason\nnas-test,%s,skip,aborted\n"
+                                  % (base % 2))
+    res = scan_root(root, ov, specs=[I_ALONE])
+    told = {r.path: r.reason_code for r in res.reported}
+    check(all(told.get(base % 2 + "/" + name) == "override_skip" for name in foreign)
+          and held_codes(res)[base % 3 + "/notes.txt"] == "not_acquisition_output",
+          "a skipped recording's folder: %s" % told)
+
+    # Open Ephys: the binary format with GUI 0.5's and today's names and a sorter's output
+    # beside its files; then the two other formats.
+    pre = O + "/SUBJ-ID-1255/"
+    one = pre + "2026-03-01_12-00-00/"
+    seg = one + "Record Node 101/experiment1/recording1/"
+    ours = {seg + "structure.oebin": oebin_text([(RHYTHM, "30000", 1)]),
+            seg + "sync_messages.txt": b"m", one + "Record Node 101/settings.xml": b"<x/>",
+            one + "Record Node 101/settings_2.xml": b"<x/>",
+            seg + "continuous/%s/continuous.dat" % RHYTHM: b"\0" * 60}
+    for name in ("sample_numbers", "timestamps", "synchronized_timestamps"):
+        ours[seg + "continuous/%s/%s.npy" % (RHYTHM, name)] = b"n"
+    for name in ("states", "sample_numbers", "timestamps", "full_words", "channel_states",
+                 "channels"):
+        ours[seg + "events/%s/TTL/%s.npy" % (RHYTHM, name)] = b"n"
+    ours[seg + "events/MessageCenter/text.npy"] = b"n"
+    for name in ("waveforms", "sample_numbers", "timestamps", "electrode_indices", "clusters"):
+        ours[seg + "spikes/Spike_Detector-102.Rhythm/Electrode1/%s.npy" % name] = b"n"
+    for name in ("spike_waveforms", "spike_times", "spike_electrode_indices", "spike_clusters",
+                 "metadata"):
+        ours[seg + "spikes/Spike_Detector-102.0/spike_group_1/%s.npy" % name] = b"n"
+    two = pre + "2026-03-02_12-00-00/"
+    ours.update({two + "100_CH1.continuous": cont_file(3), two + "all_channels.events": b"e",
+                 two + "messages.events": b"e", two + "TTp106.0n0.spikes": b"s",
+                 two + "Continuous_Data.openephys": b"<x/>", two + "settings.xml": b"<x/>"})
+    three = pre + "2026-03-03_12-00-00/"
+    ours[three + "Record Node 101/experiment_1.nwb"] = b"\x89HDF\r\n\x1a\n" + bytes(8)
+    theirs = [seg + "continuous/%s/%s" % (RHYTHM, name) for name in
+              ("spike_times.npy", "params.py", "temp_wh.dat", "kilosort4/spike_times.npy",
+               "kilosort4/timestamps.npy", "kilosort4/settings.xml")]
+    theirs += [seg + "spikes/phy/spike_times.npy", seg + "notes.txt", one + "notes.txt",
+               one + "sorted/spike_clusters.npy", two + "kilosort4/spike_times.npy",
+               two + "analysis.json", three + "derived.nwb", three + "Record Node 101/out.mat"]
+    root = os.path.join(tmp, "ours_oe")
+    for rel, data in ours.items():
+        put(root, rel, data)
+    before = by_key(interpret([walk.walk(root, O_SPEC)], {ROOT: root}, KNOWN))
+    for rel in theirs:
+        put(root, rel, b"foreign")
+    res = interpret([walk.walk(root, O_SPEC)], {ROOT: root}, KNOWN)
+    placed = {f.path for g in res.groups for f in g.files}
+    check(placed == set(ours), "the GUI's files: missing %s, too many %s"
+          % (sorted(set(ours) - placed), sorted(placed - set(ours))))
+    check(by_key(res) == before and all(g.status == "ready" for g in res.groups),
+          "foreign files changed an Open Ephys recording: %s" % [g.hold for g in res.groups])
+    check(held_codes(res) == dict.fromkeys(theirs, "not_acquisition_output"),
+          "what is not the GUI's: %s" % held_codes(res))
+    try:                                          # a link where the GUI has a folder of data
+        os.symlink(os.path.join(root, "nowhere"),
+                   os.path.join(root, *(one + "Record Node 102").split("/")))
+    except (OSError, NotImplementedError):
+        return
+    g = by_key(interpret([walk.walk(root, O_SPEC)], {ROOT: root}, KNOWN))[
+        "recording:%s:%s" % (ROOT, one[:-1])]
+    check(g.status == "held" and g.hold.reason_code == "symbolic_link",
+          "a linked Record Node holds the recording: %s %s" % (g.status, g.hold))
+
+
+def check_modification_times(tmp):
+    """A modification time a bigint cannot hold holds the file's group, never the listing."""
+    from types import SimpleNamespace
+
+    from nas_import.layouts import _common
+    root = mini(tmp, "mtimes")
+    good = recording_folder(root, "SUBJ-ID-1255", "SUBJ-ID-1255_260709_095155")
+    bad = recording_folder(root, "SUBJ-ID-1255", "SUBJ-ID-1255_260710_095155")
+    twin = E + "/SUBJ-ID-1255/SUBJ-ID-1255_260801T094800%s.mat"
+    put(root, twin % "", fixture("epsych_n5_z.mat"))
+    put(root, twin % "_psych", fixture("epsych_n5_z.mat"))
+    real = walk._lstat
+    for ns, ok in ((2 ** 63 - 1, True), (2 ** 63, False), (-2 ** 63, True), (-2 ** 63 - 1, False),
+                   (10_413_792_000 * 10 ** 9, False),           # 2300-01-01
+                   (-11_644_473_600 * 10 ** 9, False),          # 1601-01-01, a Windows zero
+                   (253_402_300_800 * 10 ** 9, False)):         # 10000-01-01
+        check((_common.unstorable_mtime(ns) is None) == ok, "unstorable_mtime(%d)" % ns)
+        if ok:
+            continue
+
+        def lstat(entry, ns=ns):
+            st = real(entry)
+            if entry.path.endswith("_psych.mat") or ("_260710_" in entry.path
+                                                     and entry.name == "settings.xml"):
+                return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=ns)
+            return st
+        walk._lstat = lstat
+        try:
+            res = scan_root(root)
+        finally:
+            walk._lstat = real
+        G = by_key(res)
+        check(G["recording:%s:%s" % (ROOT, good)].status == "ready", "the recording beside it")
+        for key in ("recording:%s:%s" % (ROOT, bad), bk("SUBJ-ID-1255/SUBJ-ID-1255_260801T094800")):
+            check(G[key].status == "held" and G[key].hold.reason_code == "mtime_not_storable"
+                  and str(ns) in G[key].hold.sentence, "%s at %d: %s" % (key, ns, G[key].hold))
+
+
+def mat_with_a_name(name):
+    """A MAT 5.0 file with one double matrix called NAME and too few bytes for its elements."""
+    def el(t, data):
+        return struct.pack("<II", t, len(data)) + data + b"\0" * (-len(data) % 8)
+    body = (el(6, struct.pack("<II", 6, 0)) + el(5, struct.pack("<ii", 1, 500)) + el(1, name)
+            + b"\0" * 8)
+    return (b"MATLAB 5.0 MAT-file".ljust(116) + b"\0" * 8 + b"\x00\x01IM"
+            + struct.pack("<II", 14, len(body)) + body)
+
+
+def check_told_text(tmp):
+    """Text copied from a file into a sentence is safe to store, wherever it is made."""
+    from nas_import.database import MemoryWrite, _safe
+    from nas_import.model import HeldItem, Hold, Note, ReportedItem
+    raw = "Da\0a\n\x7f\x85 \ud800 \u00e9"
+    want = "Da\\x00a\\x0a\\x7f\\x85 \\ud800 \u00e9"
+    check(ids.shown(raw) == want and ids.shown(want) == want, "shown: %r" % ids.shown(raw))
+    for made in (content.ContentProblem("mat_corrupt", raw), Hold("mat_corrupt", raw),
+                 Note("x", raw), HeldItem("p", "mat_corrupt", raw),
+                 ReportedItem("p", "empty_folder", raw)):
+        check(made.sentence == want, "%s keeps %r" % (type(made).__name__, made.sentence))
+    check(MemoryWrite("p", "held", reason=raw).reason == want, "MemoryWrite")
+    check(_safe({"a\0": ["x\ny\0", 3, None, {"b": "\ud800"}]})
+          == {"a\\x00": ["x\ny\\x00", 3, None, {"b": "\\ud800"}]}, "a run's details")
+
+    # Through the readers and the header cache: the cached sentence is the safe one.
+    root = mini(tmp, "told")
+    put(root, E + "/SUBJ-ID-1255/SUBJ-ID-1255_260709T094800.mat", mat_with_a_name(b"Da\0a"))
+    res = scan_root(root, specs=[E_ALONE])
+    h = res.groups[0].held_files[0]
+    check(h.reason_code == "mat_corrupt" and "Da\\x00a" in h.sentence and "\0" not in h.sentence,
+          "a NUL in a variable's name: %r" % h.sentence)
+    (entry,) = res.headers.values()
+    check(entry["problem"][1] == h.sentence, "the cached sentence: %r" % (entry,))
+    hostile = {k: dict(v, problem=["mat_corrupt", "x\0y"]) for k, v in res.headers.items()}
+    again = scan_root(root, specs=[E_ALONE], header_cache=hostile)
+    check(again.groups[0].held_files[0].sentence == "x\\x00y", "a hostile cached sentence")
+    try:
+        subjects.parse_overrides("root,relative_path,subject_id,reason\nr,a/b,skip,a\0b\n")
+        fail("an override's reason with a NUL was accepted")
+    except subjects.OverrideError as exc:
+        check("line 2" in str(exc) and "NUL" in str(exc), "the refusal: %s" % exc)
+
+
+def check_partial_copies(tmp):
+    """A copy the desktop app did not finish is ignored and counted, never a recording's file."""
+    root = mini(tmp, "partial")
+    base = recording_folder(root, "SUBJ-ID-1255", "SUBJ-ID-1255_260709_095155")
+    clean = by_key(scan_root(root))
+    left = base + "/.x.rhd.caraslabdb-partial-0123abcd"
+    put(root, left, b"\0" * 100)
+    put(root, base + "/.y.caraslabdb-partial-0123abcd/z.txt", b"a folder of the name is listed")
+    res = scan_root(root)
+    check([(i.path, i.reason_code, i.file_count) for i in res.ignored]
+          == [(left, "ignored_name", 1)], "ignored: %s" % (res.ignored,))
+    check(by_key(res) == clean and list(held_codes(res).values()) == ["not_acquisition_output"],
+          "a cut-off copy changed the recording: %s" % held_codes(res))
+
+
+def check_inexact_rate(tmp):
+    """3333 1/3 Hz has no decimal: the rate is left empty and said, the duration is exact."""
+    root = mini(tmp, "rate")
+    base = I + "/SUBJ-ID-1255/SUBJ-ID-1255_260709_095155"
+    put(root, base + "/a.rhd", rhd_file(25, fs=10000 / 3))
+    g = by_key(scan_root(root, specs=[I_ALONE]))["recording:%s:%s" % (ROOT, base)]
+    check(g.status == "ready" and g.detail == {
+        "acquisition_system_code": "intan_rhx", "modality": "ephys", "n_channels": 4,
+        "duration_s": "0.96"}, "a rate without a decimal: %s %s" % (g.hold, g.detail))
+    said = ["the sample rate, 10000/3 Hz, has no exact decimal and is left empty"]
+    check([n.sentence for n in g.notes if n.code == "sample_rate_inexact"] == said
+          and ids.event_attributes(g, "v")["left_empty"] == said, "said: %s" % (g.notes,))
+
+
 def main():
     check_rhd()
     check_mat()
@@ -2341,6 +2609,11 @@ def main():
         check_openephys(tmp)
         check_hostile_numbers(tmp)
         check_zone_mismatch(tmp)
+        check_what_is_a_recordings_file(tmp)
+        check_modification_times(tmp)
+        check_told_text(tmp)
+        check_partial_copies(tmp)
+        check_inexact_rate(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("check_nas_import_parsing: OK")

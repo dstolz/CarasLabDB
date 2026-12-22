@@ -847,11 +847,18 @@ records:
     left to `scan` / `apply` (which resolve only some of them and hold the
     rest as well). Anything uncertain is held and reported, never guessed.
     A listed path the database cannot store (`unstorable_reason`: outside
-    printable ASCII, `< > : " | ? *`, not UTF-8, ...) gets **no memory row**,
-    since none could name it: its group is held `path_not_storable`, and the
+    printable ASCII, `< > : " | ? *`, not UTF-8, ...) or a modification time
+    it cannot hold (`unstorable_mtime`: beyond `bigint` nanoseconds) gets **no
+    memory row**, since none could hold it: its group is held
+    `path_not_storable` / `mtime_not_storable`, and the
     file is told in the report (`not_storable`) and in the run's
     `details.not_storable`, by `ids.shown` (bytes that are not UTF-8 as
-    `\xNN`), never stored under another spelling.
+    `\xNN`), never stored under another spelling. Every sentence that may
+    quote a file (`ContentProblem`, `HeldItem`, `ReportedItem`, `Hold`,
+    `Note`, `MemoryWrite`, a run's message and details) goes through
+    `names.shown` when it is made (NUL, control characters, surrogates
+    visibly); a value that is stored as data never does: one that cannot be
+    stored as read holds its file.
   - **The stability rule** (`engine.stability`). A group is registered by a
     run only when every file listed in it has a latest memory row written by
     an earlier run that equals what this run would write (so this run appends
@@ -867,6 +874,15 @@ records:
     it is read gets a `pending` row with reason code `changed_during_scan`,
     which no listing writes: it never equals the next listing's row, so the
     wait restarts at the next listing that shows the state, never at the read.
+    Every file of the group is looked at once more after its last read
+    (`engine.look_again`), before its transaction.
+  - **Only what the acquisition system writes is raw.** A recording's group
+    holds the files its layout knows the system to write, by name and place
+    (`acquisition_file` of `layouts/intan.py` and `layouts/openephys.py`);
+    anything else in the folder, at any depth, is a loose item held
+    `not_acquisition_output`: never in the group, its signature or a plan's
+    basis, never blocking it, and left alone (no row) once another client
+    registered it (`engine.registered_apart`).
   - **An incomplete listing fails the run** (`failed`), of the directory or
     of the directory it is paired with (which is listed and judged whatever
     its mode): nothing is registered and nothing is concluded from what is
@@ -920,9 +936,10 @@ records:
     are in `engine.py`; `reviewed.py` is `scan`, `apply` and the plan file
     (and writes their reports); `report.py` writes `run`'s CSV and text
     reports. A layout is one module of `layouts/` plus a `scan_layout` row,
-    inserted by the owner (`epsych`, `intan` -- traditional and both split
-    formats -- and `openephys`; TDT has none until its folders are
-    profiled), and its data files a line in `engine.is_data_file` (the copy
+    inserted by the owner (seeded: `epsych` and `intan` -- traditional and
+    both split formats; `openephys` is a module without its row, enabled by
+    the owner once a real folder was checked with `scan`; TDT has none until
+    its folders are profiled), and its data files a line in `engine.is_data_file` (the copy
     rule). The header cache is an optimisation only: nothing
     may depend on it for correctness.
   - **A reader's unforeseen failure holds the file, never the run.** A

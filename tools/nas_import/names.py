@@ -66,6 +66,32 @@ def ascii_fold(text: str) -> str:
     return text.translate(_FOLD)
 
 
+_CONTROL = {c: "\\x%02x" % c for c in (*range(32), *range(127, 160))}
+
+
+def shown(text: str) -> str:
+    """TEXT as it may be written to a report, a plan, the header cache or the database.
+
+    Itself when it is valid text without a control character. What is not
+    UTF-8 (lone surrogates: the bytes of a name on disk, or an escape in a
+    JSON file) and every control character, NUL among them, which PostgreSQL
+    cannot store, are written visibly: a byte or control character as
+    ``\\xNN``, any other surrogate as ``\\uNNNN``. The one definition; the
+    sentences people read go through it when they are made
+    (``content.ContentProblem``, the holds and notes of :mod:`.model`,
+    ``database.MemoryWrite``). Used only where something is TOLD, never where
+    a path or a value is stored as read or compared with the disk.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        try:
+            text = text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+        except UnicodeEncodeError:
+            text = text.encode("utf-8", "backslashreplace").decode("utf-8")
+    return text.translate(_CONTROL)
+
+
 class BadNameTime(ValueError):
     """The name has the form but holds an invalid date or time."""
 
