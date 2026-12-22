@@ -102,6 +102,13 @@ systemctl status postgresql
 On Linux, `psql`, `createdb`, and friends are installed on the system `PATH` by
 the client package.
 
+**Before anything is stored**, set `max_locks_per_transaction = 1024` in
+`postgresql.conf` (§1.5 says where it is) and restart
+(`sudo systemctl restart postgresql`):
+every transaction takes advisory locks for each file it writes, from a table all connections
+share, so at the default of 64 a correction of about 1,200 files or a record of about 3,000
+fails with `out of shared memory` and can make another member's small write fail meanwhile.
+
 ### 1.2 Create the owner role and the database
 
 Local socket connections use **peer authentication**, so the superuser is
@@ -392,6 +399,15 @@ sudo -u postgres python3 /srv/CarasLabDB/tools/backup_lab.py -d lab \
 sudo -u postgres python3 /srv/CarasLabDB/tools/backup_lab.py --check 26 -d lab /var/backups/caraslabdb
 ```
 
+Add `--also-copy /etc/postgresql/16/main` (and the TLS certificate and key,
+the dashboard's systemd unit, the proxy's configuration and a saved `crontab
+-l`; on RHEL the two `.conf` files in the data directory) so that the set
+also holds what rebuilds the server: files the `postgres` user can read,
+listed with their SHA-256 in the manifest and checked by `--check`. A path
+that is not there fails the backup
+([deployment-windows.md](deployment-windows.md) §4.1). The copies include
+keys and passwords as they are: the folder's permissions protect them.
+
 `--copy-to` must be storage off the machine (an NFS or SMB mount the
 `postgres` user can write). `--check HOURS` takes no backup and succeeds only
 if a dump newer than that exists and reads to its end: use it for
@@ -476,7 +492,7 @@ A base backup of a Debian cluster has no `postgresql.conf` or `pg_hba.conf`
 (they are in `/etc`); `prepare-restore` then writes ones that accept local
 connections only (peer over the socket, passwords over 127.0.0.1), and every
 other setting is PostgreSQL's default. A setting raised in `/etc`
-(`max_connections`, say) must be repeated in the new folder's
+(`max_locks_per_transaction`, `max_connections`) must be repeated in the new folder's
 `postgresql.conf` before it starts, or replay may stop with "insufficient
 parameter settings".
 
