@@ -289,7 +289,11 @@ Subjects, Sessions, Events and Artifacts tabs.
 Tags belong to a specific **row**. A superseded event or artifact keeps the
 tags it had, and its correction is a new row that starts with none, so it would
 drop out of every tag filter the original matched (filters read the active
-rows by default). The correction must therefore be tagged too.
+rows by default). The correction must therefore be tagged too. From then on
+the old row takes no tag change: `lab.fn_tag` and a raw `INSERT` are refused
+there (*"artifact `<id>` was corrected by `<id>`: tag … cannot be changed on
+the version it replaced"*), since the row in force would not have it. Tag the
+current version (`lab.fn_event_current` / `lab.fn_artifact_current`).
 
 * **The clients do it for you** (CarasLabDB-client: MATLAB `supersedeEvent`,
   `supersedeArtifact`, and the add methods when called with `Supersedes=`) and copy the predecessor's

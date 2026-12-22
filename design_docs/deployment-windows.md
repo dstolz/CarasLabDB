@@ -78,7 +78,9 @@ administration and not the `postgres` superuser.
 Why one login per person: the database stamps the connected login on every
 row a client writes (`event.recorded_login`, `artifact.created_login`,
 `artifact_verification.verified_login`, `tag_assignment.applied_login`,
-`variable_value.set_login`, `retraction.retracted_login`) and on every edit
+`variable_value.set_login`, `retraction.retracted_login`,
+`event_input.recorded_login`, `subject.created_login`,
+`session.created_login`) and on every edit
 (`row_history.changed_by`), whatever the client sends. A shared login makes
 all of that meaningless.
 

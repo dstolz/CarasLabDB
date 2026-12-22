@@ -847,6 +847,8 @@ it would have had before entries carried tags):
   is written. This is checked before anything else.
 - The same id with anything else is SQLSTATE `CLB01`.
 - Value problems are `CLB02`, with `[{field, problem}]` as JSON in `DETAIL`.
+  A session time that is not finite, or not from 1990 up to 2200, is one too
+  (field `occurred_at`, reported alone).
 - Correcting an entry that was already corrected is `CLB03`.
 
 `lab.fn_check_integrity()` reports `observation_invalid` when a stored entry
