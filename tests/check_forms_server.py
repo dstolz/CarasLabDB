@@ -565,15 +565,31 @@ def expected_csv(project_id):
     return rel, b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8")
 
 
-def check_csv(project_id, what):
+def check_csv(project_id, what, timeout=15):
+    """The project's CSV is what the database says. The server writes it
+    after it has answered (a background writer), so it is waited for."""
     rel, want = expected_csv(project_id)
     path = os.path.join(csv_root, *rel.split("/"))
-    check(os.path.exists(path), "%s: %s was not written" % (what, rel))
-    with open(path, "rb") as fh:
-        got = fh.read()
+    end = time.monotonic() + timeout
+    got = None
+    while got != want and time.monotonic() < end:
+        time.sleep(0.02 if got is None else 0.1)
+        try:
+            with open(path, "rb") as fh:
+                got = fh.read()
+        except OSError:      # not there yet; on Windows, being replaced
+            pass
+    check(got is not None, "%s: %s was not written" % (what, rel))
     check(got == want, "%s: %s differs from the database:\n%s\n--- expected ---\n%s"
           % (what, rel, got.decode("utf-8", "replace"), want.decode("utf-8")))
     return rel, got
+
+
+def wait_for(fn, what, timeout=15):
+    end = time.monotonic() + timeout
+    while not fn() and time.monotonic() < end:
+        time.sleep(0.02)
+    check(fn(), what)
 
 
 e1, e2, e3, e4 = (str(uuid.uuid4()) for _ in range(4))
@@ -582,8 +598,8 @@ entry1 = {"event_id": e1, "subject_form_id": sf1, "occurred_at": "2026-11-14T14:
           "values": {depth: "1350.50", side: "L", ok_var: "yes", remark: "two\nlines, \"quoted\""},
           "note": "Bright and alert.", "entered_at": "2026-11-14T14:31:00.000Z"}
 out = ok("POST", "/api/entry/submit", entry1)
-check(out["outcome"] == "inserted" and out["csv"]["status"] == "written",
-      "the entry was not stored and written: %r" % out)
+check(out["outcome"] == "inserted" and out["csv"]["status"] == "queued",
+      "the entry was not stored and its CSV queued: %r" % out)
 rel1, _ = check_csv(p1, "after the first entry")
 check(rel1 == "Forms check %s/%s.csv" % (tag, subject), "unexpected CSV path %s" % rel1)
 check(sql("SELECT recorded_login, recorded_by, attributes->>'client', attributes->>'entered_at' "
@@ -674,7 +690,7 @@ ok("POST", "/api/entry/submit", {"event_id": e2, "subject_form_id": sf1,
                                  "values": {depth: "1400", ok_var: "no"}})
 check_csv(p1, "after the second entry")
 out = ok("POST", "/api/entry/submit", dict(entry1, event_id=e3, supersedes=e1,
-                                           values={depth: "1375", ok_var: "yes", remark: ""}))
+                                           expect_note_value_id=note_id(e1), values={depth: "1375", ok_var: "yes", remark: ""}))
 check(out["outcome"] == "inserted", "the correction failed: %r" % out)
 rel1, got = check_csv(p1, "after the correction")
 rows = list(csv.DictReader(io.StringIO(got.decode("utf-8-sig"))))
@@ -682,7 +698,7 @@ check([(r["Entry ID"], r["Event ID"], r["Corrected"]) for r in rows]
       == [(e1, e3, "yes"), (e2, e2, "no")], "the corrected row is not the current version")
 out = ok("POST", "/api/entry/note", {"event_id": e3, "note": "Bright; ate well.",
                                      "expect_value_id": note_id(e3)})
-check(out["outcome"] == "set" and out["csv"]["status"] == "written"
+check(out["outcome"] == "set" and out["csv"]["status"] == "queued"
       and out["note_value_id"] == note_id(e3), "note change: %r" % out)
 check_csv(p1, "after the note change")
 out = ok("POST", "/api/entry/note", {"event_id": e3, "note": "Bright; ate well.",
@@ -736,14 +752,83 @@ csv_export._atomic_write = locked
 try:
     out = ok("POST", "/api/entry/note", {"event_id": e3, "note": "While the file was open.",
                                          "expect_value_id": note_id(e3)})
+    check(out["outcome"] == "set" and out["csv"]["status"] == "queued",
+          "a locked CSV did not leave the change stored and the file queued: %r" % out)
+    wait_for(lambda: app.csv_problem(subject, p1), "the locked file is not reported")
+    check((subject, str(p1)) in app.pending_csv(), "the locked file is not queued for a retry")
+    # the page learns of it: in the form's context, and with the next change
+    seen = ok("GET", "/api/context?subject_form=" + sf1)["csv"]
+    check(seen and seen["status"] == "pending" and "could not be written" in seen["message"],
+          "api/context does not say that the CSV file could not be written: %r" % seen)
+    out = ok("POST", "/api/entry/note", {"event_id": e3, "note": "While the file was open, 2.",
+                                         "expect_value_id": note_id(e3)})
+    check(out["csv"]["status"] == "pending" and "could not be written" in out["csv"]["message"],
+          "a change after a failed CSV write does not say so: %r" % out)
 finally:
     csv_export._atomic_write = real_write
-check(out["outcome"] == "set" and out["csv"]["status"] == "pending",
-      "a locked CSV did not leave the change stored and the file pending: %r" % out)
-check((subject, str(p1)) in app.pending_csv(), "the locked file is not queued for a retry")
 app.retry_pending()
-check((subject, str(p1)) not in app.pending_csv(), "the retry did not clear the queue")
+wait_for(lambda: (subject, str(p1)) not in app.pending_csv(), "the retry did not clear the queue")
 check_csv(p1, "after the retry")
+check(ok("GET", "/api/context?subject_form=" + sf1)["csv"] is None,
+      "a CSV file that is up to date is reported")
+
+# The CSV folder does not answer (its lock is held, as by a slow share): a
+# save is answered at once, so is another request of the same member and
+# another member's save, and the files are written once the lock is free.
+jar3 = http.cookiejar.CookieJar()
+opener3 = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar3))
+status, out, _ = call("POST", "/api/login", {"login": member2, "password": password}, client=opener3)
+check(status == 200, "the second member cannot sign in: %r" % out)
+stalled = [str(uuid.uuid4()) for _ in range(3)]
+took = []
+
+
+def timed(client, who, method, path, body=None):
+    t0 = time.monotonic()
+    status, out, _ = call(method, path, body, client=client, login=who)
+    took.append(time.monotonic() - t0)
+    check(status == 200, "%s %s with the CSV folder stalled: %s %r" % (method, path, status, out))
+    return out
+
+
+with csv_export.root_lock(csv_root):
+    held_since = time.monotonic()
+    for i, (client, who) in enumerate(((opener, member), (opener3, member2), (opener, member))):
+        out = timed(client, who, "POST", "/api/entry/submit", {
+            "event_id": stalled[i], "subject_form_id": sf2, "session_label": "stalled %d" % i,
+            "occurred_at": "2026-11-16T18:0%d:00Z" % i, "values": {depth: "15%d0" % i}})
+        check(out["csv"]["status"] == "queued" and stored(stalled[i]),
+              "a save with the CSV folder stalled: %r" % out)
+        timed(client, who, "GET", "/api/projects")
+    check(max(took) < 1.0, "a request waited for the CSV folder: %r s" % took)
+    check(len([k for k in app.pending_csv() if k == (subject, str(p1))]) == 1
+          and app.csv_problem(subject, p1) is None, "the queued file: %r" % app.pending_csv())
+    # held long enough, it is a problem to report
+    with app._csv_wake:
+        app._pending[(subject, str(p1))]["since"] -= server.CSV_RETRY_SECONDS
+    check("waited" in app.csv_problem(subject, p1)["message"], "a CSV file that waits is not reported")
+    time.sleep(max(0.0, 3.0 - (time.monotonic() - held_since)))
+rel1, got = check_csv(p1, "after the CSV folder answered again")
+check(all(eid in got.decode("utf-8") for eid in stalled), "a stalled save is not in the CSV")
+for eid in stalled:
+    ok("POST", "/api/entry/withdraw", {"event_id": eid, "reason": "only for this check"})
+check_csv(p1, "after the stalled entries were withdrawn")
+
+# What was queued when a server stopped: the next one looks at every file
+# when it starts, and writes the one that is behind.
+sql("SELECT lab.fn_set_entry_note(%s::uuid, 'Written past the server.')", (e3,))
+app2 = server.App(csv_root, [], False, 30.0, 12.0, TZ)
+app2.catch_up_csv()
+check_csv(p1, "after another server started")
+app2.queue_csv(subject, p1)
+app2.stop()
+check(not app2.pending_csv() and not app2._csv_thread.is_alive(),
+      "the CSV writer did not finish what was queued: %r" % app2.pending_csv())
+# Without a login of its own the server writes no file, and says so.
+app2 = server.App(csv_root, [], False, 30.0, 12.0, TZ, service_login=False)
+check(app2.queue_csv(subject, p1)["status"] == "queued", "queue_csv without a login")
+wait_for(lambda: app2.csv_problem(subject, p1), "a server without a login of its own says nothing")
+app2.stop()
 
 path1 = os.path.join(csv_root, *rel1.split("/"))
 with open(path1, "ab") as fh:
@@ -1104,7 +1189,7 @@ for eid, when, label, values, extra in (
         (b1, "2026-11-20T10:00:00Z", "first", {depth: "1300", gain: "1", ok_var: "yes"}, {}),
         (bx, "2026-11-19T10:00:00Z", "in error", {depth: "5999", ok_var: "yes"}, {}),
         (b1c, "2026-11-20T10:00:00Z", "first", {depth: "1300.50", gain: "1", ok_var: "yes"},
-         {"supersedes": b1})):
+         {"supersedes": b1, "expect_note_value_id": None})):
     ok("POST", "/api/entry/submit", dict({"event_id": eid, "subject_form_id": sfb,
                                           "occurred_at": when, "session_label": label,
                                           "values": values}, **extra))
@@ -1271,7 +1356,7 @@ tagged_entry = {"event_id": g1, "subject_form_id": sft, "occurred_at": "2026-11-
                 "session_label": "tagged", "values": {depth: "1600"},
                 "tags": [t_flag.upper(), ""]}
 out = ok("POST", "/api/entry/submit", tagged_entry)
-check(out["outcome"] == "inserted" and out["csv"]["status"] == "written",
+check(out["outcome"] == "inserted" and out["csv"]["status"] == "queued",
       "an entry with tags was not stored: %r" % out)
 check(entry_tags(sft, g1) == ["tag:" + t_always, "tag:" + t_design, "tag:" + t_flag],
       "the entry does not have its template's tags and its own: %r" % entry_tags(sft, g1))
@@ -1310,7 +1395,7 @@ check(len(ok("GET", "/api/entries?subject_form=" + sft)["entries"]) == 1,
 
 # An entry's tags are changed without a correction; the template's stay.
 out = ok("POST", "/api/entry/tags", {"event_id": g1, "tags": [t_other]})
-check(out["outcome"] == "changed" and out["csv"]["status"] == "written", "entry/tags: %r" % out)
+check(out["outcome"] == "changed" and out["csv"]["status"] == "queued", "entry/tags: %r" % out)
 check(entry_tags(sft, g1) == ["tag:" + t_always, "tag:" + t_design, "tag:" + t_other],
       "the entry's tags were not changed: %r" % entry_tags(sft, g1))
 rel1, got = check_csv(p1, "after a change of tags")
@@ -1327,11 +1412,13 @@ check(status == 404, "entry/tags for no entry is not 404: %s %r" % (status, out)
 # A correction sent with tags has those and the template's; sent without,
 # it has its entry's.
 ok("POST", "/api/entry/submit", dict(tagged_entry, event_id=g2, supersedes=g1, tags=[t_flag],
-                                     values={depth: "1601"}))
+                                     expect_note_value_id=note_id(g1),
+                                     expect_tags=entry_tags(sft, g1), values={depth: "1601"}))
 check(entry_tags(sft, g2) == ["tag:" + t_always, "tag:" + t_design, "tag:" + t_flag],
       "the correction's tags are not the ones sent: %r" % entry_tags(sft, g2))
 corrected = {k: v for k, v in tagged_entry.items() if k != "tags"}
-ok("POST", "/api/entry/submit", dict(corrected, event_id=g3, supersedes=g2, values={depth: "1602"}))
+ok("POST", "/api/entry/submit", dict(corrected, event_id=g3, supersedes=g2,
+                                     expect_note_value_id=note_id(g2), values={depth: "1602"}))
 check(entry_tags(sft, g3) == ["tag:" + t_always, "tag:" + t_design, "tag:" + t_flag],
       "a correction sent without tags did not keep its entry's: %r" % entry_tags(sft, g3))
 status, out, _ = call("POST", "/api/entry/tags", {"event_id": g2, "tags": []})
@@ -1343,6 +1430,74 @@ ok("POST", "/api/entry/submit", dict(corrected, event_id=g4, occurred_at="2026-1
 check(entry_tags(sft, g4) == ["tag:" + t_always, "tag:" + t_design],
       "an entry sent without tags did not get its template's: %r" % entry_tags(sft, g4))
 check_csv(p1, "after the corrections with tags")
+
+# A correction carries the whole note and tag list, so it names the note and
+# the tags it was made from. Changed by someone since, it is 409 and writes
+# nothing, so neither is put back; as they were, it is stored; and the same
+# one sent again is "existing", whatever happened to the entry since.
+h1, h2, h3 = (str(uuid.uuid4()) for _ in range(3))
+ok("POST", "/api/entry/submit", dict(tagged_entry, event_id=h1, session_label="corrected late",
+                                     occurred_at="2026-11-24T14:30:00Z", note="as first written",
+                                     tags=[]))
+
+
+def correct_h1(eid, **more):
+    return dict(tagged_entry, event_id=eid, supersedes=h1, session_label="corrected late",
+                occurred_at="2026-11-24T14:30:00Z", values={depth: "1700"}, **more)
+
+
+shown = {"expect_note_value_id": note_id(h1), "expect_tags": entry_tags(sft, h1)}
+mine = {"note": "as first written", "tags": []}
+for left_out in shown:
+    status, out, _ = call("POST", "/api/entry/submit",
+                          correct_h1(h2, **mine, **{k: v for k, v in shown.items() if k != left_out}))
+    check(status == 400 and left_out in out["error"],
+          "a correction without %s is accepted: %s %r" % (left_out, status, out))
+ok("POST", "/api/entry/note", {"event_id": h1, "note": "implant loose, stop training",
+                               "expect_value_id": note_id(h1)})
+status, out, _ = call("POST", "/api/entry/submit", correct_h1(h2, **mine, **shown))
+check(status == 409 and out["code"] == "entry_changed" and out["changed"] == ["note"]
+      and out["note_now"]["note"] == "implant loose, stop training"
+      and out["note_now"]["value_id"] == note_id(h1) and out["tags_now"] == entry_tags(sft, h1)
+      and not stored(h2), "a correction made from an older note: %s %r" % (status, out))
+shown["expect_note_value_id"] = note_id(h1)
+mine["note"] = "implant loose, stop training"
+ok("POST", "/api/entry/tags", {"event_id": h1, "tags": [t_flag]})
+status, out, _ = call("POST", "/api/entry/submit", correct_h1(h2, **mine, **shown))
+check(status == 409 and out["changed"] == ["tags"] and "tag:" + t_flag in out["tags_now"]
+      and not stored(h2), "a correction made from older tags: %s %r" % (status, out))
+# sent without a tag list it keeps the tags the entry has, so none is compared
+shown["expect_tags"] = entry_tags(sft, h1)
+# a tag put on by another client (lab.fn_tag, which takes no lock of the
+# entry) after the first comparison, while the correction is being stored
+real_one, raced = app.one, []
+
+
+def tag_meanwhile(conn, q, params=()):
+    if "fn_record_observation" in q and not raced:
+        raced.append(sql("SELECT lab.fn_tag('event', %s, %s)", (h1, "tag:" + t_other)))
+    return real_one(conn, q, params)
+
+
+app.one = tag_meanwhile
+try:
+    status, out, _ = call("POST", "/api/entry/submit", correct_h1(h2, **dict(mine, tags=[t_flag]), **shown))
+finally:
+    app.one = real_one
+check(raced and status == 409 and out["changed"] == ["tags"] and not stored(h2)
+      and "tag:" + t_other in entry_tags(sft, h1),
+      "a tag put on while the correction was stored was taken off: %s %r" % (status, out))
+shown["expect_tags"] = entry_tags(sft, h1)
+final = correct_h1(h2, **dict(mine, tags=[t_flag]), **shown)
+check(ok("POST", "/api/entry/submit", final)["outcome"] == "inserted", "the correction was not stored")
+check(note_log(h2)[-1][1] == "implant loose, stop training"
+      and "tag:" + t_other not in entry_tags(sft, h2), "the correction as stored: %r" % entry_tags(sft, h2))
+ok("POST", "/api/entry/note", {"event_id": h2, "note": "later", "expect_value_id": note_id(h2)})
+check(ok("POST", "/api/entry/submit", final)["outcome"] == "existing",
+      "the correction sent again is not 'existing'")
+status, out, _ = call("POST", "/api/entry/submit", dict(final, event_id=h3))
+check(status == 409 and out["code"] == "CLB03", "correcting a corrected entry: %s %r" % (status, out))
+check_csv(p1, "after the refused corrections")
 
 # --------------------------------------------------------------------------
 # The subject's baseline weight: set through lab.fn_set_variable as the
@@ -1577,6 +1732,7 @@ given = [e for e in ok("GET", "/api/entries?subject_form=" + sf1)["entries"]
 check(len(given) == 1 and given[0]["occurred_at"] == "2026-11-16T10:30:15.123456+00:00",
       "api/entries does not give the session time as the page sends it back: %r" % given)
 correction = dict(entry1, event_id=uc, supersedes=ue, session_label="exact " + tag,
+                  expect_note_value_id=None,
                   occurred_at=given[0]["occurred_at"], values=fvalues, note=None)
 out = ok("POST", "/api/entry/submit", correction)
 check(out["outcome"] == "inserted", "a correction with the time as given is refused: %r" % out)
@@ -1844,7 +2000,7 @@ check(status != 409 and status >= 400 and "note_now" not in out,
 # (the file follows the server's own writes: one more, naming the note as it is)
 out = ok("POST", "/api/entry/note", {"event_id": en2, "note": "Decided.",
                                      "expect_value_id": note_id(en2)})
-check(out["outcome"] == "set" and out["csv"]["status"] == "written", "the decided note: %r" % out)
+check(out["outcome"] == "set" and out["csv"]["status"] == "queued", "the decided note: %r" % out)
 check_csv(p1, "after the note changes")
 
 # Sign-out ends the session, and its answer states none.
