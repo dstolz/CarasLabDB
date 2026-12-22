@@ -400,11 +400,16 @@ data. This repository has these parts (the clients and the app are elsewhere):
   it, so both have the same rows; the dump is verified by reading it to its
   end, never `pg_restore --list` alone;
   prunes only after success, `--check HOURS` for monitoring, which reads
-  the newest dump to its end too, `--copy-to` for an off-machine copy;
+  the newest dump to its end too, `--copy-to` for an off-machine copy,
+  `--also-copy PATH` for the server's own files -- configuration, TLS key,
+  launchers -- into the set's `config_<db>_<stamp>` folder, listed with their
+  SHA-256 in the manifest and checked by `--check`, a path that is not there
+  failing the run;
   `--pg-exec` keeps working: every program goes through the prefix, and
   a dump made through it is written through a pipe, never given the file),
   `restore_lab.py` (roles +
-  database into a NEW database, checked against the manifest),
+  database into a NEW database, a role's settings in that database included,
+  checked against the manifest),
   `check_schema_drift.py` (the deployed database's `pg_dump --schema-only`,
   privileges included, against `schema.sql` + `grants.sql` installed in a
   scratch database it creates and drops, never one that existed; line
@@ -1084,7 +1089,7 @@ code:
   checked; 2 usage, connection or a database error during the run.
 - **Backup / restore**: as a PostgreSQL superuser, `python
   tools/backup_lab.py -d lab <dir>` (`--check 26` to test freshness,
-  `--copy-to <dir>` for a second copy), then `python tools/restore_lab.py
+  `--copy-to <dir>` for a second copy, `--also-copy PATH` for server files), then `python tools/restore_lab.py
   <dir>/lab_<stamp>.dump lab_restored` (never overwrites; exit 0 when the row
   counts match the manifest). End to end: `PGDATABASE=<scratch db with
   schema.sql and grants.sql> python tests/check_backup_restore.py
