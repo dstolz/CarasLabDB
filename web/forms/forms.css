@@ -371,3 +371,5 @@ label.row { display: flex; font-weight: 500; margin: 0; }
 #colony-body .table-wrap { overflow-x: auto; }
 #colony-body h2 { margin: 0; }
 #colony-body label.row { margin: 0; }
+.pup-rows input, .pup-rows select { width: 100%; margin: 0; }
+.pup-rows select { min-width: 150px; }

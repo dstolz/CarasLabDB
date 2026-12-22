@@ -1593,7 +1593,7 @@ check(ok("POST", "/api/entry/submit", correction)["outcome"] == "existing",
 # --------------------------------------------------------------------------
 col = ok("GET", "/api/colony")
 check(set(col) == {"pairs", "litters", "protocols", "limits", "usage", "assignments", "species",
-                   "people"}, "api/colony answered %r" % sorted(col))
+                   "people", "projects"}, "api/colony answered %r" % sorted(col))
 pc, lc, rc = "FCP-" + tag, "FCL-" + tag, "FCR-" + tag
 
 
@@ -1661,6 +1661,45 @@ ok("POST", "/api/colony/save", {"kind": "litter", "mode": "add", "key": lc,
 lit = [r for r in ok("GET", "/api/colony")["litters"] if r["litter_id"] == lc][0]
 check((lit["litter_number"], lit["n_pups"], lit["claimed_by"], lit["births"])
       == ("1", "6", str(person), 0), "the litter reads back as %r" % lit)
+
+# A litter with its pups, in one transaction (lab.fn_add_litter_pups): a pup
+# the database refuses takes the litter with it.
+lc2 = lc + "-2"
+proj = sql("SELECT project_id::text FROM lab.subject WHERE subject_id = %s", (subject,))[0][0]
+check(proj in [p["project_id"] for p in ok("GET", "/api/colony")["projects"]],
+      "api/colony does not list the project")
+pups = {"project_id": proj, "species_code": "meriones_unguiculatus",
+        "pups": [{"subject_id": "FCS1-" + tag, "sex": "F", "birth_weight_g": "2.90"},
+                 {"subject_id": subject, "sex": "U", "birth_weight_g": None}]}
+add2 = {"kind": "litter", "mode": "add", "key": lc2, "pups": pups,
+        "values": {"pair_code": pc, "litter_number": "2", "born_on": "2026-05-01", "n_pups": "6"}}
+status, out, _ = call("POST", "/api/colony/save", add2)
+check(status == 422 and "in the database already" in out["error"]
+      and not sql("SELECT 1 FROM lab.litter WHERE litter_id = %s", (lc2,))
+      and not sql("SELECT 1 FROM lab.subject WHERE subject_id = %s", ("FCS1-" + tag,)),
+      "a litter whose pup is refused is written in part: %s %r" % (status, out))
+pups["pups"][1] = {"subject_id": "FCS2-" + tag, "sex": "U", "birth_weight_g": " "}
+out = ok("POST", "/api/colony/save", add2)
+check([p["subject_id"] for p in out["pups"]] == ["FCS1-" + tag, "FCS2-" + tag],
+      "the pups are not answered: %r" % out)
+check(sql("SELECT s.subject_id, s.date_of_birth::text, s.created_by, e.recorded_login, "
+          "b.dam_subject_id, b.birth_weight_g::text FROM lab.birth_event b JOIN lab.event e USING (event_id) "
+          "JOIN lab.subject s USING (subject_id) WHERE b.litter_id = %s ORDER BY 1", (lc2,))
+      == [("FCS1-" + tag, "2026-05-01", person, member, subject, "2.90"),
+          ("FCS2-" + tag, "2026-05-01", person, member, subject, None)],
+      "the pups are not stored as given, as the member's")
+later = {"litter_id": lc2, "project_id": proj, "species_code": "meriones_unguiculatus",
+         "pups": [{"subject_id": "FCS3-" + tag, "sex": "M"}]}
+check(len(ok("POST", "/api/colony/pups", later)["pups"]) == 1, "a pup is not added to a litter")
+status, out, _ = call("POST", "/api/colony/pups", later)
+check(status == 422 and "in the database already" in out["error"], "a pup is registered twice: %r" % out)
+status, out, _ = call("POST", "/api/colony/pups", dict(later, pups=[{"subject_id": "x", "strain": "y"}]))
+check(status == 400, "a pup's unknown member is taken: %r" % out)
+status, out, _ = call("POST", "/api/colony/save", {"kind": "pair", "mode": "add", "key": pc + "-2",
+                                                   "values": {}, "pups": pups})
+check(status == 400, "pups are taken with a pair: %r" % out)
+lit = [r for r in ok("GET", "/api/colony")["litters"] if r["litter_id"] == lc2][0]
+check((lit["n_pups"], lit["births"]) == ("6", 3), "the litter with pups reads back as %r" % lit)
 
 lim = {"protocol_code": rc, "species_code": "meriones_unguiculatus", "approved_n": "12",
        "note": "letter", "expect": None}

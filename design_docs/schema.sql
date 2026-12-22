@@ -7937,6 +7937,151 @@ BEGIN
 END;
 $$;
 
+-- Register the pups of a litter as subjects: one lab.subject row and one
+-- birth event per pup, all of them or none:
+--
+--     SELECT * FROM lab.fn_add_litter_pups('LITTER-ID-31',
+--         '[{"subject_id": "SUBJ-ID-0501", "sex": "F"},
+--           {"subject_id": "SUBJ-ID-0502", "sex": "M", "birth_weight_g": "2.9"}]',
+--         p_project_id => '...');
+--
+-- p_pups is a JSON array of objects; a pup's members are subject_id
+-- (required), sex ('M', 'F' or 'U'; not given is 'U', undetermined) and
+-- birth_weight_g (a number, or a number as text; read from its text, so
+-- every digit is kept). Another member is refused, never ignored.
+--
+-- What is recorded about a pup comes from the records it belongs to: its
+-- date of birth is the litter's born_on, its dam and sire are those of the
+-- litter's breeder pair (one the pair does not name is not recorded), its
+-- source is 'bred_in_house'. The birth event is filed at 12:00 in
+-- America/New_York on that date with attributes.occurred_precision = 'day':
+-- the record gives a date, not a time (the rule of a date-only session,
+-- nas-import.md). A litter with no born_on is refused, since a birth cannot
+-- be filed without its date. p_species_code is the pups' species; not given,
+-- it is their parents' when both have the same one recorded, and otherwise
+-- the call is refused rather than a species guessed.
+--
+-- The litter itself is not changed: n_pups is the count the breeding record
+-- gives, whatever number of pups is registered, now or later. A subject that
+-- exists already is refused (file its birth with a birth event). Returns
+-- each pup's subject_id and birth event_id, in the order given.
+CREATE OR REPLACE FUNCTION lab.fn_add_litter_pups(
+    p_litter_id    text,
+    p_pups         jsonb,
+    p_project_id   uuid,
+    p_species_code text DEFAULT NULL,
+    p_by           uuid DEFAULT NULL
+) RETURNS TABLE (subject_id text, event_id uuid)
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
+DECLARE
+    v_litter  lab.litter%ROWTYPE;
+    v_dam     text;
+    v_sire    text;
+    v_species text := p_species_code;
+    v_by      uuid := coalesce(p_by, lab.fn_current_person());
+    v_bad     text;
+    v_pup     jsonb;
+    v_id      text;
+    v_event   uuid;
+BEGIN
+    IF p_litter_id IS NULL THEN
+        RAISE EXCEPTION 'a litter id is required';
+    END IF;
+    IF p_project_id IS NULL THEN
+        RAISE EXCEPTION 'a project is required: every subject belongs to one';
+    END IF;
+    IF p_pups IS NULL OR jsonb_typeof(p_pups) <> 'array' OR jsonb_array_length(p_pups) = 0 THEN
+        RAISE EXCEPTION 'the pups must be a JSON array of at least one object';
+    END IF;
+
+    -- the shape of the list, before anything is locked or written
+    SELECT string_agg(format('pup %s %s', n, problem), '; ' ORDER BY n) INTO v_bad
+    FROM (
+        SELECT n, CASE
+            WHEN jsonb_typeof(pup) <> 'object' THEN 'is not an object'
+            WHEN EXISTS (SELECT 1 FROM jsonb_object_keys(pup) k
+                         WHERE k NOT IN ('subject_id', 'sex', 'birth_weight_g'))
+                THEN 'has a member other than subject_id, sex and birth_weight_g'
+            WHEN jsonb_typeof(pup -> 'subject_id') IS DISTINCT FROM 'string'
+                 OR btrim(pup ->> 'subject_id') = '' THEN 'has no subject id'
+            WHEN coalesce(pup ->> 'sex', 'U') NOT IN ('M', 'F', 'U')
+                THEN format('(%s) has the sex "%s": it is M, F or U',
+                            pup ->> 'subject_id', pup ->> 'sex')
+            WHEN coalesce(jsonb_typeof(pup -> 'birth_weight_g'), 'null') = 'null' THEN NULL
+            WHEN jsonb_typeof(pup -> 'birth_weight_g') NOT IN ('number', 'string')
+                 OR NOT (pup ->> 'birth_weight_g') ~ '^[0-9]+([.][0-9]+)?$'
+                 OR (pup ->> 'birth_weight_g') ~ '^[0.]+$'
+                THEN format('(%s) has the birth weight "%s": it is a number of grams above 0',
+                            pup ->> 'subject_id', pup ->> 'birth_weight_g')
+            END AS problem
+        FROM jsonb_array_elements(p_pups) WITH ORDINALITY AS a(pup, n)
+    ) x WHERE problem IS NOT NULL;
+    IF v_bad IS NOT NULL THEN
+        RAISE EXCEPTION 'the pups cannot be registered: %', v_bad;
+    END IF;
+    SELECT string_agg(id, ', ' ORDER BY id) INTO v_bad
+    FROM (SELECT pup ->> 'subject_id' AS id FROM jsonb_array_elements(p_pups) AS a(pup)
+          GROUP BY 1 HAVING count(*) > 1) x;
+    IF v_bad IS NOT NULL THEN
+        RAISE EXCEPTION 'the pups cannot be registered: named more than once: %', v_bad;
+    END IF;
+
+    -- the litter and its pair, held as they are until the births are written
+    SELECT * INTO v_litter FROM lab.litter l WHERE l.litter_id = p_litter_id FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'there is no litter %', p_litter_id;
+    END IF;
+    IF v_litter.born_on IS NULL THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('litter %s has no date of birth, so its births cannot be filed',
+                             p_litter_id),
+            HINT    = 'Record the litter''s born_on first.';
+    END IF;
+    SELECT p.dam_subject_id, p.sire_subject_id INTO v_dam, v_sire
+    FROM lab.breeder_pair p WHERE p.pair_code = v_litter.pair_code FOR SHARE;
+
+    IF v_species IS NULL THEN
+        SELECT d.species_code INTO v_species
+        FROM lab.subject d JOIN lab.subject s ON s.species_code = d.species_code
+        WHERE d.subject_id = v_dam AND s.subject_id = v_sire;
+        IF v_species IS NULL THEN
+            RAISE EXCEPTION USING
+                MESSAGE = format('give the species of the pups: litter %s does not have a dam '
+                                 'and a sire recorded with one species', p_litter_id);
+        END IF;
+    END IF;
+
+    SELECT string_agg(s.subject_id, ', ' ORDER BY s.subject_id) INTO v_bad
+    FROM lab.subject s
+    WHERE s.subject_id IN (SELECT pup ->> 'subject_id' FROM jsonb_array_elements(p_pups) AS a(pup));
+    IF v_bad IS NOT NULL THEN
+        RAISE EXCEPTION 'the pups cannot be registered: in the database already: %', v_bad;
+    END IF;
+
+    FOR v_pup IN SELECT pup FROM jsonb_array_elements(p_pups) WITH ORDINALITY AS a(pup, n)
+                 ORDER BY n
+    LOOP
+        v_id := v_pup ->> 'subject_id';
+        INSERT INTO lab.subject (subject_id, project_id, species_code, sex, source,
+                                 date_of_birth, created_by)
+        VALUES (v_id, p_project_id, v_species, coalesce(v_pup ->> 'sex', 'U'), 'bred_in_house',
+                v_litter.born_on, v_by);
+        INSERT INTO lab.event (event_type, subject_id, occurred_at, recorded_by, attributes)
+        VALUES ('birth', v_id,
+                (v_litter.born_on + time '12:00') AT TIME ZONE 'America/New_York', v_by,
+                '{"occurred_precision": "day"}')
+        RETURNING lab.event.event_id INTO v_event;
+        INSERT INTO lab.birth_event (event_id, dam_subject_id, sire_subject_id, litter_id,
+                                     birth_weight_g)
+        VALUES (v_event, v_dam, v_sire, p_litter_id, (v_pup ->> 'birth_weight_g')::numeric);
+        subject_id := v_id;
+        event_id := v_event;
+        RETURN NEXT;
+    END LOOP;
+END;
+$$;
+
 -- ---------------------------------------------------------------------------
 -- Integrity report
 -- ---------------------------------------------------------------------------

@@ -972,6 +972,19 @@ UTC). An expiration date that is not recorded is not taken as passed: the
 function returns NULL. A lab in another zone changes the one zone name in the
 function.
 
+**Registering a litter's pups.** `lab.fn_add_litter_pups(litter, pups,
+project, species, by)` writes a subject and a birth event for each pup of a
+JSON list (`subject_id`, `sex`, `birth_weight_g`), all or none. What it
+records comes from the records: the date of birth is the litter's `born_on`,
+the dam and sire are the pair's (one the pair does not name is left NULL),
+the source is `bred_in_house`. The record gives a date and not a time, so the
+event's `occurred_at` is 12:00 in America/New_York on that date with
+`attributes.occurred_precision` = `day`, as for a date-only session
+(`nas-import.md`). It refuses a litter with no `born_on`, a subject that
+exists, and, when no species is given, a litter whose dam and sire are not
+recorded with one same species. It never changes the litter's `n_pups`. It
+runs with the caller's privileges.
+
 **Reads and writes.** `protocol_assignment_current` is one row per subject;
 `protocol_assignment_history` is every assignment with `is_withdrawn`,
 `is_current` and its withdrawal; `protocol_usage` is one row per protocol and
@@ -1451,7 +1464,8 @@ correction-chain helpers (`fn_event_current()`, `fn_artifact_current()`,
 `fn_canonical_tags()`,
 `fn_subject_project_columns()`, `fn_event_original()`), the schedule functions
 (`fn_scan_status()`, `fn_scan_due()`, `fn_scan_window_open()`), the
-protocol functions (`fn_assign_protocol()`, `fn_withdraw_protocol_assignment()`,
+colony and protocol functions (`fn_add_litter_pups()`, `fn_assign_protocol()`,
+`fn_withdraw_protocol_assignment()`,
 `fn_protocol_expired()`),
 `fn_current_person()`,
 `fn_retract()` and `fn_check_integrity()`;

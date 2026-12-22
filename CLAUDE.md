@@ -317,7 +317,7 @@ data. This repository has these parts (the clients and the app are elsewhere):
   server (no outbox); and the form being filled in is not redrawn, only its
   header.
   **The colony** (`forms.md` §2.4; `GET api/colony`, `POST
-  api/colony/save` / `limit` / `assign` / `withdraw`, the "colony" section
+  api/colony/save` / `pups` / `limit` / `assign` / `withdraw`, the "colony" section
   of `forms.js`, the Colony tab, Alt+4, `#colony`): pairs, litters,
   protocols with their approved numbers, and the assignment log. Rules a
   change must keep: it needs the server (no outbox); the identifiers come
@@ -328,6 +328,11 @@ data. This repository has these parts (the clients and the app are elsewhere):
   differ; a blank field is NULL, a date `YYYY-MM-DD`, a count plain digits,
   nothing rewritten; "expired" is `lab.fn_protocol_expired`'s and the counts
   `lab.protocol_usage`'s, never the page's; no number or record is deleted.
+  A new litter's id and number are suggested, never applied unseen
+  (`litterIdSuggestion`, `litterNumberSuggestion`: in their fields, with what
+  they follow from), and its pups are written with it in one transaction
+  through `lab.fn_add_litter_pups`; `#colony/add-litter[/<pair>]` opens the
+  dialog (the dashboard's links).
   **Weight against the baseline** (`forms.md` §2.3; `latest_weight` in
   `api/subject` / `api/context`, the "weight against baseline" section of
   `forms.js`): the subject's card is orange below 85% of the current
@@ -938,8 +943,11 @@ records:
   `litter`. Which protocol a subject is on is the append-only
   `protocol_assignment` (never a subject column or variable); its current
   row is the latest by id that is not withdrawn
-  (`protocol_assignment_current`). **`lab.fn_assign_protocol` and
-  `fn_withdraw_protocol_assignment` are the write path**; the policy
+  (`protocol_assignment_current`). **`lab.fn_add_litter_pups` registers a
+  litter's pups** (a subject and a birth event each, all or none; date, dam
+  and sire from the litter and its pair, never changing `n_pups`; at noon
+  America/New_York with `occurred_precision` `day`). **`lab.fn_assign_protocol` and
+  `fn_withdraw_protocol_assignment` are the write path** of the log; the policy
   triggers (lock per subject, ids and times the database's) refuse the
   protocol the subject is on now and a date earlier than the current one's.
   `assigned_on` NULL means "not recorded"; never make one up. A withdrawal
@@ -1000,7 +1008,8 @@ through these, found in their source; renaming or changing one is a change
 the clients must follow (a pull request there). Write paths (functions):
 `lab.fn_record_event`, `fn_record_verification`, `fn_tag`, `fn_set_variable`, `fn_unset_variable`,
 `fn_define_variable`, `fn_carry_variables` (a file's variables onto its row at
-a new place, on a copy or a move), `fn_retract`, `fn_assign_protocol`,
+a new place, on a copy or a move), `fn_retract`, `fn_add_litter_pups`,
+`fn_assign_protocol`,
 `fn_withdraw_protocol_assignment`, `fn_record_observation` (forms entries),
 `fn_assign_project_badge` (owner only), `fn_rename_subject` (delegated
 administrators only). Pure helpers they call: `fn_normalized_path`,
