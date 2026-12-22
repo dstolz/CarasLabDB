@@ -144,7 +144,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   never called the moment of the insert: a client may supply it). Rules a
   change must keep: search, *User* (person, login or none), *Activity*,
   *From* / *To* and the sort redraw the table at each change and are in the
-  URL; the dashboard's filters do not apply and no row is left out for
+  URL (a text box, this search and every other, once about 200 ms after the
+  last key, at once on Enter or on leaving it: `drawLater`); the dashboard's filters do not apply and no row is left out for
   being superseded or retracted; a sort by user or login keeps each user's
   rows newest first and puts a row without one last in both directions; at
   most `ACT_PAGE` rows are drawn at a time and the count is said.
