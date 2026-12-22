@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
-from ..ids import mtime_text, shown
+from ..ids import mtime_text
 from ..model import GroupFile, HeldItem, ListedFile, Listing, ReportedItem
+from ..names import shown
 
 # The characters Windows does not allow in a name; lab's path CHECKs refuse them,
 # every character outside printable ASCII (space to '~'), and a name that ends
 # in a period or a space (on the stored path: ``[. ](/|$)``).
 WINDOWS_RESERVED = '<>:"|?*'
+
+# What lab.scan_file.mtime_ns (a bigint, nanoseconds since 1970) can hold:
+# 1677-09-21 to 2262-04-11. A file system can say more (a damaged or zero
+# Windows timestamp is the year 1601).
+MTIME_MIN, MTIME_MAX = -(2 ** 63), 2 ** 63 - 1
+
+
+def unstorable_mtime(mtime_ns: int | None) -> str | None:
+    """Why the modification time MTIME_NS cannot be stored; None when it can."""
+    if mtime_ns is None or MTIME_MIN <= mtime_ns <= MTIME_MAX:
+        return None
+    return ("the file's modification time, %d ns since 1970, is outside the years 1677 to 2262 "
+            "that the database can hold; set the file's time on the NAS" % mtime_ns)
 
 
 def unstorable_reason(path: str) -> str | None:
@@ -52,8 +66,9 @@ def split_listing(listing: Listing) -> tuple[list[ListedFile], list[HeldItem]]:
     """The listing's storable regular files, and its odd entries as held items.
 
     Odd entries: symbolic links (``symbolic_link``), special entries
-    (``not_a_regular_file``) and files whose path has an unstorable
-    component (``path_not_storable``). A layout places each odd entry in the
+    (``not_a_regular_file``), files whose path has an unstorable
+    component (``path_not_storable``) and files whose modification time the
+    database cannot hold (``mtime_not_storable``). A layout places each odd entry in the
     group it would belong to (which holds the group) or leaves it loose.
     """
     files: list[ListedFile] = []
@@ -65,12 +80,29 @@ def split_listing(listing: Listing) -> tuple[list[ListedFile], list[HeldItem]]:
         odd.append(HeldItem(p, "not_a_regular_file", "neither a regular file nor a folder"))
     for f in listing.files:
         why = unstorable_reason(f.path)
-        if why is None:
-            files.append(f)
-        else:
+        when = unstorable_mtime(f.mtime_ns)
+        if why is not None:
             odd.append(HeldItem(f.path, "path_not_storable", "the path cannot be stored: " + why,
                                 f.size, f.mtime_ns))
+        elif when is not None:
+            odd.append(HeldItem(f.path, "mtime_not_storable", when, f.size, f.mtime_ns))
+        else:
+            files.append(f)
     return files, sorted(odd, key=lambda h: h.path)
+
+
+def told_name(name: str) -> str:
+    """NAME without the white space and periods at its ends that make a name unstorable: what
+    an odd entry is judged by, so that ``a.rhd `` still is a recording's file."""
+    return name.strip().rstrip(". ")
+
+
+def not_acquisition(f: ListedFile, writes: str) -> HeldItem:
+    """F, in a recording folder but not a file the acquisition system (WRITES: what it
+    writes there) puts there: held by itself, outside the recording's group."""
+    return held(f, "not_acquisition_output", "not a file the acquisition system writes into a "
+                "recording folder (%s), so not part of the recording; a person registers it, "
+                "for example as an output of the analysis that wrote it" % writes)
 
 
 def odd_hold_sentence(h: HeldItem) -> str:

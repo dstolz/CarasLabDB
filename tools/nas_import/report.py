@@ -16,7 +16,8 @@ CSV columns (:data:`COLUMNS`), UTF-8 with a header row:
                  registered file that is not in the listing; nothing is
                  recorded) or ``not_storable`` (a path the database cannot store:
                  outside printable ASCII, one of < > : " | ? *, not UTF-8, ...;
-                 nothing is recorded, its group is held: rename it on the NAS).
+                 or a modification time it cannot hold; nothing is recorded, its
+                 group is held: rename it, or set its time, on the NAS).
                  group: ``registered``, ``would_register`` (stable;
                  ``report`` mode or ``--dry-run``), ``waiting``, ``held``,
                  ``would_correct``, ``changed`` (a file changed while it was
@@ -109,8 +110,8 @@ def text_of(res) -> str:
                           ("registered", "Registered files"),
                           ("known", "Registered already with the same bytes"),
                           ("missing", "Registered files missing from the listing"),
-                          ("not_storable", "Names the database cannot store (rename them on "
-                           "the NAS; nothing was recorded)")):
+                          ("not_storable", "Names or modification times the database cannot "
+                           "store (set them right on the NAS; nothing was recorded)")):
         mine = [x for x in files if x["action"] == action]
         if not mine:
             continue

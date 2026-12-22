@@ -16,7 +16,10 @@ during the run stops it with exit 2, and that a share that drops during the
 run and a file behind a folder it may not read are skipped, not recorded as
 missing, with exit 3. Each of those runs also writes its status file
 (--status-dir, tools/task_status.py) with the exit code it exits with and
-the counts or the error as its summary. Exits non-zero on the first problem.
+the counts or the error as its summary. Then --max-hours (with a clock of the
+check's own: nothing is waited for), which ends a run between files and leaves
+the rest to the next one, and --log-file.
+Exits non-zero on the first problem.
 """
 import atexit
 import hashlib
@@ -322,6 +325,92 @@ with tempfile.TemporaryDirectory() as tmp:
         fail("a file behind a folder this account cannot read recorded %s: %s" % (rows, out))
     if code != 3 or "Permission denied" not in out:
         fail("a file that could not be reached gave exit %d: %s" % (code, out))
+
+# --max-hours: the run ends between files, what was checked stays recorded,
+# the summary says what remains, and the next run starts with that. The clock
+# is the check's own: reading a file "takes" 40 minutes.
+slow = "slow-" + tag
+cur.execute("INSERT INTO lab.storage_root (name) VALUES (%s)", (slow,))
+cur.execute("SELECT name, root_id FROM lab.storage_root WHERE name = %s", (slow,))
+root_id.update(cur.fetchall())
+SLOW_CLOCK = "\n".join([
+    "now = [1000.0]",
+    "va.clock = lambda: now[0]",
+    "real = va.checksum_of",
+    "def checksum_of(path, algo):",
+    "    now[0] += 40 * 60",
+    "    if os.path.basename(path) == 'locked.dat':",
+    "        raise PermissionError(13, 'Permission denied', path)",
+    "    return real(path, algo)",
+    "va.checksum_of = checksum_of"])
+with tempfile.TemporaryDirectory() as tmp:
+    os.makedirs(os.path.join(tmp, subject))
+    slow_files = []
+    for i in range(3):
+        data = b"a large file, number %d\n" % i
+        with open(os.path.join(tmp, subject, "s%d.dat" % i), "wb") as fh:
+            fh.write(data)
+        slow_files.append(register("s%d.dat" % i, slow, "sha256", digest("sha256", data)))
+    log = os.path.join(tmp, "verify.log")
+    args = ("--root", "%s=%s" % (slow, tmp), "--max-hours", "1", "--log-file", log,
+            "--status-dir", states)
+
+    def log_lines():
+        with open(log, encoding="utf-8") as src:
+            lines = src.read().splitlines()
+        os.remove(log)
+        for line in lines:
+            if not re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S", line):
+                fail("a log line has no time: %r" % line)
+        return [line[20:] for line in lines]
+
+    code, out = run_patched(SLOW_CLOCK, *args)
+    if code != 0 or "checked 2 file(s): 2 ok" not in out \
+            or "stopped after --max-hours 1 with 1 file(s) still to check" not in out:
+        fail("--max-hours did not end the run after two files (exit %d): %s" % (code, out))
+    if len(verifications(slow_files)) != 2:
+        fail("the files checked before the time ran out are not recorded")
+    status_file(0, "checked 2 file(s)", "1 file(s) still to check")
+    [last] = log_lines()
+    if not last.startswith("OK checked 2 file(s)"):
+        fail("the run's log line is %r" % last)
+
+    code, out = run_patched(SLOW_CLOCK, *args)
+    if code != 0 or len(verifications(slow_files)) != 3:
+        fail("the next run did not start with the file left over (exit %d): %s" % (code, out))
+    status_file(0, "checked 2 file(s)", "1 file(s) still to check")
+    log_lines()
+
+    # What the files checked so far deserve: a mismatch is exit 1, a file that
+    # cannot be read 3, and both are lines of the log.
+    with open(os.path.join(tmp, subject, "s0.dat"), "wb") as fh:
+        fh.write(b"changed\n")
+    with open(os.path.join(tmp, subject, "locked.dat"), "wb") as fh:
+        fh.write(b"locked\n")
+    locked_file = register("locked.dat", slow, "sha256", digest("sha256", b"locked\n"))
+    code, out = run_patched(SLOW_CLOCK, "--root", "%s=%s" % (slow, tmp), "--max-hours", "100",
+                            "--log-file", log, "--status-dir", states)
+    if code != 1 or "still to check" in out:
+        fail("a run within its time with a mismatch gave exit %d: %s" % (code, out))
+    status_file(1, "1 mismatch", "1 artifact(s) that could not be read")
+    lines = log_lines()
+    if not any(line.startswith("SKIP ") and locked_file in line and "Permission denied" in line
+               for line in lines) \
+            or not any(line.startswith("MISMATCH") and slow_files[0] in line for line in lines) \
+            or not lines[-1].startswith("ERROR checked "):
+        fail("the log of a run with a mismatch and an unreadable file: %s" % lines)
+
+    # A run that cannot start says so in the log too.
+    code, out = run("--root", "%s=%s" % (slow, os.path.join(tmp, "not-mounted")),
+                    "--log-file", log)
+    lines = log_lines()
+    if code != 2 or len(lines) != 1 or not lines[0].startswith("ERROR ") \
+            or "is the share mounted" not in lines[0]:
+        fail("a root that is not mounted gave exit %d and the log %s" % (code, lines))
+    for bad_hours in ("0", "-1", "nan", "inf", "soon"):
+        code, out = run("--root", "%s=%s" % (slow, tmp), "--max-hours=" + bad_hours)
+        if code != 2 or "number of hours" not in out:
+            fail("--max-hours %s gave exit %d: %s" % (bad_hours, code, out))
 
 # On Windows a path of 260 characters or more is reached in its extended
 # form, or Windows says it is not found and the file would be recorded

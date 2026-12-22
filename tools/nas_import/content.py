@@ -14,6 +14,7 @@ import os
 from contextlib import contextmanager
 
 from .model import ListedFile, check_reason
+from .names import shown
 
 # Version of what check_mpeg_ts makes of a file's bytes (cache.py). Raise it
 # whenever its result for the same bytes could change.
@@ -28,9 +29,14 @@ TS_PACKETS_CHECKED = 8
 
 
 class ContentProblem(Exception):
-    """A file's content does not hold what its name says; has a reason code."""
+    """A file's content does not hold what its name says; has a reason code.
+
+    The sentence may quote the file (a variable name, a stream's folder): it is
+    made safe to store here (``names.shown``), for every reader at once.
+    """
 
     def __init__(self, code: str, sentence: str):
+        sentence = shown(sentence)
         super().__init__(sentence)
         self.code = check_reason(code)
         self.sentence = sentence

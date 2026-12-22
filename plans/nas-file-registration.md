@@ -1,7 +1,7 @@
 # Register the existing files on the Synology NAS in the `lab` database
 
 ## Context
-The lab's raw data already sits on the Synology share (`S:` = `\\carassynology.resource.dyn.umd.edu\homes\Caras Lab`), but the database knows none of it. This plan adds a tool that walks a list of prespecified directories, works out what each file is, and registers it: a session, the recording or behavior event that produced it, and one `lab.artifact` row per file with its SHA-256.
+The lab's raw data already sits on the Synology share (`S:` = `\\<nas-host>\<share>`), but the database knows none of it. This plan adds a tool that walks a list of prespecified directories, works out what each file is, and registers it: a session, the recording or behavior event that produced it, and one `lab.artifact` row per file with its SHA-256.
 
 The backups keep growing, so the tool has to be safe to run again: it writes only what is new and reports everything it did not understand. Registration is permanent (`artifact` and `event` are append-only, and a file's first row can never be entered twice, even after a retraction), so **anything uncertain is held and reported, never guessed**.
 

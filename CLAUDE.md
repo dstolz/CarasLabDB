@@ -144,7 +144,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   never called the moment of the insert: a client may supply it). Rules a
   change must keep: search, *User* (person, login or none), *Activity*,
   *From* / *To* and the sort redraw the table at each change and are in the
-  URL; the dashboard's filters do not apply and no row is left out for
+  URL (a text box, this search and every other, once about 200 ms after the
+  last key, at once on Enter or on leaving it: `drawLater`); the dashboard's filters do not apply and no row is left out for
   being superseded or retracted; a sort by user or login keeps each user's
   rows newest first and puts a row without one last in both directions; at
   most `ACT_PAGE` rows are drawn at a time and the count is said.
@@ -206,8 +207,11 @@ data. This repository has these parts (the clients and the app are elsewhere):
   loader, wrap the app IIFE as `window.__initDashboard`); regenerate it if the
   offline demo's app logic changes, rather than editing it by hand. The
   script writes CRLF line endings; the repository stores the file with LF.
-  `server.py` serves only the page and `/api/data`, caches the export for 5 s
-  and gzips it.
+  `server.py` serves only the page and `/api/data`, reuses an answer for 5 s,
+  then reuses the export of `lab_data.sql` while the database is unchanged
+  (`TOKEN_SQL`: the cluster's snapshot, the server's start time and the lab's
+  date; at most `EXPORT_MAX_AGE_SECONDS`), and gzips it. A member added to
+  `lab_data.sql` that depends on the clock must be covered there.
 - **`web/forms/`** — the browser data-entry tool (`design_docs/forms.md`).
   `server.py` (standard library plus psycopg 3) serves `forms.html` /
   `forms.js` / `forms.css` and a JSON API over the SQL write paths
@@ -248,15 +252,30 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `note_value_id` the page showed (`expect_value_id`) and is refused (409,
   nothing written) when the newest row of the entry's note is another,
   compared under the locks `fn_set_entry_note` takes; the refused item stays
-  in the outbox until its author decides. JSON bodies
+  in the outbox until its author decides. A correction carries the whole
+  note and tag list, so it names both as the page showed them
+  (`expect_note_value_id`, `expect_tags`) and is refused the same way (409
+  `entry_changed`, nothing written) when either is another by then; the
+  comparison that decides runs after `fn_record_observation`, before the
+  commit (`entry_changed` in `server.py`). **The event id belongs to the
+  drawn form** (`S.inst`, `renderEntry`), never to a press of Save: every
+  save of one drawing has it, a refused item (never stored) is replaced
+  under it, and the form cannot be changed from the press to the answer.
+  What an answer does to the screen it does only while the form it is about
+  is still there (`sendEntry`); a refused item is never deleted by the page.
+  An entry with no value, note or chosen tag is asked about. JSON bodies
   refuse fractional numbers, since every
-  value travels as the text typed. After each change `csv_export.py`
-  regenerates the subject's CSV for the project (`<root>/<project>/<subject>.csv`,
+  value travels as the text typed. After each change, once it is committed
+  and answered, one background thread (`App.queue_csv`, `_csv_writer`; no
+  request and no session lock ever waits for the CSV folder) has
+  `csv_export.py` regenerate the subject's CSV for the project (`<root>/<project>/<subject>.csv`,
   each name made printable ASCII without what Windows forbids by
   `sanitize_component`, `~` and a hash added when it had to change)
   from the database: atomic replace, `_manifest.json` of the hashes it wrote,
-  hand-edited files renamed aside, locked files retried every minute as the
-  `PG*` login (`lab_forms`, `lab_ro`), `--rebuild-csv` for all (with
+  hand-edited files renamed aside, locked files retried every minute, every
+  file looked at when the server starts, all read as the
+  `PG*` login (`lab_forms`, `lab_ro`; without it no file is written),
+  `--rebuild-csv` for all (with
   `--status-dir`, its `caraslabdb-task-status/1` file, written by
   `tools/task_status.py`, loaded by path);
   `csv_export.root_lock` (a thread lock and a file lock on
@@ -400,11 +419,16 @@ data. This repository has these parts (the clients and the app are elsewhere):
   it, so both have the same rows; the dump is verified by reading it to its
   end, never `pg_restore --list` alone;
   prunes only after success, `--check HOURS` for monitoring, which reads
-  the newest dump to its end too, `--copy-to` for an off-machine copy;
+  the newest dump to its end too, `--copy-to` for an off-machine copy,
+  `--also-copy PATH` for the server's own files -- configuration, TLS key,
+  launchers -- into the set's `config_<db>_<stamp>` folder, listed with their
+  SHA-256 in the manifest and checked by `--check`, a path that is not there
+  failing the run;
   `--pg-exec` keeps working: every program goes through the prefix, and
   a dump made through it is written through a pipe, never given the file),
   `restore_lab.py` (roles +
-  database into a NEW database, checked against the manifest),
+  database into a NEW database, a role's settings in that database included,
+  checked against the manifest),
   `check_schema_drift.py` (the deployed database's `pg_dump --schema-only`,
   privileges included, against `schema.sql` + `grants.sql` installed in a
   scratch database it creates and drops, never one that existed; line
@@ -421,7 +445,9 @@ data. This repository has these parts (the clients and the app are elsewhere):
   login inheriting `lab_rw`;
   `missing` only for a path not found while its root still looks mounted --
   same device, not empty, looked at again before each `missing` -- any other
-  error skips the file, a root that drops skips its remaining files; exit 0
+  error skips the file, a root that drops skips its remaining files;
+  `--max-hours` ends a run between files, not a failure, and `--log-file`
+  keeps the lines about files; exit 0
   / 1 missing or mismatch / 3 a file not checked / 2 usage, connection or a
   database error),
   `pitr_lab.py` (point-in-time recovery, a tool of its own: `init-archive`
@@ -440,7 +466,10 @@ data. This repository has these parts (the clients and the app are elsewhere):
   are), `task_status.py` (the status files of the scheduled tasks,
   `--status-dir DIR` writes `DIR/<task>.json`, format
   `caraslabdb-task-status/1`, atomically, whatever the outcome; a failure to
-  write one never changes the exit code; `finished_at` is never earlier than
+  write one never changes the exit code; run as `task_status.py check
+  --status-dir DIR` it reads them and exits 1 for a task that failed, is
+  stale, missing or unreadable, with `--mail-to` mailing that report;
+  `finished_at` is never earlier than
   `started_at` (the writer clamps it: the wall clock can step back during a
   task); `run_task(task, body, argv)` and
   `write_status(...)` are its API, `DEFAULT_STALE_HOURS` the task names),
@@ -564,7 +593,7 @@ records:
   and is told `existing`, never a key violation); another digest is `CLB01`.
   Value problems are `CLB02` (DETAIL a JSON array of `{field, problem}`, all
   reported together, before anything is locked or written): a time without
-  its offset, a fraction in a whole-number column, a member that is not in
+  its offset or outside 1990-2200, a fraction in a whole-number column, a member that is not in
   the fixed lists, a reserved `attributes` key, a duplicate input or output.
   A file only withdrawn rows describe is `CLB04`, never reused. The three
   messages begin exactly `the record cannot be stored: `, `event <uuid> is in
@@ -582,8 +611,9 @@ records:
   `skipped_replaces`, reported again by `existing`). It is `SECURITY
   INVOKER` (a `lab_ro` login is refused at the first `INSERT`). **Lock
   order**, so two senders never wait for each other in a circle: the
-  event's id, the provenance lock of `trg_event_input_acyclic` (when there
-  are inputs), then the file locks of `trg_artifact_unique_active` and
+  event's id, then when there are inputs the event's `lab.supersedes` lock
+  (shared) and the provenance lock, as `trg_event_input_acyclic` takes them,
+  then the file locks of `trg_artifact_unique_active` and
   `trg_artifact_disposition_policy` for every file the record names, sorted
   by key; the triggers then take the same locks again. Its helpers
   (`fn_record_value_check`, `fn_record_members`, `fn_record_file_state`) pin
@@ -596,6 +626,9 @@ records:
   `applied_by` / `retracted_by` / `set_by` / `assigned_by` / `withdrawn_by`
   name a person. The database also
   stamps the login: `event.recorded_login`, `artifact.created_login`,
+  `event_input.recorded_login` (with `recorded_at`, the database's clock),
+  `subject.created_login`, `session.created_login` (never changed
+  afterwards, `trg_*_created_login_guard`),
   `artifact_verification.verified_login`, `tag_assignment.applied_login`,
   `retraction.retracted_login`, `variable_value.set_login`,
   `protocol_assignment.assigned_login`,
@@ -657,6 +690,29 @@ records:
   still a check, appended; the NAS importer's unattended run records its
   first check of a file that way, since it only adds rows (its statement
   audit in `tests/check_import_nas_files.py` holds it to SELECT and INSERT).
+- **Nothing is written to a version a correction has replaced.** A value, a
+  tag (add or remove) or an input edge on a superseded event or artifact is
+  refused by `lab.fn_require_in_force`, the one definition (SQLSTATE `23514`,
+  message beginning `event <uuid> was corrected by <uuid>: ` or `artifact
+  <uuid> was corrected by <uuid>: `, on which clients rely). It takes the
+  correction's lock (`lab.supersedes:<kind>:<id>`), shared, and a caller takes
+  it **before** any lock a correction may ask for later (the provenance lock,
+  a newly registered tag's row), or the two deadlock
+  (`check_schema_concurrency.py`). A correction reads the edges and tags it
+  carries after it has inserted its row, never before.
+- **Dates and times a client gives are finite and from 1990 up to 2200**:
+  `lab.fn_time_in_range` / `lab.fn_date_in_range`, in a `<table>_time_range_ck`
+  per table (functions, not constants in the CHECK: `pg_dump` prints a
+  `timestamptz` constant in the session's zone, and the drift check would
+  differ). A new date or time column gets one, or is listed in
+  `schema_test.sql` as the database's own. The two `fn_record_*` functions
+  report such a time as `CLB02`.
+- **Names that look the same are one name.** `subject_id` is printable ASCII
+  without a space at either end and unique whatever the case of `A`-`Z`
+  (`uq_subject_id_nocase`, folded with `translate`, never `lower()`);
+  `project.name` and `storage_root.name` are not empty, without control
+  characters, and without white space of any kind at either end;
+  `storage_root.name` is unique whatever the case of `A`-`Z` too.
 - **File and folder names are printable ASCII.** The five path CHECKs
   (`session`, `artifact`, `project_artifact`, `scan_directory`,
   `scan_file`) refuse a character outside space..`~` and the characters
@@ -721,8 +777,10 @@ records:
   it is in use. **`lab.fn_tag` is the write path** (it canonicalises,
   auto-registers in open namespaces, and replaces the value of a mutable
   single-valued namespace); `fn_tag_match` is the one definition of filter
-  semantics, and `fn_tag_filter_problems` the check every client runs first
-  so a mistyped token is an error rather than a silently wrong result.
+  semantics (for one entity; `fn_find_by_tags` gives the same answer for all
+  of a kind at once and is what a query over many rows uses, never
+  `fn_tag_match` per row; a change to one is a change to both), and
+  `fn_tag_filter_problems` the check every client runs first so a mistyped token is an error rather than a silently wrong result.
   "Latest" in `tag_current` is insertion order (`assignment_id`), never
   `applied_at`; the policy trigger draws the id after it holds its lock,
   never the client's (also in `variable_value`, `artifact_disposition`,
@@ -847,11 +905,18 @@ records:
     left to `scan` / `apply` (which resolve only some of them and hold the
     rest as well). Anything uncertain is held and reported, never guessed.
     A listed path the database cannot store (`unstorable_reason`: outside
-    printable ASCII, `< > : " | ? *`, not UTF-8, ...) gets **no memory row**,
-    since none could name it: its group is held `path_not_storable`, and the
+    printable ASCII, `< > : " | ? *`, not UTF-8, ...) or a modification time
+    it cannot hold (`unstorable_mtime`: beyond `bigint` nanoseconds) gets **no
+    memory row**, since none could hold it: its group is held
+    `path_not_storable` / `mtime_not_storable`, and the
     file is told in the report (`not_storable`) and in the run's
     `details.not_storable`, by `ids.shown` (bytes that are not UTF-8 as
-    `\xNN`), never stored under another spelling.
+    `\xNN`), never stored under another spelling. Every sentence that may
+    quote a file (`ContentProblem`, `HeldItem`, `ReportedItem`, `Hold`,
+    `Note`, `MemoryWrite`, a run's message and details) goes through
+    `names.shown` when it is made (NUL, control characters, surrogates
+    visibly); a value that is stored as data never does: one that cannot be
+    stored as read holds its file.
   - **The stability rule** (`engine.stability`). A group is registered by a
     run only when every file listed in it has a latest memory row written by
     an earlier run that equals what this run would write (so this run appends
@@ -867,6 +932,15 @@ records:
     it is read gets a `pending` row with reason code `changed_during_scan`,
     which no listing writes: it never equals the next listing's row, so the
     wait restarts at the next listing that shows the state, never at the read.
+    Every file of the group is looked at once more after its last read
+    (`engine.look_again`), before its transaction.
+  - **Only what the acquisition system writes is raw.** A recording's group
+    holds the files its layout knows the system to write, by name and place
+    (`acquisition_file` of `layouts/intan.py` and `layouts/openephys.py`);
+    anything else in the folder, at any depth, is a loose item held
+    `not_acquisition_output`: never in the group, its signature or a plan's
+    basis, never blocking it, and left alone (no row) once another client
+    registered it (`engine.registered_apart`).
   - **An incomplete listing fails the run** (`failed`), of the directory or
     of the directory it is paired with (which is listed and judged whatever
     its mode): nothing is registered and nothing is concluded from what is
@@ -920,9 +994,10 @@ records:
     are in `engine.py`; `reviewed.py` is `scan`, `apply` and the plan file
     (and writes their reports); `report.py` writes `run`'s CSV and text
     reports. A layout is one module of `layouts/` plus a `scan_layout` row,
-    inserted by the owner (`epsych`, `intan` -- traditional and both split
-    formats -- and `openephys`; TDT has none until its folders are
-    profiled), and its data files a line in `engine.is_data_file` (the copy
+    inserted by the owner (seeded: `epsych` and `intan` -- traditional and
+    both split formats; `openephys` is a module without its row, enabled by
+    the owner once a real folder was checked with `scan`; TDT has none until
+    its folders are profiled), and its data files a line in `engine.is_data_file` (the copy
     rule). The header cache is an optimisation only: nothing
     may depend on it for correctness.
   - **A reader's unforeseen failure holds the file, never the run.** A
@@ -1043,8 +1118,9 @@ and `row_history`. The mutable tables' column privileges are in `grants.sql`.
 
 ## Running things
 
-CI (`.github/workflows/tests.yml`) runs on PostgreSQL 14, 15, 16 and 17. It
-applies the schema, runs `tests/schema_test.sql` and, on a database of its
+CI (`.github/workflows/tests.yml`) runs on PostgreSQL 14, 15, 16 and 17 (the
+lint, code version, NAS parsing and live dashboard page checks once, without a
+database, in the `static` job). It applies the schema, runs `tests/schema_test.sql` and, on a database of its
 own, `tests/check_schema_concurrency.py` (two writers at once: the policy
 triggers' locks), applies `grants.sql` twice
 and runs `tests/roles_test.sql` (as members of `lab_rw` / `lab_ro`), runs the
@@ -1058,18 +1134,21 @@ checks that a dump cut short fails `--check` and restores it with
 container's own programs with `--pg-exec`, and with the runner's where they
 are the server's version), runs the point-in-time recovery drill once, with
 the runner's own PostgreSQL programs (`tests/check_pitr.py`), runs the NAS
-importer's parsing check (`tests/check_nas_import_parsing.py`, no database) and its `run`, `check`,
+importer's `run`, `check`,
 `scan` and `apply` end to end against its own database
 (`tests/check_import_nas_files.py`, as the superuser: it creates throw-away
 roles and backdates its own run rows), runs `lab_data.sql` and checks the JSON
-shape, checks that the live dashboard page is up to date with its generator,
+shape,
 runs the forms server end to end against its own database
 (`tests/check_forms_server.py`, as the superuser: it creates throw-away
 logins), runs the MCP server's pytest suite (a skipped test fails the
 step). The `forms-page` job drives the forms page in
 a headless browser (`tests/check_forms_page.py`, Playwright's Chromium)
-against a PostgreSQL 16 service. The clients' and the app's CI are in
-their own repositories. There is no package.json. Practical ways to exercise the
+against a PostgreSQL 16 service. The `windows` job runs the NAS importer,
+verifier, backup and restore, drift, forms server and forms page checks on
+Windows with the runner image's PostgreSQL (not the point-in-time recovery
+drill, nor the schema and role assertions). The clients' and the app's CI are
+in their own repositories. There is no package.json. Practical ways to exercise the
 code:
 
 - **Database schema**: `createdb lab && psql -d lab -f design_docs/schema.sql`,
@@ -1082,9 +1161,11 @@ code:
   needs psycopg). It only reads files and appends verification rows. Exit
   0 all ok; 1 a file missing or mismatched; 3 none, but a file could not be
   checked; 2 usage, connection or a database error during the run.
+- **Status check**: `python tests/check_task_status.py` (no database, no
+  network; prints `check_task_status: OK`).
 - **Backup / restore**: as a PostgreSQL superuser, `python
   tools/backup_lab.py -d lab <dir>` (`--check 26` to test freshness,
-  `--copy-to <dir>` for a second copy), then `python tools/restore_lab.py
+  `--copy-to <dir>` for a second copy, `--also-copy PATH` for server files), then `python tools/restore_lab.py
   <dir>/lab_<stamp>.dump lab_restored` (never overwrites; exit 0 when the row
   counts match the manifest). End to end: `PGDATABASE=<scratch db with
   schema.sql and grants.sql> python tests/check_backup_restore.py
@@ -1098,7 +1179,9 @@ code:
   init-archive | archive-wal | restore-wal | base-backup | check |
   prepare-restore` (its docstring; deployment-windows.md §4.5, §5.1).
 - **Migrations and drift**: as a superuser, `python tests/check_migrations.py`
-  (prints `check_migrations: OK (...)`; before launch it reads files only),
+  (prints `check_migrations: OK (...)`; before launch it reads files only,
+  and from `FREEZE_DUE`, 2027-02-01, it fails until the launched schema is
+  frozen),
   `python tests/check_migrations.py --self-test` and `python
   tests/check_schema_drift.py [--pg-exec CMD]` (they create and drop their
   own databases; the last also throw-away roles). The tool: `python

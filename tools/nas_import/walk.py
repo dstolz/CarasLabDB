@@ -10,7 +10,7 @@ ever written, renamed or deleted.
 * Entries other than regular files and folders are in ``Listing.special``.
 * Ignored by name, anywhere in the tree, compared without regard to the
   case of ASCII letters (:data:`IGNORED_NAMES`,
-  :data:`IGNORED_PREFIXES`) and the root marker :data:`MARKER_NAME`: returned
+  :data:`IGNORED_PREFIXES`; files only: :data:`PARTIAL_COPY`) and the root marker :data:`MARKER_NAME`: returned
   in ``Listing.ignored``; an ignored folder is not interpreted, only its files
   are counted (for the reconciliation against an independent listing); one
   that cannot be listed is also unreadable.
@@ -28,6 +28,7 @@ the root (:class:`OutsideRoot`).
 from __future__ import annotations
 
 import os
+import re
 import stat as stat_module
 
 from .model import DirectorySpec, IgnoredItem, ListedFile, Listing, UnreadableItem
@@ -37,6 +38,10 @@ IGNORED_NAMES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini", "@eaDir", "#
                            "_gsdata_"})
 _IGNORED_FOLDED = frozenset(ascii_fold(n) for n in IGNORED_NAMES)
 IGNORED_PREFIXES = ("~$",)
+# The hidden name under which the lab's desktop app writes a copy until it is
+# verified, then renames it: ``.<name>.caraslabdb-partial-<8 hex digits>``. One
+# that stays was left by a copy that was cut off; it is no data of its own.
+PARTIAL_COPY = re.compile(r"\..+\.caraslabdb-partial-[0-9a-f]{8}\Z", re.DOTALL)
 MARKER_NAME = ".caraslabdb-root.json"
 
 _REPARSE = getattr(stat_module, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
@@ -78,6 +83,12 @@ def check_relative_path(path: str) -> None:
 def is_ignored_name(name: str) -> bool:
     """True for a name the walker ignores (the marker file excluded); ASCII case ignored."""
     return ascii_fold(name) in _IGNORED_FOLDED or name.startswith(IGNORED_PREFIXES)
+
+
+def is_partial_copy(name: str) -> bool:
+    """True for the temporary name of a copy that was cut off (PARTIAL_COPY); ASCII case
+    ignored. Asked for files only: a folder of such a name is listed as any other."""
+    return PARTIAL_COPY.match(ascii_fold(name)) is not None
 
 
 def _lstat(entry: os.DirEntry) -> os.stat_result:
@@ -200,6 +211,9 @@ def walk(root_path: str, spec: DirectorySpec) -> Listing:
                     stack.append((entry.path, rel))
                     continue
                 if entry.is_file(follow_symlinks=False):
+                    if is_partial_copy(entry.name):
+                        ignored.append(IgnoredItem(rel, "ignored_name", False, 1))
+                        continue
                     st = _lstat(entry)
                     if not stat_module.S_ISREG(st.st_mode):
                         special.append(rel)

@@ -12,11 +12,23 @@ Writes three files to BACKUP_DIR, all named <db>_<YYYYmmdd_HHMMSS>:
                   counts exactly the rows the dump holds; restore_lab.py
                   compares against it.
 
+--also-copy PATH (repeatable) adds to the set what rebuilding the SERVER
+needs and no dump holds: a file or a folder (postgresql.conf, pg_hba.conf,
+the TLS key, the task launchers, ...) copied into the folder
+config_<db>_<YYYYmmdd_HHMMSS> beside the dump, as <n>/<name> for the n-th
+PATH. The manifest lists every file there with its SHA-256 (copied|...) and
+where it came from (copied_from|...). The files are copied as they are,
+private keys and password files included, so the backup folder's permissions
+are what protects them. A PATH that does not exist, a folder with no file in
+it or with a link to a folder inside, and a file that cannot be read fail the
+whole run: no set is left.
+
 The set is written to a hidden work directory first and moved into place only
 after the dump has been read back -- its table of contents holds the lab
 schema, and pg_restore reads it to its end, every data block present and
 intact -- so a failed run never leaves an empty or partial file that looks
-like a backup; --check reads the newest dump back the same way. Older sets
+like a backup; --check reads the newest dump back the same way and compares
+each file --also-copy put in that set with its SHA-256. Older sets
 are pruned only after a new one is in place (and copied, with --copy-to).
 Any failure exits non-zero with a message on stderr, and on the last line of
 --log-file if one is given.
@@ -49,6 +61,7 @@ Exit status: 0 success; 1 failure; 2 usage error.
 import argparse
 import datetime
 import filecmp
+import hashlib
 import os
 import re
 import shlex
@@ -199,6 +212,102 @@ def dump_problem(pg, path):
     return None
 
 
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as src:
+        for block in iter(lambda: src.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def config_folder(db, stamp):
+    """The folder of a set's --also-copy files."""
+    return "config_%s_%s" % (db, stamp)
+
+
+def walk_error(error):
+    raise error
+
+
+def files_to_copy(source, forbidden):
+    """[(file, path inside the copy)] of one --also-copy PATH; Fail when there
+    is nothing sure to copy. FORBIDDEN are the backup folders: a PATH that
+    holds one would copy the backups into themselves."""
+    if not os.path.exists(source):
+        raise Fail("--also-copy %s does not exist" % source)
+    real = os.path.realpath(source)
+    for folder in forbidden:
+        inside = os.path.realpath(folder)
+        if inside == real or inside.startswith(real.rstrip(os.sep) + os.sep):
+            raise Fail("--also-copy %s holds the backup folder %s" % (source, folder))
+    name = os.path.basename(os.path.abspath(source)) or "root"
+    if os.path.isfile(source):
+        return [(source, name)]
+    if not os.path.isdir(source):
+        raise Fail("--also-copy %s is neither a file nor a folder" % source)
+    found = []
+    for folder, folders, files in os.walk(source, onerror=walk_error):
+        folders.sort()
+        for child in folders:
+            if os.path.islink(os.path.join(folder, child)):
+                raise Fail("--also-copy %s: %s is a link to a folder, which is not followed; "
+                           "name its target with an --also-copy of its own"
+                           % (source, os.path.join(folder, child)))
+        for child in sorted(files):
+            path = os.path.join(folder, child)
+            if not os.path.isfile(path):
+                raise Fail("--also-copy %s: %s cannot be read as a file (a broken link?)"
+                           % (source, path))
+            found.append((path, os.path.join(name, os.path.relpath(path, source))))
+    if not found:
+        raise Fail("--also-copy %s is a folder with no file in it" % source)
+    return found
+
+
+def copy_verified(source, target):
+    """Copy SOURCE to TARGET, flushed to the disk, and return the SHA-256 both have."""
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    shutil.copyfile(source, target)
+    fsync_file(target)
+    digest = sha256_of(target)
+    if digest != sha256_of(source):
+        raise Fail("the copy of %s does not match it" % source)
+    return digest
+
+
+def copy_config(sources, staged, forbidden):
+    """Copy the --also-copy paths into the folder STAGED; the manifest lines."""
+    plan = [files_to_copy(source, forbidden) for source in sources]
+    lines = []
+    for number, (source, files) in enumerate(zip(sources, plan), 1):
+        lines.append("copied_from|%d|%s" % (number, os.path.abspath(source)))
+        for path, inside in files:
+            relative = "%d/%s" % (number, inside.replace(os.sep, "/"))
+            if "\n" in relative or "\r" in relative or "\n" in source:
+                raise Fail("--also-copy %s: a file name with a line break cannot be listed"
+                           % source)
+            digest = copy_verified(path, os.path.join(staged, *relative.split("/")))
+            lines.append("copied|%s|%s" % (digest, relative))
+    return lines
+
+
+def copied_files(manifest_text):
+    """[(sha256, path in the config folder)] a manifest lists."""
+    return [tuple(line.split("|", 2)[1:]) for line in manifest_text.splitlines()
+            if line.startswith("copied|")]
+
+
+def config_problem(folder, listed):
+    """Why the files of a set's config folder are not as its manifest lists, or None."""
+    for digest, relative in listed:
+        path = os.path.join(folder, *relative.split("/"))
+        if not os.path.isfile(path):
+            return "%s is missing" % path
+        if sha256_of(path) != digest:
+            return "%s does not have the SHA-256 its manifest lists" % path
+    return None
+
+
 def set_files(directory, db):
     """Backup-set files of `db` in `directory`, as (path, extension) pairs."""
     pattern = re.compile(r"^%s_\d{8}_\d{6}\.(dump|globals\.sql|manifest)$" % re.escape(db))
@@ -225,23 +334,46 @@ def check(pg, args):
     globals_file = newest[:-len("dump")] + "globals.sql"
     if not os.path.isfile(globals_file) or os.path.getsize(globals_file) == 0:
         raise Fail("%s is missing or empty" % globals_file)
+    manifest_file = newest[:-len("dump")] + "manifest"
+    if not os.path.isfile(manifest_file):
+        raise Fail("%s is missing" % manifest_file)
+    with open(manifest_file, encoding="utf-8", errors="surrogateescape") as src:
+        listed = copied_files(src.read())
+    stamp = os.path.basename(newest)[len(args.dbname) + 1:-len(".dump")]
+    problem = config_problem(os.path.join(args.backup_dir, config_folder(args.dbname, stamp)),
+                             listed)
+    if problem:
+        raise Fail("the files copied with %s are not as they were: %s" % (newest, problem))
     summary = ("%s is %.1f h old (%d bytes), read to its end, with its .globals.sql"
                % (newest, (time.time() - os.path.getmtime(newest)) / 3600,
                   os.path.getsize(newest)))
+    if listed:
+        summary += " and %d copied file(s), each with its SHA-256" % len(listed)
     return "%s is recent and readable" % newest, summary
 
 
 def prune(directory, db, keep_days):
-    """Remove backup sets older than keep_days, and abandoned work directories."""
-    removed = []
+    """Remove backup sets older than keep_days (their config folders with
+    them), and abandoned work directories."""
+    removed, pruned = [], set()
     cutoff = time.time() - keep_days * 86400
     for path, _ext in set_files(directory, db):
         if os.path.getmtime(path) < cutoff:
             os.remove(path)
             removed.append(os.path.basename(path))
+            pruned.add(os.path.basename(path)[len(db) + 1:].split(".", 1)[0])
+    pattern = re.compile(r"^config_%s_(\d{8}_\d{6})$" % re.escape(db))
     for name in os.listdir(directory):
         path = os.path.join(directory, name)
-        if (name.startswith(".backup_lab.") and os.path.isdir(path)
+        match = pattern.match(name)
+        if match and os.path.isdir(path):
+            # With its set; one left without a set (a run that stopped) by age.
+            stamp = match.group(1)
+            if stamp in pruned or (os.path.getmtime(path) < cutoff and not os.path.exists(
+                    os.path.join(directory, "%s_%s.dump" % (db, stamp)))):
+                shutil.rmtree(path)
+                removed.append(name)
+        elif (name.startswith(".backup_lab.") and os.path.isdir(path)
                 and os.path.getmtime(path) < time.time() - 86400):
             shutil.rmtree(path, ignore_errors=True)
     return removed
@@ -273,7 +405,13 @@ def backup(pg, args):
     if args.copy_to and not (os.path.isdir(args.copy_to) and os.access(args.copy_to, os.W_OK)):
         raise Fail("copy directory %s is missing or not writable" % args.copy_to)
 
-    base = "%s_%s" % (db, datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
+    forbidden = [directory] + ([args.copy_to] if args.copy_to else [])
+    for source in args.also_copy:
+        files_to_copy(source, forbidden)        # fail before the dump, not after it
+
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    base = "%s_%s" % (db, stamp)
+    config_name = config_folder(db, stamp)
     work = tempfile.mkdtemp(prefix=".backup_lab.", dir=directory)
     copy_work = None
     try:
@@ -354,13 +492,28 @@ def backup(pg, args):
         if b"database cluster dump complete" not in roles:
             raise Fail("the roles dump is incomplete")
 
-        # 6. In place.
+        # 6. The --also-copy files, listed in the manifest.
+        copied = []
+        if args.also_copy:
+            staged_config = os.path.join(work, config_name)
+            os.mkdir(staged_config)
+            lines = copy_config(args.also_copy, staged_config, forbidden)
+            copied = copied_files("\n".join(lines))
+            with open(staged["manifest"], "a", encoding="utf-8", errors="surrogateescape",
+                      newline="\n") as out:
+                out.write("\n".join(lines) + "\n")
+                out.flush()
+                os.fsync(out.fileno())
+
+        # 7. In place.
         final = {ext: os.path.join(directory, "%s.%s" % (base, ext)) for ext in SET_EXTENSIONS}
+        if args.also_copy:        # before the dump, which marks the set complete
+            os.rename(staged_config, os.path.join(directory, config_name))
         for ext in SET_EXTENSIONS:
             os.replace(staged[ext], final[ext])
         fsync_directory(directory)
 
-        # 7. Second copy on other storage, verified byte for byte.
+        # 8. Second copy on other storage, verified byte for byte.
         if args.copy_to:
             copy_work = tempfile.mkdtemp(prefix=".backup_lab.", dir=args.copy_to)
             for ext in SET_EXTENSIONS:
@@ -370,6 +523,13 @@ def backup(pg, args):
                 if not filecmp.cmp(final[ext], staged_copy, shallow=False):
                     raise Fail("copy of %s to %s does not match"
                                % (os.path.basename(final[ext]), args.copy_to))
+            if args.also_copy:
+                for digest, relative in copied:
+                    parts = relative.split("/")
+                    copy_verified(os.path.join(directory, config_name, *parts),
+                                  os.path.join(copy_work, config_name, *parts))
+                os.rename(os.path.join(copy_work, config_name),
+                          os.path.join(args.copy_to, config_name))
             for ext in SET_EXTENSIONS:
                 name = os.path.basename(final[ext])
                 os.replace(os.path.join(copy_work, name), os.path.join(args.copy_to, name))
@@ -379,7 +539,7 @@ def backup(pg, args):
         if copy_work:
             shutil.rmtree(copy_work, ignore_errors=True)
 
-    # 8. Prune, only now that a verified new set exists.
+    # 9. Prune, only now that a verified new set exists.
     removed = prune(directory, db, args.keep_days)
     if args.copy_to:
         prune(args.copy_to, db, args.keep_days)
@@ -388,6 +548,9 @@ def backup(pg, args):
     summary = ("%s, %d bytes, %d rows in %d lab tables, schema version %s, read back to "
                "its end" % (final["dump"], os.path.getsize(final["dump"]),
                             sum(int(n) for n in counted), len(counted), schema_version))
+    if args.also_copy:
+        message += "; %d file(s) copied into %s" % (len(copied), config_name)
+        summary += "; %d file(s) copied into %s" % (len(copied), config_name)
     if args.copy_to:
         message += "; copied to %s" % args.copy_to
         summary += "; copied to %s and verified" % args.copy_to
@@ -426,6 +589,9 @@ def _main(run, argv):
                         help="prune sets older than this many days (default 30)")
     parser.add_argument("-c", "--copy-to", metavar="DIR",
                         help="also copy the new set to DIR (other storage) and verify it")
+    parser.add_argument("--also-copy", action="append", default=[], metavar="PATH",
+                        help="a file or folder the server's rebuild needs, copied into the "
+                             "set's config folder (repeatable; secrets are copied as they are)")
     parser.add_argument("--no-role-passwords", action="store_true",
                         help="dump roles without password hashes (for a non-superuser)")
     parser.add_argument("--check", type=int, metavar="HOURS",

@@ -13,8 +13,9 @@ automated tests (`tests/schema_test.sql`, `tests/roles_test.sql`,
 `tests/check_verify_artifacts.py`, `tests/check_backup_restore.py`,
 `tests/check_lab_data.py`, `tests/check_nas_import_parsing.py`,
 `tests/check_import_nas_files.py`, `mcp-server/tests/`), which CI (`.github/workflows/tests.yml`) runs on
-PostgreSQL 14, 15, 16 and 17. The clients and the MATLAB app are tested in
-their own repositories.
+PostgreSQL 14, 15, 16 and 17; its `windows` job also runs the tools' checks
+(not the schema, role, MCP or point-in-time recovery ones) on Windows. The
+clients and the MATLAB app are tested in their own repositories.
 
 The parts this guide covers and how each is tested:
 
@@ -530,7 +531,8 @@ of their own (`--pg-exec CMD` as for the backup check).
 `tests/check_migrations.py` without options checks that the migrations
 reproduce a fresh install ([migrations/README.md](migrations/README.md));
 before launch, with no migration, it only checks that `schema.sql` and the
-client constants say version 1, and needs no server. `--self-test` proves the
+client constants say version 1, and needs no server (from 2027-02-01 that
+mode fails: freeze the launched schema). `--self-test` proves the
 comparison on fixtures (and on the real schema launched as it is), in
 temporary folders with git:
 
@@ -598,8 +600,8 @@ python web\forms\server.py --csv-root C:\temp\forms-csv --insecure-cookie
 ```
 
 **The browser check.** `tests/check_forms_page.py` uses the page as a person
-does, in a headless browser (no window opens), and CI runs it (job
-`forms-page`). It needs psycopg and Playwright, and a database of its own
+does, in a headless browser (no window opens), and CI runs it (jobs
+`forms-page` and `windows`). It needs psycopg and Playwright, and a database of its own
 with the schema and the grants; it starts a forms server of its own on a
 free port, so the one above need not run. Run it as a superuser: it creates
 two throw-away member logins and drops them at the end.
@@ -690,8 +692,8 @@ service worker) needs HTTPS or one of those, and the page says on its
       Correct an entry and change a note (Ctrl+E on the row): the CSV shows
       the current values, and *history* lists both notes.
 - [ ] *(browser check on Windows, with the file locked as Excel locks it)*
-      Open the CSV in Excel and save an entry: the page says the file is
-      waiting; close Excel and within a minute the file is rewritten.
+      Open the CSV in Excel and save an entry, then a second one: the page
+      says the file could not be updated; close Excel and within a minute the file is rewritten.
 - [ ] *(browser check: the tag list, the picker, saving, taking a tag off the row; the rest by hand)*
       Tags: Templates → *Tags*: type `Hardware Issue`; it is refused with
       the reason and *Use hardware_issue* is offered; choose it and *Add

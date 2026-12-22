@@ -21,9 +21,9 @@ clock is never compared with them.
 
 Never sent: a ``*_login`` column, ``recorded_by`` / ``created_by`` /
 ``verified_by`` of the append-only tables (the database's stamp triggers
-fill them from the login). ``lab.session`` has no such trigger, so its
+fill them from the login). ``lab.session`` is not one of them; its
 ``created_by`` is sent as ``lab.fn_current_person()``, evaluated by the
-database.
+database, which is what its stamp trigger fills in as well.
 """
 
 from __future__ import annotations
@@ -32,6 +32,8 @@ import json
 from contextlib import contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
+
+from .names import shown
 
 LOCK_CLASS = 0x4E415349          # "NASI"; first key of the two-integer advisory lock
 
@@ -45,7 +47,8 @@ SCAN_LOGS = ("lab.scan_run", "lab.scan_run_result", "lab.scan_file")
 RESULT_COUNTERS = {
     "files_listed": "files, links and special entries in the directory's own listing",
     "files_unchanged": "listed files for which no memory row was written (not counting "
-                       "those not registered by rule and those whose path cannot be stored)",
+                       "those not registered by rule and those whose path or time "
+                       "cannot be stored)",
     "files_pending": "pending rows written: files seen new or changed, or found changed by a "
                      "read",
     "files_registered": "files newly registered: one new artifact row each, with its ok "
@@ -146,6 +149,23 @@ class MemoryWrite:
     reason_code: str | None = None
     reason: str | None = None
     artifact_id: str | None = None
+
+    def __post_init__(self):
+        # The reason can quote a file: safe to store whatever it was made of.
+        if self.reason is not None:
+            object.__setattr__(self, "reason", shown(self.reason))
+
+
+def _safe(value):
+    """VALUE (a run's message or details) with every text in it safe to store: names.shown,
+    line by line."""
+    if isinstance(value, str):
+        return "\n".join(shown(line) for line in value.split("\n"))
+    if isinstance(value, dict):
+        return {_safe(k): _safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_safe(v) for v in value]
+    return value
 
 
 _DIRECTORY_SQL = """
@@ -420,7 +440,8 @@ class Database:
             "INSERT INTO lab.scan_run_result (scan_run_id, outcome, message, details%s) "
             "VALUES (%%s, %%s, %%s, %%s::jsonb%s)"
             % ("".join(", " + c for c in cols), ", %s" * len(cols)),
-            [run_id, outcome, message, json.dumps(details, sort_keys=True, ensure_ascii=False)]
+            [run_id, outcome, _safe(message),
+             json.dumps(_safe(details), sort_keys=True, ensure_ascii=False)]
             + [int(counters[c]) for c in cols])
 
     def previous_result(self, directory_id: int, before_run: int | None) -> tuple | None:
@@ -454,6 +475,22 @@ class Database:
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::uuid)",
                 [(run_id, root_id, r.path, r.size, r.mtime_ns, r.group_key, r.status,
                   r.reason_code, r.reason, r.artifact_id) for r in rows])
+
+    def unwritable_row(self, run_id: int, root_id: int, rows: list[MemoryWrite]
+                       ) -> tuple[str, Exception] | None:
+        """(path, error) of the first of ROWS that cannot be appended; None when all can.
+        Everything is rolled back."""
+        path = None
+        try:
+            with self.conn.transaction(force_rollback=True):
+                for r in rows:
+                    path = r.path
+                    self.write_memory(run_id, root_id, [r])
+        except Exception as exc:
+            if path is None or self.lost(exc):
+                raise
+            return path, exc
+        return None
 
     # ------------------------------------------------------------- artifacts
     def artifact_facts(self, artifact_ids) -> dict[str, ArtifactFact]:
@@ -552,6 +589,11 @@ class Database:
         if row[0]:
             return "nonexistent"
         return "ambiguous" if row[1] else None
+
+    def local_time_us(self, local: str, zone: str) -> int:
+        """The instant of wall-clock LOCAL in ZONE, microseconds since 1970."""
+        return self.one("SELECT (extract(epoch FROM %s::timestamp AT TIME ZONE %s) "
+                        "* 1000000)::bigint", (local, zone))[0]
 
     # -------------------------------------------------------------- sessions
     def session(self, session_id: str) -> tuple | None:

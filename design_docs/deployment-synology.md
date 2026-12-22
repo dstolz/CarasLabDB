@@ -134,6 +134,13 @@ cd /volume1/docker/caraslabdb
 sudo docker compose up -d
 ```
 
+**Before anything is stored**, set `max_locks_per_transaction = 1024` in
+`/volume1/docker/caraslabdb/pgdata/postgresql.conf` and restart the
+container (`sudo docker compose restart postgres`):
+every transaction takes advisory locks for each file it writes, from a table all connections
+share, so at the default of 64 a correction of about 1,200 files or a record of about 3,000
+fails with `out of shared memory` and can make another member's small write fail meanwhile.
+
 ### 2.2 Keep the superuser off the LAN: `pg_hba.conf`
 
 The image's default `pg_hba.conf` accepts every role from every address with
@@ -282,7 +289,8 @@ person who may view the dashboard. Redeploy the project (**Container Manager
 `https://<nas-name>:8443/`.
 
 A finished export is reused for 5 seconds, so page loads inside that window
-share one query.
+share one query, and after that while the database is unchanged (for up to an
+hour).
 
 ---
 
@@ -326,6 +334,13 @@ python3 /volume1/docker/caraslabdb/app/tools/backup_lab.py \
     -d lab --log-file /volume1/docker/caraslabdb/backups/backup.log \
     /volume1/docker/caraslabdb/backups
 ```
+
+Add `--also-copy PATH` for what rebuilds the server
+(`/volume1/docker/caraslabdb/docker-compose.yml`, `pgdata/postgresql.conf`,
+`pgdata/pg_hba.conf`, the proxy's configuration and certificate): each is
+copied beside the dump and checked with it, keys as they are, and a path that
+is not there fails the backup
+([deployment-windows.md](deployment-windows.md) §4.1).
 
 It writes the dump, the roles and a manifest (counted in the dump's own
 snapshot), reads the dump back to its end before keeping it, and prunes sets

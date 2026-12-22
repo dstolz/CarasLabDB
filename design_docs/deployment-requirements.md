@@ -107,8 +107,8 @@ records, not data files)
 | Concurrent connections | Fewer than 20 typical; PostgreSQL's default limit of 100 is sufficient |
 
 A single small VM is adequate. What grows faster than the data -- the
-weekly file checks, the live dashboard's page load and one integrity check
--- is measured and projected in `performance-estimates.md`.
+weekly file checks and the live dashboard's page load -- is measured and
+projected in `performance-estimates.md`.
 
 **Accounts (PostgreSQL roles)** — none are created by our schema file. Our
 preference is that IT creates only the first row of the table below and the
@@ -186,7 +186,7 @@ recording while the server is down.
 `web/live/server.py` is a small Python 3 program (standard library only, no
 packages required if the `psql` command is present) that serves one web page
 and one JSON endpoint. It runs one read-only query against the database and
-reuses the result for 5 seconds, so page loads within that window share it;
+reuses the result while the database is unchanged (for up to an hour);
 the browser renders the charts.
 
 Preferably on the database machine. It needs:

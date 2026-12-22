@@ -7,7 +7,8 @@ lowercase (e.g. `stage:raw`, `cohort:a`, `qc:fail`). A bare tag with no colon
 is shorthand for `tag:<x>`, so `auditory_cortex` and `tag:auditory_cortex`
 are the same tag. In a filter, `namespace:*` matches any current tag in that
 namespace. Case and surrounding whitespace are ignored; the database does the
-matching (lab.fn_tag_match) and the vocabulary check
+matching (lab.fn_find_by_tags, by the rules of lab.fn_tag_match) and the
+vocabulary check
 (lab.fn_tag_filter_problems), so these tools only bind the tokens.
 
 Only the per-tool docstrings reach the calling LLM, so the syntax note is

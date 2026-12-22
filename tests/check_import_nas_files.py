@@ -154,6 +154,9 @@ class World:
     def directory(self, path, layout, pair_with=None, min_age=0, mode="register", rig="RIG9",
                   interval=60):
         os.makedirs(os.path.join(self.path, *path.split("/")), exist_ok=True)
+        if layout == "openephys":          # not seeded: the owner enables it (nas-import.md 12.3)
+            conn.execute("INSERT INTO lab.scan_layout (code, label) VALUES ('openephys', "
+                         "'Open Ephys recording folders') ON CONFLICT DO NOTHING")
         did = q1("INSERT INTO lab.scan_directory (storage_root_id, relative_path, layout, rig, "
                  "pair_with, time_zone, scan_interval_min, min_age_min, mode) "
                  "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING scan_directory_id",
@@ -331,6 +334,9 @@ def mat(salt, fixture="epsych_n5_z.mat"):
 
 
 FS, N_AMP = 1000.0, 1          # an RHX sample rate; 128 samples per data block
+# Files RHX writes beside its data (the live notes): a small file of a recording, and one
+# added later.
+NOTES, LATER = "notes_260307_101805.txt", "notes_260307_102000.txt"
 LONG, SHORT = 1000, 125        # blocks: 128 s (pairs with an ePsych session) and 16 s
 
 
@@ -709,7 +715,7 @@ def an_unattended_run_only_adds_every_hold_of_the_table():
     w = World("addonly")
     e, i = w.pair()
     s, s2 = w.subject(1), w.subject(2)
-    rec = recording(w, s, "260307_101800", files=("a.rhd", "b.rhd", "settings.xml", "notes.txt"),
+    rec = recording(w, s, "260307_101800", files=("a.rhd", "b.rhd", "settings.xml", NOTES),
                     blocks=SHORT)
     folder = next(iter(rec)).rsplit("/", 1)[0]
     alone = session(w, s, "260310T090000")           # no recording in sight: registered alone
@@ -721,7 +727,7 @@ def an_unattended_run_only_adds_every_hold_of_the_table():
     counts = table_counts()
 
     # A new file in a registered folder: a new artifact on the existing event.
-    extra = w.write(folder + "/_manifest.json", b'{"made": "later"}')
+    extra = w.write(folder + "/" + LATER, b'{"made": "later"}')
     w.ok(i)
     check(w.memory()[extra]["status"] == "pending" and extra not in w.artifacts(),
           "a new file was registered at its first sighting")
@@ -732,7 +738,7 @@ def an_unattended_run_only_adds_every_hold_of_the_table():
           % now.get(extra))
 
     # Other bytes at a registered path: held, read once, nothing replaced.
-    changed = folder + "/notes.txt"
+    changed = folder + "/" + NOTES
     w.write(changed, b"these are other bytes")
     w.ok(i, times=2)
     mem = w.memory()[changed]
@@ -785,7 +791,7 @@ def an_unattended_run_only_adds_every_hold_of_the_table():
     over = os.path.join(TMP, "over_%d.csv" % w.n)
     P.write(over, ("root,relative_path,subject_id,reason\n%s,%s,%s,a test of would_correct\n"
                    % (w.name, folder, s2)).encode())
-    newer = w.write(folder + "/later.txt", b"added while the group would be corrected")
+    newer = w.write(folder + "/" + LATER.replace("102000", "103000"), b"added while the group would be corrected")
     w.ok(i, extra=["--overrides", over], times=2)
     last = w.last(i)
     check(w.memory()[newer]["code"] == "would_correct" and newer not in w.artifacts()
@@ -1004,7 +1010,7 @@ def a_recording_registered_from_a_copy_gets_its_nas_files_and_no_second_event():
     w.ok(d)
     check(w.last(d)["details"]["files_read"] == 0, "held copies were read again")
     # A file added later to the copied folder goes to the same event.
-    added = w.write(next(iter(one)).rsplit("/", 1)[0] + "/_manifest.json", b'{"later": 1}')
+    added = w.write(next(iter(one)).rsplit("/", 1)[0] + "/" + LATER, b'{"later": 1}')
     w.ok(d, times=2)
     a = w.artifacts()[added]
     check(a["event"] == ev1 and a["attributes"]["copy_of_event"] == ev1
@@ -1050,8 +1056,8 @@ def a_folder_partly_another_clients_copy_is_held_by_run_and_attached_by_apply():
     rec = recording(w, s, "260307_101800", blocks=SHORT)
     folder = next(iter(rec)).rsplit("/", 1)[0]
     ev = other_client(w, local.root_id, s, rec, "copy-partial-" + TAG)[0]
-    extra = w.write(folder + "/_manifest.json", ('{"written": "on the NAS, later", "tag": "%s"}'
-                                                 % TAG).encode())
+    extra = w.write(folder + "/" + LATER, ('{"written": "on the NAS, later", "tag": "%s"}'
+                                           % TAG).encode())
     # A recording whose settings.xml alone has the bytes of another event's: not a copy.
     fresh = recording(w, s, "260308_101800", blocks=SHORT)
     shared = next(p for p in fresh if p.endswith("settings.xml"))
@@ -1061,7 +1067,7 @@ def a_folder_partly_another_clients_copy_is_held_by_run_and_attached_by_apply():
     reason = mem[extra]["reason"]
     check(codes(w, list(rec) + [extra]) == ["copy_partial"] and ev in reason
           and "a.rhd, settings.xml are raw file(s) of event(s) %s" % ev in reason
-          and "_manifest.json is not" in reason and not (set(rec) | {extra}) & set(arts)
+          and LATER + " is not" in reason and not (set(rec) | {extra}) & set(arts)
           and w.last(d)["details"]["files_read"] == 0, "a partial copy: %s" % mem[extra])
     check(set(fresh) <= set(arts) and len({arts[p]["event"] for p in fresh}) == 1
           and w.events()[arts[shared]["event"]]["attributes"]["raw_files_also_in_events"]
@@ -1294,7 +1300,7 @@ def a_group_too_large_for_one_transaction_is_held_before_it_is_read():
     rec = recording(w, s, "260307_101800", blocks=SHORT)
     folder = next(iter(rec)).rsplit("/", 1)[0]
     for k in range(engine.MAX_GROUP_FILES - 1):          # one file more than the limit
-        rec[w.write("%s/part%05d.txt" % (folder, k), b"%d" % k)] = None
+        rec[w.write("%s/notes_260307_%06d.txt" % (folder, k), b"%d" % k)] = None
     small = recording(w, s, "260308_101800", blocks=SHORT)
     w.ok(d, times=2)
     last = w.last(d)
@@ -1634,8 +1640,10 @@ def an_override_names_the_subject_of_a_mislabelled_folder():
 @named
 def a_sessions_end_is_exact_to_the_microsecond_and_never_a_float():
     from nas_import import database
-    check([database.duration_us(x) for x in ("1.0000005", "1.0000004", "0.0000015", "128")]
-          == [1_000_001, 1_000_000, 2, 128_000_000], "duration_us rounds a half upwards")
+    check([database.duration_us(x) for x in ("1.0000005", "1.0000004", "0.0000015", "128",
+                                                "9007199254.740993")]
+          == [1_000_001, 1_000_000, 2, 128_000_000, 9_007_199_254_740_993],
+          "duration_us rounds a half upwards, and is exact beyond 2^53")
     w = World("exact")
     s = w.subject()
     db = database.Database("check_import_nas_files")
@@ -1644,7 +1652,8 @@ def a_sessions_end_is_exact_to_the_microsecond_and_never_a_float():
         for k, (text, want) in enumerate((("1.0000005", "1.000001"), ("1.0000004", "1.000000"),
                                           ("86399.999999", "86399.999999"),
                                           ("123456789.123457", "123456789.123457"),
-                                          ("9007199254.740993", "9007199254.740993"))):
+                                          # as long as a session's times allow (up to 2200)
+                                          ("5400000000.740993", "5400000000.740993"))):
             db.insert_session(str(uuid.uuid4()), s, "exact-%d" % k, w.root_id, "exact/%d" % k,
                               "2026-03-07 10:18:00", ZONE, text, None)
             got = q1("SELECT (extract(epoch FROM ended_at) - extract(epoch FROM started_at))::text "
@@ -2193,17 +2202,17 @@ def a_name_the_database_cannot_store_holds_its_group_and_is_reported_not_remembe
     s = w.subject()
     rec = recording(w, s, "260308_101800", blocks=SHORT)
     folder = next(iter(rec)).rsplit("/", 1)[0]
-    odd = [w.write(folder + "/caf\u00e9.txt", b"nfc"),          # one code point
-           w.write(folder + "/cafe\u0301 2.txt", b"nfd"),        # e and a combining accent
+    odd = [w.write(folder + "/caf\u00e9.rhd", b"nfc"),          # one code point
+           w.write(folder + "/cafe\u0301 2.rhd", b"nfd"),        # e and a combining accent
            # '?' is refused by the database and by NTFS: there, a fullwidth one.
-           w.write(folder + ("/what？.txt" if os.name == "nt" else "/what?.txt"),
+           w.write(folder + ("/what？.rhd" if os.name == "nt" else "/what?.rhd"),
                    b"reserved"),
            w.write(I + "/r\u00e9sum\u00e9.txt", b"loose")]
     shown = set(odd)
     try:
-        with open(os.fsencode(w.abs(folder)) + b"/latin\xe91.txt", "wb") as fh:
+        with open(os.fsencode(w.abs(folder)) + b"/latin\xe91.rhd", "wb") as fh:
             fh.write(b"not utf-8")
-        shown.add(folder + "/latin\\xe91.txt")
+        shown.add(folder + "/latin\\xe91.rhd")
     except (OSError, UnicodeError):
         pass
     w.ok(d, times=3)
@@ -2234,7 +2243,7 @@ def a_name_the_database_cannot_store_holds_its_group_and_is_reported_not_remembe
     check(q1("SELECT max(scan_file_id) FROM lab.scan_file") == rows, "scan wrote memory rows")
     # Renamed on the NAS: the recording waits again and is registered.
     for name in os.listdir(os.fsencode(w.abs(folder))):
-        if name.endswith(b".txt"):
+        if name not in (b"a.rhd", b"settings.xml"):
             os.unlink(os.path.join(os.fsencode(w.abs(folder)), name))
     os.unlink(w.abs(odd[-1]))
     w.ok(d, times=3)
@@ -2251,19 +2260,19 @@ def two_listed_paths_that_differ_only_in_case_are_held():
     s = w.subject()
     rec = recording(w, s, "260307_101800", blocks=SHORT)
     folder = next(iter(rec)).rsplit("/", 1)[0]
-    w.write(folder + "/notes.txt", b"lower")
-    w.write(folder + "/Notes.txt", b"upper")
-    if sorted(n for n in os.listdir(w.abs(folder)) if n.lower() == "notes.txt") != ["Notes.txt",
-                                                                                   "notes.txt"]:
-        print("    (skipped: this file system does not tell notes.txt from Notes.txt)")
+    lower, upper = NOTES, NOTES.capitalize()
+    w.write(folder + "/" + lower, b"lower")
+    w.write(folder + "/" + upper, b"upper")
+    if sorted(n for n in os.listdir(w.abs(folder)) if n.lower() == lower) != [upper, lower]:
+        print("    (skipped: this file system does not tell %s from %s)" % (lower, upper))
         w.off()
         return
     w.ok(d, times=3)
     mem = w.memory()
-    check({mem[folder + "/notes.txt"]["code"], mem[folder + "/Notes.txt"]["code"]}
+    check({mem[folder + "/" + lower]["code"], mem[folder + "/" + upper]["code"]}
           <= {"path_case_conflict", "name_case_conflict"}, "case twins: %s, %s"
-          % (mem[folder + "/notes.txt"], mem[folder + "/Notes.txt"]))
-    check(not {folder + "/notes.txt", folder + "/Notes.txt"} & set(w.artifacts()),
+          % (mem[folder + "/" + lower], mem[folder + "/" + upper]))
+    check(not {folder + "/" + lower, folder + "/" + upper} & set(w.artifacts()),
           "a case twin was registered")
     w.off()
 
@@ -2558,13 +2567,13 @@ def an_added_file_is_one_artifact_and_a_changed_file_one_artifact_and_one_replac
     w = World("changed")
     d = w.directory(I, "intan")
     s = w.subject()
-    rec = recording(w, s, "260307_101800", files=("a.rhd", "settings.xml", "notes.txt"),
+    rec = recording(w, s, "260307_101800", files=("a.rhd", "settings.xml", NOTES),
                     blocks=SHORT)
     folder = next(iter(rec)).rsplit("/", 1)[0]
     w.ok(d, times=2)
     arts = w.artifacts()
-    added = w.write(folder + "/_manifest.json", b'{"added": "later"}')
-    changed = folder + "/notes.txt"
+    added = w.write(folder + "/" + LATER, b'{"added": "later"}')
+    changed = folder + "/" + NOTES
     w.write(changed, b"other bytes than were registered")
     w.ok(d, times=3)                           # the unattended run adds the one, holds the other
     check(w.memory()[changed]["code"] == "content_changed" and added in w.artifacts(),
@@ -2575,8 +2584,8 @@ def an_added_file_is_one_artifact_and_a_changed_file_one_artifact_and_one_replac
           "planned %s: %s" % (actions_of(plan), out))
     (g,) = groups_of(plan).values()
     states = sorted((f["path"].rsplit("/", 1)[1], f["state"]) for f in g["files"])
-    check(states == [("_manifest.json", "registered"), ("a.rhd", "registered"),
-                     ("notes.txt", "replace"), ("settings.xml", "registered")], "files %s" % states)
+    check(states == [("a.rhd", "registered"), (NOTES, "replace"), (LATER, "registered"),
+                     ("settings.xml", "registered")], "files %s" % states)
     with Scanner() as env:
         code, out = apply(w, plan, env=env)
     check(code == 0, "apply: %d %s" % (code, out))
@@ -3121,7 +3130,7 @@ def apply_refuses_each_change_of_the_database_since_the_scan():
     w, d, s, rec = world("rsettled")
     w.ok(d, times=2)
     folder = next(iter(rec)).rsplit("/", 1)[0]
-    w.write(folder + "/_manifest.json", ('{"tag": "%s"}' % TAG).encode())
+    w.write(folder + "/" + LATER, ('{"tag": "%s"}' % TAG).encode())
     code, out, plan = scan(w, d)
     check(actions_of(plan)[0][0] == "add_files", "the plan: %s" % actions_of(plan))
     conn.execute("SELECT lab.fn_retract('artifact', %s::uuid, 'test')",
@@ -3321,7 +3330,7 @@ def a_correction_carries_input_edges_files_on_other_roots_and_takes_a_new_file()
     conn.execute("INSERT INTO lab.event_input (event_id, artifact_id, role) VALUES (%s::uuid, "
                  "%s::uuid, 'probe map')", (old_event, consumed))
     # A new file arrives in the folder, and an override names another subject.
-    added = w.write(folder + "/_manifest.json", b'{"with": "the correction"}')
+    added = w.write(folder + "/" + LATER, b'{"with": "the correction"}')
     over = os.path.join(TMP, "carry_%d.csv" % w.n)
     P.write(over, ("root,relative_path,subject_id,reason\n%s,%s,%s,the other animal\n"
                    % (w.name, folder, s2)).encode())
@@ -3629,6 +3638,327 @@ def a_pairing_of_two_time_zones_fails_both_searches_and_check_tells_it():
     check(set(arts) == set(rec) | set(beh)
           and {arts[p]["session"] for p in beh} == {arts[p]["session"] for p in rec},
           "after the zones agree: %s" % sorted(arts))
+    w.off()
+
+
+@named
+def text_copied_from_a_damaged_file_holds_that_file_never_its_directory():
+    """A NUL in a MAT variable's name; a NUL and a lone surrogate in a structure.oebin."""
+    w = World("damaged")
+    e = w.directory(E, "epsych")
+    o = w.directory(O, "openephys")
+    s = w.subject()
+    good = session(w, s, "260307T101500")
+    bad = w.write("%s/%s/%s_260309T101500.mat" % (E, s, s), P.mat_with_a_name(b"Da\0a"))
+    good_oe = oe_binary(w, "%s/%s/2026-03-01_12-00-00" % (O, s), [(P.RHYTHM, "30000", 4, 30000)])
+    bad_oe = {w.write("%s/%s/2026-03-0%d_12-00-00/structure.oebin" % (O, s, day),
+                      ('{"continuous": [{"folder_name": "a%sb/", "sample_rate": 30000, '
+                       '"channels": [{}]}]}' % escape).encode()): told
+              for day, escape, told in ((2, "\\u0000", "a\\x00b"), (3, "\\ud800", "a\\ud800b"))}
+    w.ok(e, o)
+    check(statuses(w, list(good) + list(good_oe)) == ["pending"] and not w.artifacts(),
+          "the first sighting: %s" % w.memory())
+    w.ok(e, o)
+    check(set(w.artifacts()) == set(good) | set(good_oe), "the files beside the damaged ones: %s"
+          % sorted(w.artifacts()))
+    mem = w.memory()
+    check(mem[bad]["status"] == "held" and mem[bad]["code"] == "mat_corrupt"
+          and "Da\\x00a is a double of 1x500 elements" in mem[bad]["reason"], "%s" % mem[bad])
+    for rel, told in bad_oe.items():
+        check(mem[rel]["code"] == "openephys_missing_continuous_dat" and told in mem[rel]["reason"],
+              "%s: %s" % (rel, mem[rel]))
+    code, out, plan = scan(w, e, o)
+    check(code == 0 and "Da\\\\x00a" in open(plan, encoding="utf-8").read(), "scan: %d %s"
+          % (code, out))
+    steady(w, e, o)
+    w.off()
+
+
+@named
+def a_memory_row_that_cannot_be_written_fails_the_run_with_the_files_name():
+    w = World("rowfails")
+    d = w.directory(I, "intan")
+    s = w.subject()
+    recording(w, s, "260307_101800", blocks=SHORT)
+    rec = recording(w, s, "260308_101800", blocks=SHORT)
+    path = next(p for p in rec if p.endswith("a.rhd"))
+    patch = ("import dataclasses\nreal_plan = engine.plan\n"
+             "def plan(*a):\n"
+             "    p = real_plan(*a)\n"
+             "    p.writes[:] = [dataclasses.replace(x, group_key='a\\0b') if x.path == %r else x "
+             "for x in p.writes]\n"
+             "    return p\n"
+             "engine.plan = plan\n" % path)
+    code, out = w.run(d, patch=patch)
+    last = w.last(d)
+    check(code == 1 and last["outcome"] == "failed" and path in last["message"]
+          and "NUL" in last["message"] and not w.memory(), "the failure: %d %s" % (code, last))
+    w.ok(d, times=2)                                     # nothing was left behind
+    check(len(w.artifacts()) == 4, "after the cause is gone: %s" % sorted(w.artifacts()))
+    w.off()
+
+
+@named
+def a_modification_time_the_database_cannot_hold_holds_its_group_and_is_reported():
+    w = World("mtime")
+    d = w.directory(I, "intan")
+    s = w.subject()
+    good = recording(w, s, "260307_101800", blocks=SHORT)
+    bad = recording(w, s, "260308_101800", blocks=SHORT)
+    xml = next(p for p in bad if p.endswith("settings.xml"))
+    loose = w.write(I + "/loose.txt", b"loose")
+    year_2300 = 10_413_792_000 * 10 ** 9
+    for rel in (xml, loose):
+        os.utime(w.abs(rel), ns=(year_2300, year_2300))
+    if os.lstat(w.abs(xml)).st_mtime_ns != year_2300:
+        print("    (skipped: this file system does not keep a time of the year 2300)")
+        w.off()
+        return
+    w.ok(d, times=2)
+    mem, last = w.memory(), w.last(d)
+    check(set(w.artifacts()) == set(good), "the recording beside it: %s" % sorted(w.artifacts()))
+    check(xml not in mem and loose not in mem and codes(w, set(bad) - {xml})
+          == ["mtime_not_storable"], "the recording it is in: %s" % mem)
+    check(last["outcome"] == "ok" and set(last["details"]["not_storable"]["first"]) == {xml, loose},
+          "the result: %s" % last["details"])
+    first = sorted(n for n in os.listdir(w.reports) if n.endswith(".csv"))[0]
+    with open(os.path.join(w.reports, first), encoding="utf-8", newline="") as fh:
+        told = {r["path"]: r for r in csv.DictReader(fh) if r["action"] == "not_storable"}
+    check(set(told) == {xml, loose} and {(r["reason_code"], r["mtime_ns"]) for r in told.values()}
+          == {("mtime_not_storable", str(year_2300))}, "the report: %s" % told)
+    code, out, plan = scan(w, d)
+    check(code == 0 and ("held", next(iter(bad)).split("/")[-2]) in actions_of(plan),
+          "scan: %d %s" % (code, out))
+    steady(w, d)
+    # The file's time is set right on the NAS: it waits and is registered.
+    os.utime(w.abs(xml))
+    w.ok(d, times=2)
+    check(set(w.artifacts()) == set(good) | set(bad), "after the time was set: %s"
+          % sorted(w.artifacts()))
+    w.off()
+
+
+# a.rhd's last byte is changed (its size is not) once it was read, before the next file is.
+CHANGE_AFTER_READ = ("import os\nreal = engine.read_file\n"
+                     "def read_file(root, f, *a, **k):\n"
+                     "    out = real(root, f, *a, **k)\n"
+                     "    if f.path.endswith('a.rhd'):\n"
+                     "        with open(os.path.join(root, f.path), 'r+b') as fh:\n"
+                     "            fh.seek(-1, 2)\n"
+                     "            last = fh.read(1)[0]\n"
+                     "            fh.seek(-1, 2)\n"
+                     "            fh.write(bytes([last ^ 1]))\n"
+                     "    return out\n"
+                     "engine.read_file = read_file\n")
+
+
+@named
+def a_file_that_changes_while_a_later_one_is_read_is_not_registered():
+    w = World("later")
+    d = w.directory(I, "intan")
+    s = w.subject()
+    rec = recording(w, s, "260307_101800", blocks=SHORT)
+    first = next(p for p in rec if p.endswith("a.rhd"))
+    w.ok(d)
+    w.ok(d, patch=CHANGE_AFTER_READ)
+    mem = w.memory()
+    check(not w.artifacts() and not w.events() and w.last(d)["details"]["files_read"] == 2,
+          "a file changed after its read was registered: %s" % sorted(w.artifacts()))
+    check(mem[first]["status"] == "pending" and mem[first]["code"] == "changed_during_scan"
+          and mem[first]["mtime_ns"] == os.lstat(w.abs(first)).st_mtime_ns, "%s" % mem[first])
+    w.ok(d)                                # the listing's own row: the wait starts here
+    check(not w.artifacts(), "registered at the first listing of the new state")
+    w.ok(d)
+    arts = w.artifacts()
+    with open(w.abs(first), "rb") as fh:
+        check(set(arts) == set(rec) and arts[first]["checksum"] == sha(fh.read()),
+              "the registered checksum is not the file's")
+    # The reviewed path: scan holds such a group, apply --reread refuses it.
+    one = recording(w, s, "260308_101800", blocks=SHORT)
+    code, out = tool("scan", "--root", w.root_arg(), "--directory", str(d), "--out",
+                     os.path.join(TMP, "later_plan"), patch=CHANGE_AFTER_READ)
+    plan = os.path.join(TMP, "later_plan", next(n for n in os.listdir(
+        os.path.join(TMP, "later_plan")) if n.endswith(".jsonl")))
+    held = [g for g in groups_of(plan).values() if g["action"] == "held"]
+    check(code == 0 and len(held) == 1 and held[0]["reason_code"] == "changed_during_scan",
+          "scan: %d %s" % (code, out))
+    code, out, plan = scan(w, d)
+    code, out = tool("apply", plan, "--root", w.root_arg(), "--reread", patch=CHANGE_AFTER_READ)
+    check(code == 1 and "is not as the scan saw it" in out and not set(one) & set(w.artifacts()),
+          "apply --reread: %d %s" % (code, out))
+    w.off()
+
+
+@named
+def an_unfinished_copy_of_the_desktop_app_is_ignored():
+    w = World("unfinished")
+    d = w.directory(I, "intan")
+    s = w.subject()
+    rec = recording(w, s, "260307_101800", blocks=SHORT)
+    left = w.write(next(iter(rec)).rsplit("/", 1)[0] + "/.b.rhd.caraslabdb-partial-0123abcd",
+                   b"\0" * 100)
+    w.ok(d, times=2)
+    check(set(w.artifacts()) == set(rec) and left not in w.memory()
+          and w.last(d)["files_ignored"] == 1, "a cut-off copy: %s %s"
+          % (sorted(w.artifacts()), w.last(d)["files_ignored"]))
+    steady(w, d)
+    w.off()
+
+
+def record_analysis(w, subject, rel, data, inputs=(), session_id=None):
+    """An analysis event another client records, with the file at REL as its output."""
+    event = str(uuid.uuid4())
+    record = {"event_id": event, "event_type": "analysis", "subject_id": subject,
+              "occurred_at": "2026-03-08T10:00:00-05:00", "detail": {"status": "succeeded"},
+              "inputs": [{"artifact_id": a} for a in inputs],
+              "outputs": [{"storage_root_id": w.root_id, "relative_path": rel,
+                           "checksum": sha(data), "checksum_algo": "sha256",
+                           "size_bytes": len(data), "role": "spikes"}]}
+    if session_id is not None:
+        record["session_id"] = session_id
+    q1("SELECT lab.fn_record_event(%s::jsonb, %s, false)", (json.dumps(record), sha(rel.encode())))
+    return event
+
+
+@named
+def a_sorters_output_in_a_recording_folder_is_never_the_recordings():
+    """Only what the acquisition system writes is raw, whichever is registered first."""
+    w = World("derived")
+    d = w.directory(I, "intan")
+    s = w.subject()
+    rec = recording(w, s, "260307_101800", blocks=SHORT)
+    folder = next(iter(rec)).rsplit("/", 1)[0]
+    w.ok(d, times=2)
+    arts, events = w.artifacts(), set(w.events())
+    spikes, data = folder + "/kilosort4/spike_times.npy", ("spikes %s" % TAG).encode()
+    log = w.write(folder + "/kilosort4/phy.log", b"opened")
+    w.write(spikes, data)
+    w.ok(d)
+    check(codes(w, [spikes, log]) == ["not_acquisition_output"] and w.artifacts() == arts
+          and w.last(d)["groups_waiting"] == 0 and w.last(d)["groups_held"] == 0,
+          "a sorter's folder: %s" % {p: w.memory()[p] for p in (spikes, log)})
+    code, out, plan = scan(w, d)
+    held = {r["path"] for r in plan_of(plan) if r["type"] == "held"}
+    check(code == 0 and actions_of(plan) == [("none", folder.rsplit("/", 1)[1])]
+          and held == {spikes, log}, "scan offers them: %s %s" % (actions_of(plan), held))
+    w.write(log, b"opened, and opened again")
+    w.ok(d, times=2)
+    check(codes(w, [log]) == ["not_acquisition_output"], "a log appended to: %s" % w.memory()[log])
+    # The analysis is recorded: the file is its output, and nothing is left to decide.
+    raw = next(a["id"] for p, a in arts.items() if p.endswith("a.rhd"))
+    ev = record_analysis(w, s, spikes, data, [raw], arts[next(iter(rec))]["session"])
+    w.ok(d)
+    check(w.artifacts()[spikes]["event"] == ev and w.memory()[spikes]["status"] == "cleared"
+          and w.memory()[log]["status"] == "held", "after the analysis: %s" % w.memory()[spikes])
+    held = {r["path"] for r in plan_of(scan(w, d)[2]) if r["type"] == "held"}
+    check(held == {log}, "scan holds a registered file: %s" % held)
+    check(set(w.events()) == events | {ev}, "events: %s" % w.events())
+    steady(w, d)
+
+    # The reverse order: the output is registered before its recording is.
+    two = recording(w, s, "260308_101800", blocks=SHORT)
+    folder = next(iter(two)).rsplit("/", 1)[0]
+    spikes, data = folder + "/kilosort4/spike_times.npy", ("more spikes %s" % TAG).encode()
+    w.write(spikes, data)
+    ev = record_analysis(w, s, spikes, data)
+    w.ok(d, times=2)
+    now = w.artifacts()
+    check(set(two) <= set(now) and len({now[p]["event"] for p in two}) == 1
+          and now[spikes]["event"] == ev and spikes not in w.memory(),
+          "a recording beside a registered output: %s" % {p: w.memory().get(p) for p in two})
+    # A plan made before a sorter ran is still good: its folder is no part of the group.
+    three = recording(w, s, "260309_101800", blocks=SHORT)
+    code, out, plan = scan(w, d)
+    w.write(next(iter(three)).rsplit("/", 1)[0] + "/kilosort4/params.py", b"x = 1")
+    code, out = apply(w, plan)
+    check(code == 0 and set(three) <= set(w.artifacts()), "apply beside a new folder: %d %s"
+          % (code, out))
+    w.off()
+
+
+@named
+def a_sorters_output_beside_continuous_dat_is_never_the_recordings():
+    w = World("derived-oe")
+    o = w.directory(O, "openephys")
+    s = w.subject()
+    folder = "%s/%s/2026-03-01_12-00-00" % (O, s)
+    rec = oe_binary(w, folder, [(P.RHYTHM, "30000", 4, 30000)])
+    beside = next(p for p in rec if p.endswith("continuous.dat")).rsplit("/", 1)[0]
+    theirs = [w.write(beside + "/" + n, (n + TAG).encode())
+              for n in ("spike_times.npy", "params.py", "kilosort4/spike_times.npy")]
+    w.ok(o, times=2)
+    check(set(w.artifacts()) == set(rec) and codes(w, theirs) == ["not_acquisition_output"],
+          "registered %s; %s" % (sorted(set(w.artifacts()) ^ set(rec)), codes(w, theirs)))
+    steady(w, o)
+    w.off()
+
+
+@named
+def intan_recordings_at_30_khz_register_with_the_duration_left_empty():
+    w = World("khz")
+    e, i = w.pair()
+    s = w.subject()
+    # A day's recording at 30 kHz (30016 blocks: 128.068266... s) with its behavior session,
+    # and one whose duration has a decimal (30000 blocks x 128 / 30000 = 128 s).
+    base = "%s/%s/%s_2603%s_101800/a.rhd"
+    inexact, exact = base % (I, s, s, "07"), base % (I, s, s, "08")
+    for rel, blocks in ((inexact, 30016), (exact, 30000)):
+        w.write(rel, P.rhd_file(blocks, fs=30000.0, n_amp=1)[:-32] + sha((TAG + rel).encode())
+                [:32].encode())
+    beh = session(w, s, "260307T101500")
+    w.ok(i, times=2)
+    w.ok(e, times=2)
+    arts = w.artifacts()
+    check(set(arts) == {inexact, exact} | set(beh), "registered %s; %s"
+          % (sorted(arts), codes(w, [inexact, exact])))
+    check(recording_event(w, inexact.rsplit("/", 1)[0])
+          == [("intan_rhx", "30000", 1, None, None, "intan")]
+          and recording_event(w, exact.rsplit("/", 1)[0])
+          == [("intan_rhx", "30000", 1, "128", "00:02:08", "intan")],
+          "the values: %s" % recording_event(w, inexact.rsplit("/", 1)[0]))
+    events = w.events()
+    check(events[arts[inexact]["event"]]["attributes"].get("left_empty")
+          == ["the duration, 3842048 samples at 30000 Hz, has no exact decimal and is left empty"]
+          and "left_empty" not in events[arts[exact]["event"]]["attributes"],
+          "the exact numbers are kept: %s" % events[arts[inexact]["event"]]["attributes"])
+    check(arts[next(iter(beh))]["session"] == arts[inexact]["session"],
+          "its behavior session is not in its session")
+    steady(w, i, e)
+    w.off()
+
+
+@named
+def a_time_the_database_does_not_accept_holds_the_group_before_it_is_read():
+    """1990 up to 2200, UTC (engine.TIME_MIN_US / TIME_END_US): the start and the end."""
+    w = World("times")
+    o = w.directory(O, "openephys")
+    s = w.subject()
+    # A recording of 2026 that lasts 200 years: 6.4e9 samples at 1 Hz would be 12.8 GB, so
+    # 6400 samples at a microhertz.
+    long = oe_binary(w, "%s/%s/2026-03-01_12-00-00" % (O, s), [("a", "0.000001", 1, 6400)])
+    good = oe_binary(w, "%s/%s/2026-03-02_12-00-00" % (O, s), [("a", "1000", 1, 1000)])
+    # The first hours of 1990 in a zone ahead of UTC are still 1989 there.
+    tokyo = "tokyo_files/Data"
+    t = w.directory(tokyo, "openephys", mode="off")
+    conn.execute("UPDATE lab.scan_directory SET time_zone = 'Asia/Tokyo', mode = 'register' "
+                 "WHERE scan_directory_id = %s", (t,))
+    early = oe_binary(w, "%s/%s/1990-01-01_08-59-59" % (tokyo, s), [("a", "1000", 1, 1000)])
+    first = oe_binary(w, "%s/%s/1990-01-01_09-00-00" % (tokyo, s), [("a", "1000", 1, 1000)])
+    w.ok(o, t, times=2)
+    mem = w.memory()
+    check(set(w.artifacts()) == set(good) | set(first), "registered %s" % sorted(w.artifacts()))
+    check(codes(w, long) == codes(w, early) == ["time_out_of_range"], "held: %s %s"
+          % (codes(w, long), codes(w, early)))
+    said = mem[next(iter(long))]["reason"], mem[next(iter(early))]["reason"]
+    check("2026-03-01 12:00:00" in said[0] and "6400000000 s" in said[0]
+          and "1989-12-31T23:59:59Z" in said[1], "the sentences: %s" % (said,))
+    check(w.last(o)["details"]["files_read"] == len(good), "a held group was read")
+    code, out, plan = scan(w, o)
+    check(code == 0 and [g["reason_code"] for g in groups_of(plan).values()
+                         if g["action"] == "held"] == ["time_out_of_range"]
+          and not [f for g in groups_of(plan).values() for f in g["files"] if "sha256" in f],
+          "scan: %s" % out)
+    steady(w, o, t)
     w.off()
 
 

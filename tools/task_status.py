@@ -43,6 +43,22 @@ A tool that leaves with sys.exit(code) is recorded with that code; raise
 task_status.Exit(code, summary) to leave with a summary as well. A tool
 that only needs the file can call write_status() itself. Standard library
 only.
+
+Run as a program, it reads the files back and says which task needs somebody
+(a scheduled task of its own, best on another computer that can read the
+folder, since a server that is down reports nothing):
+
+    python tools/task_status.py check --status-dir DIR [--expect TASK ...]
+        [--mail-to ADDR --smtp HOST[:PORT] [--mail-from ADDR] [--starttls]]
+
+One line per task expected (--expect; without it every task of
+DEFAULT_STALE_HOURS): ok, failed (with its exit code and summary), stale (no
+new file for stale_after_hours), missing, or unreadable. With --mail-to the
+report is sent by plain SMTP, without authentication, only when something is
+wrong. Exit status 0: every expected task is ok; 1: one is not (or the report
+could not be sent, said on stderr); 2: usage error. It writes no status file.
+The dashboard and forms servers write none either, so this cannot see that
+they are down.
 """
 
 import argparse
@@ -50,9 +66,12 @@ import datetime
 import json
 import os
 import re
+import smtplib
 import socket
+import ssl
 import sys
 import time
+from email.message import EmailMessage
 
 FORMAT = "caraslabdb-task-status/1"
 SUMMARY_MAX = 500
@@ -313,3 +332,119 @@ def run_task(task, body, argv=None):
     code = 0 if code is None else int(code)
     run.finish(code)
     return code
+
+
+# ---------------------------------------------------------------------------
+# check: read the files back
+# ---------------------------------------------------------------------------
+def judge(status_dir, task, now):
+    """(ok, line) for TASK from STATUS_DIR/<task>.json, as of NOW (zoned)."""
+    path = os.path.join(status_dir, task + ".json")
+    try:
+        with open(path, "rb") as src:
+            doc = json.loads(src.read().decode("utf-8"))
+    except FileNotFoundError:
+        return False, "%s: missing: there is no %s" % (task, path)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return False, "%s: unreadable: %s: %s" % (task, path, one_line(exc))
+    problem = None
+    if not isinstance(doc, dict) or doc.get("format") != FORMAT:
+        problem = "not a %s file" % FORMAT
+    elif doc.get("task") != task:
+        problem = "it is the file of task %r" % doc.get("task")
+    elif type(doc.get("exit_code")) is not int or not isinstance(doc.get("summary"), str):
+        problem = "no usable exit_code and summary"
+    elif type(doc.get("stale_after_hours")) is not int or doc["stale_after_hours"] < 1:
+        problem = "no usable stale_after_hours"
+    else:
+        try:
+            finished = datetime.datetime.fromisoformat(doc["finished_at"])
+            age = now - finished            # TypeError: a time without a zone
+        except (KeyError, TypeError, ValueError):
+            problem = "no usable finished_at"
+    if problem:
+        return False, "%s: unreadable: %s: %s" % (task, path, problem)
+    hours = age.total_seconds() / 3600
+    stale = age > datetime.timedelta(hours=doc["stale_after_hours"])
+    late = ("no new file for %.1f h (stale after %d h)" % (hours, doc["stale_after_hours"])
+            if stale else None)
+    if doc["exit_code"] != 0:
+        return False, "%s: failed with exit code %d%s: %s" % (
+            task, doc["exit_code"], ", and " + late if late else "", one_line(doc["summary"]))
+    if late:
+        return False, "%s: stale: %s" % (task, late)
+    return True, "%s: ok, %.1f h ago" % (task, hours)
+
+
+def smtp_address(value):
+    """argparse type of --smtp: HOST[:PORT] -> (host, port)."""
+    match = re.fullmatch(r"(\[[^\]]+\]|[^:\[\]]+)(?::([0-9]+))?", value or "")
+    port = int(match.group(2) or 25) if match else 0
+    if not 0 < port < 65536:
+        raise argparse.ArgumentTypeError("needs HOST[:PORT], not %r" % value)
+    return match.group(1).strip("[]"), port
+
+
+def send_mail(address, starttls, sender, recipients, subject, body):
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = ", ".join(recipients)
+    message["Subject"] = subject
+    message.set_content(body)
+    with smtplib.SMTP(address[0], address[1], timeout=60) as server:
+        if starttls:
+            server.starttls(context=ssl.create_default_context())
+        server.send_message(message)
+
+
+def main(argv=None):
+    """`check`; returns the exit code (argparse exits 2 on a usage error)."""
+    parser = argparse.ArgumentParser(prog="task_status", allow_abbrev=False,
+                                     description="Read the scheduled tasks' status files.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("check", allow_abbrev=False,
+                                help="say which task needs somebody")
+    check.add_argument("--status-dir", required=True, metavar="DIR")
+    check.add_argument("--expect", action="extend", nargs="+", metavar="TASK",
+                       help="the tasks that must report (default: %s)"
+                            % ", ".join(DEFAULT_STALE_HOURS))
+    check.add_argument("--mail-to", action="append", metavar="ADDR",
+                       help="send the report here when something is wrong (repeatable)")
+    check.add_argument("--smtp", type=smtp_address, metavar="HOST[:PORT]",
+                       help="the mail server (port 25 unless given)")
+    check.add_argument("--mail-from", metavar="ADDR",
+                       help="the sender (default: caraslabdb@<this computer>)")
+    check.add_argument("--starttls", action="store_true",
+                       help="encrypt the connection to the mail server, verifying it")
+    args = parser.parse_args(argv)
+    if bool(args.mail_to) != bool(args.smtp):
+        check.error("--mail-to and --smtp go together")
+    tasks = list(dict.fromkeys(args.expect or DEFAULT_STALE_HOURS))
+    for task in tasks:
+        if not _TASK_NAME.match(task):
+            check.error("task name %r: use lower-case letters, digits and _" % task)
+
+    now = utc_now()
+    judged = [judge(args.status_dir, task, now) for task in tasks]
+    for _ok, line in judged:
+        print(line)
+    wrong = sum(1 for ok, _line in judged if not ok)
+    if not wrong:
+        return 0
+    if args.mail_to:
+        host = socket.gethostname()
+        try:
+            send_mail(args.smtp, args.starttls, args.mail_from or "caraslabdb@" + host,
+                      args.mail_to,
+                      "CarasLabDB: %d scheduled task(s) need attention" % wrong,
+                      "%d of %d task(s) are not ok (status folder %s, read on %s):\n\n%s\n"
+                      % (wrong, len(judged), args.status_dir, host,
+                         "\n".join(line for _ok, line in judged)))
+        except (OSError, smtplib.SMTPException, ValueError) as exc:
+            print("task_status: ERROR: the report could not be sent to %s: %s"
+                  % (", ".join(args.mail_to), one_line(exc)), file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

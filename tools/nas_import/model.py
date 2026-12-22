@@ -22,7 +22,9 @@ has seen it unchanged for the directory's minimum age), ``held`` (see
 ``ready`` from an incomplete listing.
 
 Every held item and every group hold carries a stable snake_case
-``reason_code`` from :data:`REASON_CODES` and a sentence for people.
+``reason_code`` from :data:`REASON_CODES` and a sentence for people. A sentence
+may quote a name or a file's content, so it is made safe to store
+(``names.shown``) when the item, hold or note is made; ``path`` never is.
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, field
 from fractions import Fraction
+
+from .names import shown
 
 TOOL_NAME = "import_nas_files"
 
@@ -43,6 +47,8 @@ REASON_CODES: dict[str, str] = {
                          "control character, white space at an end, a character outside "
                          "printable ASCII or one of < > : \" | ? *); no memory row is "
                          "written for it",
+    "mtime_not_storable": "the file's modification time is outside what the database can hold "
+                          "(the years 1677 to 2262); no memory row is written for it",
     "unreadable_file": "the file could not be opened or read",
     "changed_during_scan": "the file's size or modification time changed between the "
                            "listing and reading it",
@@ -73,6 +79,8 @@ REASON_CODES: dict[str, str] = {
     "unrecognised_folder": "a folder whose name is not the layout's recording folder name "
                            "(intan: <name>_<yyMMdd>_<HHmmss>; openephys: "
                            "[<name>_]<yyyy-MM-dd_HH-mm-ss>[_<name>])",
+    "not_acquisition_output": "a file in a recording folder that the acquisition system does not "
+                              "write there; not part of the recording",
     "recording_folder_without_rhd": "a recording-named folder holding no .rhd file",
     "rhd_in_subfolder": "an .rhd file in a subfolder of a recording folder",
     "intan_split_format": "retired: no longer produced (split-format recordings are read)",
@@ -95,7 +103,8 @@ REASON_CODES: dict[str, str] = {
     "rhd_header_mismatch": "the .rhd files of one recording disagree on sample rate or "
                            "channel count",
     "rhd_no_amplifier_channels": "the .rhd header has no enabled amplifier channel",
-    "rhd_duration_inexact": "the duration has no exact decimal value",
+    "rhd_duration_inexact": "retired: no longer produced (the duration is left empty, note "
+                            "duration_inexact)",
     # Open Ephys groups
     "openephys_no_data": "a recording folder holding no structure.oebin, .continuous or .nwb "
                          "file",
@@ -145,6 +154,8 @@ REASON_CODES: dict[str, str] = {
                               "zone (skipped by a daylight-saving change)",
     "local_time_ambiguous": "database side: the wall-clock time occurs twice in the time zone "
                             "(a daylight-saving change)",
+    "time_out_of_range": "database side: the start of the recording or session, or its end, is "
+                         "outside the times the database accepts (1990 up to 2200, UTC)",
     "group_too_large": "database side: the group has more files than one transaction may "
                        "register at the default lock settings",
     "copy_partial": "database side: some but not all of the raw files are raw files of another "
@@ -172,8 +183,19 @@ NOTE_CODES: dict[str, str] = {
     "detail_not_single": "the streams of the recording disagree (or one is not read), so a "
                          "sample rate, channel count or duration is left empty",
     "duration_inexact": "the duration has no exact decimal value and is left empty",
+    "sample_rate_inexact": "the sample rate has no exact decimal value and is left empty",
     "openephys_nwb_not_read": "an NWB file is registered but its content is not read",
 }
+
+# The notes that say why a value of the event's detail row is empty. Their
+# sentences are kept on the event (``attributes.left_empty``) and reported, so the
+# exact numbers a decimal column cannot hold are not lost.
+LEFT_EMPTY = ("detail_not_single", "duration_inexact", "sample_rate_inexact")
+
+
+def left_empty(g: "Group") -> list[str]:
+    """Why values of G's detail row are empty: the sentences of its LEFT_EMPTY notes."""
+    return [n.sentence for n in g.notes if n.code in LEFT_EMPTY]
 
 
 def with_hold(g: "Group", hold: "Hold") -> "Group":
@@ -182,6 +204,11 @@ def with_hold(g: "Group", hold: "Hold") -> "Group":
         return dataclasses.replace(g, notes=g.notes + (Note(hold.reason_code,
                                                             "also: " + hold.sentence),))
     return dataclasses.replace(g, status="held", hold=hold)
+
+
+def _tell(item) -> None:
+    """Make the frozen ITEM's sentence safe to store and to report (``names.shown``)."""
+    object.__setattr__(item, "sentence", shown(item.sentence))
 
 
 def check_reason(code: str) -> str:
@@ -264,6 +291,7 @@ class HeldItem:
 
     def __post_init__(self):
         check_reason(self.reason_code)
+        _tell(self)
 
 
 @dataclass(frozen=True)
@@ -278,6 +306,7 @@ class ReportedItem:
 
     def __post_init__(self):
         check_reason(self.reason_code)
+        _tell(self)
 
 
 @dataclass(frozen=True)
@@ -285,6 +314,9 @@ class Note:
     """Something done or noticed about a group that does not stop it."""
     code: str
     sentence: str
+
+    def __post_init__(self):
+        _tell(self)
 
 
 @dataclass(frozen=True)
@@ -295,6 +327,7 @@ class Hold:
 
     def __post_init__(self):
         check_reason(self.reason_code)
+        _tell(self)
 
 
 @dataclass(frozen=True)

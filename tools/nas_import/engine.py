@@ -92,10 +92,11 @@ from . import content, ids, mat5, walk
 from .names import ascii_fold
 from .cache import HeaderCache
 from .database import (RESULT_COUNTERS, ArtifactFact, Database, Directory, EventFact, MemoryRow,
-                       MemoryWrite)
+                       MemoryWrite, duration_us)
 from .interpret import interpret
-from .layouts._common import unstorable_reason
-from .model import TOOL_NAME, DirectorySpec, Group, GroupFile, Interpretation, Listing
+from .layouts._common import unstorable_mtime, unstorable_reason
+from .model import (TOOL_NAME, DirectorySpec, Group, GroupFile, Interpretation, Listing,
+                    left_empty)
 from .pairing import zone_mismatch
 
 VERSION = "1.1"           # 1.1: Intan split formats, the openephys layout
@@ -129,6 +130,13 @@ def tool_session(root: str, session_id: str, subject: str, path: str) -> bool:
 # would fail with "out of shared memory" after all of it was read; it is held
 # before anything is read instead (``group_too_large``).
 MAX_GROUP_FILES = 2000
+
+# The times the database accepts, 1990-01-01T00:00:00Z <= t < 2200-01-01T00:00:00Z, as
+# microseconds since 1970: the schema's rule that every date and time is finite and in
+# this range (design_docs/schema.sql). A session or event outside it would be refused at
+# every run, so its group is held (``time_out_of_range``, time_hold). The one place.
+TIME_MIN_US = 631_152_000 * 1_000_000
+TIME_END_US = 7_258_118_400 * 1_000_000
 
 
 class Unreachable(Exception):
@@ -401,11 +409,12 @@ class Plan:
     groups: list[GroupPlan]
     missing: list[str]                         # registered files not in the listing
     reported: int                              # listed files with nothing to remember
-    # Listed entries due a memory row whose path the database cannot store
-    # (path_not_storable): no row can name them, so none is written; each is told in the
-    # report, and the group it belongs to is held by the interpretation. A file reported by
-    # rule (no row is due) stays reported. (path, size, mtime_ns, sentence)
-    not_storable: list[tuple[str, int, int, str]] = field(default_factory=list)
+    # Listed entries due a memory row whose path or modification time the database cannot
+    # store (path_not_storable, mtime_not_storable): no row can hold them, so none is
+    # written; each is told in the report, and the group it belongs to is held by the
+    # interpretation. A file reported by rule (no row is due) stays reported.
+    # (path, size, mtime_ns, code, sentence)
+    not_storable: list[tuple[str, int, int, str, str]] = field(default_factory=list)
 
     def queue(self) -> list[GroupPlan]:
         return [g for g in self.groups if g.state == "register"]
@@ -585,12 +594,24 @@ def session_hold(db: Database, s: Sighting, g: Group, session_id: str | None, pa
 
 
 def time_hold(db: Database, s: Sighting, g: Group) -> tuple[str, str] | None:
-    """Why G's wall-clock time cannot be converted (a daylight-saving change), if so."""
+    """Why G's wall-clock time cannot be converted (a daylight-saving change), or why its
+    start or end is not a time the database accepts (TIME_MIN_US, TIME_END_US), if so."""
     key = (g.occurred_local, g.time_zone)
     if key not in s.local_time:
-        s.local_time[key] = db.local_time_problem(*key)
-    problem = s.local_time[key]
+        s.local_time[key] = (db.local_time_problem(*key), db.local_time_us(*key))
+    problem, start_us = s.local_time[key]
     if problem is None:
+        if not TIME_MIN_US <= start_us < TIME_END_US:
+            return ("time_out_of_range", "its start, %s in %s (%s), is outside %s to %s, the "
+                    "times the database accepts" % (g.occurred_local, g.time_zone,
+                                                    us_text(start_us), us_text(TIME_MIN_US),
+                                                    us_text(TIME_END_US)))
+        # The duration as session_values gives it: the session's end.
+        duration = g.detail.get("duration_s") if g.kind == "recording" else None
+        if duration is not None and start_us + duration_us(duration) >= TIME_END_US:
+            return ("time_out_of_range", "it starts at %s in %s and lasts %s s: its end is not "
+                    "before %s, where the times the database accepts end"
+                    % (g.occurred_local, g.time_zone, duration, us_text(TIME_END_US)))
         return None
     return ("local_time_" + problem, "%s %s in %s (a daylight-saving change): the time is "
             "not converted by guessing" % (g.occurred_local,
@@ -611,6 +632,16 @@ def _new_event_hold(db: Database, s: Sighting, g: Group, session_id: str | None,
     return time_hold(db, s, g) or session_hold(db, s, g, session_id, paired, before_read=True)
 
 
+def registered_apart(db: Database, s: Sighting) -> set[str]:
+    """The files in recording folders that are not the acquisition system's
+    (``not_acquisition_output``) and that somebody registered: a present artifact is at the
+    path. There is nothing to decide about them, and this tool leaves them alone."""
+    paths = [h.path for h in s.interp.held
+             if h.reason_code == "not_acquisition_output" and h.path in s.stat_of]
+    at = db.artifacts_at(s.directory.root_id, paths)
+    return {p for p in paths if any(r.live and r.path == p for r in at.get(p, []))}
+
+
 def plan(db: Database, s: Sighting, now_us: int) -> Plan:
     """Decide what the memory should say of every listed file and what each group is.
 
@@ -624,8 +655,11 @@ def plan(db: Database, s: Sighting, now_us: int) -> Plan:
     conflicts = case_conflicts(s.stat_of)
     by_key = {g.key: g for g in s.interp.groups}
 
+    apart = registered_apart(db, s)
     for h in s.interp.held:
-        if h.path in s.stat_of:
+        if h.path in apart:
+            targets[h.path] = None
+        elif h.path in s.stat_of:
             targets[h.path] = _held(h.path, s.stat_of[h.path], h.reason_code, h.sentence,
                                     h.group_key)
     for r in s.interp.reported:
@@ -809,23 +843,29 @@ def plan(db: Database, s: Sighting, now_us: int) -> Plan:
                                         artifact_id=a.current_id)
 
     reported = 0
-    not_storable: list[tuple[str, int, int, str]] = []
+    not_storable: list[tuple[str, int, int, str, str]] = []
     for path in sorted(s.stat_of):
         if path not in targets:
             raise RuntimeError("no decision for the listed file %s" % ids.shown(path))
         t, m = targets[path], s.memory.get(path)
         why = unstorable_reason(path) if t is not None else None
+        when = unstorable_mtime(s.stat_of[path][1]) if t is not None else None
         if why is not None:
             # A row is due, but none can name it (lab's path CHECKs refuse it, or would
             # store another spelling): its group is held, and it is told in the report.
-            not_storable.append((path, s.stat_of[path][0], s.stat_of[path][1],
+            not_storable.append((path, *s.stat_of[path], "path_not_storable",
                                  "the path cannot be stored: " + why))
+            continue
+        if when is not None:            # or none can hold its time (a bigint column)
+            not_storable.append((path, *s.stat_of[path], "mtime_not_storable", when))
             continue
         if t is None:
             reported += 1
             if m is not None and m.status in ("pending", "held"):
                 writes.append(MemoryWrite(path, "cleared", group_key=m.group_key,
-                                          reason="no longer pending or held: not registered "
+                                          reason="registered by another client: nothing to "
+                                                 "decide" if path in apart else
+                                                 "no longer pending or held: not registered "
                                                  "by rule"))
         elif differs(m, t):
             writes.append(t)
@@ -1011,6 +1051,20 @@ def read_group(s: Sighting, gp: GroupPlan) -> tuple[dict[str, Reading], dict[str
         if problem is not None:
             problems[f.path] = problem
     return readings, problems
+
+
+def look_again(root_path: str, g: Group) -> None:
+    """Every file of G is still as it was listed, else :class:`FileChanged`.
+
+    :func:`read_file` checks each file right after its own read; this is asked
+    once the last one was read, immediately before the group is written: a
+    file that changed while a later one was read is not registered with a
+    checksum that is no longer its own.
+    """
+    for f in g.files + g.held_files:
+        seen = _lstat(content.absolute_path(root_path, f.path))
+        if seen != (f.size, f.mtime_ns):
+            raise FileChanged(f.path, seen)
 
 
 # --------------------------------------------------------------------------- registering
@@ -1438,7 +1492,34 @@ def run_directory(db: Database, directory: Directory, root_path: str, due_at: st
 
 
 class _Stop(Exception):
-    """The run cannot go on (the connection and the lock are gone)."""
+    """The run cannot go on: the connection and the lock are gone, or a memory row of the
+    sighting cannot be written."""
+
+
+def _write_sighting(db: Database, run_id: int, root_id: int, rows: list[MemoryWrite]) -> None:
+    """The sighting's memory rows, in one transaction; a failure names the file.
+
+    The rows are sent as one batch, whose error does not say which row it was
+    about: they are tried again one by one (and rolled back) to find it.
+    """
+    try:
+        with db.transaction():
+            db.write_memory(run_id, root_id, rows)
+    except Exception as exc:
+        if db.lost(exc):
+            raise
+        found = db.unwritable_row(run_id, root_id, rows)
+        if found is None:
+            raise
+        path, why = found
+        raise _Stop("the memory row of %s could not be written, so nothing was recorded or "
+                    "registered: %s: %s" % (ids.shown(path), type(why).__name__,
+                                            _first_line(why))) from exc
+
+
+def _first_line(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return text.splitlines()[0] if text else ""
 
 
 def _run_planned(db: Database, s: Sighting, p: Plan, res: DirectoryResult, options: RunOptions,
@@ -1457,12 +1538,11 @@ def _run_planned(db: Database, s: Sighting, p: Plan, res: DirectoryResult, optio
     written = list(p.writes)
     group_rows: list[MemoryWrite] = []          # the rows the groups' transactions wrote
     if not options.dry_run:
-        with db.transaction():
-            db.write_memory(res.run_id, d.root_id, p.writes)
+        _write_sighting(db, res.run_id, d.root_id, p.writes)
     res.lines += [_row_line(w) for w in p.writes]
-    res.lines += [_line("file", "not_storable", ids.shown(path), code="path_not_storable",
-                        detail=sentence, size=size, mtime_ns=mtime_ns)
-                  for path, size, mtime_ns, sentence in p.not_storable]
+    res.lines += [_line("file", "not_storable", ids.shown(path), code=code, detail=sentence,
+                        size=size, mtime_ns=mtime_ns)
+                  for path, size, mtime_ns, code, sentence in p.not_storable]
 
     registered_groups = 0
     stopped = False
@@ -1470,9 +1550,11 @@ def _run_planned(db: Database, s: Sighting, p: Plan, res: DirectoryResult, optio
         g = gp.group
         if res.mode != "register" or options.dry_run:
             res.lines.append(_line("group", "would_register", g.source_path, g.key,
-                                   detail="%d file(s), seen unchanged since %s"
-                                   % (len(gp.open), us_text(gp.until_us
-                                                            - d.min_age_min * 60_000_000))))
+                                   detail="; ".join([
+                                       "%d file(s), seen unchanged since %s"
+                                       % (len(gp.open), us_text(gp.until_us
+                                                                - d.min_age_min * 60_000_000))]
+                                       + left_empty(g))))
             continue
         try:
             if not options.ignore_window and not db.window_open(d.id):
@@ -1480,14 +1562,15 @@ def _run_planned(db: Database, s: Sighting, p: Plan, res: DirectoryResult, optio
                 break
             try:
                 readings, problems = read_group(s, gp)
+                look_again(s.root_path, g)
             except FileChanged as exc:
                 # Not what the listing said: not registered now. The row records what the
                 # read found, under CHANGED_CODE, which no listing writes: it never equals
                 # what the next listing gives, so the wait starts again at the next run
                 # whose listing shows the file so -- never at this run's start.
                 rows = []
-                if exc.seen is not None:
-                    f = next(x for x in gp.open if x.path == exc.path)
+                if exc.seen is not None and unstorable_mtime(exc.seen[1]) is None:
+                    f = next(x for x in g.files + g.held_files if x.path == exc.path)
                     rows = [MemoryWrite(f.path, "pending", exc.seen[0], exc.seen[1], g.key,
                                         CHANGED_CODE, "changed while it was read: listed with "
                                         "%d bytes, mtime_ns %d; read with %d bytes, mtime_ns %d"
@@ -1524,7 +1607,8 @@ def _run_planned(db: Database, s: Sighting, p: Plan, res: DirectoryResult, optio
             registered_groups += 1
             gp.state = "registered"
             what = ("added to event %s of another client (a copy)" % out.copy_of if out.copy_of
-                    else "a new event" if out.created_event else "added to its event")
+                    else "; ".join(["a new event"] + left_empty(g)) if out.created_event
+                    else "added to its event")
             res.lines.append(_line("group", "registered", g.source_path, g.key, detail=what,
                                    event_id=out.event_id))
             for w in out.rows:

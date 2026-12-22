@@ -466,6 +466,18 @@ def test_get_events_tag_filters(seed):
     assert ids() == sorted([seed["aug"], seed["sep"]])
 
 
+def test_a_tag_filter_on_the_full_history_keeps_the_superseded_rows(seed):
+    # The tool's table says which versions are read; the filter must not drop
+    # one because it is not current.
+    def ids(active_only):
+        rows = call("get_events", subject_id=seed["subject2"], none_tags=[seed["topic"]],
+                    active_only=active_only)["rows"]
+        return {r["event_id"] for r in rows} & {seed["ev_old"], seed["ev_new"]}
+
+    assert ids(True) == {seed["ev_new"]}
+    assert ids(False) == {seed["ev_old"], seed["ev_new"]}
+
+
 def test_tag_filters_on_the_other_entity_tools(seed):
     # Nothing but the September recording is tagged, so every other kind is empty.
     for name, key in (("get_artifacts", "subject_id"), ("get_sessions", "subject_id"),

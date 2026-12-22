@@ -1,8 +1,11 @@
-# Schema, privilege, migration, schema-drift, live-dashboard, verifier, backup
-# and restore, NAS importer, forms server and MCP server checks against every
-# supported PostgreSQL major version (job `tests`, which also runs the
-# point-in-time recovery drill once), and the forms page in a headless browser
-# (`forms-page`). The clients (MATLAB, Python, R) and the app are in
+# The checks that need no database, once (job `static`: lint, code version, NAS
+# file interpretation, the generated live dashboard page); schema, privilege,
+# migration, schema-drift, live-dashboard, verifier, backup and restore, NAS
+# importer, forms server and MCP server checks against every supported
+# PostgreSQL major version (job `tests`, which also runs the point-in-time
+# recovery drill once); the forms page in a headless browser (`forms-page`);
+# and the server's Python tools and the forms page on Windows, the production
+# platform (`windows`). The clients (MATLAB, Python, R) and the app are in
 # CarasLabDB-client and CarasLabDB-app, with their own tests.
 
 name: tests
@@ -15,6 +18,45 @@ permissions:
   contents: read
 
 jobs:
+  static:
+    name: Checks without a database
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "ruff==0.15.20"
+
+      - name: Lint Python
+        run: ruff check mcp-server web/live web/forms tests tools
+
+      - name: The code version is stated the same everywhere
+        run: python tools/code_version.py
+
+      # No database: names, MAT 5.0 and .rhd headers, pairing, subjects, on a
+      # fixture tree built in a temporary folder.
+      - name: NAS importer, file interpretation
+        run: python tests/check_nas_import_parsing.py
+
+      # No database, no network: hand-written status files in a temporary
+      # folder, and a fake SMTP server on a local port.
+      - name: Scheduled-task status check
+        run: python tests/check_task_status.py
+
+      - name: Live dashboard page is up to date with its generator
+        run: |
+          python web/live/build_live_page.py
+          # The generator writes CRLF; the repository stores LF.
+          sed -i 's/\r$//' web/live/lab-dashboard-live.html
+          git diff --exit-code web/live/lab-dashboard-live.html
+
   tests:
     name: tests (PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-latest
@@ -53,13 +95,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q postgresql-client
           python -m pip install --upgrade pip
-          python -m pip install -e "mcp-server[test]" "ruff==0.15.20"
-
-      - name: Lint Python
-        run: ruff check mcp-server web/live web/forms tests tools
-
-      - name: The code version is stated the same everywhere
-        run: python tools/code_version.py
+          python -m pip install -e "mcp-server[test]"
 
       - name: Apply schema.sql to a fresh database
         run: |
@@ -121,11 +157,6 @@ jobs:
           psql -X -q -v ON_ERROR_STOP=1 -d lab_verify -f design_docs/schema.sql
           PGDATABASE=lab_verify python tests/check_verify_artifacts.py
 
-      # No database: names, MAT 5.0 and .rhd headers, pairing, subjects, on a
-      # fixture tree built in a temporary folder.
-      - name: NAS importer, file interpretation
-        run: python tests/check_nas_import_parsing.py
-
       # The unattended search (run), its monitor (check) and the reviewed
       # path (scan, apply), end to end on fixture trees. Creates throw-away
       # roles and backdates rows, so it runs as the superuser on a database
@@ -162,6 +193,14 @@ jobs:
         env:
           PGDATABASE: lab_test   # holds the rows the MCP tests seeded
         run: python tests/check_lab_data.py
+
+      # As a throw-away lab_ro login over TCP: it commits rows, and an export
+      # is reused only while nothing was committed and the lab's date has not
+      # changed.
+      - name: Live dashboard reuses an export only while nothing changed
+        env:
+          PGDATABASE: lab_test
+        run: python tests/check_dashboard_cache.py
 
       # A backup of the database the steps above filled, its --check, --check
       # failing on a dump cut short, a restore (--no-roles: the roles are on
@@ -201,13 +240,6 @@ jobs:
             sudo apt-get install -y -q postgresql
           fi
           python tests/check_pitr.py
-
-      - name: Live dashboard page is up to date with its generator
-        run: |
-          python web/live/build_live_page.py
-          # The generator writes CRLF; the repository stores LF.
-          sed -i 's/\r$//' web/live/lab-dashboard-live.html
-          git diff --exit-code web/live/lab-dashboard-live.html
 
   # The forms page (web/forms/) used as a person uses it, in a headless
   # browser: tests/check_forms_server.py, in the `tests` job, checks the
@@ -258,4 +290,112 @@ jobs:
       # What a failed check needs to be understood: the server's log.
       - name: The forms server's log
         if: failure()
+        run: cat "$RUNNER_TEMP/forms-page/forms_server.log" || true
+
+  # The production server is Windows: the tools' Windows branches (file
+  # locking, paths, the programs' text-mode output) and the forms page's check
+  # of a CSV file held open, which skips elsewhere, run here. It uses the
+  # PostgreSQL the runner image ships as a stopped, disabled service (one
+  # major version, the image's; its pg_hba.conf asks every TCP login for its
+  # password, which the sign-in checks need), with the image's public default
+  # password of postgres. The checkout keeps Git's Windows default (CR LF), as
+  # a clone on the lab's server does. The point-in-time recovery drill
+  # (tests/check_pitr.py) is not run here: it has run on Linux only.
+  windows:
+    name: Windows (server tools and forms page)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: root
+      PGCLIENTENCODING: UTF8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # PGBIN is set by the image. TEMP and TMP: the runner's own temporary
+      # folder has no 8.3 short name (RUNNER~1) in its path.
+      - name: Start the image's PostgreSQL service
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $service = Get-Service -Name 'postgresql-*'
+          Set-Service -Name $service.Name -StartupType Manual
+          Start-Service -Name $service.Name
+          & "$env:PGBIN\pg_isready.exe" -t 60
+          if ($LASTEXITCODE -ne 0) { throw "PostgreSQL is not ready" }
+          $env:PGBIN | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: The server is as the checks need it
+        run: |
+          psql -X -d postgres -c "SELECT version()"
+          encoding=$(psql -X -At -d postgres -c "SHOW server_encoding" | tr -d '\r')
+          echo "server_encoding: $encoding"
+          test "$encoding" = UTF8
+
+      - name: Install the Python dependencies and Playwright's Chromium
+        id: setup
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "psycopg[binary]>=3.1" "playwright==1.65.2"
+          python -m playwright install chromium
+
+      # From here on every check runs even when an earlier one failed, so one
+      # run shows all that fails on Windows.
+      - name: NAS importer, file interpretation
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python tests/check_nas_import_parsing.py
+
+      - name: NAS importer, end to end
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          createdb lab_nas
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_nas -f design_docs/schema.sql -f design_docs/grants.sql
+          PGDATABASE=lab_nas python tests/check_import_nas_files.py
+
+      - name: Artifact verifier, end to end
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          createdb lab_verify
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_verify -f design_docs/schema.sql
+          PGDATABASE=lab_verify python tests/check_verify_artifacts.py
+
+      - name: Backup and restore, end to end
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          createdb lab_test
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_test -f design_docs/schema.sql -f design_docs/grants.sql
+          PGDATABASE=lab_test python tests/check_backup_restore.py
+
+      - name: Schema drift check, end to end
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python tests/check_schema_drift.py
+
+      - name: Forms server, end to end
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          createdb lab_forms
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_forms -f design_docs/schema.sql -f design_docs/grants.sql
+          PGDATABASE=lab_forms python tests/check_forms_server.py
+
+      - name: Forms page, in a headless browser
+        id: page
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          createdb lab_formspage
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_formspage -f design_docs/schema.sql -f design_docs/grants.sql
+          PGDATABASE=lab_formspage python tests/check_forms_page.py --work-dir "$RUNNER_TEMP/forms-page"
+
+      - name: The forms server's log
+        if: ${{ failure() && steps.page.outcome == 'failure' }}
         run: cat "$RUNNER_TEMP/forms-page/forms_server.log" || true

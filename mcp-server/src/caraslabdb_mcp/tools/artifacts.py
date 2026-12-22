@@ -172,6 +172,9 @@ def register(app):
         use get_artifact_lineage, which follows corrections; use this tool
         for the edges as written, and get_events / get_artifacts with
         active_only=False to see whether an id is current.
+        recorded_login and recorded_at are the login that added the edge and
+        when, both set by the database (on the edges of a correction, the
+        correction's own).
 
         A filter left out (or null) is simply not applied -- it does not
         mean "where this column IS NULL". Ordered by event_id, artifact_id.

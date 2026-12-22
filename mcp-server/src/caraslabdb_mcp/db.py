@@ -251,6 +251,23 @@ def tag_array(tokens):
     return tokens or None
 
 
+def tag_clause(kind):
+    """The WHERE clause of a tag filter: (kind, all_of, any_of, none_of) are bound.
+
+    lab.fn_find_by_tags gives the same rows as asking lab.fn_tag_match about
+    each one, for all of them at once: per row it took seconds on a large
+    table. The last argument (p_active_only) is false always: which versions
+    a tool reads is said by the table it selects from, and with true a read of
+    the full history would lose the superseded and retracted rows that match.
+    The pk is compared as it is stored (a uuid, or a subject's text), so its
+    index can be used.
+    """
+    pk = tag_pk(kind)
+    cast = "" if kind == "subject" else "::uuid"
+    return (f"{pk} IN (SELECT f.entity_id{cast} FROM lab.fn_find_by_tags("
+            "%s, %s::text[], %s::text[], %s::text[], false) f)")
+
+
 def tag_tokens(*arrays):
     """Every token of a tag filter, whichever list it came from."""
     return [t for a in arrays if a for t in a]
@@ -771,9 +788,9 @@ def select_from(table, filters, limit=DEFAULT_LIMIT, order_by=None,
 
     `tag_filters` is a (kind, all_of, any_of, none_of) tuple, `kind` one of
     TAG_KINDS and the rest lists of tag tokens (or None). It adds the one
-    fixed clause `lab.fn_tag_match(%s, <pk>::text, %s::text[], %s::text[],
-    %s::text[])`, where `<pk>` comes from TAG_PK and every other piece is a
-    bound value; the clause is omitted when all three lists are empty. The
+    fixed clause of `tag_clause`: the table's rows whose pk, from TAG_PK, is
+    among those lab.fn_find_by_tags returns, with the kind and the lists
+    bound; the clause is omitted when all three lists are empty. The
     table must have that kind's pk column. Token syntax and matching rules
     live in the database (lab.fn_tag_match), not here; the tokens are checked
     against the vocabulary first (`check_tag_filter`), and a token that
@@ -856,11 +873,10 @@ def select_from(table, filters, limit=DEFAULT_LIMIT, order_by=None,
             clauses.append(ACTIVE_ENTITY_CLAUSE[active_entities])
         if tag_filters is not None:
             kind, all_of, any_of, none_of = tag_filters
-            pk = tag_pk(kind)
+            tag_pk(kind)
             arrays = [tag_array(all_of), tag_array(any_of), tag_array(none_of)]
             if any(a is not None for a in arrays):
-                clauses.append(
-                    f"lab.fn_tag_match(%s, {pk}::text, %s::text[], %s::text[], %s::text[])")
+                clauses.append(tag_clause(kind))
                 params.extend([kind, *arrays])
                 tag_check = (kind, tag_tokens(*arrays))
         if after is not None:

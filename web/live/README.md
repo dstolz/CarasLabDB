@@ -378,11 +378,26 @@ alone) the panel says the status is not part of the data.
 
 ### Caching and what is served
 
-A finished export is reused for 5 seconds (`CACHE_SECONDS` in `server.py`),
+A finished answer is reused for 5 seconds (`CACHE_SECONDS` in `server.py`),
 counted from the moment it finished: requests inside that window, including a
 press of `r`, get the same payload, however long the query took. Requests that
 arrive while an export is running wait for that one rather than starting their
 own, so a burst of page loads costs one query.
+
+After those 5 seconds the server first asks only whether the database has
+changed, and while it has not, it uses the same run of `lab_data.sql` again,
+so a load then costs neither the export nor its compression (the summaries
+above and `NOW`, the database's time, are still brought up to date). The test
+is `TOKEN_SQL` in `server.py`: `pg_current_snapshot()`, which changes with any
+commit anywhere in the PostgreSQL cluster, one that is still completing
+included (another database's commit costs one needless export);
+`pg_postmaster_start_time()`, for a restart or a restore; and the date in
+America/New_York, when a protocol can become expired. Any login may read all
+three. `lab_data.sql` is run again in any case once the kept export is an hour
+old (`EXPORT_MAX_AGE_SECONDS`). A failed export is never kept. There is no
+`ETag`: every answer carries times that move on (`NOW`, when the summaries
+were read), and `/api/data` is `no-store`, so a browser keeps no copy of the
+lab's data.
 
 The export runs in a `READ ONLY` transaction that is rolled back, with a
 connect timeout (`PGCONNECT_TIMEOUT`, default 10 s) and a statement timeout

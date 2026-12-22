@@ -1,12 +1,13 @@
 # Performance and growth estimates
 
 How large the database grows with daily use, and what grows faster than
-the data: the weekly file checks, the live dashboard's page load and one
-integrity check. Measured on 2026-12-20 against the schema as of that date
-(schema version 1), and the weekly checks again after repeats of a result
-were made counts (§3.1). Every figure below is marked as **measured** (on a
-scratch database, method in §7), **computed** from measured figures and the
-stated assumptions, or **assumed**. Re-measure after a schema change that
+the data: the weekly file checks and the live dashboard's page load. Measured
+on 2026-12-20 against the schema as of that date (schema version 1), the
+weekly checks again after repeats of a result were made counts (§3.1), and
+the integrity check, the reads and the write functions on 2026-12-22 after
+the views, tag filters and indexes they use were changed (§5, §6). Every
+figure below is marked as **measured** (on a scratch database, method in §7),
+**computed** from measured figures and the stated assumptions, or **assumed**. Re-measure after a schema change that
 touches the tables or views named here.
 
 The data files themselves are on the NAS and are not in the database; the
@@ -23,9 +24,9 @@ NAS's own capacity, except the time it takes to read it back (§3.3).
 | One weekly check run, 500 MB files over 1 GbE (5 y) | 22 h | 67 h | 223 h (longer than a week) |
 | Dashboard payload after 5 years (JSON / gzip) | 82 / 12 MB | 229 / 33 MB | 645 / 92 MB |
 | Dashboard payload passes 512 MB (§4.3) | after ~31 years | after ~11 years | after ~4 years |
-| Integrity check `artifact_verification_failed` (§5) | quadratic once the planner switches plans: 1.9 s at 40,000 files, 533 s at 160,000 | | |
+| Integrity check, all of it (§5) | linear: 1.4 s at 39,000 files, 6.3 s at 157,000 | | |
 
-The database itself stays small and grows linearly with use. Three things
+The database itself stays small and grows linearly with use. Two things
 grow faster than the files do, or did:
 
 1. **The weekly file checks** used to add one row per present file per run,
@@ -39,10 +40,6 @@ grow faster than the files do, or did:
 2. **The live dashboard** sends the whole history to the browser on every
    load; its payload grows linearly and meets hard limits of the browser and
    of PostgreSQL (§4).
-3. **One integrity check, `artifact_verification_failed`**, changes plan
-   between 40,000 and 160,000 files to one that is quadratic in the number of
-   files; the dashboard's integrity summary then times out and is retried
-   every 30 s (§5).
 
 ## 2. Usage levels and assumptions
 
@@ -87,6 +84,12 @@ the ranges in the tables are that lower bound and 1.2 × it):
 memory, corrections and its first check); one form entry about 2.1 KB (its
 event and detail row plus 6 variable values); one husbandry weight about
 0.4 KB.
+
+Three indexes of `artifact` came after these measurements (`ix_artifact_path`,
+`ix_artifact_path_lower`, `ix_artifact_created`): **measured** on database D
+(§7), an `artifact` row takes 824 bytes with them and 644 without, 180 more.
+That is about 0.2 KB a file, or 0.04 GB after 5 years at the heavy level, and
+is not in the tables here.
 
 ### 2.1 Database size
 
@@ -155,8 +158,9 @@ million rows, which under the old rule would have added about +31 s, +53 s
 and +18 s at 10 years heavy (an extrapolation beyond 5 M rows).
 
 **Measured** under the new rule at 40,000 files with 80,000 log rows and a
-repeat for every file: export 3.6 s, integrity summary 5.5 s, verifier's
-query 0.85 s. The view's join of the repeats costs 15–20 % at the same size,
+repeat for every file: export 3.6 s, integrity summary 5.5 s (before the
+changes of §5), verifier's query 0.85 s. The view's join of the repeats costs
+15–20 % at the same size,
 and these times no longer grow week by week. Recording a check through the
 function **measured** 45–65 µs (40,000 checks in 1.7–2.6 s), next to the
 seconds it takes to read a file.
@@ -209,8 +213,10 @@ time):
 A first load waits for the export (and, the very first time after the server
 starts, for the integrity summary, §5): 6.8 s at A, 125 s at B, where the
 integrity summary hit the server's 120 s statement timeout and the page came
-without it. The server reuses an export for 5 s only, so most loads pay the
-export time. Over the network add the gzip size at the link's rate (30 MB is
+without it (it takes seconds since the changes of §5). The server runs the
+export again only when the database has changed (or once it is an hour old),
+so the first load after a change pays the export time (these figures were
+measured before that, with a 5 s cache). Over the network add the gzip size at the link's rate (30 MB is
 about 2.5 s at 100 Mb/s).
 
 ### 4.2 Projected
@@ -244,65 +250,79 @@ rows, or the last N months) with the rest on demand, or page the large
 collections (`artifacts`, `events`, `tagAssignments`, `variableValues`); the
 per-collection exports in `lab_data.sql` would then each stay small.
 
-## 5. The integrity check `artifact_verification_failed`
+## 5. The integrity check
 
-**Measured**, each of the 20 branches of `lab.fn_check_integrity()` timed on
-its own: every branch took 2.1 s or less at 40,000 files (with 5.0 M check
-rows), and so did every branch but one at 160,000 (with 320,000). That one, `artifact_verification_failed` (present
-files whose latest check failed), took 1.9 s at 40,000 files and did not
-finish in 120 s at 160,000; run without a limit it took **533 s** (8.9
-minutes).
+`lab.fn_check_integrity()` runs 20 checks as one statement. **Measured** on
+databases C and D (§7), as the function is called, the median of three runs,
+and the slowest branches timed on their own:
 
-The cause is the plan. `lab.artifact_present` filters out files whose latest
-disposition is `replaced`, `moved` or `deleted`, through a lateral subquery
-the planner cannot estimate; it estimates **1** present file. At 40,000 files
-it still looks each file's check up through `artifact_pkey`, a linear plan;
-at 160,000 it chooses a nested loop that scans all of `lab.artifact` once per
-present file, which is quadratic. Where between the two sizes the plan
-changes depends on the table statistics and was not measured.
+| | C: 39,265 files | D: 156,977 files |
+|---|---|---|
+| Whole function | 1.4 s | 6.3 s |
+| `artifact_verification_failed` | 0.7 s | 1.9 s |
+| `artifact_never_verified` | 0.7 s | 2.2 s |
+| `disposed_file_found` | 0.5 s | 1.6 s |
+| `tag_cardinality_violation` | 0.1 s | 0.9 s |
+| `artifact_producer_retracted` | 0.2 s | 0.9 s |
+| `tag_not_carried_forward` | 0.1 s | 0.6 s |
+| Each of the others | under 0.1 s | under 0.3 s |
 
-Consequences, as the code stands:
+(A branch on its own may get another plan than in the whole statement, so the
+branches do not add up to it.) No branch grows faster than about the number of
+rows it reads. **Computed** at that rate, the function stays under the MCP
+server's 30 s statement timeout to about 700,000 files.
 
-- `lab_integrity.sql`, and so the dashboard's integrity summary and Needs
-  attention, fails at the statement timeout (120 s): the page says the
-  integrity report could not be computed.
-- `server.py` retries a failed summary after 30 s
-  (`INTEGRITY_ERROR_RETRY_SECONDS`), so from then on it starts a 2-minute
-  query that is cancelled, again and again, while anyone has the dashboard
-  open.
-- `checkIntegrity()` in the clients waits as long as the query takes; the
-  MCP server's integrity tool runs under its own 30 s statement timeout and
-  fails.
+Until 2026-12-22 one branch was quadratic and the function took 34-37 s on
+C; on D that branch, `artifact_verification_failed`, did not finish in 60 s.
+An earlier version of this document gave 1.9 s for it at 40,000 files
+(database A) and 533 s at 160,000 (B): on C it took 31 s, so the plan had
+already changed by then at that size, and which plan was chosen depended on
+the data. Two causes, both removed:
 
-What would change it (not decided; a schema change, with a test in
-`tests/schema_test.sql` at a size above the switch): write the check to start
-from the failed checks (`status <> 'ok'`, few rows) and test presence for
-those only, or give the planner a way to estimate presence (for example a
-`NOT EXISTS` against `lab.artifact_disposition_latest` restricted to the
-gone dispositions).
-
-**Computed**, if the plan stays the same and the time grows with the square
-of the present files (an extrapolation from one point): about 25 minutes at
-270,000 files and 43 minutes at 353,000 (heavy use, 10 years).
+- `lab.artifact_present` asked for each file's latest disposition through a
+  lateral subquery the planner cannot estimate; it expected **1** present file
+  and joined by a nested loop over the whole table. The view now starts from
+  the dispositions (few) and is an anti-join the planner can estimate.
+  `tests/schema_test.sql` holds it to `lab.artifact_disposition_latest`.
+- PostgreSQL compiled the statement (JIT) at every call, about 5 s for its
+  900 expressions, more than running it takes. The function sets `jit = off`.
 
 ## 6. What stays small
 
 The other queries measured grew at most linearly: the export (§4), the
 verifier's file query (0.7 s at 40,000 files, 2.5 s at 160,000, both
 measured under the old rule) and the
-other 19 integrity checks (each 2.1 s or less at 160,000 files). Connections, memory and CPU in
+integrity checks (§5). Connections, memory and CPU in
 `deployment-requirements.md` stand. Yearly growth (**computed**) is about
 0.02 GB (light), 0.05 GB (moderate) and 0.16 GB (heavy) and stays so; ten
 years of heavy use (1.6–2.0 GB) take a few per cent of the 50 GB disk that
 document suggests, before WAL and any backups kept on the same disk.
 
-Not measured: how the write paths (`lab.fn_tag`, `lab.fn_set_variable`,
-`lab.fn_record_observation`, `lab.fn_record_event`) scale. One observation:
-40,000 `lab.fn_tag` calls in a single statement on a freshly loaded database
-had not finished after 3 minutes and were cancelled, while 36,000 in database
-B (§7) finished within a 2.6-minute load that also wrote 44,000 variable
-values and 4,000 form entries. The difference was not investigated; programs
-write a few tags at a time, not tens of thousands in one statement.
+**Measured** on databases C and D (§7), at the database, without the network:
+
+| | C: 39,265 files | D: 156,977 files |
+|---|---|---|
+| `lab.fn_tag`: a tag added / a single-valued one replaced | 0.6 / 0.9 ms | 0.5 / 0.8 ms |
+| `lab.fn_set_variable` | 0.5 ms | 0.4 ms |
+| `lab.fn_record_event`, 2 inputs and 4 files / 100 files | 3 / 35 ms | 3 / 35 ms |
+| A correction of a 20-file recording with 2 tags a file (`supersede_event`, Python client) | 0.05-0.08 s | 0.05-0.08 s |
+| The tags or variables of one entity | 0.2 ms | 0.2 ms |
+| `lab.fn_find_by_tags`: a tag on a few files / on two thirds of them | 1 / 120 ms | 1 / 630 ms |
+| Files at a path, or the newest 200 | under 1 ms | under 1 ms |
+
+The first three do not grow with the database. Before 2026-12-22 the
+correction took 7 s on C and 15-18 s on D, during which every other event with
+inputs and every other correction waited; one entity's tags took 0.1 and 0.4 s
+and a tag filter 3 and 17 s. The planner took a file's correction chain for
+1000 rows, and one entity's tags were found by working out every entity's.
+40,000 `lab.fn_tag` calls in a single statement took 6-7 s on either, and also
+with the old definitions; on 2026-12-20 the same had not finished after 3
+minutes on a database just loaded (without statistics, which may be why; it
+was not reproduced). `lab.fn_record_observation` was not measured here.
+
+`ix_artifact_path` serves the prefix search (`PathPrefix=`) from PostgreSQL 15
+on; on 14 that search reads the whole artifact table (**measured** on 16
+without the index: 40 ms at 157,000 files).
 
 ## 7. Method
 
@@ -324,6 +344,17 @@ write a few tags at a time, not tens of thousands in one statement.
   - B: the same make-up at 4 × (160,000 files, 120,000 events, 320,000
     checks, 36,000 tag assignments, 44,000 variable values, 4,000 form
     entries).
+  - C and D (2026-12-22, §5 and §6; PostgreSQL 16.16, a 4-core virtual machine
+    shared with other work): 1,250 and 5,000 sessions; 39,265 and 156,977
+    artifact rows, 6,050 and 24,200 events, 79,000 and 315,000 tag
+    assignments, 27,000 and 109,000 variable values, 37,500 and 150,000
+    checks. The bulk was inserted with triggers off (rows they would have
+    accepted), then corrections, retractions, about 3,300 and 13,000
+    dispositions (deleted, restored, replaced and moved, several to a file),
+    removed tags, unset variables and renamed subjects were written through
+    the triggers and functions; `VACUUM ANALYZE` after. "Before" is a copy of
+    the same database with the old definitions, and old and new returned the
+    same rows for every view and function changed.
   - A again, under the new rule (`lab.fn_record_verification`): two passes
     of a check of every file through the function, for the repeats' size and
     cost and the times in §3.2.
@@ -332,7 +363,7 @@ write a few tags at a time, not tens of thousands in one statement.
 - Timings: wall-clock of `psql -f` of `web/live/lab_data.sql` and
   `lab_integrity.sql` and of the verifier's `SELECT_SQL`, the second of two
   runs; integrity branches split from the function body and timed one by one
-  with a 120 s limit; the page loaded by Playwright, timed to the first
+  with a 120 s limit (60 s on C and D); the page loaded by Playwright, timed to the first
   rendered tab count, memory from Chromium's `JSHeapUsedSize`.
 - The projections multiply the measured sizes by the assumed daily counts
   (§2); the verifier's NAS time is bytes / read rate. Neither the browser's

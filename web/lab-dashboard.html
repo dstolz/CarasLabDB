@@ -5557,7 +5557,7 @@ try{
     let h=crumbs([{html:'Server activity'}]);
     h+=`<div class="card pg-head"><div class="pg-kind">Activity log</div><h2>Server activity</h2>
       <div class="pg-sub">${plural(data.rows.length,'row','rows')}${newest?` · latest ${esc(fmtDateTime(newest))}`:''} · times in ${esc(VIEW_TZ)}</div>
-      <p class="pg-desc">Every row of the database’s append-only logs in this data — events, files, tag changes, variable values, retractions and file dispositions — with the person it names and the database login that inserted it. The table follows each change of the search, the filters and the sort at once; a column heading sorts by that column. The dashboard’s filters do not apply here, and superseded and retracted rows are listed like the others.</p></div>`;
+      <p class="pg-desc">Every row of the database’s append-only logs in this data — events, files, tag changes, variable values, retractions and file dispositions — with the person it names and the database login that inserted it. The table follows each change of the filters and the sort at once, and the search as soon as typing pauses (or on Enter); a column heading sorts by that column. The dashboard’s filters do not apply here, and superseded and retracted rows are listed like the others.</p></div>`;
     h+=`<section class="card pg-sec" id="pg-sec-activity">
       <div class="act-controls" role="search">
         <label class="act-field">Search <input type="search" id="pg-main-search" data-act="q" value="${esc(A.q)}" placeholder="Name, login, subject, path, tag…" autocomplete="off" spellcheck="false" title="Every word must match (/)"></label>
@@ -5610,14 +5610,16 @@ try{
       (rest>0?`<div class="act-more"><span class="cap-note" style="margin:0">Showing the first ${fmtNum(shown.length)} of ${fmtNum(rows.length)} rows in this order.</span>`+
         `<button type="button" class="btn-tree" data-act-more>Show ${fmtNum(Math.min(ACT_PAGE,rest))} more</button></div>`:'');
   }
-  // a change of the search, a filter or the sort: the table is redrawn at once
-  function actSet(k, v){
+  // a change of a filter or the sort: the table is redrawn at once; of the
+  // search, once typing pauses (BOX: the search box)
+  function actSet(k, v, box){
     const A=PG.act || (PG.act=actDefaults());
     if(k==='sort'){ const [s,d]=String(v).split(':'); if(!ACT_SORTS.includes(s) || A.sort===s && A.dir===d) return; A.sort=s; A.dir=d==='asc'?'asc':'desc'; }
     else if(['q','user','kind','from','to'].includes(k)){ if(A[k]===v) return; A[k]=v; }
     else return;
     A.limit=ACT_PAGE;
-    drawActivity(); syncHash();
+    if(box) drawLater(box, ()=>{ drawActivity(); syncHash(); });
+    else { drawActivity(); syncHash(); }
   }
   function actSortBy(col){
     const A=PG.act; if(!ACT_SORTS.includes(col)) return;
@@ -5649,7 +5651,7 @@ try{
   }
   {
     const root=document.getElementById('entity-page');
-    const onField = ev => { const c=ev.target.closest && ev.target.closest('[data-act]'); if(c && currentPage && currentPage.kind==='activity') actSet(c.dataset.act, c.value); };
+    const onField = ev => { const c=ev.target.closest && ev.target.closest('[data-act]'); if(c && currentPage && currentPage.kind==='activity') actSet(c.dataset.act, c.value, c.dataset.act==='q' ? c : null); };
     root.addEventListener('input', onField);
     root.addEventListener('change', onField);
     root.addEventListener('click', ev=>{
@@ -5736,7 +5738,8 @@ try{
     });
     root.addEventListener('input',ev=>{
       const box=ev.target.closest('[data-search]'); if(!box) return;
-      PG.search[box.dataset.search]=box.value; (PG.tables[box.dataset.search]||(()=>{}))();
+      PG.search[box.dataset.search]=box.value;
+      drawLater(box, ()=>(PG.tables[box.dataset.search]||(()=>{}))());
     });
     root.addEventListener('change',ev=>{
       const sel=ev.target.closest('[data-type-for]'); if(!sel) return;
@@ -6141,6 +6144,26 @@ try{
     if(summaryFigs.open) summaryFigs.scrollIntoView({behavior:'smooth', block:'start'});
   }
 
+  /* ------------------------------------------------------------- typing */
+  // A text box redraws once, TYPE_DELAY_MS after the last key: on a large
+  // database one redraw takes longer than the time between two keys. Enter,
+  // leaving the box and its clear button draw at once, so no shortcut or click
+  // meets a table that is behind its box. What is typed is in the state at
+  // once; only the drawing waits.
+  const TYPE_DELAY_MS = 200;
+  const typing = new Map();            // text box -> {timer, draw}
+  function drawNow(box){
+    const t=typing.get(box); if(!t) return;
+    typing.delete(box); clearTimeout(t.timer); t.draw();
+  }
+  function drawLater(box, draw){
+    const t=typing.get(box); if(t) clearTimeout(t.timer);
+    typing.set(box, {draw, timer:setTimeout(()=>drawNow(box), TYPE_DELAY_MS)});
+  }
+  // capture: before the box's own handlers
+  document.addEventListener('keydown', e=>{ if(e.key==='Enter') drawNow(e.target); }, true);
+  ['change','search','focusout'].forEach(type=>document.addEventListener(type, e=>drawNow(e.target), true));
+
   /* ---------------------------------------------------------------- render all */
   function renderAll(){
     document.getElementById('tc-projects').textContent=filteredProjects().length;
@@ -6185,7 +6208,7 @@ try{
   document.getElementById('f-from').onchange=e=>{ F.from=e.target.value; renderAll(); };
   document.getElementById('f-to').onchange=e=>{ F.to=e.target.value; renderAll(); };
   document.getElementById('f-active').onchange=e=>{ F.activeOnly=e.target.checked; renderAll(); };
-  document.getElementById('f-tags').oninput=e=>{ setTagFilter(e.target.value); renderAll(); };
+  document.getElementById('f-tags').oninput=e=>{ setTagFilter(e.target.value); drawLater(e.target, renderAll); };
   function resetFilters(){
     F.species='all';F.subject='';F.event='all';F.from='';F.to='';F.activeOnly=true;setTagFilter('');
     document.getElementById('f-tags').value='';
@@ -6222,8 +6245,10 @@ try{
     openVariable(chip.dataset.openVariable);
   },true);
 
-  document.getElementById('projects-search').oninput=()=>{ renderProjects(); if(treeMode==='tree') renderProjectsTree(); };
-  ['subjects-search'].forEach(id=>document.getElementById(id).oninput=renderSubjects);
+  // a tab's search box: its table and the URL follow once typing pauses
+  const searchDraws = (id, draw) => { document.getElementById(id).oninput=e=>drawLater(e.target, ()=>{ draw(); syncHash(); }); };
+  searchDraws('projects-search', ()=>{ renderProjects(); if(treeMode==='tree') renderProjectsTree(); });
+  searchDraws('subjects-search', renderSubjects);
 
   // Projects Table ⇄ Tree toggle + tree controls
   const projModeSeg=document.getElementById('projects-mode');
@@ -6251,18 +6276,18 @@ try{
     else if((el=ev.target.closest('[data-open-project]'))) { ev.preventDefault(); openProject(el.dataset.openProject); }
     else if((el=ev.target.closest('[data-open-session]'))) { ev.preventDefault(); openSession(el.dataset.openSession); }
   });
-  document.getElementById('sessions-search').oninput=renderSessions;
-  document.getElementById('events-search').oninput=renderEvents;
-  document.getElementById('artifacts-search').oninput=renderArtifacts;
+  searchDraws('sessions-search', renderSessions);
+  searchDraws('events-search', renderEvents);
+  searchDraws('artifacts-search', renderArtifacts);
   document.getElementById('artifacts-role').onchange=renderArtifacts;
   document.getElementById('artifacts-verif').onchange=renderArtifacts;
   document.getElementById('artifacts-file').onchange=renderArtifacts;
-  document.getElementById('variables-search').oninput=renderVariables;
-  document.getElementById('colony-search').oninput=renderColony;
+  searchDraws('variables-search', renderVariables);
+  searchDraws('colony-search', renderColony);
   document.getElementById('colony-history').onchange=renderColony;
-  // the search boxes and selects are part of the URL hash (see syncHash)
-  Object.values(SEARCH_BY_VIEW).concat(['artifacts-role','artifacts-verif','artifacts-file']).forEach(id=>
-    document.getElementById(id).addEventListener(id.endsWith('search')?'input':'change', ()=>syncHash()));
+  // the selects are part of the URL hash, as the search boxes are (see syncHash)
+  ['artifacts-role','artifacts-verif','artifacts-file'].forEach(id=>
+    document.getElementById(id).addEventListener('change', ()=>syncHash()));
 
   // tabs
   const VIEWS=[...document.getElementById('tabs').querySelectorAll('.tab')].map(t=>t.dataset.view);
