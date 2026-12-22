@@ -707,6 +707,18 @@ SELECT pg_temp.assert(
     AND (SELECT a.created_login = 'rt_member' AND a.created_by = '00000000-0000-0000-0000-0000000000a1'
            FROM lab.artifact a WHERE a.produced_by_event_id = '00000000-0000-0000-0000-0000000000d5'),
     'a recorded event and its files carry the member''s login and person');
+-- So do a correction of it, with its file, and a copy of that file.
+SELECT lab.fn_supersede_event('00000000-0000-0000-0000-0000000000d5', '{}', '{"status": "failed"}') AS rt_fix \gset
+SELECT lab.fn_record_artifact_copy(jsonb_build_object(
+    'source_artifact_id', :'rt_fix'::jsonb->'artifacts'->0->'artifact_id', 'relative_path', 'R1/copy.mat',
+    'storage_root_id', (SELECT root_id FROM lab.storage_root WHERE name = 'nas-roles-test')));
+SELECT pg_temp.assert(
+    (SELECT e.recorded_login = 'rt_member' AND e.recorded_by = '00000000-0000-0000-0000-0000000000a1'
+       FROM lab.event e WHERE e.supersedes = '00000000-0000-0000-0000-0000000000d5')
+    AND (SELECT count(*) FROM lab.artifact a JOIN lab.event e ON e.event_id = a.produced_by_event_id
+          WHERE e.supersedes = '00000000-0000-0000-0000-0000000000d5' AND a.created_login = 'rt_member'
+            AND a.created_by = '00000000-0000-0000-0000-0000000000a1') = 2,
+    'a member may correct an event and record a copy of its file, under their own login and person');
 RESET SESSION AUTHORIZATION;
 
 -- The read-only login reads the forms and entries but writes none of them.
@@ -747,6 +759,16 @@ SELECT pg_temp.expect_error($q$
     SELECT lab.fn_record_event('{"event_id": "00000000-0000-0000-0000-0000000000d6",
         "event_type": "behavior", "occurred_at": "2026-11-14T09:30:00-05:00", "subject_id": "R1"}',
         repeat('2', 64))$q$, 'permission denied');
+-- Nor correct, move or copy.
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_supersede_event('00000000-0000-0000-0000-0000000000e1')$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_supersede_artifact('00000000-0000-0000-0000-0000000000f1')$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_record_artifact_move('{"storage_root_id": 1, "relative_path": "x",
+    "artifact_id": "00000000-0000-0000-0000-0000000000f1", "occurred_at": "2026-11-14T09:30:00Z"}')$q$,
+    'permission denied');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_record_artifact_copy('{"storage_root_id": 1, "relative_path": "x",
+    "source_artifact_id": "00000000-0000-0000-0000-0000000000f1"}')$q$, 'permission denied');
 SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.event
                                    WHERE event_id = '00000000-0000-0000-0000-0000000000d6'),
     'the read-only login recorded no event');

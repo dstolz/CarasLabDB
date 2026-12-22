@@ -5404,6 +5404,347 @@ SELECT pg_temp.assert(
     'the record-event functions pin search_path and run with the caller''s privileges');
 
 -- ---------------------------------------------------------------------------
+-- Corrections, moves and copies, each written whole (lab.fn_supersede_event,
+-- fn_supersede_artifact, fn_record_artifact_move, fn_record_artifact_copy)
+-- ---------------------------------------------------------------------------
+INSERT INTO lab.subject (subject_id, project_id)
+VALUES ('SC1', '00000000-0000-0000-0000-0000000000b1'), ('SC2', '00000000-0000-0000-0000-0000000000b1');
+INSERT INTO lab.session (session_id, subject_id, label, storage_root_id, relative_path)
+SELECT ('00000000-0000-0000-0000-0000005e550' || n)::uuid, 'SC' || n, 's1', (SELECT id FROM re_root),
+       'SC' || n || '/s1' FROM generate_series(1, 2) n;
+INSERT INTO lab.event (event_id, event_type, session_id, occurred_at, notes, attributes)
+VALUES ('5c000000-0000-0000-0000-000000000001', 'recording', '00000000-0000-0000-0000-0000005e5501',
+        '2026-11-14 09:30:00.123456-05', 'first', '{"client_digest": "kept", "gain": 0.19500}'),
+       ('5c000000-0000-0000-0000-000000000002', 'analysis', NULL, '2026-11-14 10:00-05', NULL, '{}');
+INSERT INTO lab.recording_event (event_id, sample_rate_hz, n_channels, duration_s, hardware_config)
+VALUES ('5c000000-0000-0000-0000-000000000001', 24414.06250, 64, 12345678901234567890, '{"g": 1.50}');
+INSERT INTO lab.analysis_event (event_id, started_at, parameters)
+VALUES ('5c000000-0000-0000-0000-000000000002', '2026-11-14 10:00:00.000007-05', '{"th": 4.5000000000000001}');
+-- a1, a2 of the recording (a1 without a session), a3 of the analysis, which consumed a1
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum,
+                          size_bytes, role, session_id, attributes)
+SELECT ('5ca00000-0000-0000-0000-00000000000' || n)::uuid,
+       ('5c000000-0000-0000-0000-00000000000' || CASE n WHEN 3 THEN 2 ELSE 1 END)::uuid,
+       (SELECT id FROM re_root), 'SC1/s1/f' || n, repeat(n || 'c', 32), 4096, 'raw',
+       CASE n WHEN 2 THEN '00000000-0000-0000-0000-0000005e5501'::uuid END, '{"a": 1.50}'
+FROM generate_series(1, 3) n;
+INSERT INTO lab.event_input (event_id, artifact_id, role)
+VALUES ('5c000000-0000-0000-0000-000000000002', '5ca00000-0000-0000-0000-000000000001', 'raw');
+SELECT lab.fn_register_tag('topic:sc_old'), lab.fn_register_tag('topic:sc_new');
+SELECT lab.fn_tag(k, i, t) FROM (VALUES
+    ('event', '5c000000-0000-0000-0000-000000000001', 'topic:sc_old'),
+    ('event', '5c000000-0000-0000-0000-000000000001', 'qc:pass'),
+    ('artifact', '5ca00000-0000-0000-0000-000000000001', 'topic:sc_old'),
+    ('artifact', '5ca00000-0000-0000-0000-000000000001', 'stage:raw'),
+    ('artifact', '5ca00000-0000-0000-0000-000000000001', 'topic:sc_new')) v(k, i, t);
+SELECT lab.fn_set_variable('event', '5c000000-0000-0000-0000-000000000001', 'sc depth', 12.50, p_units => 'um'),
+       lab.fn_set_variable('artifact', '5ca00000-0000-0000-0000-000000000001', 'sc depth', 13.50);
+UPDATE lab.tag SET retired_at = now() WHERE tag = 'topic:sc_old';
+
+-- Changes over the old row: a number keeps every digit, a null clears, what
+-- is not named is the old row's as stored.
+CREATE TEMP TABLE sc AS
+SELECT lab.fn_supersede_event('5c000000-0000-0000-0000-000000000001',
+    '{"notes": "fixed", "event_id": "5C000000-0000-0000-0000-000000000011"}',
+    '{"n_channels": 32.0, "hardware_config": null, "sample_rate_hz": 0.10000000000000000001}',
+    p_by => '00000000-0000-0000-0000-0000000000a1') AS r;
+SELECT pg_temp.assert(
+    (SELECT r->>'event_id' || '|' || (r->>'inputs_carried') || '|' || (r->>'tags_carried') || '|'
+            || (r->>'retired_tags') || '|' || jsonb_array_length(r->'artifacts') FROM sc)
+    = '5c000000-0000-0000-0000-000000000011|0|["qc:pass"]|["topic:sc_old"]|2'
+    AND (SELECT (r->'artifacts'->0) - 'artifact_id' FROM sc)
+    = '{"old_artifact_id": "5ca00000-0000-0000-0000-000000000001",
+        "tags_carried": ["stage:raw", "topic:sc_new"], "retired_tags": ["topic:sc_old"]}',
+    'a correction answers its id, its files and which tags were carried: ' || (SELECT r::text FROM sc));
+SELECT pg_temp.assert(
+    (SELECT concat_ws('|', e.supersedes, e.subject_id, e.occurred_at = o.occurred_at, e.notes, e.attributes,
+                      e.recorded_by, e.recorded_login = session_user, e.recorded_at = now(),
+                      d.sample_rate_hz, d.n_channels, d.duration_s, d.modality, d.hardware_config IS NULL)
+       FROM lab.event e JOIN lab.recording_event d USING (event_id) JOIN lab.event o ON o.event_id = e.supersedes
+      WHERE e.event_id = '5c000000-0000-0000-0000-000000000011')
+    = '5c000000-0000-0000-0000-000000000001|SC1|t|fixed|{"gain": 0.19500, "client_digest": "kept"}'
+      '|00000000-0000-0000-0000-0000000000a1|t|t|0.10000000000000000001|32|12345678901234567890|ephys|t',
+    'a correction stores the changes and carries the rest exactly');
+SELECT pg_temp.assert(
+    (SELECT string_agg(concat_ws('|', a.supersedes, a.size_bytes, a.role, a.attributes, a.session_id,
+                                 a.created_by, a.created_login = session_user), E'\n' ORDER BY a.relative_path)
+       FROM lab.artifact_active a WHERE a.produced_by_event_id = '5c000000-0000-0000-0000-000000000011')
+    = '5ca00000-0000-0000-0000-000000000001|4096|raw|{"a": 1.50}|00000000-0000-0000-0000-0000005e5501'
+      '|00000000-0000-0000-0000-0000000000a1|t' || E'\n' ||
+      '5ca00000-0000-0000-0000-000000000002|4096|raw|{"a": 1.50}|00000000-0000-0000-0000-0000005e5501'
+      '|00000000-0000-0000-0000-0000000000a1|t'
+    AND (SELECT string_agg(v.value, ' ' ORDER BY v.value) FROM lab.variable_current v
+          WHERE v.event_id = '5c000000-0000-0000-0000-000000000011'
+             OR v.artifact_id IN (SELECT (f->>'artifact_id')::uuid FROM sc, jsonb_array_elements(r->'artifacts') f))
+        = '12.50 13.50'
+    AND (SELECT count(DISTINCT t.note) FROM lab.tag_current t WHERE t.note = 'carried forward from '
+          || '5c000000-0000-0000-0000-000000000001' AND t.applied_by = '00000000-0000-0000-0000-0000000000a1') = 1,
+    'the files follow the corrected event, with their variables once');
+
+-- A correction that moves the event moves its files, and the analysis that
+-- consumed one keeps its edge; the edges of a corrected event are copied, or not.
+CREATE TEMP TABLE sc1 AS
+SELECT lab.fn_supersede_event('5c000000-0000-0000-0000-000000000011',
+    '{"subject_id": "SC2", "session_id": "00000000-0000-0000-0000-0000005e5502"}') AS r;
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.artifact a, sc1
+      WHERE a.produced_by_event_id = (r->>'event_id')::uuid AND a.subject_id = 'SC2' AND a.session_id = '00000000-0000-0000-0000-0000005e5502') = 2,
+    'the files of a moved event are filed under its new subject and session');
+CREATE TEMP TABLE sc2 AS
+SELECT lab.fn_supersede_event('5c000000-0000-0000-0000-000000000002', NULL, '{"parameters": "{\"x\": 2.0}"}') AS r;
+SELECT pg_temp.assert(
+    (SELECT r->>'inputs_carried' FROM sc2) = '1'
+    AND (SELECT i.artifact_id || i.role FROM lab.event_input i, sc2 WHERE i.event_id = (r->>'event_id')::uuid)
+        = '5ca00000-0000-0000-0000-000000000001raw'
+    AND (SELECT d.parameters::text || d.started_at FROM lab.analysis_event d, sc2 WHERE d.event_id = (r->>'event_id')::uuid)
+        = '{"x": 2.0}' || '2026-11-14 10:00:00.000007-05'::timestamptz,
+    'the input edges are copied; the JSON text of an object is that object');
+-- The whole new record: a column not given, or null, has its default.
+CREATE TEMP TABLE sc3 AS
+SELECT lab.fn_supersede_event((SELECT (r->>'event_id')::uuid FROM sc2),
+    '{"event_type": "analysis", "occurred_at": "2026-11-14T12:00:00-05:00", "subject_id": "SC1"}',
+    '{"status": "failed", "parameters": null}', false, false) AS r;
+SELECT pg_temp.assert(
+    (SELECT concat_ws('|', r->>'inputs_carried', e.attributes, e.notes IS NULL, d.parameters, d.status,
+                      d.started_at IS NULL, jsonb_array_length(r->'artifacts'))
+       FROM sc3, lab.event e JOIN lab.analysis_event d USING (event_id) WHERE e.event_id = (r->>'event_id')::uuid)
+    = '0|{}|t|{}|failed|t|1',
+    'a correction given whole takes nothing from the old row but its files');
+
+-- What is refused, before anything is written: all of it at once.
+SELECT pg_temp.assert(
+    pg_temp.expect_detail($q$SELECT lab.fn_supersede_event('5c000000-0000-0000-0000-000000000002',
+        '{"supersedes": null, "recorded_login": "x", "note": "x", "occurred_at": "2026-11-14 09:30",
+          "attributes": [1]}',
+        '{"event_id": "5c000000-0000-0000-0000-000000000099", "started_at": "0026-11-14T09:30:00-05:00",
+          "pipeline_id": "x", "parameters": "{"}')$q$, 'CLB02', '^the record cannot be stored: ')::jsonb
+    = '[{"field": "event.attributes", "problem": "must be a JSON object"},
+        {"field": "event.note", "problem": "is not a column of lab.event"},
+        {"field": "event.occurred_at", "problem": "must be a date and time that states its offset from UTC, e.g. 2026-11-14T09:30:00-05:00"},
+        {"field": "event.recorded_login", "problem": "is set by the database, not given"},
+        {"field": "event.supersedes", "problem": "is set by the database, not given"},
+        {"field": "detail.event_id", "problem": "is set by the database, not given"},
+        {"field": "detail.parameters", "problem": "must be a JSON object"},
+        {"field": "detail.pipeline_id", "problem": "must be a uuid"},
+        {"field": "detail.started_at", "problem": "must lie from 1990-01-01 up to 2200-01-01 UTC (got 0026-11-14T09:30:00-05:00)"}]'::jsonb,
+    'every problem of a correction is reported, by name');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_event('5c000000-0000-0000-0000-000000000011', '{}',
+    '{"n_channels": 64.5}')$q$, 'CLB02', '^the record cannot be stored: detail.n_channels: must be a whole number \(got 64.5\)$');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_event('5c000000-0000-0000-0000-000000000011', '[]', '1')$q$,
+    'CLB02', '^the record cannot be stored: event: must be a JSON object; detail: must be a JSON object$');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_event('5c000000-0000-0000-0000-000000000011', '{}', '{}', false)$q$,
+    'CLB02', '^the record cannot be stored: event.event_type: must name one of the event types');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_event('5c000000-0000-0000-0000-0000000000ff')$q$,
+    'CLB05', '^no event with id 5c000000-0000-0000-0000-0000000000ff$');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_event(NULL)$q$, 'CLB05', '^no event with id NULL$');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_event('5c000000-0000-0000-0000-000000000001')$q$,
+    '23505', 'uq_event_supersedes');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_event((SELECT (r->>'event_id')::uuid FROM sc3),
+    '{"event_type": "birth"}')$q$, 'P0001', 'must preserve the event type');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_event((SELECT (r->>'event_id')::uuid FROM sc3),
+    '{"attributes": null}')$q$, '23502', 'attributes');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_event((SELECT (r->>'event_id')::uuid FROM sc3), '{}',
+    '{"status": "done"}')$q$, '23514', 'analysis_event_status_check');
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at)
+VALUES ('5c000000-0000-0000-0000-000000000004', 'behavior', 'SC1', now());
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_event('5c000000-0000-0000-0000-000000000004')$q$,
+    'CLB09', '^no detail row for event 5c000000-0000-0000-0000-000000000004 ');
+SELECT pg_temp.assert((SELECT count(*) FROM lab.event WHERE supersedes = '5c000000-0000-0000-0000-000000000004') = 0
+    AND (SELECT count(*) FROM lab.event_active e, sc3 WHERE e.event_id = (r->>'event_id')::uuid) = 1,
+    'a refused correction leaves nothing');
+
+-- Every type of event has its branch: an exact correction differs in what is new only.
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at)
+VALUES ('5c000000-0000-0000-0000-000000000005', 'surgery', 'SC1', now()),
+       ('5c000000-0000-0000-0000-000000000006', 'histology', 'SC1', now());
+INSERT INTO lab.surgery_event (event_id, hemisphere, stereotax_ap_mm)
+VALUES ('5c000000-0000-0000-0000-000000000005', 'L', -2.70);
+INSERT INTO lab.histology_event (event_id, stain) VALUES ('5c000000-0000-0000-0000-000000000006', 'Nissl');
+DO $$
+DECLARE v_type text; v_id uuid; v_new uuid; v_same boolean; v_n integer := 0;
+BEGIN
+    FOR v_type, v_id IN
+        SELECT DISTINCT ON (e.event_type) e.event_type, e.event_id FROM lab.event_active e
+        WHERE e.event_id <> '5c000000-0000-0000-0000-000000000004' AND NOT EXISTS (
+            SELECT 1 FROM lab.fn_check_integrity() c WHERE c.check_name = 'event_missing_detail'
+                                                       AND c.subject = e.event_id::text)
+        ORDER BY e.event_type, e.event_id
+    LOOP
+        v_new := (lab.fn_supersede_event(v_id)->>'event_id')::uuid;
+        EXECUTE format('SELECT to_jsonb(o) - ''event_id'' = to_jsonb(n) - ''event_id'' FROM lab.%I o, lab.%I n '
+                       'WHERE o.event_id = $1 AND n.event_id = $2', v_type || '_event', v_type || '_event')
+            INTO v_same USING v_id, v_new;
+        PERFORM pg_temp.assert(v_same, 'an exact correction of a ' || v_type || ' event carries its detail');
+        v_n := v_n + 1;
+    END LOOP;
+    PERFORM pg_temp.assert(v_n = (SELECT count(*) FROM lab.event_type),
+        format('an exact correction was made of %s of the event types only', v_n));
+END;
+$$;
+
+-- lab.fn_record_columns knows the type of every column a correction may set,
+-- and the function every NOT NULL column with a default (else a correction
+-- given whole would store NULL for one, and fail).
+SELECT pg_temp.assert(NOT EXISTS (
+    SELECT 1 FROM pg_attribute a
+    WHERE a.attrelid IN (SELECT ('lab.' || code || '_event')::regclass FROM lab.event_type
+                         UNION ALL SELECT 'lab.event'::regclass UNION ALL SELECT 'lab.artifact'::regclass)
+      AND a.attnum > 0 AND NOT a.attisdropped
+      AND (format_type(a.atttypid, NULL) NOT IN ('text', 'uuid', 'boolean', 'jsonb', 'numeric', 'smallint',
+                                                 'integer', 'bigint', 'timestamp with time zone')
+           OR (a.attnotnull AND a.atthasdef AND a.attrelid::regclass::text || '.' || a.attname NOT IN (
+                   'lab.event.event_id', 'lab.event.recorded_at', 'lab.event.attributes',
+                   'lab.artifact.artifact_id', 'lab.artifact.created_at', 'lab.artifact.attributes',
+                   'lab.artifact.checksum_algo', 'lab.recording_event.modality',
+                   'lab.analysis_event.parameters')
+               AND a.attname <> 'event_type'))),
+    'a column of an event, a detail table or lab.artifact is unknown to lab.fn_supersede_event');
+
+-- A new file names an event in force as its producer: one that a correction
+-- replaced is refused, but for another place of a file that event still has.
+SELECT pg_temp.expect_state(format($q$INSERT INTO lab.artifact (produced_by_event_id, storage_root_id,
+    relative_path, checksum) VALUES ('5c000000-0000-0000-0000-000000000001', %s, 'SC1/s1/late', '%s')$q$,
+    (SELECT id FROM re_root), repeat('1c', 32)), '23514',
+    '^event 5c000000-0000-0000-0000-000000000001 was corrected by 5c000000-0000-0000-0000-000000000011: ');
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum)
+VALUES ('5ca00000-0000-0000-0000-000000000005', '5c000000-0000-0000-0000-000000000004',
+        (SELECT id FROM re_root), 'SC1/s1/f5', repeat('5c', 32));
+SELECT lab.fn_retract('artifact', '5ca00000-0000-0000-0000-000000000005', 'by mistake');
+INSERT INTO lab.behavior_event (event_id, task) VALUES ('5c000000-0000-0000-0000-000000000004', 'gap');
+SELECT lab.fn_supersede_event('5c000000-0000-0000-0000-000000000004');
+CREATE TEMP TABLE sc5 AS SELECT lab.fn_supersede_artifact('5ca00000-0000-0000-0000-000000000005') AS r;
+SELECT lab.fn_record_artifact_copy(jsonb_build_object('source_artifact_id', r->'artifact_id',
+    'storage_root_id', (SELECT id FROM re_root), 'relative_path', 'SC1/copy/f5')) FROM sc5;
+SELECT pg_temp.assert(
+    (SELECT string_agg(a.relative_path, ' ' ORDER BY a.relative_path) FROM lab.artifact_active a
+      WHERE a.produced_by_event_id = '5c000000-0000-0000-0000-000000000004') = 'SC1/copy/f5 SC1/s1/f5',
+    'a file restored after its event was corrected is copied under the producer its row names');
+
+-- An artifact corrected: as stored but for the changes, or given whole.
+CREATE TEMP TABLE sc6 AS
+SELECT lab.fn_supersede_artifact(lab.fn_artifact_current('5ca00000-0000-0000-0000-000000000003'), '{"role": null, "size_bytes": 7,
+    "relative_path": "SC1\\new//f3"}', p_by => '00000000-0000-0000-0000-0000000000a1') AS r;
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_artifact('5ca00000-0000-0000-0000-000000000003')$q$,
+    '23505', 'already registers this file|uq_artifact_supersedes');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_artifact('5ca00000-0000-0000-0000-0000000000ff')$q$,
+    'CLB06', '^no artifact with id 5ca00000-0000-0000-0000-0000000000ff$');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_supersede_artifact('5ca00000-0000-0000-0000-000000000003',
+    '{"rol": "raw", "size_bytes": 10.5, "created_login": "x"}')$q$, 'CLB02',
+    '^the record cannot be stored: artifact.created_login: .*; artifact.rol: .*; artifact.size_bytes: ');
+SELECT pg_temp.assert(
+    (SELECT concat_ws('|', a.role IS NULL, a.size_bytes, a.relative_path, a.attributes, a.created_by)
+       FROM lab.artifact_active a, sc6 WHERE a.artifact_id = (r->>'artifact_id')::uuid)
+    = 't|7|SC1/new/f3|{"a": 1.50}|00000000-0000-0000-0000-0000000000a1',
+    'an artifact is corrected as stored but for the changes');
+CREATE TEMP TABLE sc7 AS
+SELECT lab.fn_supersede_artifact((sc6.r->>'artifact_id')::uuid, jsonb_build_object(
+    'produced_by_event_id', sc3.r->'event_id', 'storage_root_id', (SELECT id FROM re_root),
+    'relative_path', 'SC1/f3b', 'checksum', repeat('3C', 32)), false) AS r FROM sc3, sc6;
+SELECT pg_temp.assert(
+    (SELECT concat_ws('|', a.role IS NULL, a.attributes, a.checksum_algo, a.supersedes = (sc6.r->>'artifact_id')::uuid)
+       FROM sc6, sc7, lab.artifact a WHERE a.artifact_id = (sc7.r->>'artifact_id')::uuid) = 't|{}|sha256|t',
+    'an artifact is corrected by a whole new row');
+
+-- A move and a copy: the row at the new place, the check, the record, and
+-- what is carried onto a row that has tags and values of its own.
+CREATE TEMP TABLE sc_file AS
+SELECT a.artifact_id AS id, a.checksum, a.produced_by_event_id AS producer
+FROM lab.artifact_active a WHERE a.relative_path = 'SC1/s1/f1' AND a.produced_by_event_id
+     = lab.fn_event_current('5c000000-0000-0000-0000-000000000001');
+CREATE FUNCTION pg_temp.sc_place(p_what text, p_id uuid, p_path text, p_more jsonb DEFAULT '{}') RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE v jsonb := jsonb_build_object('storage_root_id', (SELECT id FROM re_root), 'relative_path', p_path,
+                                      'recorded_by', '00000000-0000-0000-0000-0000000000a1') || p_more;
+BEGIN
+    IF p_what = 'move' THEN
+        RETURN lab.fn_record_artifact_move(
+            '{"occurred_at": "2026-11-15T09:00:00-05:00"}' || v || jsonb_build_object('artifact_id', p_id));
+    END IF;
+    RETURN lab.fn_record_artifact_copy(v || jsonb_build_object('source_artifact_id', p_id));
+END;
+$$;
+CREATE TEMP TABLE sc_copy AS
+SELECT pg_temp.sc_place('copy', id, 'SC1\backup\\f1', jsonb_build_object('observed_checksum', upper(checksum),
+    'verified_at', '2026-11-15T09:00:00.000009-05:00', 'note', 'backup')) AS r FROM sc_file;
+SELECT pg_temp.assert(
+    (SELECT r - 'copy_artifact_id' - 'copy_id' - 'verification_id' FROM sc_copy)
+    = '{"registered": true, "tags_carried": ["stage:raw", "topic:sc_new"], "variables_carried": 1,
+        "not_carried": []}'
+    AND (SELECT concat_ws('|', a.relative_path, a.size_bytes, a.attributes, a.supersedes IS NULL,
+                          a.produced_by_event_id = f.producer, a.subject_id, a.created_by, c.note,
+                          c.source_artifact_id = f.id, v.status, v.verified_at = '2026-11-15 09:00:00.000009-05')
+           FROM sc_copy, sc_file f, lab.artifact a, lab.artifact_copy c, lab.artifact_verification v
+          WHERE a.artifact_id = (r->>'copy_artifact_id')::uuid AND c.copy_id = (r->>'copy_id')::bigint
+            AND c.artifact_id = a.artifact_id AND v.verification_id = (r->>'verification_id')::bigint)
+    = 'SC1/backup/f1|4096|{"a": 1.50}|t|t|SC2|00000000-0000-0000-0000-0000000000a1|backup|t|ok|t',
+    'a copy is recorded whole: its row, its check, the record, the tags and variables');
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum)
+SELECT '5ca00000-0000-0000-0000-000000000006', producer, (SELECT id FROM re_root), 'SC1/there/f1', checksum
+FROM sc_file;
+SELECT lab.fn_tag('artifact', '5ca00000-0000-0000-0000-000000000006', 'stage:sorted'),
+       lab.fn_set_variable('artifact', '5ca00000-0000-0000-0000-000000000006', 'sc depth', 1);
+UPDATE lab.tag SET retired_at = now() WHERE tag = 'topic:sc_new';
+CREATE TEMP TABLE sc_move AS SELECT pg_temp.sc_place('move', id, 'SC1/there/./f1') AS r FROM sc_file;
+SELECT pg_temp.assert(
+    (SELECT r - 'disposition_id' FROM sc_move)
+    = '{"successor_artifact_id": "5ca00000-0000-0000-0000-000000000006", "registered": false,
+        "verification_id": null, "tags_carried": [], "variables_carried": 0, "not_carried": [
+        "tag stage:raw: the row at the new place has stage:sorted in that single-valued namespace",
+        "tag topic:sc_new: it is retired, and a retired tag cannot be assigned",
+        "variable sc depth: the row at the new place has 1 (kept), not 13.50"]}'
+    AND (SELECT d.disposition || (d.successor_artifact_id = '5ca00000-0000-0000-0000-000000000006') || d.occurred_at
+           FROM sc_move, lab.artifact_disposition d WHERE d.disposition_id = (r->>'disposition_id')::bigint)
+        = 'movedtrue' || '2026-11-15 09:00-05'::timestamptz,
+    'a move onto a row that is there overwrites nothing of it and says what was not carried: '
+    || (SELECT r::text FROM sc_move));
+
+-- What they refuse, by SQLSTATE and beginning.
+SELECT pg_temp.expect_state(format($q$SELECT pg_temp.sc_place('move', %L, 'x')$q$, id), 'P0001', 'already recorded as moved')
+FROM sc_file;
+SELECT pg_temp.expect_state(format($q$SELECT pg_temp.sc_place(%L, '5ca00000-0000-0000-0000-000000000006',
+    'SC1\there//f1')$q$, w), 'CLB02',
+    '^the record cannot be stored: relative_path: SC1\\there//f1 is the p(ath|lace of) artifact')
+FROM unnest(ARRAY['move', 'copy']) w;
+SELECT pg_temp.expect_state(format($q$SELECT pg_temp.sc_place(%L, '5ca00000-0000-0000-0000-000000000006', %L)$q$,
+    w, 'SC1/s1/f1'), 'CLB08', '^the file is recorded as gone: artifact ')
+FROM unnest(ARRAY['move', 'copy']) w;
+SELECT pg_temp.expect_state(format($q$SELECT pg_temp.sc_place(%L, '5ca00000-0000-0000-0000-000000000006', 'x',
+    '{"observed_checksum": "ab", "verified_at": "2026-11-15T09:00:00Z"}')$q$, w), 'CLB07',
+    '^the file at x has checksum ab, not the ')
+FROM unnest(ARRAY['move', 'copy']) w;
+SELECT pg_temp.expect_state(format($q$SELECT pg_temp.sc_place(%L, '5ca00000-0000-0000-0000-000000000001', 'x')$q$, w),
+    'CLB06', '^no active artifact with id 5ca00000-0000-0000-0000-000000000001: a ' || w)
+FROM unnest(ARRAY['move', 'copy']) w;
+SELECT pg_temp.assert(
+    pg_temp.expect_detail($q$SELECT lab.fn_record_artifact_move('{"storage_root_id": 1.5, "relative_path": "x",
+        "occurred_at": "2026-11-15 09:00", "observed_checksum": "ab", "source": "x"}')$q$,
+        'CLB02', '^the record cannot be stored: ')::jsonb
+    @> '[{"field": "source", "problem": "is not a member that is accepted here"},
+         {"field": "artifact_id", "problem": "is required"},
+         {"field": "storage_root_id", "problem": "must be a whole number (got 1.5)"},
+         {"field": "occurred_at"}, {"field": "verified_at"}]'::jsonb,
+    'every problem of a move is reported, by name');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_record_artifact_copy('{"occurred_at": "2026-11-15T09:00:00Z"}')$q$,
+    'CLB02', 'occurred_at: is not a member that is accepted here');
+SELECT pg_temp.expect_state($q$SELECT lab.fn_record_artifact_copy(NULL)$q$, 'CLB02', 'record: must be a JSON object');
+SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.artifact WHERE relative_path = 'x'),
+    'a refused move or copy leaves nothing');
+
+-- A LIMIT 0 probe around a call writes nothing (client metadata probes).
+CREATE TEMP TABLE sc_probe AS SELECT (SELECT count(*) FROM lab.event) + (SELECT count(*) FROM lab.artifact) AS n;
+SELECT * FROM (SELECT lab.fn_supersede_event((SELECT (r->>'event_id')::uuid FROM sc3)) AS r) as temp LIMIT 0;
+SELECT * FROM (SELECT pg_temp.sc_place('copy', '5ca00000-0000-0000-0000-000000000006', 'x') AS r) as temp LIMIT 0;
+SELECT pg_temp.assert((SELECT count(*) FROM lab.event) + (SELECT count(*) FROM lab.artifact) = (SELECT n FROM sc_probe),
+    'a LIMIT 0 probe around a correction or a copy writes nothing');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'lab' AND NOT p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
+        AND p.proname IN ('fn_supersede_event', 'fn_supersede_artifact', 'fn_record_artifact_move',
+                          'fn_record_artifact_copy', 'fn_record_artifact_place', 'fn_record_columns',
+                          'fn_record_refuse', 'fn_carry_tags')) = 8,
+    'the correction, move and copy functions pin search_path and run with the caller''s privileges');
+
+-- ---------------------------------------------------------------------------
 -- Values that are not measurements, names two platforms read differently
 -- ---------------------------------------------------------------------------
 -- NaN and the infinities pass "> 0" in PostgreSQL (NaN sorts above every

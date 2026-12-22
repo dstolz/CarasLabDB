@@ -18,11 +18,14 @@ The connection comes from the PG* environment. Needs psycopg (v3). Exits
 non-zero with a message on the first failure; prints
 ``check_schema_concurrency: OK``.
 """
+import hashlib
 import json
+import random
 import sys
 import threading
 import time
 import uuid
+from collections import Counter
 
 import psycopg
 
@@ -671,6 +674,163 @@ check(one("SELECT array_agg(tag ORDER BY tag)::text FROM lab.tag_current "
       "two replacements at once did not leave the second writer's tag as the one value")
 
 # ---------------------------------------------------------------------------
+# lab.fn_supersede_event against each write another client may make to the
+# corrected event or its files meanwhile. Whichever comes second waits for the
+# first. A write that comes first is carried to the correction; one that comes
+# second is refused, or (a record that consumes a file) stands beside it.
+# ---------------------------------------------------------------------------
+ns = "cs" + tag
+s.execute("INSERT INTO lab.tag_namespace (namespace, mutability, cardinality, applies_to) "
+          "VALUES (%s, 'mutable', 'multi', ARRAY['event', 'artifact'])", (ns,))
+correct = "SELECT lab.fn_supersede_event(%s::uuid, '{\"notes\": \"corrected\"}')::text"
+add_file = ("INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path, "
+            "checksum) VALUES (%s, %s, %s, %s) RETURNING artifact_id::text")
+n_files = iter(range(10 ** 6))
+
+
+def new_file(event_id):
+    """The parameters of ADD_FILE for a file no other row describes."""
+    name = "%s-%d" % (tag, next(n_files))
+    return (event_id, root, "cs/%s.dat" % name, hashlib.sha256(name.encode()).hexdigest())
+
+
+def produced(event_id):
+    """The place of each active file of an event."""
+    return {r[0] for r in s.execute("SELECT relative_path FROM lab.artifact_active "
+                                    "WHERE produced_by_event_id = %s", (event_id,))}
+
+
+def analysis_record(consumed, output):
+    """A record that consumes an artifact and names, as its output, a file (new_file)."""
+    return (json.dumps({
+        "event_id": str(uuid.uuid4()), "event_type": "analysis", "subject_id": subject,
+        "occurred_at": "2026-11-14T09:30:00-05:00", "inputs": [{"artifact_id": consumed}],
+        "outputs": [{"storage_root_id": output[1], "relative_path": output[2],
+                     "checksum": output[3]}]}), uuid.uuid4().hex)
+
+
+def move_to(artifact_id, place):
+    return (json.dumps({"artifact_id": artifact_id, "storage_root_id": root, "relative_path": place,
+                        "occurred_at": "2026-11-14T09:30:00-05:00"}),)
+
+
+for what, statement in (("a late edge", edge), ("a tag", "SELECT lab.fn_tag('event', %s, %s)"),
+                        ("a tag of a file", "SELECT lab.fn_tag('artifact', %s, %s)"),
+                        ("a new file", add_file), ("a record that consumes a file", rec),
+                        ("a move of a file", "SELECT lab.fn_record_artifact_move(%s::jsonb)")):
+    for correction_first in (True, False):
+        event = weighing()
+        own = [new_file(event), new_file(event)]
+        ids = [one(add_file, f) for f in own]
+        late = new_file(event)
+        params = {"a late edge": (event, copies[0]), "a tag": (event, ns + ":t"),
+                  "a tag of a file": (ids[1], ns + ":t"), "a new file": late,
+                  "a record that consumes a file": analysis_record(ids[0], own[1]),
+                  "a move of a file": move_to(ids[0], late[2])}[what]
+        name = "%s %s a correction" % (what, "after" if correction_first else "before")
+        order = [(correct, (event,)), (statement, params)]
+        if not correction_first:
+            order.reverse()
+        held = first.execute(*order[0]).fetchone() if order[0][0] != edge else first.execute(*order[0])
+        second = Second(*order[1])
+        second.waits(name)
+        first.commit()
+        second.finish()
+        answer = json.loads((held if correction_first else second.result or ["null"])[0])
+        check(answer is not None, "%s: the correction was refused: %s" % (name, second.error))
+        new = answer["event_id"]
+        if what == "a record that consumes a file":
+            check(second.error is None, "%s: refused: %s" % (name, second.error))
+        elif correction_first:
+            refused(second, "no active artifact with id " + ids[0] if what == "a move of a file"
+                    else "was corrected by ", name)
+        carried = {
+            "a late edge": "SELECT EXISTS (SELECT 1 FROM lab.event_input WHERE event_id = %(new)s)",
+            "a tag": "SELECT EXISTS (SELECT 1 FROM lab.tag_current WHERE event_id = %(new)s)",
+            "a tag of a file": "SELECT EXISTS (SELECT 1 FROM lab.tag_current c JOIN lab.artifact a "
+                               "USING (artifact_id) WHERE a.produced_by_event_id = %(new)s)",
+        }.get(what)
+        if carried is not None:
+            check(one(carried, {"new": new}) is not correction_first,
+                  "%s: it is%s on the correction" % (name, "" if correction_first else " not"))
+        more = {late[2]} if what in ("a new file", "a move of a file") and not correction_first else set()
+        check(produced(new) == {f[2] for f in own} | more and produced(event) == set(),
+              "%s: the files of the correction are %r, those left on the corrected event %r"
+              % (name, produced(new), produced(event)))
+
+# Many writers at once on a few events: none waits for another in a circle,
+# and nothing that was accepted is left on a version that was replaced.
+events = [weighing() for _ in range(3)]
+for e in events:
+    for _ in range(4):
+        s.execute(add_file, new_file(e))
+deadlocks, unexpected, done = [], [], Counter()
+stop_at = time.monotonic() + 6.0
+
+
+def writer(seed):
+    rng = random.Random(seed)
+    conn = connect(autocommit=True)
+
+    def files(event_id):
+        return [r[0] for r in conn.execute("SELECT artifact_id::text FROM lab.artifact_active "
+                                           "WHERE produced_by_event_id = %s", (event_id,))]
+    while time.monotonic() < stop_at:
+        event_id = conn.execute("SELECT lab.fn_event_current(%s)::text",
+                                (rng.choice(events),)).fetchone()[0]
+        mine = rng.sample(own_files, 2) if (own_files := files(event_id))[1:] else None
+        if mine is None:
+            continue
+        what, sql, params = rng.choice([
+            ("correct", correct, (event_id,)), ("correct", correct, (event_id,)),
+            ("correct a file", "SELECT lab.fn_supersede_artifact(%s::uuid, '{\"format\": \"x\"}')",
+             (mine[0],)),
+            ("tag", "SELECT lab.fn_tag('event', %s, %s)", (event_id, ns + ":r%d" % rng.randrange(10 ** 6))),
+            ("tag a file", "SELECT lab.fn_tag('artifact', %s, %s)",
+             (mine[0], ns + ":r%d" % rng.randrange(10 ** 6))),
+            ("edge", edge, (event_id, rng.choice(copies))), ("file", add_file, new_file(event_id)),
+            ("record", rec, analysis_record(mine[0], new_file(event_id))),
+            ("move", "SELECT lab.fn_record_artifact_move(%s::jsonb)",
+             move_to(mine[0], new_file(event_id)[2])),
+            ("retract", retract, ("artifact", mine[1]))])
+        try:
+            conn.execute(sql, params)
+            done[what] += 1
+        except psycopg.errors.DeadlockDetected as exc:
+            deadlocks.append((what, str(exc)))
+        except psycopg.Error as exc:
+            if exc.sqlstate not in ("23505", "23514", "P0001", "CLB06"):
+                unexpected.append((what, exc.sqlstate, str(exc)))
+    conn.close()
+
+
+writers = [threading.Thread(target=writer, args=(k,), daemon=True) for k in range(6)]
+for w in writers:
+    w.start()
+for w in writers:
+    w.join(WAIT_S * 6)
+    check(not w.is_alive(), "a writer never finished")
+check(not deadlocks, "writers of one event waited for each other in a circle: %r" % deadlocks[:2])
+check(not unexpected, "a writer failed: %r" % unexpected[:2])
+check(all(done[w] for w in ("correct", "correct a file", "tag", "tag a file", "edge", "file", "record",
+                            "move")), "a kind of write never succeeded: %r" % done)
+left = s.execute("SELECT check_name, detail FROM lab.fn_check_integrity() WHERE check_name IN "
+                 "('artifact_producer_superseded', 'tag_not_carried_forward', "
+                 "'input_not_carried_forward', 'duplicate_active_path', 'tag_cardinality_violation') "
+                 "AND (detail LIKE %s OR subject IN (SELECT v::text FROM unnest(%s::uuid[]) e, "
+                 "LATERAL lab.fn_event_versions(e) v))", ("%cs/" + tag + "%", events)).fetchall()
+check(not left, "something accepted was left on a replaced version: %r" % left[:3])
+for e in events:
+    lost = s.execute(
+        "SELECT 1 FROM lab.fn_event_versions(%s) v JOIN lab.event_input i ON i.event_id = v "
+        "WHERE NOT EXISTS (SELECT 1 FROM lab.event_input n WHERE n.artifact_id = i.artifact_id "
+        "AND n.event_id = lab.fn_event_current(%s)) UNION ALL "
+        "SELECT 1 FROM lab.fn_event_versions(%s) v JOIN lab.tag_current c ON c.event_id = v "
+        "WHERE NOT EXISTS (SELECT 1 FROM lab.tag_current n WHERE n.tag = c.tag "
+        "AND n.event_id = lab.fn_event_current(%s))", (e, e, e, e)).fetchall()
+    check(not lost, "an edge or a tag of an earlier version is not on the version in force")
+
+# ---------------------------------------------------------------------------
 # A rule decided under a lock cannot be decided on a snapshot taken before
 # the lock: a write in a REPEATABLE READ or SERIALIZABLE transaction is
 # refused, never let through unchecked. (Before this was refused, the second
@@ -690,7 +850,8 @@ for level in (psycopg.IsolationLevel.REPEATABLE_READ, psycopg.IsolationLevel.SER
             ("a value", "SELECT lab.fn_set_variable('project', %s, %s, 9)",
              (project, "cq order " + tag)),
             ("an input edge", edge, (weighing(), copies[0])),
-            ("a retraction", retract, ("event", weighing()))):
+            ("a retraction", retract, ("event", weighing())),
+            ("a correction", correct, (weighing(),))):
         try:
             late.execute(sql, params)
         except psycopg.Error as exc:
