@@ -543,6 +543,113 @@ check(one("SELECT value FROM lab.variable_current WHERE entity_kind = 'event' "
       "a value written while the correction waited was not carried onto the correction")
 
 # ---------------------------------------------------------------------------
+# An input edge or a tag and a correction of the row it is written to happen
+# one after the other: one that comes second is refused, one that comes first
+# is there for the correction to copy, and never do the two wait for each
+# other in a circle. The correction is made as the clients make one: the
+# successor, then the edges, then the tags, each its own statement.
+# ---------------------------------------------------------------------------
+def copy_edges(new, old):
+    return ("INSERT INTO lab.event_input (event_id, artifact_id, role) SELECT '%s', artifact_id, "
+            "role FROM lab.event_input WHERE event_id = '%s'" % (new, old))
+
+
+def copy_tags(kind, new, old):
+    return ("INSERT INTO lab.tag_assignment (entity_kind, %s_id, tag, op) SELECT '%s', '%s', tag, "
+            "'add' FROM lab.tag_current WHERE entity_kind = '%s' AND entity_id = '%s'"
+            % (kind, kind, new, kind, old))
+
+
+def whole_correction(new, old):
+    """The correction of a weighing with its edges and tags, for Second."""
+    return ("DO $$ BEGIN INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at, "
+            "supersedes) VALUES ('%s', 'husbandry', '%s', now(), '%s'); "
+            "INSERT INTO lab.husbandry_event (event_id, measure, weight_g) VALUES ('%s', 'weight', "
+            "62); %s; %s; END $$" % (new, subject, old, new, copy_edges(new, old),
+                                     copy_tags("event", new, old)))
+
+
+def tags_of(kind, eid):
+    return one("SELECT array_agg(tag ORDER BY tag)::text FROM lab.tag_current "
+               "WHERE entity_kind = %s AND entity_id = %s", (kind, eid))
+
+
+def edges_of(eid):
+    return one("SELECT count(*) FROM lab.event_input WHERE event_id = %s", (eid,))
+
+
+ns = "cl" + tag
+s.execute("INSERT INTO lab.tag_namespace (namespace, mutability, cardinality, applies_to) "
+          "VALUES (%s, 'mutable', 'multi', ARRAY['event', 'artifact'])", (ns,))
+s.execute("SELECT lab.fn_register_tag(%s)", (ns + ":a",))
+edge = "INSERT INTO lab.event_input (event_id, artifact_id) VALUES (%s, %s)"
+
+old, new = weighing(), str(uuid.uuid4())
+s.execute(edge, (old, copies[0]))
+first.execute(correct_event, (new, subject, old))
+second = Second(edge, (old, copies[1]))
+second.waits("a correction, then an input edge on the corrected event")
+# The late edge holds nothing the correction still needs (the provenance
+# lock): with the two taken the other way round this is a deadlock.
+first.execute(copy_edges(new, old))
+first.commit()
+refused(second.finish(), "event %s was corrected by %s: an input cannot be added" % (old, new),
+        "a correction, then an input edge on the corrected event")
+check(second.error.sqlstate == "23514", "a late edge is refused as %s" % second.error.sqlstate)
+check(edges_of(old) == 1 and edges_of(new) == 1,
+      "an input edge was written to an event while a correction of it was being written")
+
+old, new = weighing(), str(uuid.uuid4())
+first.execute(edge, (old, copies[1]))
+second = Second(whole_correction(new, old))
+second.waits("an input edge, then a correction of the event")
+first.commit()
+check(second.finish().error is None,
+      "a correction of an event that got an edge meanwhile was refused: %s" % second.error)
+check(edges_of(new) == 1, "an edge written while the correction waited is not on the correction")
+
+old, new = weighing(), str(uuid.uuid4())
+s.execute("SELECT lab.fn_tag('event', %s, %s)", (old, ns + ":a"))
+first.execute(correct_event, (new, subject, old))
+second = Second("SELECT lab.fn_tag('event', %s, %s)", (old, ns + ":new"))
+second.waits("a correction, then a tag on the corrected event")
+# Nor has the late tag registered the new value yet, which the correction
+# would wait for if it used the same one.
+first.execute(copy_tags("event", new, old))
+first.execute("SELECT lab.fn_tag('event', %s, %s)", (new, ns + ":new"))
+first.commit()
+refused(second.finish(), "event %s was corrected by %s: tag %s:new cannot be changed"
+        % (old, new, ns), "a correction, then a tag on the corrected event")
+check(second.error.sqlstate == "23514", "a late tag is refused as %s" % second.error.sqlstate)
+check(tags_of("event", old) == "{%s:a}" % ns and tags_of("event", new) == "{%s:a,%s:new}" % (ns, ns),
+      "a tag was written to an event while a correction of it was being written")
+
+old, new = weighing(), str(uuid.uuid4())
+first.execute("SELECT lab.fn_tag('event', %s, %s)", (old, ns + ":a"))
+second = Second(whole_correction(new, old))
+second.waits("a tag, then a correction of the event")
+first.commit()
+check(second.finish().error is None,
+      "a correction of an event that got a tag meanwhile was refused: %s" % second.error)
+check(tags_of("event", new) == "{%s:a}" % ns,
+      "a tag written while the correction waited is not on the correction")
+
+old = one("INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path, "
+          "checksum) VALUES (%s, %s, %s, %s) RETURNING artifact_id::text",
+          (event, root, subject + "/tagged.csv", "ef" * 32))
+new = str(uuid.uuid4())
+s.execute("SELECT lab.fn_tag('artifact', %s, %s)", (old, ns + ":a"))
+first.execute(correct_artifact, (new, old))
+second = Second("SELECT lab.fn_tag('artifact', %s, %s, 'remove')", (old, ns + ":a"))
+second.waits("a correction, then the removal of a tag of the corrected artifact")
+first.execute(copy_tags("artifact", new, old))
+first.commit()
+refused(second.finish(), "artifact %s was corrected by %s: tag %s:a cannot be changed"
+        % (old, new, ns), "a correction, then the removal of a tag of the corrected artifact")
+check(tags_of("artifact", old) == "{%s:a}" % ns and tags_of("artifact", new) == "{%s:a}" % ns,
+      "a tag of an artifact was removed while a correction of it was being written")
+
+# ---------------------------------------------------------------------------
 # Two replacements at once in a mutable single-valued namespace: the second
 # waits before it reads the value to replace, and replaces the first's.
 # ---------------------------------------------------------------------------
@@ -582,6 +689,7 @@ for level in (psycopg.IsolationLevel.REPEATABLE_READ, psycopg.IsolationLevel.SER
             ("a tag", "SELECT lab.fn_tag('project', %s, %s)", (project, ns + ":b")),
             ("a value", "SELECT lab.fn_set_variable('project', %s, %s, 9)",
              (project, "cq order " + tag)),
+            ("an input edge", edge, (weighing(), copies[0])),
             ("a retraction", retract, ("event", weighing()))):
         try:
             late.execute(sql, params)

@@ -178,7 +178,7 @@ erDiagram
 | Table | Purpose |
 |---|---|
 | `person` | Lab members. Referenced by `event.recorded_by`, `surgery_event.surgeon_id`, and every `*_by` column. `db_login` names the database login the person connects with (unique where set); `lab.fn_current_person()` maps the connected login back to the person (§4). Only the administrator sets it: `grants.sql` withholds the column, and `UPDATE` on the table, from `lab_rw`. |
-| `storage_root` | Named NAS roots. Paths elsewhere are stored **relative** to a root so they resolve across machines/OSes; the per-OS mount point lives in client config, not the DB. |
+| `storage_root` | Named NAS roots. Paths elsewhere are stored **relative** to a root so they resolve across machines/OSes; the per-OS mount point lives in client config, not the DB. `name` follows the name rules of §3.2 and is unique whatever the case of `A`-`Z`, since it is typed on command lines (`--root NAME=PATH`). |
 | `species` | Species vocabulary for `subject`. |
 | `probe` | Electrode/probe device registry, including channel geometry as JSONB. Referenced by surgeries (implant) and recordings (acquisition device). |
 | `pipeline` | Analysis pipeline registry (name + repo). Each *run* pins its own `code_version`/`parameters` on the `analysis_event`, so this table stays stable while runs vary. |
@@ -201,6 +201,12 @@ These four tables are the schema's mutable layer. They are intentionally
 **not** covered by the append-only triggers in §4: membership and documents are
 current-state facts, not a log of events. Every change to them is still
 recorded, with its previous value, in `row_history` (§3.6).
+
+**Names.** A `project` or `storage_root` name is not empty, holds no control
+character and neither starts nor ends with white space of any kind, a
+no-break or zero-width space included (`project_name_ck`,
+`storage_root_name_ck`): `P1` and `P1` with a tab behind it would be two
+projects that look the same. Such a name is refused, never rewritten.
 
 Members of `lab_rw` edit `project`, `project_member` and `project_artifact` in
 place (not `project_badge`, see below), and may also remove a membership
@@ -253,12 +259,25 @@ into the page.
 birth: an acquired animal has a `subject` row with `date_of_birth` possibly null
 and no `birth_event`. Descriptive fields (`species_code`, `sex`, `strain`,
 `genotype`, `source`) live here because they are stable identity attributes;
-anything that *happens* to the subject over time is an event.
+anything that *happens* to the subject over time is an event. `subject_id` is
+printable ASCII without a space at either end, and unique whatever the case of
+`A`-`Z` (`uq_subject_id_nocase`): `subj-id-0123`, or `SUBJ-ID-0123` with a line
+end behind it, is refused beside `SUBJ-ID-0123`, because two such animals could
+not be merged afterwards.
 
 **`session`** — a recording period mapping 1:1 to a NAS folder `subject/session`.
 `UNIQUE(subject_id, label)` and `UNIQUE(storage_root_id, relative_path)` enforce
 that mapping. Recording and behavior events belong to a session; births,
 surgeries, and husbandry do not.
+
+**Dates and times.** Every date or time a client gives, in any table, is finite
+and lies from 1990-01-01 up to, not including, 2200-01-01 (times in UTC), held
+by one `<table>_time_range_ck` per table on `lab.fn_time_in_range` /
+`lab.fn_date_in_range`: PostgreSQL alone would take `infinity` and the year
+26, and one value a client's date type cannot hold makes every read that
+returns it fail. `lab.fn_record_event` and `lab.fn_record_observation` report
+such a time as a value problem (`CLB02`). The columns only the database sets
+have no such check.
 
 ### 3.4 Events (class-table inheritance)
 
@@ -359,7 +378,11 @@ consumes it, or consumes a file derived from it, would close a loop with no
 consumes any version of the file or of anything below it (walked with
 `fn_artifact_lineage(…, 'down')`). Edge inserts and artifact corrections are
 serialised by one transaction-level advisory lock, so two concurrent
-transactions cannot each add one half of a loop.
+transactions cannot each add one half of a loop. An event that a correction
+has replaced takes no new edge (§4): it would never be read. Since an edge
+can be added to anyone's event at any later time, each carries
+`recorded_login` and `recorded_at`, both set by the database whatever the
+client sends.
 
 **An artifact is filed with the event that produced it.**
 `trg_artifact_matches_event` rejects an artifact whose `subject_id` or
@@ -565,7 +588,8 @@ Tags follow a renamed subject for free.
 **Policy is enforced in the database, once.** `trg_tag_assignment_policy`
 (`BEFORE INSERT`) rejects a tag that is unregistered or retired, a kind outside
 `applies_to`, a duplicate `add`, a `remove` of something not current or in an
-immutable namespace, and a second value in a `single` namespace.
+immutable namespace, a second value in a `single` namespace, and any change on
+an event or artifact that a correction has replaced (§4).
 `trg_tag_normalize` / `trg_tag_assignment_normalize` canonicalise the tag on
 the way in (`lab.fn_canonical_tag`: lower case, trimmed, `tag:` prefix when
 there is no colon — nothing else is rewritten, the `CHECK`s reject the rest),
@@ -1037,6 +1061,16 @@ longer in force for a current one. `fn_event_current` /
 `fn_artifact_current` return the current version of any row, and
 `fn_event_versions` / `fn_artifact_versions` its whole chain.
 
+**Nothing is written to a version a correction has replaced.** A variable, a
+tag (put on or taken off) or an input edge written there after the correction
+would never be read, so it is refused (`lab.fn_require_in_force`, SQLSTATE
+`23514`: *"event `<id>` was corrected by `<id>`: …"*) with a hint to use the
+current version. The check takes, shared, the lock per row that a correction
+of the row takes, so such a write is either committed before the correction
+is inserted, and there for it to carry, or refused. A correction therefore
+reads what it carries **after** it has inserted its row. A retracted row that
+nothing supersedes is not refused.
+
 **Who wrote a row.** `recorded_by`, `created_by`, `verified_by`,
 `applied_by`, `retracted_by`, `set_by`, `assigned_by` and `withdrawn_by` name
 a *person*. The database also records the *login* that was connected, in
@@ -1044,7 +1078,10 @@ a *person*. The database also records the *login* that was connected, in
 `artifact_verification.verified_login`, `tag_assignment.applied_login`,
 `retraction.retracted_login`, `variable_value.set_login`,
 `protocol_assignment.assigned_login` and
-`protocol_assignment_withdrawal.withdrawn_login`, and for the importer
+`protocol_assignment_withdrawal.withdrawn_login`, in `event_input.recorded_login`
+(with `recorded_at` the database's too; an edge names no person), in
+`subject.created_login` and `session.created_login` (which never change
+afterwards: `row_history` records no INSERT), and for the importer
 `scan_directory.created_login` and `scan_run.run_login`: `trg_*_stamp_login` sets each to `session_user`
 whatever the client sends, the same guarantee `row_history` gives for the
 mutable tables. With one login per lab member that identifies the writer
@@ -1098,7 +1135,9 @@ subject-id columns is unchanged, each changed subject-id column went from
 `rename_from` to `rename_to`, the old id no longer exists in `lab.subject` and
 the new one does. That is exactly the cascade of a completed rename. Every
 rename is recorded in `lab.maintenance_log` (and the `subject` and `session`
-row changes in `lab.row_history`). This is a relabelling of *who* a row is about, not a
+row changes in `lab.row_history`). A rename may change only the case of an id;
+one to another subject's id, or to one that differs from it only in case, is
+refused. This is a relabelling of *who* a row is about, not a
 change to *what happened*, which is why it is the only exception. It is also
 why `tag_assignment` has no derived `entity_id` column (§3.7). The function
 is `REVOKE`d from `PUBLIC`; grant it only to an admin role.

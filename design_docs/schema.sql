@@ -39,6 +39,33 @@ CREATE TABLE lab.schema_version (
 );
 
 -- ---------------------------------------------------------------------------
+-- Which dates and times can be stored
+-- ---------------------------------------------------------------------------
+-- Every date and time a person or a client gives is finite and lies from
+-- 1990 up to, not including, 2200 (times: in UTC). PostgreSQL itself takes
+-- 'infinity' and the years 4713 BC to 294276 AD: a year typed as 0026 would
+-- be stored and sort before everything, and one value that a client's
+-- date type cannot hold (an infinity, a year after 9999) makes every read
+-- that returns it fail. These two functions are the one definition, used by
+-- the *_time_range_ck CHECK of every table with such a column and by the
+-- functions that report a time before they write it. The columns only the
+-- database sets (lab.event_input.recorded_at, the audit logs' times, the
+-- times a policy trigger stamps) have no such CHECK. NULL gives NULL, which
+-- a CHECK accepts. They are functions rather than constants written in each
+-- CHECK because pg_dump prints a timestamptz constant in the session's time
+-- zone, so two dumps of one schema (tools/check_schema_drift.py) would differ.
+CREATE OR REPLACE FUNCTION lab.fn_time_in_range(p_time timestamptz) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT p_time >= timestamptz '1990-01-01 00:00:00+00'
+       AND p_time <  timestamptz '2200-01-01 00:00:00+00';
+$$;
+
+CREATE OR REPLACE FUNCTION lab.fn_date_in_range(p_date date) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT p_date >= date '1990-01-01' AND p_date < date '2200-01-01';
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Reference / lookup tables
 -- ---------------------------------------------------------------------------
 CREATE TABLE lab.person (
@@ -57,7 +84,9 @@ CREATE TABLE lab.person (
     -- could map a login to a person could sign entries as someone else.
     db_login    text,
     CONSTRAINT person_db_login_ck CHECK (
-        db_login IS NULL OR (db_login <> '' AND db_login = btrim(db_login)))
+        db_login IS NULL OR (db_login <> '' AND db_login = btrim(db_login))),
+    CONSTRAINT person_time_range_ck CHECK (
+        lab.fn_time_in_range(created_at))
 );
 CREATE UNIQUE INDEX uq_person_db_login
     ON lab.person (db_login) WHERE db_login IS NOT NULL;
@@ -68,11 +97,30 @@ CREATE UNIQUE INDEX uq_person_db_login
 CREATE UNIQUE INDEX uq_person_email_lower
     ON lab.person (lower(email)) WHERE email IS NOT NULL;
 
+-- Name rules (applied to lab.storage_root and lab.project). A name tells rows
+-- apart to a person, so two that look the same must not both exist: it is not
+-- empty, has no control character (a tab or a line end among them), and
+-- neither starts nor ends with white space of any kind. White space is
+-- listed character by character (space, no-break space and the other Unicode
+-- spaces, with the zero-width space, word joiner and byte-order mark, which
+-- show nothing at all) because \s follows the database's collation. A name
+-- that breaks this is refused, never rewritten.
 CREATE TABLE lab.storage_root (
     root_id     smallint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name        text NOT NULL UNIQUE,          -- e.g. 'nas-main'
-    description text
+    description text,
+    CONSTRAINT storage_root_name_ck CHECK (
+            name <> ''
+        AND name !~ '[\x01-\x1f\x7f-\x9f]'
+        AND name !~ '^[ \xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]'
+        AND name !~ '[ \xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]$')
 );
+-- A root is named on command lines (--root NAME=PATH), so 'NAS' and 'nas' are
+-- one name: unique without regard to the case of A-Z. Only those are folded,
+-- never with lower(), which follows the collation (lab.fn_canonical_tag).
+CREATE UNIQUE INDEX uq_storage_root_name_nocase
+    ON lab.storage_root (translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                                  'abcdefghijklmnopqrstuvwxyz'));
 
 CREATE TABLE lab.species (
     code        text PRIMARY KEY,              -- e.g. 'meriones_unguiculatus'
@@ -141,7 +189,15 @@ CREATE TABLE lab.project (
     -- by commas. Who works on the project is lab.project_member, and its
     -- documents and logs are lab.project_artifact.
     protocol_ids text,
-    notes       text
+    notes       text,
+    -- See "Name rules" above CREATE TABLE lab.storage_root.
+    CONSTRAINT project_name_ck CHECK (
+            name <> ''
+        AND name !~ '[\x01-\x1f\x7f-\x9f]'
+        AND name !~ '^[ \xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]'
+        AND name !~ '[ \xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]$'),
+    CONSTRAINT project_time_range_ck CHECK (
+        lab.fn_date_in_range(started_on) AND lab.fn_time_in_range(created_at))
 );
 
 -- People associated with a project (many-to-many; a project has one or more).
@@ -150,7 +206,9 @@ CREATE TABLE lab.project_member (
     person_id  uuid NOT NULL REFERENCES lab.person(person_id),
     role       text,                            -- 'PI','lead','member','analyst',...
     added_at   timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (project_id, person_id)
+    PRIMARY KEY (project_id, person_id),
+    CONSTRAINT project_member_time_range_ck CHECK (
+        lab.fn_time_in_range(added_at))
 );
 
 -- Project-level artifacts: NAS files of any type plus external references
@@ -195,7 +253,9 @@ CREATE TABLE lab.project_artifact (
             AND relative_path !~ '[^\x20-\x7e]'
             AND relative_path !~ '[. ](/|$)'
             AND relative_path !~ '[<>:"|?*]')
-    )
+    ),
+    CONSTRAINT project_artifact_time_range_ck CHECK (
+        lab.fn_time_in_range(created_at))
 );
 
 -- Each project's badge: a small round picture (SVG text) that tells projects
@@ -223,10 +283,15 @@ CREATE TABLE lab.project_badge (
 -- Dimensions
 -- ---------------------------------------------------------------------------
 CREATE TABLE lab.subject (
-    -- Lab ID (natural key). Constrained to non-blank, no surrounding whitespace:
-    -- a stray trailing space produces a second, visually identical animal that
-    -- silently splits that animal's event history in two.
-    subject_id    text PRIMARY KEY CHECK (subject_id <> '' AND subject_id = btrim(subject_id)),
+    -- Lab ID (natural key). Not blank, printable ASCII only (space to '~', as
+    -- for a path below) and no leading or trailing space; and unique without
+    -- regard to the case of A-Z (uq_subject_id_nocase): a stray space, tab,
+    -- line end or no-break space, or 'subj-id-0042' beside 'SUBJ-ID-0042',
+    -- would be a second animal that looks the same and silently splits the
+    -- first one's event history in two. Refused, never rewritten.
+    subject_id    text PRIMARY KEY CHECK (
+                      subject_id <> '' AND subject_id = btrim(subject_id)
+                      AND subject_id !~ '[^\x20-\x7e]'),
     project_id    uuid NOT NULL REFERENCES lab.project(project_id),
     species_code  text REFERENCES lab.species(code),
     sex           char(1) NOT NULL DEFAULT 'U' CHECK (sex IN ('M','F','U')),
@@ -236,8 +301,20 @@ CREATE TABLE lab.subject (
     date_of_birth date,                         -- nullable: acquired animals
     notes         text,
     created_at    timestamptz NOT NULL DEFAULT now(),
-    created_by    uuid REFERENCES lab.person(person_id)
+    created_by    uuid REFERENCES lab.person(person_id),
+    -- The database login that added the subject, set by
+    -- trg_subject_stamp_login whatever the client sends and never changed
+    -- (trg_subject_created_login_guard): lab.row_history does not record an
+    -- INSERT.
+    created_login text,
+    CONSTRAINT subject_time_range_ck CHECK (
+        lab.fn_date_in_range(date_of_birth) AND lab.fn_time_in_range(created_at))
 );
+-- Only A-Z are folded, never with lower(), which follows the collation (see
+-- lab.fn_canonical_tag).
+CREATE UNIQUE INDEX uq_subject_id_nocase
+    ON lab.subject (translate(subject_id, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                             'abcdefghijklmnopqrstuvwxyz'));
 
 -- Relative-path rules (applied to lab.session, lab.artifact,
 -- lab.project_artifact, lab.scan_directory and lab.scan_file). Paths are
@@ -288,6 +365,9 @@ CREATE TABLE lab.session (
     notes           text,
     created_at      timestamptz NOT NULL DEFAULT now(),
     created_by      uuid REFERENCES lab.person(person_id),
+    -- The login that added the session (trg_session_stamp_login); see
+    -- lab.subject.
+    created_login   text,
     UNIQUE (subject_id, label),
     UNIQUE (storage_root_id, relative_path),
     -- FK target for lab.event / lab.artifact, so a row cannot claim a session
@@ -295,6 +375,9 @@ CREATE TABLE lab.session (
     UNIQUE (session_id, subject_id),
     CONSTRAINT session_interval_ck CHECK (ended_at IS NULL OR started_at IS NULL
                                           OR ended_at >= started_at),
+    CONSTRAINT session_time_range_ck CHECK (
+        lab.fn_time_in_range(started_at) AND lab.fn_time_in_range(ended_at)
+        AND lab.fn_time_in_range(created_at)),
     CONSTRAINT session_path_ck CHECK (
             relative_path <> ''
         AND relative_path = btrim(relative_path, E' \t\n\r\f\x0B')
@@ -333,13 +416,16 @@ CREATE TABLE lab.breeder_pair (
     notes           text,
     created_at      timestamptz NOT NULL DEFAULT now(),
     created_by      uuid REFERENCES lab.person(person_id),
-    -- The subject_id rule: a code with a stray space is a second pair that
+    -- As for a subject id: a code with a stray space is a second pair that
     -- looks the same.
     CONSTRAINT breeder_pair_code_ck CHECK (pair_code <> '' AND pair_code = btrim(pair_code)),
     CONSTRAINT breeder_pair_parents_distinct_ck CHECK (
         dam_subject_id IS NULL OR sire_subject_id IS NULL OR dam_subject_id <> sire_subject_id),
     CONSTRAINT breeder_pair_dates_ck CHECK (
-        retired_on IS NULL OR arrived_on IS NULL OR retired_on >= arrived_on)
+        retired_on IS NULL OR arrived_on IS NULL OR retired_on >= arrived_on),
+    CONSTRAINT breeder_pair_time_range_ck CHECK (
+        lab.fn_date_in_range(arrived_on) AND lab.fn_date_in_range(retired_on)
+        AND lab.fn_time_in_range(created_at))
 );
 
 -- A litter of a pair. n_pups is the count the breeding record gives, which
@@ -362,7 +448,10 @@ CREATE TABLE lab.litter (
     CONSTRAINT litter_id_ck CHECK (litter_id <> '' AND litter_id = btrim(litter_id)),
     CONSTRAINT litter_number_ck CHECK (litter_number IS NULL OR litter_number > 0),
     CONSTRAINT litter_n_pups_ck CHECK (n_pups IS NULL OR n_pups >= 0),
-    CONSTRAINT uq_litter_pair_number UNIQUE (pair_code, litter_number)
+    CONSTRAINT uq_litter_pair_number UNIQUE (pair_code, litter_number),
+    CONSTRAINT litter_time_range_ck CHECK (
+        lab.fn_date_in_range(born_on) AND lab.fn_date_in_range(scheduled_wean_on)
+        AND lab.fn_time_in_range(created_at))
 );
 
 -- An IACUC protocol, keyed by its code ('R-JUN-22-31'). The animals on it
@@ -380,7 +469,10 @@ CREATE TABLE lab.protocol (
     created_by  uuid REFERENCES lab.person(person_id),
     CONSTRAINT protocol_code_ck CHECK (code <> '' AND code = btrim(code)),
     CONSTRAINT protocol_dates_ck CHECK (
-        expires_on IS NULL OR approved_on IS NULL OR expires_on >= approved_on)
+        expires_on IS NULL OR approved_on IS NULL OR expires_on >= approved_on),
+    CONSTRAINT protocol_time_range_ck CHECK (
+        lab.fn_date_in_range(approved_on) AND lab.fn_date_in_range(expires_on)
+        AND lab.fn_time_in_range(created_at))
 );
 
 -- How many animals of one species a protocol is approved for, as the
@@ -396,7 +488,9 @@ CREATE TABLE lab.protocol_species_limit (
     created_at    timestamptz NOT NULL DEFAULT now(),
     created_by    uuid REFERENCES lab.person(person_id),
     PRIMARY KEY (protocol_code, species_code),
-    CONSTRAINT protocol_species_limit_n_ck CHECK (approved_n >= 0)
+    CONSTRAINT protocol_species_limit_n_ck CHECK (approved_n >= 0),
+    CONSTRAINT protocol_species_limit_time_range_ck CHECK (
+        lab.fn_time_in_range(created_at))
 );
 
 -- Which protocol a subject is on, from when: an append-only log, one row per
@@ -432,7 +526,9 @@ CREATE TABLE lab.protocol_assignment (
     assigned_at    timestamptz NOT NULL DEFAULT now(),
     assigned_by    uuid REFERENCES lab.person(person_id),
     assigned_login text,
-    CONSTRAINT protocol_assignment_attributes_object_ck CHECK (jsonb_typeof(attributes) = 'object')
+    CONSTRAINT protocol_assignment_attributes_object_ck CHECK (jsonb_typeof(attributes) = 'object'),
+    CONSTRAINT protocol_assignment_time_range_ck CHECK (
+        lab.fn_date_in_range(assigned_on))
 );
 
 -- The withdrawal of an assignment entered in error -- a wrong animal, a
@@ -505,7 +601,9 @@ CREATE TABLE lab.event (
     -- command ("tuple to be updated was already modified..."). NO ACTION is
     -- checked at end of statement, by which point both sides are consistent.
     CONSTRAINT event_session_subject_fk FOREIGN KEY (session_id, subject_id)
-        REFERENCES lab.session(session_id, subject_id)
+        REFERENCES lab.session(session_id, subject_id),
+    CONSTRAINT event_time_range_ck CHECK (
+        lab.fn_time_in_range(occurred_at) AND lab.fn_time_in_range(recorded_at))
 );
 -- Linear correction history: each row corrected by at most one successor.
 CREATE UNIQUE INDEX uq_event_supersedes
@@ -649,7 +747,9 @@ CREATE TABLE lab.analysis_event (
     CONSTRAINT analysis_running_unfinished_ck CHECK (
         status IS DISTINCT FROM 'running' OR finished_at IS NULL),
     FOREIGN KEY (event_id, event_type)
-        REFERENCES lab.event(event_id, event_type)
+        REFERENCES lab.event(event_id, event_type),
+    CONSTRAINT analysis_event_time_range_ck CHECK (
+        lab.fn_time_in_range(started_at) AND lab.fn_time_in_range(finished_at))
 );
 
 -- ---------------------------------------------------------------------------
@@ -722,7 +822,9 @@ CREATE TABLE lab.artifact (
         AND relative_path !~ '/$'
         AND relative_path !~ '[^\x20-\x7e]'
         AND relative_path !~ '[. ](/|$)'
-        AND relative_path !~ '[<>:"|?*]')
+        AND relative_path !~ '[<>:"|?*]'),
+    CONSTRAINT artifact_time_range_ck CHECK (
+        lab.fn_time_in_range(created_at))
 );
 CREATE UNIQUE INDEX uq_artifact_supersedes
     ON lab.artifact (supersedes) WHERE supersedes IS NOT NULL;
@@ -736,10 +838,18 @@ CREATE UNIQUE INDEX uq_artifact_file_original
     ON lab.artifact (storage_root_id, relative_path, checksum)
     WHERE supersedes IS NULL;
 
+-- An edge can be added to an event at any later time and by any member, so
+-- each says who added it and when, from the database whatever the client sends
+-- (trg_event_input_stamp_login): recorded_login is the login, recorded_at the
+-- database's clock. On a correction's copy of an edge they are the
+-- correction's. An event that a correction has replaced takes no new edge
+-- (trg_event_input_acyclic).
 CREATE TABLE lab.event_input (
-    event_id    uuid NOT NULL REFERENCES lab.event(event_id),
-    artifact_id uuid NOT NULL REFERENCES lab.artifact(artifact_id),
-    role        text,
+    event_id       uuid NOT NULL REFERENCES lab.event(event_id),
+    artifact_id    uuid NOT NULL REFERENCES lab.artifact(artifact_id),
+    role           text,
+    recorded_login text,
+    recorded_at    timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (event_id, artifact_id)
 );
 
@@ -757,7 +867,9 @@ CREATE TABLE lab.artifact_verification (
     CONSTRAINT verification_mismatch_ck CHECK (
         status <> 'mismatch' OR observed_checksum IS NOT NULL),
     CONSTRAINT verification_checksum_format_ck CHECK (
-        observed_checksum IS NULL OR observed_checksum ~ '^[0-9a-f]+$')
+        observed_checksum IS NULL OR observed_checksum ~ '^[0-9a-f]+$'),
+    CONSTRAINT artifact_verification_time_range_ck CHECK (
+        lab.fn_time_in_range(verified_at))
 );
 
 -- Repeats of a check's result. A file checked every week is found, almost
@@ -789,7 +901,9 @@ CREATE TABLE lab.artifact_verification_repeat (
     last_verified_at    timestamptz NOT NULL,
     last_verified_by    uuid REFERENCES lab.person(person_id),
     -- Login that made the latest repeat (trg_verification_repeat_guard).
-    last_verified_login text
+    last_verified_login text,
+    CONSTRAINT artifact_verification_repeat_time_range_ck CHECK (
+        lab.fn_time_in_range(last_verified_at))
 );
 
 -- ---------------------------------------------------------------------------
@@ -818,7 +932,9 @@ CREATE TABLE lab.retraction (
             (entity_kind = 'event')    = (event_id IS NOT NULL)
         AND (entity_kind = 'artifact') = (artifact_id IS NOT NULL)),
     -- A retraction with no stated reason is indistinguishable from data loss.
-    CONSTRAINT retraction_reason_ck CHECK (btrim(reason) <> '')
+    CONSTRAINT retraction_reason_ck CHECK (btrim(reason) <> ''),
+    CONSTRAINT retraction_time_range_ck CHECK (
+        lab.fn_time_in_range(retracted_at))
 );
 -- A row is retracted at most once.
 CREATE UNIQUE INDEX uq_retraction_event
@@ -873,7 +989,9 @@ CREATE TABLE lab.artifact_disposition (
             ELSE true
         END),
     CONSTRAINT disposition_not_self_ck CHECK (successor_artifact_id <> artifact_id),
-    CONSTRAINT disposition_attributes_object_ck CHECK (jsonb_typeof(attributes) = 'object')
+    CONSTRAINT disposition_attributes_object_ck CHECK (jsonb_typeof(attributes) = 'object'),
+    CONSTRAINT artifact_disposition_time_range_ck CHECK (
+        lab.fn_time_in_range(occurred_at) AND lab.fn_time_in_range(recorded_at))
 );
 
 -- ---------------------------------------------------------------------------
@@ -901,7 +1019,9 @@ CREATE TABLE lab.artifact_copy (
     note               text,
     -- Login that inserted the row (trg_artifact_copy_stamp_login).
     recorded_login     text,
-    CONSTRAINT artifact_copy_not_self_ck CHECK (source_artifact_id <> artifact_id)
+    CONSTRAINT artifact_copy_not_self_ck CHECK (source_artifact_id <> artifact_id),
+    CONSTRAINT artifact_copy_time_range_ck CHECK (
+        lab.fn_time_in_range(recorded_at))
 );
 
 -- ---------------------------------------------------------------------------
@@ -952,7 +1072,9 @@ CREATE TABLE lab.tag_namespace (
     CONSTRAINT tag_namespace_cardinality_ck CHECK (cardinality IN ('single','multi')),
     CONSTRAINT tag_namespace_applies_to_ck CHECK (
         applies_to <@ ARRAY['event','artifact','subject','session','project']
-        AND cardinality(applies_to) > 0)
+        AND cardinality(applies_to) > 0),
+    CONSTRAINT tag_namespace_time_range_ck CHECK (
+        lab.fn_time_in_range(created_at))
 );
 
 -- One row per known tag. trg_tag_normalize canonicalises `tag` and fills
@@ -969,7 +1091,9 @@ CREATE TABLE lab.tag (
     created_by  uuid REFERENCES lab.person(person_id),
     CONSTRAINT tag_value_ck CHECK (value ~ '^[a-z0-9][a-z0-9_.-]{0,63}$'),
     CONSTRAINT tag_parts_ck CHECK (tag = namespace || ':' || value),
-    CONSTRAINT uq_tag_namespace_value UNIQUE (namespace, value)
+    CONSTRAINT uq_tag_namespace_value UNIQUE (namespace, value),
+    CONSTRAINT tag_time_range_ck CHECK (
+        lab.fn_time_in_range(retired_at) AND lab.fn_time_in_range(created_at))
 );
 
 -- The assignment log: one row per tag put on ('add') or taken off ('remove')
@@ -1007,7 +1131,9 @@ CREATE TABLE lab.tag_assignment (
         AND (entity_kind = 'artifact') = (artifact_id IS NOT NULL)
         AND (entity_kind = 'subject')  = (subject_id IS NOT NULL)
         AND (entity_kind = 'session')  = (session_id IS NOT NULL)
-        AND (entity_kind = 'project')  = (project_id IS NOT NULL))
+        AND (entity_kind = 'project')  = (project_id IS NOT NULL)),
+    CONSTRAINT tag_assignment_time_range_ck CHECK (
+        lab.fn_time_in_range(applied_at))
 );
 
 -- ---------------------------------------------------------------------------
@@ -1057,7 +1183,9 @@ CREATE TABLE lab.variable (
     CONSTRAINT variable_value_type_ck CHECK (value_type IN ('number','text')),
     CONSTRAINT variable_applies_to_ck CHECK (
         applies_to <@ ARRAY['event','artifact','subject','session','project']
-        AND cardinality(applies_to) > 0)
+        AND cardinality(applies_to) > 0),
+    CONSTRAINT variable_time_range_ck CHECK (
+        lab.fn_time_in_range(retired_at) AND lab.fn_time_in_range(created_at))
 );
 
 -- The value log: one row per value set ('set') or cleared ('unset') on an
@@ -1103,7 +1231,9 @@ CREATE TABLE lab.variable_value (
     CONSTRAINT variable_value_number_ck CHECK (
         value_num IS NULL
         OR value_num NOT IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)),
-    CONSTRAINT variable_value_text_ck CHECK (value_text IS NULL OR btrim(value_text) <> '')
+    CONSTRAINT variable_value_text_ck CHECK (value_text IS NULL OR btrim(value_text) <> ''),
+    CONSTRAINT variable_value_time_range_ck CHECK (
+        lab.fn_time_in_range(set_at))
 );
 
 -- ---------------------------------------------------------------------------
@@ -1146,7 +1276,9 @@ CREATE TABLE lab.form (
     created_by  uuid REFERENCES lab.person(person_id),
     CONSTRAINT form_name_ck CHECK (
         name ~ '^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$' AND length(name) <= 63),
-    CONSTRAINT form_label_ck CHECK (btrim(label) <> '')
+    CONSTRAINT form_label_ck CHECK (btrim(label) <> ''),
+    CONSTRAINT form_time_range_ck CHECK (
+        lab.fn_time_in_range(retired_at) AND lab.fn_time_in_range(created_at))
 );
 
 -- The template's content, one row per published version, append-only.
@@ -1163,7 +1295,9 @@ CREATE TABLE lab.form_version (
     created_by    uuid REFERENCES lab.person(person_id),
     created_login text,
     PRIMARY KEY (form_name, version),
-    CONSTRAINT form_version_definition_ck CHECK (jsonb_typeof(definition) = 'object')
+    CONSTRAINT form_version_definition_ck CHECK (jsonb_typeof(definition) = 'object'),
+    CONSTRAINT form_version_time_range_ck CHECK (
+        lab.fn_time_in_range(created_at))
 );
 
 -- A template in use for one subject in one project. Mutable (form_version,
@@ -1184,7 +1318,9 @@ CREATE TABLE lab.subject_form (
     created_by      uuid REFERENCES lab.person(person_id),
     UNIQUE (subject_id, project_id, form_name),
     UNIQUE (subject_form_id, form_name),     -- FK target for lab.observation_event
-    FOREIGN KEY (form_name, form_version) REFERENCES lab.form_version(form_name, version)
+    FOREIGN KEY (form_name, form_version) REFERENCES lab.form_version(form_name, version),
+    CONSTRAINT subject_form_time_range_ck CHECK (
+        lab.fn_time_in_range(retired_at) AND lab.fn_time_in_range(created_at))
 );
 
 -- Detail row of an 'observation' event: one entry on a subject form. The
@@ -1334,7 +1470,9 @@ CREATE TABLE lab.scan_directory (
         AND relative_path !~ '/$'
         AND relative_path !~ '[^\x20-\x7e]'
         AND relative_path !~ '[. ](/|$)'
-        AND relative_path !~ '[<>:"|?*]')
+        AND relative_path !~ '[<>:"|?*]'),
+    CONSTRAINT scan_directory_time_range_ck CHECK (
+        lab.fn_time_in_range(created_at))
 );
 -- One directory, one row, among those that are searched. lower(): an SMB
 -- share does not distinguish 'Data' from 'data', and neither may the list.
@@ -1375,7 +1513,9 @@ CREATE TABLE lab.scan_run (
     CONSTRAINT scan_run_command_ck CHECK (command IN ('run', 'apply')),
     CONSTRAINT scan_run_mode_ck CHECK (mode IN ('report', 'register')),
     CONSTRAINT scan_run_due_ck CHECK (
-        due_at IS NULL OR (command = 'run' AND due_at <= started_at))
+        due_at IS NULL OR (command = 'run' AND due_at <= started_at)),
+    CONSTRAINT scan_run_time_range_ck CHECK (
+        lab.fn_time_in_range(due_at))
 );
 
 -- One row when a run ends; at most one per run.
@@ -1855,7 +1995,8 @@ CREATE TRIGGER trg_artifact_fill_subject
 -- It also takes the lock per corrected row that trg_retraction_policy takes
 -- (key 'lab.supersedes:event:<id>'), held to the end of the transaction, so
 -- that a retraction of the row cannot pass its "not superseded" check while
--- this correction is uncommitted (see lab.fn_retraction_policy). No other
+-- this correction is uncommitted (see lab.fn_retraction_policy), nor a value,
+-- a tag or an input edge be written to it (lab.fn_require_in_force). No other
 -- lock is held by an event insert at this point.
 CREATE OR REPLACE FUNCTION lab.fn_supersede_same_type() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -2206,6 +2347,51 @@ CREATE TRIGGER trg_verification_repeat_no_truncate
     BEFORE TRUNCATE ON lab.artifact_verification_repeat
     FOR EACH STATEMENT EXECUTE FUNCTION lab.fn_verification_repeat_guard();
 
+-- What is written about a version of an event or artifact belongs to the
+-- version in force. A correction takes over the values, tags and input edges
+-- of the row it replaces when it is written; one added to the old row after
+-- that would be stored and never read again, so it is refused:
+--     <kind> <id> was corrected by <successor>: <p_what>
+-- (SQLSTATE 23514; clients rely on that beginning). Called with p_kind 'event'
+-- or 'artifact' by trg_variable_value_policy, trg_tag_assignment_policy,
+-- lab.fn_tag and trg_event_input_acyclic. A retracted row is not refused: it
+-- has no successor that would be read in its place.
+--
+-- The lock is the one a correction of the row holds to the end of its
+-- transaction (trg_event_supersede_same_type, trg_artifact_acyclic), taken
+-- shared here: two writes to one row do not wait for each other, and a write
+-- is either committed before the correction's insert returns, so that a
+-- correction that reads the old row after its insert carries it, or refused
+-- after the correction commits. Callers take it before any other lock that a
+-- correction may ask for while it holds this one (the provenance lock, the
+-- rows of a new tag), or the two would wait for each other.
+CREATE OR REPLACE FUNCTION lab.fn_require_in_force(p_kind text, p_id uuid, p_what text, p_hint text)
+RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_next uuid;
+BEGIN
+    IF p_id IS NULL THEN
+        RETURN;         -- the NOT NULL constraint reports it
+    END IF;
+    PERFORM lab.fn_require_read_committed();
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+        concat_ws(':', 'lab.supersedes', p_kind, p_id), 0));
+    IF p_kind = 'event' THEN
+        SELECT s.event_id INTO v_next FROM lab.event s WHERE s.supersedes = p_id;
+    ELSIF p_kind = 'artifact' THEN
+        SELECT s.artifact_id INTO v_next FROM lab.artifact s WHERE s.supersedes = p_id;
+    ELSE
+        RAISE EXCEPTION 'lab.fn_require_in_force is not defined for %', p_kind;
+    END IF;
+    IF v_next IS NOT NULL THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'check_violation',
+            MESSAGE = format('%s %s was corrected by %s: %s', p_kind, p_id, v_next, p_what),
+            HINT    = p_hint;
+    END IF;
+END;
+$$;
+
 -- The provenance graph must stay acyclic. An event that consumes an artifact
 -- derived from its own output (most simply, the artifact it produced) makes
 -- fn_artifact_lineage walk the loop to its depth cap and report a long,
@@ -2232,13 +2418,20 @@ CREATE TRIGGER trg_verification_repeat_no_truncate
 -- a loop. Edges and corrections are written in short transactions (one event
 -- and its inputs, or one correction and its files).
 --
--- An artifact correction then takes the lock per corrected row that
--- trg_retraction_policy takes (key 'lab.supersedes:artifact:<id>'), so that
--- a retraction of the row cannot pass its "not superseded" check while the
--- correction is uncommitted (see lab.fn_retraction_policy). The order is
--- always: an event correction's row lock, this provenance lock, an artifact
--- correction's row lock, the file lock of trg_artifact_unique_active (which
--- fires after this trigger: BEFORE triggers fire in name order). A
+-- An edge is refused on an event that a correction has replaced
+-- (lab.fn_require_in_force): lineage reads the inputs of the current version
+-- only, so the edge would never be read. That takes the event's row lock,
+-- shared, and takes it before the provenance lock: a correction holds the row
+-- lock when it copies its edges, which asks for the provenance lock.
+--
+-- An artifact correction takes, after the provenance lock, the lock per
+-- corrected row that trg_retraction_policy takes (key
+-- 'lab.supersedes:artifact:<id>'), so that a retraction of the row cannot pass
+-- its "not superseded" check while the correction is uncommitted (see
+-- lab.fn_retraction_policy). The order is always: the event's row lock (a
+-- correction of it, or shared an edge added to it), this provenance lock, an
+-- artifact correction's row lock, the file lock of trg_artifact_unique_active
+-- (which fires after this trigger: BEFORE triggers fire in name order). A
 -- retraction takes its row lock and nothing after it, so a correction and a
 -- retraction never wait for each other in a circle.
 CREATE OR REPLACE FUNCTION lab.fn_forbid_provenance_cycle() RETURNS trigger
@@ -2269,6 +2462,9 @@ BEGIN
         RETURN NEW;
     END IF;
 
+    PERFORM lab.fn_require_in_force('event', NEW.event_id,
+        'an input cannot be added to the version it replaced',
+        'Add it to the current version (lab.fn_event_current).');
     PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended('lab.event_input', 0));
     IF EXISTS (SELECT 1 FROM lab.fn_artifact_lineage(NEW.artifact_id, 'up', false) l
@@ -2428,7 +2624,9 @@ CREATE TRIGGER trg_tag_namespace_guard
 --   * an entity kind outside the namespace's applies_to;
 --   * 'add' of a tag already current on the entity, 'remove' of one that is
 --     not, and any 'remove' in an immutable namespace;
---   * 'add' in a single-valued namespace while another of its tags is current.
+--   * 'add' in a single-valued namespace while another of its tags is current;
+--   * any row on an event or artifact that a correction has replaced
+--     (lab.fn_require_in_force): the row in force would not have it.
 -- The trigger name sorts after trg_tag_assignment_normalize, so it sees the
 -- canonical tag. A row whose entity columns do not match its entity_kind, or
 -- whose op is invalid, is passed through for the CHECKs to reject.
@@ -2467,6 +2665,13 @@ BEGIN
     IF v_eid IS NULL OR NEW.op IS NULL OR NEW.op NOT IN ('add', 'remove') THEN
         NEW.assignment_id := nextval(pg_get_serial_sequence('lab.tag_assignment', 'assignment_id'));
         RETURN NEW;
+    END IF;
+
+    IF NEW.entity_kind IN ('event', 'artifact') THEN
+        PERFORM lab.fn_require_in_force(NEW.entity_kind, v_eid::uuid,
+            format('tag %s cannot be changed on the version it replaced', NEW.tag),
+            format('Change the tags of the current version (lab.fn_%s_current).',
+                   NEW.entity_kind));
     END IF;
 
     -- One writer at a time per (entity, namespace); every check below then
@@ -2605,10 +2810,13 @@ CREATE TRIGGER trg_artifact_matches_event
 -- a carried-forward value must keep the set_by it was carried with, NULL
 -- included.
 --
--- Two tables that are not person-attributed logs are stamped here too:
--- lab.scan_directory, a mutable table whose INSERT lab.row_history does not
--- record (created_login, and created_by defaulted as above), and
--- lab.scan_run (run_login; a run names no person).
+-- Tables that are not person-attributed logs are stamped here too:
+-- lab.subject, lab.session and lab.scan_directory, mutable tables whose INSERT
+-- lab.row_history does not record (created_login, and created_by defaulted as
+-- above); lab.event_input, whose edges can be added to an event long after it
+-- was recorded (recorded_login, and recorded_at from the database's clock;
+-- an edge names no person); and lab.scan_run (run_login; a run names no
+-- person).
 CREATE OR REPLACE FUNCTION lab.fn_stamp_login() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -2638,7 +2846,10 @@ BEGIN
     ELSIF TG_TABLE_NAME = 'form_version' THEN
         NEW.created_login := session_user;
         NEW.created_by := coalesce(NEW.created_by, lab.fn_current_person());
-    ELSIF TG_TABLE_NAME = 'scan_directory' THEN
+    ELSIF TG_TABLE_NAME = 'event_input' THEN
+        NEW.recorded_login := session_user;
+        NEW.recorded_at := now();
+    ELSIF TG_TABLE_NAME IN ('subject', 'session', 'scan_directory') THEN
         NEW.created_login := session_user;
         NEW.created_by := coalesce(NEW.created_by, lab.fn_current_person());
     ELSIF TG_TABLE_NAME = 'scan_run' THEN
@@ -2696,6 +2907,18 @@ CREATE TRIGGER trg_scan_directory_stamp_login
     BEFORE INSERT ON lab.scan_directory
     FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
 
+CREATE TRIGGER trg_event_input_stamp_login
+    BEFORE INSERT ON lab.event_input
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
+CREATE TRIGGER trg_subject_stamp_login
+    BEFORE INSERT ON lab.subject
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
+CREATE TRIGGER trg_session_stamp_login
+    BEFORE INSERT ON lab.session
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
 CREATE TRIGGER trg_scan_run_stamp_login
     BEFORE INSERT ON lab.scan_run
     FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
@@ -2707,6 +2930,28 @@ CREATE TRIGGER trg_protocol_assignment_stamp_login
 CREATE TRIGGER trg_protocol_assignment_withdrawal_stamp_login
     BEFORE INSERT ON lab.protocol_assignment_withdrawal
     FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
+-- The login that added a subject or a session is a fact about the insert, so
+-- no edit of the row changes it, whoever makes it (lab.scan_directory's is
+-- held by trg_scan_directory_policy).
+CREATE OR REPLACE FUNCTION lab.fn_created_login_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF NEW.created_login IS DISTINCT FROM OLD.created_login THEN
+        RAISE EXCEPTION '%.%: created_login is set by the database and never changes',
+            TG_TABLE_SCHEMA, TG_TABLE_NAME;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_subject_created_login_guard
+    BEFORE UPDATE OF created_login ON lab.subject
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_created_login_guard();
+
+CREATE TRIGGER trg_session_created_login_guard
+    BEFORE UPDATE OF created_login ON lab.session
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_created_login_guard();
 
 -- subject_id is the natural key every append-only table refers to, so only a
 -- role that may run lab.fn_rename_subject may change it. Without this, any
@@ -2927,7 +3172,6 @@ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_var  lab.variable%ROWTYPE;
     v_eid  text;
-    v_next text;
     v_problem text;
 BEGIN
     NEW.variable := lab.fn_canonical_variable(NEW.variable);
@@ -2960,32 +3204,13 @@ BEGIN
 
     -- A value belongs to the version in force. A correction copies the
     -- values of the row it replaces onto the new row when it is inserted
-    -- (trg_event_carry_variables / trg_artifact_carry_variables); one written
-    -- to the old row after that would be stored and never read again, so it
-    -- is refused. The lock is the one a correction of the row holds to the
-    -- end of its transaction (taken shared here: two values at once do not
-    -- wait for each other), so a value is either written before the
-    -- correction copies it or refused after the correction commits.
+    -- (trg_event_carry_variables / trg_artifact_carry_variables), so a value
+    -- is either written before the correction copies it or refused after the
+    -- correction commits.
     IF NEW.entity_kind IN ('event', 'artifact') THEN
-        PERFORM lab.fn_require_read_committed();
-        PERFORM pg_advisory_xact_lock_shared(hashtextextended(
-            concat_ws(':', 'lab.supersedes', NEW.entity_kind, v_eid), 0));
-        IF NEW.entity_kind = 'event' THEN
-            SELECT s.event_id::text INTO v_next FROM lab.event s
-            WHERE s.supersedes = NEW.event_id;
-        ELSE
-            SELECT s.artifact_id::text INTO v_next FROM lab.artifact s
-            WHERE s.supersedes = NEW.artifact_id;
-        END IF;
-        IF v_next IS NOT NULL THEN
-            RAISE EXCEPTION USING
-                ERRCODE = 'check_violation',
-                MESSAGE = format('%s %s was corrected by %s: variable %s cannot be changed on '
-                                 'the version it replaced', NEW.entity_kind, v_eid, v_next,
-                                 NEW.variable),
-                HINT    = format('Set it on the current version (lab.fn_%s_current).',
-                                 NEW.entity_kind);
-        END IF;
+        PERFORM lab.fn_require_in_force(NEW.entity_kind, v_eid::uuid,
+            format('variable %s cannot be changed on the version it replaced', NEW.variable),
+            format('Set it on the current version (lab.fn_%s_current).', NEW.entity_kind));
     END IF;
 
     PERFORM lab.fn_require_read_committed();
@@ -3903,6 +4128,7 @@ $$;
 -- like every trigger function's, and every lab object is schema-qualified.
 CREATE OR REPLACE FUNCTION lab.fn_rename_subject(p_old text, p_new text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_other text;
 BEGIN
     IF p_old IS NULL OR p_new IS NULL OR btrim(p_new) = '' THEN
         RAISE EXCEPTION 'both the old and the new subject id are required';
@@ -3910,12 +4136,27 @@ BEGIN
     IF p_new <> btrim(p_new) THEN
         RAISE EXCEPTION 'new subject id % has leading/trailing whitespace', p_new;
     END IF;
+    IF p_new ~ '[^\x20-\x7e]' THEN
+        RAISE EXCEPTION 'new subject id % has a character outside printable ASCII (space to ~)',
+            to_json(p_new);
+    END IF;
     IF NOT EXISTS (SELECT 1 FROM lab.subject WHERE subject_id = p_old) THEN
         RAISE EXCEPTION 'subject % does not exist', p_old;
     END IF;
     IF EXISTS (SELECT 1 FROM lab.subject WHERE subject_id = p_new) THEN
         RAISE EXCEPTION
           'subject % already exists; merging two subjects is not a rename', p_new;
+    END IF;
+    -- Another subject's id in other case (uq_subject_id_nocase). The subject's
+    -- own is no obstacle: a rename may change nothing but the case.
+    SELECT s.subject_id INTO v_other FROM lab.subject s
+    WHERE translate(s.subject_id, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+        = translate(p_new, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+      AND s.subject_id <> p_old;
+    IF v_other IS NOT NULL THEN
+        RAISE EXCEPTION
+          'subject % already exists, and % differs from it only in upper and lower case; '
+          'merging two subjects is not a rename', v_other, p_new;
     END IF;
 
     -- is_local => true: scoped to this transaction, reset automatically.
@@ -4861,8 +5102,10 @@ $$;
 -- for 'add' registered first if it is new to an open namespace. An 'add' in a
 -- mutable single-valued namespace replaces the current value: the 'remove' of
 -- the old tag and the 'add' of the new one are two log rows written by this
--- one call. Everything else -- duplicates, immutable namespaces, applies_to --
--- is left to trg_tag_assignment_policy, so a raw INSERT behaves the same.
+-- one call. An event or artifact that a correction has replaced takes no
+-- change (lab.fn_require_in_force). Everything else -- duplicates, immutable
+-- namespaces, applies_to -- is left to trg_tag_assignment_policy, so a raw
+-- INSERT behaves the same.
 -- Returns the assignment_id of the row for p_tag.
 CREATE OR REPLACE FUNCTION lab.fn_tag(
     p_kind text,
@@ -4895,6 +5138,15 @@ BEGIN
         v_uuid := p_id::uuid;
     END IF;
     v_id := coalesce(v_uuid::text, p_id);
+
+    -- As trg_tag_assignment_policy does, and before anything is locked or
+    -- registered here: a correction that waits for a tag this call has just
+    -- registered must not be what this call is waiting for.
+    IF p_kind IN ('event', 'artifact') THEN
+        PERFORM lab.fn_require_in_force(p_kind, v_uuid,
+            format('tag %s cannot be changed on the version it replaced', v_tag),
+            format('Change the tags of the current version (lab.fn_%s_current).', p_kind));
+    END IF;
 
     IF p_op = 'add' THEN
         v_tag := lab.fn_register_tag(v_tag, NULL, p_by);
@@ -6404,7 +6656,9 @@ $$;
 --   * Values that break the rules of the form version (lab.fn_observation_problems),
 --     a blank session label, or a note or session label a spreadsheet would
 --     run as a formula (lab.fn_formula_problem), raise SQLSTATE CLB02 with the
---     problems as a JSON list [{field, problem}] in DETAIL.
+--     problems as a JSON list [{field, problem}] in DETAIL. So does an
+--     occurred_at that is not finite or outside lab.fn_time_in_range, alone
+--     and before anything else is looked at (no such entry can be stored).
 --   * Otherwise the event, its detail row and its values are written and the
 --     result is 'inserted'.
 -- p_values is {variable: text as typed}; p_note is the entry's note, stored
@@ -6474,6 +6728,17 @@ BEGIN
     END IF;
     IF p_attributes IS NOT NULL AND jsonb_typeof(p_attributes) <> 'object' THEN
         RAISE EXCEPTION 'the attributes must be a JSON object';
+    END IF;
+    -- Before the digest, which writes the time with to_char: that is NULL for
+    -- an infinity, so two different records would have one digest.
+    IF NOT lab.fn_time_in_range(p_occurred_at) THEN
+        v_problems := format('must lie from 1990-01-01 up to 2200-01-01 UTC (got %s)',
+                             p_occurred_at);
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB02',
+            MESSAGE = format('the entry cannot be stored: occurred_at: %s', v_problems),
+            DETAIL  = jsonb_build_array(jsonb_build_object(
+                          'field', 'occurred_at', 'problem', v_problems))::text;
     END IF;
     PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
@@ -6731,7 +6996,8 @@ $$;
 --
 -- Errors it raises itself, the reason being the message: CLB01 the id is
 -- another record's; CLB02 the record is not valid, DETAIL a JSON array of
--- {"field", "problem"} (a time without its offset, a fraction in a
+-- {"field", "problem"} (a time without its offset or outside
+-- lab.fn_time_in_range, a fraction in a
 -- whole-number column, a member that is not one of the lists above, a
 -- reserved attributes key, a duplicate input or output: all of them reported
 -- together, before anything is locked or written); CLB04 an output's file is
@@ -6747,8 +7013,9 @@ $$;
 --
 -- Locks, always in this order, so two senders cannot wait for each other in a
 -- circle (and the writers that take the triggers' locks one at a time never
--- hold one while waiting for these): the event's id; the provenance lock of
--- trg_event_input_acyclic (when there are inputs); then the file locks of
+-- hold one while waiting for these): the event's id; when there are inputs,
+-- the event's row lock ('lab.supersedes:event:<id>', shared) and the
+-- provenance lock, in the order trg_event_input_acyclic takes them; then the file locks of
 -- trg_artifact_unique_active and trg_artifact_disposition_policy for every
 -- file the record names, sorted by key. The triggers take the same locks again
 -- as they fire, which costs nothing. The order holds between calls of this
@@ -6766,7 +7033,8 @@ $$;
 -- column takes (text, a whole number or number as text exactly as given, a
 -- uuid in lower case, a time as given, an object as it is), o_problem why it
 -- cannot be. A time must state its offset (the session's zone would otherwise
--- decide what it means); a whole-number column refuses a fraction, never
+-- decide what it means) and lie in the range the columns take
+-- (lab.fn_time_in_range); a whole-number column refuses a fraction, never
 -- rounds.
 CREATE OR REPLACE FUNCTION lab.fn_record_value_check(
     p_kind text, p_value jsonb, OUT o_value jsonb, OUT o_problem text
@@ -6817,8 +7085,12 @@ BEGIN
                 o_problem := 'must be a date and time that states its offset from UTC, '
                              'e.g. 2026-11-14T09:30:00-05:00';
             ELSE
-                PERFORM v_text::timestamptz;
-                o_value := p_value;
+                IF lab.fn_time_in_range(v_text::timestamptz) THEN
+                    o_value := p_value;
+                ELSE
+                    o_problem := format('must lie from 1990-01-01 up to 2200-01-01 UTC (got %s)',
+                                        v_text);
+                END IF;
             END IF;
         ELSE
             RAISE EXCEPTION 'lab.fn_record_value_check: unknown kind %', p_kind;
@@ -7155,6 +7427,8 @@ BEGIN
     -- ---- locks: provenance, then every file the record names, by key ------
     IF jsonb_array_length(v_ins) > 0 THEN
         PERFORM lab.fn_require_read_committed();
+        PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+            concat_ws(':', 'lab.supersedes', 'event', v_id), 0));
         PERFORM pg_advisory_xact_lock(hashtextextended('lab.event_input', 0));
     END IF;
     FOR v_i IN 0 .. v_n - 1 LOOP
@@ -8020,9 +8294,13 @@ BEGIN
     IF v_bad IS NOT NULL THEN
         RAISE EXCEPTION 'the pups cannot be registered: %', v_bad;
     END IF;
-    SELECT string_agg(id, ', ' ORDER BY id) INTO v_bad
-    FROM (SELECT pup ->> 'subject_id' AS id FROM jsonb_array_elements(p_pups) AS a(pup)
-          GROUP BY 1 HAVING count(*) > 1) x;
+    -- an id is one id whatever the case of its letters (uq_subject_id_nocase)
+    SELECT string_agg(ids, ', ' ORDER BY ids) INTO v_bad
+    FROM (SELECT string_agg(DISTINCT pup ->> 'subject_id', ' = ') AS ids
+          FROM jsonb_array_elements(p_pups) AS a(pup)
+          GROUP BY translate(pup ->> 'subject_id', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                             'abcdefghijklmnopqrstuvwxyz')
+          HAVING count(*) > 1) x;
     IF v_bad IS NOT NULL THEN
         RAISE EXCEPTION 'the pups cannot be registered: named more than once: %', v_bad;
     END IF;
@@ -8054,7 +8332,10 @@ BEGIN
 
     SELECT string_agg(s.subject_id, ', ' ORDER BY s.subject_id) INTO v_bad
     FROM lab.subject s
-    WHERE s.subject_id IN (SELECT pup ->> 'subject_id' FROM jsonb_array_elements(p_pups) AS a(pup));
+    WHERE translate(s.subject_id, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+          IN (SELECT translate(pup ->> 'subject_id', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                               'abcdefghijklmnopqrstuvwxyz')
+              FROM jsonb_array_elements(p_pups) AS a(pup));
     IF v_bad IS NOT NULL THEN
         RAISE EXCEPTION 'the pups cannot be registered: in the database already: %', v_bad;
     END IF;

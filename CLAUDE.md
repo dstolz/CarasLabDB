@@ -578,7 +578,7 @@ records:
   and is told `existing`, never a key violation); another digest is `CLB01`.
   Value problems are `CLB02` (DETAIL a JSON array of `{field, problem}`, all
   reported together, before anything is locked or written): a time without
-  its offset, a fraction in a whole-number column, a member that is not in
+  its offset or outside 1990-2200, a fraction in a whole-number column, a member that is not in
   the fixed lists, a reserved `attributes` key, a duplicate input or output.
   A file only withdrawn rows describe is `CLB04`, never reused. The three
   messages begin exactly `the record cannot be stored: `, `event <uuid> is in
@@ -596,8 +596,9 @@ records:
   `skipped_replaces`, reported again by `existing`). It is `SECURITY
   INVOKER` (a `lab_ro` login is refused at the first `INSERT`). **Lock
   order**, so two senders never wait for each other in a circle: the
-  event's id, the provenance lock of `trg_event_input_acyclic` (when there
-  are inputs), then the file locks of `trg_artifact_unique_active` and
+  event's id, then when there are inputs the event's `lab.supersedes` lock
+  (shared) and the provenance lock, as `trg_event_input_acyclic` takes them,
+  then the file locks of `trg_artifact_unique_active` and
   `trg_artifact_disposition_policy` for every file the record names, sorted
   by key; the triggers then take the same locks again. Its helpers
   (`fn_record_value_check`, `fn_record_members`, `fn_record_file_state`) pin
@@ -610,6 +611,9 @@ records:
   `applied_by` / `retracted_by` / `set_by` / `assigned_by` / `withdrawn_by`
   name a person. The database also
   stamps the login: `event.recorded_login`, `artifact.created_login`,
+  `event_input.recorded_login` (with `recorded_at`, the database's clock),
+  `subject.created_login`, `session.created_login` (never changed
+  afterwards, `trg_*_created_login_guard`),
   `artifact_verification.verified_login`, `tag_assignment.applied_login`,
   `retraction.retracted_login`, `variable_value.set_login`,
   `protocol_assignment.assigned_login`,
@@ -671,6 +675,29 @@ records:
   still a check, appended; the NAS importer's unattended run records its
   first check of a file that way, since it only adds rows (its statement
   audit in `tests/check_import_nas_files.py` holds it to SELECT and INSERT).
+- **Nothing is written to a version a correction has replaced.** A value, a
+  tag (add or remove) or an input edge on a superseded event or artifact is
+  refused by `lab.fn_require_in_force`, the one definition (SQLSTATE `23514`,
+  message beginning `event <uuid> was corrected by <uuid>: ` or `artifact
+  <uuid> was corrected by <uuid>: `, on which clients rely). It takes the
+  correction's lock (`lab.supersedes:<kind>:<id>`), shared, and a caller takes
+  it **before** any lock a correction may ask for later (the provenance lock,
+  a newly registered tag's row), or the two deadlock
+  (`check_schema_concurrency.py`). A correction reads the edges and tags it
+  carries after it has inserted its row, never before.
+- **Dates and times a client gives are finite and from 1990 up to 2200**:
+  `lab.fn_time_in_range` / `lab.fn_date_in_range`, in a `<table>_time_range_ck`
+  per table (functions, not constants in the CHECK: `pg_dump` prints a
+  `timestamptz` constant in the session's zone, and the drift check would
+  differ). A new date or time column gets one, or is listed in
+  `schema_test.sql` as the database's own. The two `fn_record_*` functions
+  report such a time as `CLB02`.
+- **Names that look the same are one name.** `subject_id` is printable ASCII
+  without a space at either end and unique whatever the case of `A`-`Z`
+  (`uq_subject_id_nocase`, folded with `translate`, never `lower()`);
+  `project.name` and `storage_root.name` are not empty, without control
+  characters, and without white space of any kind at either end;
+  `storage_root.name` is unique whatever the case of `A`-`Z` too.
 - **File and folder names are printable ASCII.** The five path CHECKs
   (`session`, `artifact`, `project_artifact`, `scan_directory`,
   `scan_file`) refuse a character outside space..`~` and the characters

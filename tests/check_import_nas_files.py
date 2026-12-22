@@ -1634,8 +1634,10 @@ def an_override_names_the_subject_of_a_mislabelled_folder():
 @named
 def a_sessions_end_is_exact_to_the_microsecond_and_never_a_float():
     from nas_import import database
-    check([database.duration_us(x) for x in ("1.0000005", "1.0000004", "0.0000015", "128")]
-          == [1_000_001, 1_000_000, 2, 128_000_000], "duration_us rounds a half upwards")
+    check([database.duration_us(x) for x in ("1.0000005", "1.0000004", "0.0000015", "128",
+                                                "9007199254.740993")]
+          == [1_000_001, 1_000_000, 2, 128_000_000, 9_007_199_254_740_993],
+          "duration_us rounds a half upwards, and is exact beyond 2^53")
     w = World("exact")
     s = w.subject()
     db = database.Database("check_import_nas_files")
@@ -1644,7 +1646,8 @@ def a_sessions_end_is_exact_to_the_microsecond_and_never_a_float():
         for k, (text, want) in enumerate((("1.0000005", "1.000001"), ("1.0000004", "1.000000"),
                                           ("86399.999999", "86399.999999"),
                                           ("123456789.123457", "123456789.123457"),
-                                          ("9007199254.740993", "9007199254.740993"))):
+                                          # as long as a session's times allow (up to 2200)
+                                          ("5400000000.740993", "5400000000.740993"))):
             db.insert_session(str(uuid.uuid4()), s, "exact-%d" % k, w.root_id, "exact/%d" % k,
                               "2026-03-07 10:18:00", ZONE, text, None)
             got = q1("SELECT (extract(epoch FROM ended_at) - extract(epoch FROM started_at))::text "
