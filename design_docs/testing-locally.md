@@ -223,7 +223,7 @@ reference tables, the tag vocabulary tables `tag_namespace` and `tag`, and
 
 The two normalizers are worth knowing about because they *accept* input a
 strict reading of the constraints would reject: a `relative_path` written
-Windows-style as `G-0421\sess01` is stored as `G-0421/sess01`, and an
+Windows-style as `SUBJ-ID-0421\sess01` is stored as `SUBJ-ID-0421/sess01`, and an
 upper-case checksum is stored lower-cased. Both need a project/subject fixture
 to demonstrate, so they are exercised by `tests/schema_test.sql` (the
 `lab.fn_record_event` section) rather than with a standalone `psql` command
@@ -761,7 +761,7 @@ after §4.1 has made entries (`python web/live/server.py`, `lab_test`):
 - [ ] Back returns to the dashboard with the tab and filters it had. A
       Ctrl-click on a project or subject link opens it in a new tab.
 - [ ] `g`, type `gerb04`, ↓, Enter: that subject's page. Its header lists
-      both projects of a guest subject (e.g. GERB041) as links.
+      both projects of a guest subject (e.g. SUBJ-ID-0041) as links.
 - [ ] Plot: *ABR threshold — on Hearing screen entries*. On the project's
       page, tick *Mean of subjects*: diamonds with n under the axis;
       open *Values* and check one mean by hand (it has two more decimals

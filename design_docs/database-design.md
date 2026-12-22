@@ -449,13 +449,13 @@ from one workstation does not.
 
 Separators are **normalised, not rejected**: a trigger rewrites `\` to `/` on
 insert. This lab runs on Windows, where `fullfile()` and every native tool
-produce `GERB042\sess01`; storing that alongside a Linux client's
-`GERB042/sess01` would put one folder in the table twice and break both the
+produce `SUBJ-ID-0042\sess01`; storing that alongside a Linux client's
+`SUBJ-ID-0042/sess01` would put one folder in the table twice and break both the
 session-to-folder mapping and artifact de-duplication. Same reasoning as
 lower-casing checksums — canonicalise on the way in so one real-world thing is
 always one row. The same goes for the other ways to spell one folder:
-`GERB042/sess01/`, `GERB042//sess01`, `GERB042/./sess01` and a path with a
-tab or a line break at an end are all stored as `GERB042/sess01`.
+`SUBJ-ID-0042/sess01/`, `SUBJ-ID-0042//sess01`, `SUBJ-ID-0042/./sess01` and a path with a
+tab or a line break at an end are all stored as `SUBJ-ID-0042/sess01`.
 `lab.fn_normalized_path` is the one definition of that spelling (backslashes
 to `/`, the white space at either end removed, runs of `/` made one, `.`
 segments and a trailing `/` removed); the `trg_*_normalize_path` triggers
@@ -1167,13 +1167,13 @@ person decides which is right.
 ```sql
 -- Original (wrong: 20 kHz)
 INSERT INTO lab.event (event_id, event_type, subject_id, session_id, occurred_at)
-VALUES ('11111111-1111-1111-1111-111111111111', 'recording', 'GERB042', :sess, now());
+VALUES ('11111111-1111-1111-1111-111111111111', 'recording', 'SUBJ-ID-0042', :sess, now());
 INSERT INTO lab.recording_event (event_id, acquisition_system_code, sample_rate_hz, n_channels)
 VALUES ('11111111-1111-1111-1111-111111111111', 'intan_rhx', 20000, 64);
 
 -- Correction (right: 30 kHz) — supersedes the original, original row is retained
 INSERT INTO lab.event (event_id, event_type, subject_id, session_id, occurred_at, supersedes)
-VALUES ('22222222-2222-2222-2222-222222222222', 'recording', 'GERB042', :sess, now(),
+VALUES ('22222222-2222-2222-2222-222222222222', 'recording', 'SUBJ-ID-0042', :sess, now(),
         '11111111-1111-1111-1111-111111111111');
 INSERT INTO lab.recording_event (event_id, acquisition_system_code, sample_rate_hz, n_channels)
 VALUES ('22222222-2222-2222-2222-222222222222', 'intan_rhx', 30000, 64);

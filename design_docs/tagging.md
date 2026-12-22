@@ -129,7 +129,7 @@ lab.fn_tag(p_kind text, p_id text, p_tag text, p_op text DEFAULT 'add',
 -- returns the assignment_id of the row written for p_tag
 
 SELECT lab.fn_tag('artifact', '<artifact_id>', 'stage:sorted');
-SELECT lab.fn_tag('subject', 'G-0421', 'cohort:a');
+SELECT lab.fn_tag('subject', 'SUBJ-ID-0421', 'cohort:a');
 SELECT lab.fn_tag('event', '<event_id>', 'qc:fail', 'remove', 're-checked: fine');
 ```
 

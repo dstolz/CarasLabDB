@@ -247,8 +247,8 @@ CREATE TABLE lab.subject (
 --   * non-empty and not padded with white space (space, tab, CR, LF, FF, VT);
 --   * no leading '/' or '\' and no 'C:' drive letter — an absolute path baked
 --     in from one workstation resolves nowhere else;
---   * forward slashes only — a Windows client writing 'GERB042\sess01' and a
---     Linux client writing 'GERB042/sess01' are the same folder, but the
+--   * forward slashes only — a Windows client writing 'SUBJ-ID-0042\sess01' and a
+--     Linux client writing 'SUBJ-ID-0042/sess01' are the same folder, but the
 --     UNIQUE constraints below would see two different rows, which defeats
 --     both the session-to-folder mapping and artifact de-duplication;
 --   * no empty segment ('//'), no '.' segment and no trailing '/', for the
@@ -1908,7 +1908,7 @@ CREATE TRIGGER trg_verification_normalize
 
 -- Canonicalize path separators on the way in, for the same reason checksums
 -- are lower-cased: this lab runs on Windows, where MATLAB's fullfile() and
--- every native tool produce 'G-0421\sess01'. Rejecting that outright would be
+-- every native tool produce 'SUBJ-ID-0421\sess01'. Rejecting that outright would be
 -- defensible but hostile, and worse, a client that worked around it by storing
 -- the backslash form somewhere else would silently create a second row for a
 -- folder that already has one. Normalizing means one folder is one row no
@@ -4853,7 +4853,7 @@ $$;
 -- The one write entry point for tagging, used by every client:
 --
 --     SELECT lab.fn_tag('artifact', '<artifact_id>', 'stage:sorted');
---     SELECT lab.fn_tag('subject', 'G-0421', 'cohort:a');
+--     SELECT lab.fn_tag('subject', 'SUBJ-ID-0421', 'cohort:a');
 --     SELECT lab.fn_tag('event', '<event_id>', 'qc:fail', 'remove');
 --
 -- p_kind is event, artifact, subject, session or project and p_id that
@@ -5203,7 +5203,7 @@ $$;
 --     SELECT lab.fn_set_variable('session', '<session_id>', 'Probe Depth', 1200,
 --                                p_units => 'um', p_label => 'Probe Depth',
 --                                p_description => 'Depth of the probe tip below the pia');
---     SELECT lab.fn_set_variable('subject', 'G-0421', 'housing', p_text => 'pair');
+--     SELECT lab.fn_set_variable('subject', 'SUBJ-ID-0421', 'housing', p_text => 'pair');
 --     SELECT lab.fn_set_variable('session', '<session_id>', 'probe depth', 1350);  -- an update
 --
 -- p_kind is event, artifact, subject, session or project and p_id that
@@ -7870,8 +7870,8 @@ $$;
 -- The one write entry point for putting a subject on a protocol, used by
 -- every client:
 --
---     SELECT lab.fn_assign_protocol('G-0421', 'R-JUN-22-31', DATE '2026-03-02');
---     SELECT lab.fn_assign_protocol('SUBJ-ID-7', 'R-JUN-22-31',
+--     SELECT lab.fn_assign_protocol('SUBJ-ID-0421', 'R-JUN-22-31', DATE '2026-03-02');
+--     SELECT lab.fn_assign_protocol('SUBJ-ID-0007', 'R-JUN-22-31',
 --                p_attributes => '{"import": {"sheet": "CarasLab Master Log"}}');
 --
 -- p_assigned_on is the date the record gives; leave it NULL when the record

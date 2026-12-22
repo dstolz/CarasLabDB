@@ -25,7 +25,7 @@ and what it does not.
 The other three interfaces all require a MATLAB session or a browser tab open
 to a specific dashboard. An LLM agent working in this repo — reviewing a
 schema change, debugging a MATLAB method, or just answering "what recordings
-exist for subject G-0421" — has no way to look at live data without one of
+exist for subject SUBJ-ID-0421" — has no way to look at live data without one of
 those. The MCP server closes that gap: it gives the agent typed, read-only
 tools over the schema's tables, views and functions, callable directly
 from the conversation.
@@ -406,8 +406,8 @@ apply to that kind of entity, or a tag that is not registered. An empty or
 blank token is rejected too (the database would ignore it, turning the filter
 into no filter).
 
-Text filters are exact, case included (`subject_id="g-0421"` does not find
-`G-0421`; ids are never folded). Two filters are normalised because the
+Text filters are exact, case included (`subject_id="subj-id-0421"` does not find
+`SUBJ-ID-0421`; ids are never folded). Two filters are normalised because the
 database normalises the column: `get_persons` compares `email`
 case-insensitively (`lower(email) = lower(%s)`), matching the schema's
 `uq_person_email_lower` index, and `get_artifacts` strips and lower-cases

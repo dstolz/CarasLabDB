@@ -226,7 +226,7 @@ def register(app):
         relative_path, matched as get_artifacts matches them: exactly, case
         included, after backslashes become forward slashes and surrounding
         whitespace is removed. relative_path_prefix lists everything under
-        a folder ("G-0421/sess01/"), normalised the same way and matched
+        a folder ("SUBJ-ID-0421/sess01/"), normalised the same way and matched
         literally ("_" and "%" are ordinary characters, not wildcards).
         reason_code, group_key are matched exactly. A filter left out (or
         null) is not applied.

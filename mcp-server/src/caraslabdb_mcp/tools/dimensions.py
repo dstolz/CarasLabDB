@@ -124,7 +124,7 @@ def register(app):
         """List subjects (animals), optionally filtered by id, project, species, sex, or tags.
 
         subject_id is the lab's own id for the animal and is matched exactly,
-        case included ("G-0421" is not "g-0421"); sex is 'M', 'F' or 'U'.
+        case included ("SUBJ-ID-0421" is not "subj-id-0421"); sex is 'M', 'F' or 'U'.
         A filter left out (or null) is not applied -- it never means "IS NULL".
         Ordered by subject_id. Counts by project and species:
         get_counts(question="subjects_by_project_species").

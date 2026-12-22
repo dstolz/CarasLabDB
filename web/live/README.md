@@ -230,8 +230,8 @@ MCP server and here:
   same data is a table.
 - **Deep links**: the address bar always holds the tab, the filters, the
   current tab's search and the open record, e.g.
-  `#tab=events&subject=G-0421&active=0&open=event:<uuid>`, or a page with its
-  plot, `#page=subject:G-0421&plot=session|probe depth&mean=1`, or the
+  `#tab=events&subject=SUBJ-ID-0421&active=0&open=event:<uuid>`, or a page with its
+  plot, `#page=subject:SUBJ-ID-0421&plot=session|probe depth&mean=1`, or the
   server activity page with its search, filters and sort,
   `#page=activity&auser=l:jdoe&asort=user:asc`. Open that URL (or
   press `c` in a dialog to copy it) to get the same view back, so a record

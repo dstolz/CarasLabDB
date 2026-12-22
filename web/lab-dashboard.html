@@ -1168,41 +1168,38 @@ try{
   const addInput=(event_id,artifact_id,role)=> eventInputs.push({event_id,artifact_id,role});
 
   // -- subject roster -------------------------------------------------------
-  const strains = {
-    meriones_unguiculatus:[null,'wild-type'],
-    mus_musculus:['C57BL/6J','CBA/CaJ','Thy1-GCaMP6s'],
-    rattus_norvegicus:['Long-Evans','Sprague-Dawley']
-  };
+  // Every animal is a gerbil. The group decides its project and protocol: the
+  // main cohort, the imaging animals, or the behavioral pilot.
+  const GERBIL = 'meriones_unguiculatus';
+  const strains = [null,'wild-type'];
   const sources = ['bred_in_house','bred_in_house','bred_in_house','vendor:Charles River','vendor:Envigo'];
   const targets = ['A1 (primary auditory cortex)','AAF','MGB (medial geniculate)','IC (inferior colliculus)'];
   const stagesSeq = ['naive','training','psychometric','expert'];
 
   const roster = [];
-  for(let i=0;i<18;i++) roster.push({sp:'meriones_unguiculatus', pre:'GERB'});
-  for(let i=0;i<4;i++)  roster.push({sp:'mus_musculus', pre:'MOUSE'});
-  for(let i=0;i<2;i++)  roster.push({sp:'rattus_norvegicus', pre:'RAT'});
+  for(let i=0;i<18;i++) roster.push('main');
+  for(let i=0;i<4;i++)  roster.push('imaging');
+  for(let i=0;i<2;i++)  roster.push('pilot');
 
-  let gerbN=40, mouseN=200, ratN=15;
-  roster.forEach(r=>{
-    const n = r.sp==='meriones_unguiculatus' ? gerbN++ : r.sp==='mus_musculus' ? mouseN++ : ratN++;
-    const sid = `${r.pre}${String(n).padStart(3,'0')}`;
+  roster.forEach((group,i)=>{
+    const sid = `SUBJ-ID-${String(40+i).padStart(4,'0')}`;
     const inHouse = chance(0.7);
     const ageDays = ri(120, 620);
     const dob = NOW - ageDays*DAY;
-    const project = r.sp==='meriones_unguiculatus' ? pick([projects[0],projects[1]])
-                  : r.sp==='mus_musculus'          ? projects[2]
-                  :                                  pick([projects[1],projects[3]]);
+    const project = group==='main'    ? pick([projects[0],projects[1]])
+                  : group==='imaging' ? projects[2]
+                  :                     pick([projects[1],projects[3]]);
     subjects.push({
-      subject_id:sid, project_id:project.project_id, species_code:r.sp,
+      subject_id:sid, project_id:project.project_id, species_code:GERBIL,
       sex: pickW([['M',0.46],['F',0.46],['U',0.08]]),
-      strain: pick(strains[r.sp]),
-      genotype: r.sp==='mus_musculus' ? pick(['+/+','GCaMP6s/+','Thy1+/-']) : null,
+      strain: pick(strains),
+      genotype: group==='imaging' ? pick(['+/+','+/-']) : null,
       source: inHouse ? 'bred_in_house' : pick(sources.filter(s=>s!=='bred_in_house')),
       date_of_birth: inHouse ? iso(dob).slice(0,10) : null,
       notes: chance(0.2) ? pick(['Docile handler.','Fast learner.','Re-derived cohort.','Backup animal.']) : '',
       created_at: iso(dob + 3*DAY),
       created_by: PI.person_id,
-      _dob: dob, _inHouse: inHouse, _pre:r.pre
+      _dob: dob, _inHouse: inHouse, _group: group
     });
   });
 
@@ -1218,14 +1215,14 @@ try{
     if(subj._inHouse){
       addEvent('birth', {subject_id:sid, occurred_at:dob, recorded_by:pick([people[4],people[2]]),
         detail:{ litter_id:`L${new Date(dob).getUTCFullYear()}-${String(new Date(dob).getUTCMonth()+1).padStart(2,'0')}`,
-                 birth_weight_g: numText(subj.species_code==='meriones_unguiculatus' ? +rf(2.5,4).toFixed(2) : +rf(1.2,1.8).toFixed(2)) },
+                 birth_weight_g: numText(+rf(2.5,4).toFixed(2)) },
         notes:'' });
     }
 
     // husbandry weights from weaning to ~surgery
     let t = dob + 24*DAY;
-    let w = subj.species_code==='meriones_unguiculatus' ? rf(28,34) : subj.species_code==='mus_musculus' ? rf(9,12) : rf(45,60);
-    const adult = subj.species_code==='meriones_unguiculatus' ? rf(62,78) : subj.species_code==='mus_musculus' ? rf(24,30) : rf(320,420);
+    let w = rf(28,34);
+    const adult = rf(62,78);
     const surgeryAt = dob + ri(58, 96)*DAY;
     let waterRestricted=false;
     while(t < Math.min(surgeryAt, NOW)){
@@ -1470,7 +1467,7 @@ try{
     const at = T(s.created_at) + ri(0,6)*DAY + 2*HOUR;
     const made = new Date(T(s.created_at));
     if(chance(0.85)) tagIt('subject', sid, `cohort:${made.getUTCFullYear()}${made.getUTCMonth()<6?'a':'b'}`, at, PI);
-    if(s.species_code==='meriones_unguiculatus' && chance(0.8))
+    if(s._group==='main' && chance(0.8))
       tagIt('subject', sid, `condition:${pick(['control','noise_exposed'])}`, at+60000, PI);
     if(s.source && s.source.startsWith('vendor:')) tagIt('subject', sid, 'tag:legacy_import', at+120000, people[4]);
     if(s.notes==='Backup animal.') tagIt('subject', sid, 'tag:backup_animal', at+180000, people[4]);
@@ -1756,8 +1753,8 @@ try{
     variables.push(def);
     variables.sort((a,b)=> a.name<b.name?-1:1);
     const amProject = projects[1], acProject = projects[0];
-    const gerbils = p => subjects.filter(s=>s.project_id===p.project_id && s.species_code==='meriones_unguiculatus');
-    const screened = gerbils(amProject).concat(gerbils(acProject).slice(0,3));
+    const mainCohort = p => subjects.filter(s=>s.project_id===p.project_id && s._group==='main');
+    const screened = mainCohort(amProject).concat(mainCohort(acProject).slice(0,3));
     const added = [];
     screened.forEach(s=>{
       const sfId = uuid();
@@ -1965,7 +1962,7 @@ try{
     const breederPairs = pairDefs.map(([code, arrived, retired], i)=>{
       const dam=`BF-${i+1}`, sire=`BM-${i+1}`;
       [[dam,'F'],[sire,'M']].forEach(([sid,sex])=> subjects.push({subject_id:sid, project_id:projects[0].project_id,
-        species_code:'meriones_unguiculatus', sex, strain:strains.meriones_unguiculatus[0], genotype:null,
+        species_code:'meriones_unguiculatus', sex, strain:strains[0], genotype:null,
         source:'vendor:Charles River', date_of_birth:null, notes:'Breeder.', created_at:sec(arrived), created_by:tech.person_id}));
       return {pair_code:code, dam_subject_id:dam, sire_subject_id:sire, arrived_on:ymd(arrived),
         retired_on:retired==null?null:ymd(retired), notes:retired?'Retired: three small litters in a row.':null,
@@ -1996,16 +1993,16 @@ try{
     // the protocols, their approved numbers, and who is on which
     const protocols = [
       ['B-OCT-23-07','Breeding colony: Mongolian gerbils','2023-10-02','2026-10-01'],
-      ['R-JAN-24-03','Two-photon imaging of auditory cortex in mice','2024-01-15','2027-01-14'],
+      ['R-JAN-24-03','Two-photon imaging of auditory cortex in gerbils','2024-01-15','2027-01-14'],
       ['R-JUN-22-31','Auditory cortex physiology and behavior in gerbils','2022-06-26','2025-06-25'],
       ['R-JUN-25-40','Auditory cortex physiology and behavior in gerbils (renewal)','2025-06-02','2028-06-01'],
-      ['R-MAR-26-12','Auditory learning in rats','2026-03-10','2026-08-14']
+      ['R-MAR-26-12','Auditory learning in gerbils (pilot)','2026-03-10','2026-08-14']
     ].map(([code,title,approved,expires])=>({code, title, description:null, approved_on:approved, expires_on:expires,
       is_expired: labToday > expires, created_at:approved+'T15:00:00Z', created_by:PI.person_id}));
     const protocolLimits = [
-      ['B-OCT-23-07','meriones_unguiculatus',12,null], ['R-JAN-24-03','mus_musculus',30,null],
+      ['B-OCT-23-07','meriones_unguiculatus',12,null], ['R-JAN-24-03','meriones_unguiculatus',30,null],
       ['R-JUN-22-31','meriones_unguiculatus',60,null], ['R-JUN-25-40','meriones_unguiculatus',40,'approval letter of 2025-06-02'],
-      ['R-MAR-26-12','rattus_norvegicus',1,'pilot: one animal']
+      ['R-MAR-26-12','meriones_unguiculatus',1,'pilot: one animal']
     ].map(([pc,sp,n,note])=>({protocol_code:pc, species_code:sp, approved_n:n, note,
       created_at:protocols.find(p=>p.code===pc).created_at, created_by:PI.person_id}));
 
@@ -2021,8 +2018,8 @@ try{
     subjects.forEach(sub=>{
       const sid=sub.subject_id, made=T(sub.created_at);
       if(/^B[FM]-/.test(sid)){ assign(sid,'B-OCT-23-07',made+DAY); return; }
-      if(sub.species_code==='mus_musculus'){ assign(sid,'R-JAN-24-03',Math.max(made,T('2024-01-20T14:00:00Z'))+cri(0,3)*DAY); return; }
-      if(sub.species_code==='rattus_norvegicus'){ assign(sid,'R-MAR-26-12',Math.max(made,T('2026-03-12T14:00:00Z'))+cri(0,3)*DAY); return; }
+      if(sub._group==='imaging'){ assign(sid,'R-JAN-24-03',Math.max(made,T('2024-01-20T14:00:00Z'))+cri(0,3)*DAY); return; }
+      if(sub._group==='pilot'){ assign(sid,'R-MAR-26-12',Math.max(made,T('2026-03-12T14:00:00Z'))+cri(0,3)*DAY); return; }
       if(made < T('2025-06-02T00:00:00Z')){
         // the Master Log gives no date for some: none is stored, and where the row came from is
         const noDate = cr()<0.25;
@@ -2032,14 +2029,14 @@ try{
       } else assign(sid,'R-JUN-25-40',made+cri(0,6)*DAY);
     });
     // one entered for the wrong animal, and withdrawn
-    const mouse = subjects.find(x=>x.species_code==='mus_musculus');
+    const imaged = subjects.find(x=>x._group==='imaging');
     const wrongAt = NOW-12*DAY;
-    if(mouse) assign(mouse.subject_id,'R-MAR-26-12',wrongAt,{note:null});
+    if(imaged) assign(imaged.subject_id,'R-MAR-26-12',wrongAt,{note:null});
     raw.sort((a,b)=>a.assigned_at-b.assigned_at);
     const protocolAssignments = raw.map((r,i)=>Object.assign(r,{assignment_id:i+1, assigned_at:sec(r.assigned_at), assigned_login:null,
       is_current:false, is_withdrawn:false, withdrawal_id:null, withdrawal_reason:null, withdrawn_at:null, withdrawn_by:null, withdrawn_login:null}));
-    const wrong = protocolAssignments.find(r=>mouse && r.subject_id===mouse.subject_id && r.protocol_code==='R-MAR-26-12');
-    if(wrong) Object.assign(wrong,{is_withdrawn:true, withdrawal_id:1, withdrawal_reason:'entered for the wrong animal: a mouse on the rat protocol',
+    const wrong = protocolAssignments.find(r=>imaged && r.subject_id===imaged.subject_id && r.protocol_code==='R-MAR-26-12');
+    if(wrong) Object.assign(wrong,{is_withdrawn:true, withdrawal_id:1, withdrawal_reason:'entered for the wrong animal: an imaging animal on the pilot protocol',
       withdrawn_at:sec(wrongAt+2*DAY), withdrawn_by:tech.person_id});
     // protocol_assignment_current: per subject, the latest by id that is not withdrawn
     const cur = new Map();
@@ -6280,7 +6277,7 @@ try{
      The active tab, the filters, the current tab's search box (and the
      artifact role / verification / file selects, the projects table/tree mode) and
      the open record live in the URL hash, e.g.
-       #tab=events&subject=GERB041&from=2026-01-01&active=0&open=event:<uuid>
+       #tab=events&subject=SUBJ-ID-0041&from=2026-01-01&active=0&open=event:<uuid>
      so a record or a view can be linked from a notebook. Only values that
      differ from the defaults are written. The hash is rewritten in place
      (history.replaceState), so filtering does not fill the back button. */

@@ -1379,7 +1379,7 @@ may not execute `lab.fn_rename_subject`. The function is revoked from
 `PUBLIC`; the owner (`lab_admin`) can run it:
 
 ```sql
-SELECT lab.fn_rename_subject('G-0422', 'G-0423');   -- as lab_admin
+SELECT lab.fn_rename_subject('SUBJ-ID-0422', 'SUBJ-ID-0423');   -- as lab_admin
 ```
 
 Every rename is recorded in `lab.maintenance_log`, with the login that ran
