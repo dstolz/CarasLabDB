@@ -3555,15 +3555,17 @@
     const top = Math.max(...of.map((l) => Number(l.litter_number)));
     return { number: String(top + 1), why: `the highest recorded for pair ${code} is ${top}` };
   }
-  // The part of a dialog that registers pups: how many, the first subject id
-  // (the others count on from it, each changed in its row), their project and
-  // species. Returns a function giving what the server takes, or null when no
-  // pup is asked for.
+  // The part of a dialog that registers pups: how many, their project and
+  // species, and each one's sex and birth weight. The subject ids are
+  // assigned, not typed: SUBJ-ID- and four digits after the highest in the
+  // database (pup_id_highest); the server refuses any other. Returns
+  // collect() giving what the server takes, or null when no pup is asked
+  // for, and send(call), which gives the rows the ids that are free now when
+  // the server says that others were taken, and passes the refusal on.
   const MAX_PUPS = 50;
   function pupsEditor(box, optional) {
     const d = CO.data;
     const count = el("input", { type: "text", inputmode: "numeric", autocomplete: "off" });
-    const first = el("input", { type: "text", autocomplete: "off", spellcheck: "false", placeholder: "SUBJ-ID-0123" });
     const project = el("select", null, [["", "— choose —"]].concat(d.projects.map((p) => [p.project_id, p.name])).map(([v, t]) => el("option", { value: v, text: t })));
     const species = el("select", null, [["", "the parents’ species"]].concat(d.species.map((x) => [x.code, x.common_name])).map(([v, t]) => el("option", { value: v, text: t })));
     const body = el("tbody"), table = el("div", { class: "table-wrap", hidden: true }, el("table", { class: "pup-rows" },
@@ -3571,39 +3573,46 @@
     const details = el("div", { hidden: optional }, el("label", null, "Project of the pups", project), el("label", null, "Species", species));
     const pups = [];
     const wanted = () => { const t = count.value.trim(); return t === "" ? 0 : /^[1-9][0-9]{0,2}$/.test(t) && Number(t) <= MAX_PUPS ? Number(t) : NaN; };
+    // (an id of more than four digits is never shown: collect says why)
+    const number = () => pups.forEach((p, i) => { const k = d.pup_id_highest + i + 1; p.id.value = k > 9999 ? "" : "SUBJ-ID-" + String(k).padStart(4, "0"); });
     const resize = () => {
       const n = wanted() || 0;
       while (pups.length > n) { pups.pop(); body.lastChild.remove(); }
       while (pups.length < n) {
-        const k = pups.length + 1, before = pups.length ? pups[pups.length - 1].id.value.trim() : "";
-        const p = { id: el("input", { type: "text", autocomplete: "off", spellcheck: "false", "aria-label": `Subject id of pup ${k}` }),
+        const k = pups.length + 1;
+        const p = { id: el("input", { type: "text", readonly: true, "aria-label": `Subject id of pup ${k}` }),
           sex: el("select", { "aria-label": `Sex of pup ${k}` }, [["U", "undetermined"], ["F", "female"], ["M", "male"]].map(([v, t]) => el("option", { value: v, text: t }))),
           weight: el("input", { type: "text", inputmode: "decimal", autocomplete: "off", "aria-label": `Birth weight of pup ${k} in g` }) };
-        p.id.value = k === 1 ? first.value.trim() : idAfter(before, 1);
         pups.push(p);
         body.appendChild(el("tr", null, el("td", null, p.id), el("td", null, p.sex), el("td", null, p.weight)));
       }
+      number();
       table.hidden = !n;
       if (optional) details.hidden = !n;
     };
     count.addEventListener("input", resize);
-    first.addEventListener("input", () => pups.forEach((p, i) => { p.id.value = i ? idAfter(first.value.trim(), i) : first.value.trim(); }));
     box.appendChild(el("h3", { text: optional ? "Pups to register now (optional)" : "Pups to register" }));
     box.appendChild(el("p", { class: "muted small", text: "Each pup becomes a subject with its birth event: born on the litter’s date, of the pair’s dam and sire. " +
-      (optional ? "Leave the number empty to register them later (Add pups…). " : "") + "The litter’s own pup count is not changed." }));
+      (optional ? "Leave the number empty to register them later (Add pups…). " : "") + "The subject ids are assigned in sequence. The litter’s own pup count is not changed." }));
     box.appendChild(el("label", null, "How many to register", count));
-    box.appendChild(el("label", null, "First subject id (the next ones count on from it)", first));
     box.appendChild(details);
     box.appendChild(table);
-    return () => {
+    const send = async (call) => {
+      try { return await call(); } catch (e) {
+        if (e instanceof ApiError && Number.isInteger(e.data.pup_id_highest)) { d.pup_id_highest = e.data.pup_id_highest; number(); }
+        throw e;
+      }
+    };
+    const collect = () => {
       const n = wanted();
       if (Number.isNaN(n)) throw new Error(`How many pups to register is a whole number from 1 to ${MAX_PUPS}.`);
-      if (!n) { if (optional && !first.value.trim()) return null; throw new Error("Say how many pups to register."); }
-      if (pups.some((p) => !p.id.value.trim())) throw new Error("Give every pup its subject id.");
+      if (!n) { if (optional) return null; throw new Error("Say how many pups to register."); }
+      if (d.pup_id_highest + n > 9999) throw new Error(`Only ${9999 - d.pup_id_highest} subject id(s) of the form SUBJ-ID-0123 are left after the highest in use.`);
       if (!project.value) throw new Error("Choose the project of the pups.");
       return { project_id: project.value, species_code: species.value || null,
-        pups: pups.map((p) => ({ subject_id: p.id.value.trim(), sex: p.sex.value, birth_weight_g: p.weight.value.trim() || null })) };
+        pups: pups.map((p) => ({ subject_id: p.id.value, sex: p.sex.value, birth_weight_g: p.weight.value.trim() || null })) };
     };
+    return { collect, send };
   }
   const pupsWritten = (out) => out.pups && out.pups.length ? ` ${out.pups.length} ${out.pups.length === 1 ? "pup" : "pups"} registered: ${out.pups[0].subject_id}${out.pups.length > 1 ? " to " + out.pups[out.pups.length - 1].subject_id : ""}.` : "";
   async function colonyLitter(pair) {
@@ -3615,9 +3624,9 @@
       [pairField, [spec.key[0], spec.key[1], "text"]].concat(rest),
       { pair_code: known ? pair : "", litter_id: sid ? sid.id : "" },
       async (values) => {
-        const add = pups(), key = values.litter_id;
+        const add = pups.collect(), key = values.litter_id;
         delete values.litter_id;
-        const out = await api("POST", "api/colony/save", { kind: "litter", mode: "add", key, values, pups: add });
+        const out = await pups.send(() => api("POST", "api/colony/save", { kind: "litter", mode: "add", key, values, pups: add }));
         toast(`Litter ${key} added.${pupsWritten(out)}`);
         return true;
       },
@@ -3646,7 +3655,8 @@
     const done = await colonyForm(`Add pups of litter ${l.litter_id}`,
       `Pair ${l.pair_code || "not recorded"}, born ${l.born_on || "on a date not recorded"}. Pups by the breeding record: ${l.n_pups == null ? "not recorded" : l.n_pups}; births filed: ${l.births}.`,
       [], null, async () => {
-        const out = await api("POST", "api/colony/pups", Object.assign({ litter_id: l.litter_id }, pups()));
+        const add = Object.assign({ litter_id: l.litter_id }, pups.collect());
+        const out = await pups.send(() => api("POST", "api/colony/pups", add));
         toast(`Litter ${l.litter_id}:${pupsWritten(out)}`);
         return true;
       }, (box) => { pups = pupsEditor(box, false); setTimeout(() => box.querySelector("input").focus(), 0); });

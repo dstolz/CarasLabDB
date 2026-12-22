@@ -331,7 +331,12 @@ data. This repository has these parts (the clients and the app are elsewhere):
   A new litter's id and number are suggested, never applied unseen
   (`litterIdSuggestion`, `litterNumberSuggestion`: in their fields, with what
   they follow from), and its pups are written with it in one transaction
-  through `lab.fn_add_litter_pups`; `#colony/add-litter[/<pair>]` opens the
+  through `lab.fn_add_litter_pups`. A pup's subject id is assigned, never
+  typed: `SUBJ-ID-` and four digits after the highest in the database, never
+  filling a gap; the server holds a request to it (`colony_pups`: `409` with
+  `pup_id_highest`, and the page renumbers its rows and asks to look), and one
+  sent twice is told that its pups are registered, never given new ids.
+  `#colony/add-litter[/<pair>]` opens the
   dialog (the dashboard's links).
   **Weight against the baseline** (`forms.md` §2.3; `latest_weight` in
   `api/subject` / `api/context`, the "weight against baseline" section of
