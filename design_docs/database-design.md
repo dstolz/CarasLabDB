@@ -633,9 +633,10 @@ both keep the default `EXECUTE`, and `lab_ro` is stopped at the `INSERT`.
 
 **Corrections.** Tags belong to a row, so a superseding event or artifact
 starts without its predecessor's tags and would vanish from every tag filter.
-A client copies the current tags forward as new `add` rows in the same
-transaction (retired tags are skipped with a warning); a correction written in
-raw SQL must do the same ([tagging.md](tagging.md) §8), and
+`lab.fn_supersede_event` and `lab.fn_supersede_artifact` (§4.2) copy the
+current tags forward as new `add` rows in the same transaction (retired tags
+are skipped and reported, and the clients warn); a correction written in raw
+SQL must do the same ([tagging.md](tagging.md) §8), and
 `fn_check_integrity()` reports a miss as `tag_not_carried_forward` (§4.2).
 
 **Seed vocabulary.** `tag` (bare tags; reserved), `stage` (closed; `raw`,
@@ -1067,7 +1068,11 @@ longer in force for a current one. `fn_event_current` /
 tag (put on or taken off) or an input edge written there after the correction
 would never be read, so it is refused (`lab.fn_require_in_force`, SQLSTATE
 `23514`: *"event `<id>` was corrected by `<id>`: …"*) with a hint to use the
-current version. The check takes, shared, the lock per row that a correction
+current version. So is a new file registered as produced by such a version
+(`trg_artifact_acyclic`), which the corrected event would never list; the
+exception is another place of a file that version still has (an active row of
+the same bytes that names it), because a copied or moved file keeps the
+producer its row names. The check takes, shared, the lock per row that a correction
 of the row takes, so such a write is either committed before the correction
 is inserted, and there for it to carry, or refused. A correction therefore
 reads what it carries **after** it has inserted its row. A retracted row that
@@ -1187,7 +1192,7 @@ SELECT * FROM lab.fn_check_integrity();
 | `artifact_verification_failed` | error | Latest integrity check of a present artifact's file was `missing` or `mismatch` (by file, so it survives a correction of the artifact row). A file recorded as replaced, moved or deleted (§4.4) is not present and is not reported |
 | `event_recorded_before_occurred` | warning | `occurred_at` more than a day after `recorded_at` — usually a client timezone bug |
 | `artifact_never_verified` | warning | Present artifact whose file has no verification on record |
-| `artifact_producer_superseded` | warning | Active artifact whose producing event has been corrected; the corrected event lists no files until the artifact is re-pointed |
+| `artifact_producer_superseded` | warning | Active artifact whose producing event has been corrected; the corrected event does not list it until the artifact is re-pointed. A correction written without its files, or a retracted file restored after its event was corrected |
 | `tag_not_carried_forward` | warning | Active event or artifact whose superseded predecessor has current tags that the successor lacks; the correction drops out of the tag filters the original matched. Reported against the successor, listing the missing tags |
 | `artifact_event_mismatch` | warning | Active artifact filed under a different subject or session than the event that produced it; only possible for rows that predate `trg_artifact_matches_event` |
 | `input_not_carried_forward` | warning | Active event whose superseded predecessor consumed artifacts while it declares none, so lineage through it stops. A correction that re-declares a different, non-empty set of inputs is deliberate and not reported |
@@ -1250,9 +1255,21 @@ FROM lab.artifact_active
 WHERE produced_by_event_id = '11111111-1111-1111-1111-111111111111';
 ```
 
-`CarasLabDB.supersedeEvent` does all of this in one transaction: the new base
-and detail rows, the event's `event_input` edges, the re-pointed artifacts, and
-the current tags of the event and of each re-pointed artifact. A correction
+`lab.fn_supersede_event`, which the clients' `supersedeEvent` calls, does all of
+this in one transaction: the new base and detail rows, the event's
+`event_input` edges, the re-pointed artifacts, and the current tags of the
+event and of each re-pointed artifact:
+
+```sql
+SELECT lab.fn_supersede_event('11111111-1111-1111-1111-111111111111', '{}',
+                              '{"sample_rate_hz": 30000}');
+```
+
+It takes the changes as `{column: value}` of `lab.event` and of the detail
+table (or, with `p_carry_columns => false`, the whole new record), copies every
+other column from the old row inside the database, and answers the new ids and
+the tags carried and left out. `lab.fn_supersede_artifact` corrects one
+artifact in the same way. A correction
 written in SQL like the above must carry the tags itself, or
 `tag_not_carried_forward` reports it; the `INSERT … SELECT` is in
 [tagging.md](tagging.md) §8. It must likewise copy the event's `event_input`
@@ -1340,8 +1357,8 @@ from the MATLAB app in CarasLabDB-app (Locate file…, or the integrity
 report's Find files…, which opens the same search): it looks for it by size and
 checksum under a mounted storage root (optionally only among files whose
 name matches a regular expression, which is also how a file registered
-without its size is looked for), and the client's move-recording method
-writes, in one transaction, the row of the bytes at their new path (a new
+without its size is looked for), and `lab.fn_record_artifact_move`, which the
+client's move-recording method calls, writes, in one transaction, the row of the bytes at their new path (a new
 row copying the old one's event, checksum, size, role, format, subject,
 session and attributes, unless one is registered there already), the check
 just made of it, and the `moved` disposition. When the file moved is not
@@ -1374,13 +1391,14 @@ The log is append-only. `lab.provenance_edge` lists each record as a
 follow them, since a copy is the same bytes, not a step of the analysis.
 
 The MATLAB app's Copy or move files window (CarasLabDB-app) records a copy
-with the client's copy-recording method, which writes in one transaction the
+with the client's copy-recording method, which calls
+`lab.fn_record_artifact_copy`: it writes in one transaction the
 row of the bytes at the new place (the source row's event, checksum, size,
 role, format, subject, session and attributes, as stored), the check just
 made of it, and the `artifact_copy` row; an existing pair of rows is marked
 with one `artifact_copy` row.
 
-On a copy and on a move the clients carry the file's current tags and
+On a copy and on a move the two functions carry the file's current tags and
 variables onto the row at the new place, in the same transaction, so the
 file there is found by the same tag filters and has the same values. Tags
 are added as new `tag_assignment` rows noted "carried forward from <id>";
@@ -1389,7 +1407,8 @@ variables through `lab.fn_carry_variables`, which keeps each value's
 and has tags or values of its own, nothing of it is overwritten: a tag it
 has is not added again, a single-valued namespace in which it has another
 tag is left as it is, and with `p_skip_existing` a variable it already has
-keeps its value; the clients report what they did not carry. A retired tag
+keeps its value; the answer lists what was not carried (`not_carried`), and
+the clients warn. A retired tag
 cannot be assigned and is not carried (as for a correction). From then on
 the two rows' tags and variables are separate: an edit of one does not
 change the other.
@@ -1493,7 +1512,10 @@ the `event_active` /
 `scan_directory_status` / `protocol_assignment_current` /
 `protocol_assignment_history` / `protocol_usage` views; `fn_artifact_lineage()` and the
 correction-chain helpers (`fn_event_current()`, `fn_artifact_current()`,
-`fn_event_versions()`, `fn_artifact_versions()`), the tag functions (`fn_tag()`,
+`fn_event_versions()`, `fn_artifact_versions()`), the functions that write a
+correction, a move or a copy whole (`fn_supersede_event()`,
+`fn_supersede_artifact()`, `fn_record_artifact_move()`,
+`fn_record_artifact_copy()`), the tag functions (`fn_tag()`,
 `fn_register_tag()`, `fn_tag_match()`, `fn_find_by_tags()`,
 `fn_canonical_tag()`, `fn_tag_filter_problems()`, `fn_tag_problem()`), the variable functions
 (`fn_set_variable()`, `fn_unset_variable()`, `fn_define_variable()`,

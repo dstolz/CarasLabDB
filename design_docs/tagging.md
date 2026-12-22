@@ -303,14 +303,15 @@ there (*"artifact `<id>` was corrected by `<id>`: tag … cannot be changed on
 the version it replaced"*), since the row in force would not have it. Tag the
 current version (`lab.fn_event_current` / `lab.fn_artifact_current`).
 
-* **The clients do it for you** (CarasLabDB-client: MATLAB `supersedeEvent`,
-  `supersedeArtifact`, and the add methods when called with `Supersedes=`) and copy the predecessor's
+* **`lab.fn_supersede_event` and `lab.fn_supersede_artifact` do it for you**
+  (CarasLabDB-client calls them: MATLAB `supersedeEvent`,
+  `supersedeArtifact`, and the add methods when called with `Supersedes=`): they copy the predecessor's
   current tags onto the successor with new `add` rows (note
   `carried forward from <old id>`), in the **same transaction** as the insert;
   `supersedeEvent` also carries the tags of each file it re-points.
 * **Retired tags are skipped.** The policy trigger refuses to assign a retired
   tag, so carrying one would make the whole correction fail — a weight could
-  not be fixed because a `stage` value was retired. The class skips it with a
+  not be fixed because a `stage` value was retired. It is skipped, and the class gives a
   `CarasLabDB:retiredTagsNotCarried` warning naming the tags; the integrity
   check below keeps reporting the gap until someone re-tags the successor.
 * **`tag_not_carried_forward`** (a `warning` from `lab.fn_check_integrity()`)
