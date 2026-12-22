@@ -128,6 +128,8 @@ createdb lab && psql -X -v ON_ERROR_STOP=1 -d lab -f design_docs/schema.sql
 psql -X -v ON_ERROR_STOP=1 -d lab -f design_docs/grants.sql
 ```
 
+What happens at launch is listed in [LAUNCH.md](LAUNCH.md).
+
 The schema is at version 1: the database has not been launched yet, and
 changes are made in `schema.sql` directly. From launch on, an existing
 database is upgraded by applying the scripts in `design_docs/migrations/` in

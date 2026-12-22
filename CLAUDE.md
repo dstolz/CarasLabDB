@@ -426,7 +426,9 @@ data. This repository has these parts (the clients and the app are elsewhere):
   login inheriting `lab_rw`;
   `missing` only for a path not found while its root still looks mounted --
   same device, not empty, looked at again before each `missing` -- any other
-  error skips the file, a root that drops skips its remaining files; exit 0
+  error skips the file, a root that drops skips its remaining files;
+  `--max-hours` ends a run between files, not a failure, and `--log-file`
+  keeps the lines about files; exit 0
   / 1 missing or mismatch / 3 a file not checked / 2 usage, connection or a
   database error),
   `pitr_lab.py` (point-in-time recovery, a tool of its own: `init-archive`
@@ -445,7 +447,10 @@ data. This repository has these parts (the clients and the app are elsewhere):
   are), `task_status.py` (the status files of the scheduled tasks,
   `--status-dir DIR` writes `DIR/<task>.json`, format
   `caraslabdb-task-status/1`, atomically, whatever the outcome; a failure to
-  write one never changes the exit code; `finished_at` is never earlier than
+  write one never changes the exit code; run as `task_status.py check
+  --status-dir DIR` it reads them and exits 1 for a task that failed, is
+  stale, missing or unreadable, with `--mail-to` mailing that report;
+  `finished_at` is never earlier than
   `started_at` (the writer clamps it: the wall clock can step back during a
   task); `run_task(task, body, argv)` and
   `write_status(...)` are its API, `DEFAULT_STALE_HOURS` the task names),
@@ -1087,6 +1092,8 @@ code:
   needs psycopg). It only reads files and appends verification rows. Exit
   0 all ok; 1 a file missing or mismatched; 3 none, but a file could not be
   checked; 2 usage, connection or a database error during the run.
+- **Status check**: `python tests/check_task_status.py` (no database, no
+  network; prints `check_task_status: OK`).
 - **Backup / restore**: as a PostgreSQL superuser, `python
   tools/backup_lab.py -d lab <dir>` (`--check 26` to test freshness,
   `--copy-to <dir>` for a second copy, `--also-copy PATH` for server files), then `python tools/restore_lab.py
