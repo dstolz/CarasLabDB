@@ -1098,7 +1098,9 @@ code:
   init-archive | archive-wal | restore-wal | base-backup | check |
   prepare-restore` (its docstring; deployment-windows.md §4.5, §5.1).
 - **Migrations and drift**: as a superuser, `python tests/check_migrations.py`
-  (prints `check_migrations: OK (...)`; before launch it reads files only),
+  (prints `check_migrations: OK (...)`; before launch it reads files only,
+  and from `FREEZE_DUE`, 2027-02-01, it fails until the launched schema is
+  frozen),
   `python tests/check_migrations.py --self-test` and `python
   tests/check_schema_drift.py [--pg-exec CMD]` (they create and drop their
   own databases; the last also throw-away roles). The tool: `python
