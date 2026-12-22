@@ -595,8 +595,10 @@ uses: it canonicalises, auto-registers a new value in an open namespace, and
 replaces the current value in a mutable single-valued namespace as a `remove`
 plus an `add` in one call. `lab.fn_register_tag` registers without applying.
 `lab.fn_tag_match` is the single definition of filter semantics (all / any /
-none, `ns:*` wildcard, bare tokens, empty list = no constraint), shared by the
-MATLAB getters, the GUI and the MCP server; `lab.fn_find_by_tags` wraps it.
+none, `ns:*` wildcard, bare tokens, empty list = no constraint) for one
+entity; `lab.fn_find_by_tags` gives the entities it accepts, worked out for all
+of them at once, and is what a query over many rows uses
+(`tests/schema_test.sql` holds the two to the same answer).
 `fn_tag_match` treats a token nothing carries as simply unmatched, which is
 right for matching but makes a typo silent (`NotTags="qc:fial"` excludes
 nothing), so `lab.fn_tag_filter_problems(kind, tokens)` reports an unknown

@@ -83,10 +83,11 @@ mcp-server/
   <order>` for the common case (`ci_filters` compare case-insensitively;
   `time_ranges` maps a column to an inclusive lower and exclusive upper
   timestamptz bound; `tag_filters` is a `(kind, all_of, any_of, none_of)`
-  tuple that adds the one fixed clause `lab.fn_tag_match(%s, <pk>::text,
-  %s::text[], %s::text[], %s::text[])`, with `<pk>` taken from `db.TAG_PK`
-  and omitted when all three lists are empty — see [tagging.md](tagging.md)
-  for the tag syntax), where `filters` values that are `None` are dropped
+  tuple that adds the one fixed clause of `db.tag_clause`, `<pk> IN (SELECT
+  f.entity_id::uuid FROM lab.fn_find_by_tags(%s, %s::text[], %s::text[],
+  %s::text[], false) f)`, with `<pk>` taken from `db.TAG_PK` (a subject's
+  without the cast) and omitted when all three lists are empty — see
+  [tagging.md](tagging.md) for the tag syntax), where `filters` values that are `None` are dropped
   (i.e. "not filtering on this column", *not* an `IS NULL` test) and every
   non-`None` value is bound as a query parameter — never interpolated into
   SQL text. `prefix_filters` is a literal starts-with test (`col LIKE %s
@@ -392,7 +393,8 @@ also take `tags` (must have all), `any_tags` (at least one) and `none_tags`
 a bare tag means `tag:<x>`; `namespace:*` matches any current tag in that
 namespace; unset or empty lists are not applied. Only *current* tags count
 (`lab.tag_current`), and the matching rules live in the database
-(`lab.fn_tag_match`), so this server only binds the tokens. The full tag
+(`lab.fn_find_by_tags`, by the definition of `lab.fn_tag_match`), so this
+server only binds the tokens. The full tag
 syntax and policy flags are described in [tagging.md](tagging.md).
 
 A tag filter is **validated before it is run**. `lab.fn_tag_match` treats an
@@ -716,8 +718,8 @@ When adding a new read tool:
   fails `tests/test_db_unit.py`, and a write tool must never carry it.
 - A tag filter on a list tool is not a SQL fragment: pass
   `tag_filters=(kind, tags, any_tags, none_tags)` to `db.select_from`, which
-  emits the one fixed template `lab.fn_tag_match(%s, <pk>::text, %s::text[],
-  %s::text[], %s::text[])` with `<pk>` taken from `db.TAG_PK` (an unknown
+  emits the one fixed template of `db.tag_clause` (`<pk> IN (SELECT ... FROM
+  lab.fn_find_by_tags(...) f)`) with `<pk>` taken from `db.TAG_PK` (an unknown
   `kind` raises `ValueError`) and everything else bound, and validates the
   tokens first. There is no generic "extra WHERE clause" hook, and there must
   not be one: it would break the "only values are bound" guarantee that

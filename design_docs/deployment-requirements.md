@@ -107,8 +107,8 @@ records, not data files)
 | Concurrent connections | Fewer than 20 typical; PostgreSQL's default limit of 100 is sufficient |
 
 A single small VM is adequate. What grows faster than the data -- the
-weekly file checks, the live dashboard's page load and one integrity check
--- is measured and projected in `performance-estimates.md`.
+weekly file checks and the live dashboard's page load -- is measured and
+projected in `performance-estimates.md`.
 
 **Accounts (PostgreSQL roles)** — none are created by our schema file. Our
 preference is that IT creates only the first row of the table below and the

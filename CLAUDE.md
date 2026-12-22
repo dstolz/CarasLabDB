@@ -721,8 +721,10 @@ records:
   it is in use. **`lab.fn_tag` is the write path** (it canonicalises,
   auto-registers in open namespaces, and replaces the value of a mutable
   single-valued namespace); `fn_tag_match` is the one definition of filter
-  semantics, and `fn_tag_filter_problems` the check every client runs first
-  so a mistyped token is an error rather than a silently wrong result.
+  semantics (for one entity; `fn_find_by_tags` gives the same answer for all
+  of a kind at once and is what a query over many rows uses, never
+  `fn_tag_match` per row; a change to one is a change to both), and
+  `fn_tag_filter_problems` the check every client runs first so a mistyped token is an error rather than a silently wrong result.
   "Latest" in `tag_current` is insertion order (`assignment_id`), never
   `applied_at`; the policy trigger draws the id after it holds its lock,
   never the client's (also in `variable_value`, `artifact_disposition`,
