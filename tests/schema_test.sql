@@ -1009,6 +1009,54 @@ SELECT pg_temp.assert(
     NOT EXISTS (SELECT 1 FROM lab.artifact_verification_repeat
                 WHERE last_verified_login IS DISTINCT FROM session_user),
     'the login of a repeat is the database''s');
+-- Only the latest result of a file is found again: a repeat written by hand
+-- against an older result would date it after the one that replaced it and
+-- make it the latest (an 'ok' brought back over a later 'mismatch', with no
+-- row added to the log). (Dated a few minutes ahead, within what a check may
+-- be, so that they follow the checks recorded above.)
+DO $do$
+DECLARE
+    v_art  uuid := '00000000-0000-0000-0000-0000000000f7';
+    v_sum  text := (SELECT checksum FROM lab.artifact
+                    WHERE artifact_id = '00000000-0000-0000-0000-0000000000f7');
+    v_ok   bigint;
+    v_bad  bigint;
+BEGIN
+    SELECT r.verification_id INTO v_ok
+    FROM lab.fn_record_verification(v_art, 'ok', v_sum, now() + interval '1 minute') r;
+    SELECT r.verification_id INTO v_bad
+    FROM lab.fn_record_verification(v_art, 'mismatch', repeat('e', 64), now() + interval '2 minutes') r;
+    PERFORM pg_temp.assert(v_ok <> v_bad, 'another result is another row of the log');
+    PERFORM pg_temp.expect_error(format(
+        'INSERT INTO lab.artifact_verification_repeat (verification_id, n_repeats, last_verified_at) '
+        'VALUES (%s, 1, now() + interval ''3 minutes'') ON CONFLICT (verification_id) DO UPDATE '
+        'SET n_repeats = lab.artifact_verification_repeat.n_repeats + 1, '
+        '    last_verified_at = EXCLUDED.last_verified_at', v_ok),
+        'is not the latest result of its file');
+    PERFORM pg_temp.assert(
+        (SELECT status FROM lab.artifact_verification_latest WHERE artifact_id = v_art) = 'mismatch',
+        'the latest result of the file is still the mismatch');
+    -- The latest result itself is repeated, by hand as by the function.
+    INSERT INTO lab.artifact_verification_repeat (verification_id, n_repeats, last_verified_at)
+    VALUES (v_bad, 1, now() + interval '3 minutes');
+    PERFORM pg_temp.assert(
+        (SELECT r.outcome FROM lab.fn_record_verification(v_art, 'mismatch', repeat('e', 64),
+                                                         now() + interval '4 minutes') r)
+            = 'repeated',
+        'the function finds the latest result again after a repeat written by hand');
+    PERFORM pg_temp.assert(
+        (SELECT n_checks FROM lab.artifact_verification_latest WHERE artifact_id = v_art) = 3,
+        'the latest result was found three times: its check, the repeat by hand, the function''s');
+END
+$do$;
+-- A check's id is the database's, whatever the row came with.
+INSERT INTO lab.artifact_verification (verification_id, artifact_id, status)
+OVERRIDING SYSTEM VALUE
+VALUES (9000000000000000000, '00000000-0000-0000-0000-0000000000f1', 'missing');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.artifact_verification WHERE verification_id = 9000000000000000000)
+    AND (SELECT max(verification_id) FROM lab.artifact_verification) < 9000000000000000000,
+    'a check written with an id of its own is given the sequence''s next value');
 ROLLBACK TO SAVEPOINT verification_repeat;
 
 -- ---------------------------------------------------------------------------

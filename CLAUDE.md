@@ -240,8 +240,11 @@ data. This repository has these parts (the clients and the app are elsewhere):
   an item only if it is still there unchanged (`obIfStill`). A correction
   sends a datetime value or session time the person did not change as the
   text the server gave. A new entry sends the minute the form was opened at
-  as that instant; a typed session time that happens twice (clocks going
-  back) is asked about, never guessed. A note change names the
+  as that instant; a typed session time or datetime field value that happens
+  twice on its date (clocks going back) is asked about, never guessed, and
+  one that does not happen (clocks going forward) is refused beside its
+  field, never moved (`localTimeKind`, the one classification, in the
+  browser's zone). A note change names the
   `note_value_id` the page showed (`expect_value_id`) and is refused (409,
   nothing written) when the newest row of the entry's note is another,
   compared under the locks `fn_set_entry_note` takes; the refused item stays
@@ -634,8 +637,13 @@ records:
   `n_checks` and latest check, which the clients' and the MCP server's
   history reads use. The repeat table is mutable but only forward
   (`trg_verification_repeat_guard`: one more repeat per change, never an
-  earlier time or another log row, no DELETE / TRUNCATE, login stamped) and
-  is deliberately not in `row_history`. A plain `INSERT` into the log is
+  earlier time or another log row, no DELETE / TRUNCATE, login stamped, and
+  only of the file's latest result, decided under the file's lock: a repeat
+  written by hand against an older `ok` would bring it back over a later
+  `mismatch` with no row added to the log) and
+  is deliberately not in `row_history`. A check's `verification_id` is the
+  database's (`trg_verification_id`), whatever the row came with: it breaks
+  the tie between two checks of one file made at the same time. A plain `INSERT` into the log is
   still a check, appended; the NAS importer's unattended run records its
   first check of a file that way, since it only adds rows (its statement
   audit in `tests/check_import_nas_files.py` holds it to SELECT and INSERT).

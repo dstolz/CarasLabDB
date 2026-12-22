@@ -406,7 +406,10 @@ first `mismatch` or `missing`) is kept, and what is not kept is the time of
 each check in between. `artifact_verification_repeat` is mutable but only
 forward (`trg_verification_repeat_guard`: one more repeat per change, never
 an earlier latest time, never another log row, no DELETE or TRUNCATE, the
-login stamped), and it is not in `row_history`, where each change would be
+login stamped, and only of the file's latest result: a repeat written by hand
+against an older result would make it the latest again, an `ok` brought back
+over a later `mismatch` with no row added to the log), and it is not in
+`row_history`, where each change would be
 the row per check it avoids. `artifact_verification_latest` reports the
 latest check of the current result: `verified_at` / `verified_by` of the
 latest repeat (or of the log row), `result_since` when the result was first

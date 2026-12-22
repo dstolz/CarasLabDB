@@ -81,16 +81,38 @@
   }
   // datetime-local value for a Date, in the browser's zone
   function localInputValue(d) {
-    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    return `${String(d.getFullYear()).padStart(4, "0")}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   }
-  // "2026-11-14T09:30" (local) -> "2026-11-14T09:30-05:00", the offset of that local time
-  function withOffset(localValue) {
-    const d = new Date(localValue);
-    if (isNaN(d)) return null;
-    const off = -d.getTimezoneOffset();
+  // "2026-11-14T09:30" (local) at the instant AT, one of those a clock here
+  // shows it at (localTimeKind) -> "2026-11-14T09:30-05:00"
+  function withOffset(localValue, at) {
+    const off = -at.getTimezoneOffset();
     const sign = off >= 0 ? "+" : "-";
     const a = Math.abs(off);
-    return `${localValue.length === 16 ? localValue : localValue.slice(0, 16)}${sign}${pad2(Math.floor(a / 60))}:${pad2(a % 60)}`;
+    return `${localValue.slice(0, 16)}${sign}${pad2(Math.floor(a / 60))}:${pad2(a % 60)}`;
+  }
+  // A local date and time (a datetime-local value, read to the minute) in
+  // this browser's zone: how often a clock here shows it, and when.
+  //   { kind: "once",  at: [Date] }        almost every time
+  //   { kind: "twice", at: [Date, Date] }  in the hour repeated when the clocks go back
+  //   { kind: "never", at: [] }            in the hour left out when they go forward
+  // and null for text that is not a date and time. new Date(text) gives one
+  // instant in all three cases and says nothing: of a time that happens
+  // twice the first, and for one that never happens another time (an hour
+  // later or earlier, by the browser). So the instants are looked for here:
+  // the text read as UTC, moved by each offset the zone has within a day of
+  // it, and kept where a clock here then shows the text.
+  function localTimeKind(localValue) {
+    const m = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.exec(localValue || "");
+    const asUtc = m ? new Date(m[0] + "Z") : null;
+    if (!m || isNaN(asUtc) || asUtc.toISOString().slice(0, 16) !== m[0]) return null;
+    const u = asUtc.getTime(), at = [];
+    for (const near of [u - 86400000, u, u + 86400000]) {
+      const t = u + new Date(near).getTimezoneOffset() * 60000;
+      if (localInputValue(new Date(t)) === m[0] && !at.includes(t)) at.push(t);
+    }
+    at.sort((a, b) => a - b);
+    return { kind: ["never", "once", "twice"][Math.min(at.length, 2)], at: at.map((t) => new Date(t)) };
   }
   function uuid() {
     if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
@@ -1258,36 +1280,47 @@
 
   function currentOccurredDate() {
     const inp = document.getElementById("f-occurred");
-    if (inp && inp.value) { const d = new Date(inp.dataset.stored && inp.value === inp.dataset.shown ? inp.dataset.stored : inp.value); if (!isNaN(d)) return occurredChosen(inp) || d; }
+    if (inp && inp.value) {
+      // as the page put it; typed: when it happens (twice: the one chosen, else the first)
+      const k = occurredTyped(inp), d = k ? occurredChosen(inp) || k.at[0] : occurredAsPut(inp) ? new Date(inp.dataset.stored) : null;
+      if (d && !isNaN(d)) return d;
+    }
     return new Date();
   }
-  // A local date and time (a datetime-local value) that the clocks pass
-  // twice, the hour repeated when they go back: [first, second] as Dates,
-  // else null. new Date() reads such a text as one of the two (the first,
-  // by the language's rule) and says nothing; the other is the instant a
-  // step of the clocks away that shows the same local time.
-  function repeatedLocalTime(localValue) {
-    const d = new Date(localValue);
-    if (isNaN(d)) return null;
-    const shown = localInputValue(d);
-    for (let m = 15; m <= 180; m += 15) {
-      for (const other of [new Date(d.getTime() + m * 60000), new Date(d.getTime() - m * 60000)]) {
-        if (localInputValue(other) === shown) return other > d ? [d, other] : [other, d];
-      }
-    }
-    return null;
-  }
+  // The session time's input still shows what the page put there.
+  function occurredAsPut(inp) { return !!inp.value && !!inp.dataset.stored && inp.value === inp.dataset.shown; }
   // The session time's input holds a time the person typed (not the one the
-  // page put there) that happens twice on its date: the two, else null.
-  function occurredTwice(inp) {
-    if (!inp.value || (inp.dataset.stored && inp.value === inp.dataset.shown)) return null;
-    return repeatedLocalTime(inp.value);
+  // page put there): how often it happens on its date (localTimeKind), else
+  // null.
+  function occurredTyped(inp) {
+    return inp.value && !occurredAsPut(inp) ? localTimeKind(inp.value) : null;
   }
-  // Of such a time, the one the person chose (dataset.fold, set by the
-  // question beside the input and cleared when the time is changed), or null.
+  // Of such a time that happens twice, the one the person chose (dataset.fold,
+  // set by the question beside the input and cleared when the time is
+  // changed), or null.
   function occurredChosen(inp) {
-    const twice = occurredTwice(inp);
-    return twice && inp.dataset.fold ? twice[inp.dataset.fold === "second" ? 1 : 0] : null;
+    const k = occurredTyped(inp);
+    return k && k.kind === "twice" && inp.dataset.fold ? k.at[inp.dataset.fold === "second" ? 1 : 0] : null;
+  }
+  // Under a date-and-time input, in BOX: the question which of the two a
+  // typed time that happens twice on its date is (K, its localTimeKind).
+  // Neither is chosen for the person; CHOOSE is called with "first" or
+  // "second". For any other K the box is left empty.
+  function askWhichOfTwo(box, localValue, k, name, question, choose) {
+    clear(box);
+    if (!k || k.kind !== "twice") return;
+    const hhmm = localValue.slice(11, 16);
+    box.appendChild(el("div", { text: `${hhmm} happens twice on ${localValue.slice(0, 10)}: the clocks go back. ${question}` }));
+    box.appendChild(el("div", { class: "choices", role: "radiogroup", "aria-label": `Which ${hhmm}` }, ["first", "second"].map((w, i) => {
+      const r = el("input", { type: "radio", name, value: w });
+      r.addEventListener("change", () => choose(w));
+      return el("label", null, r, `the ${w} ${hhmm}, ${offsetLabel(k.at[i])}`);
+    })));
+  }
+  // What is said beside a date-and-time input of a typed time that never
+  // happens on its date. It is refused, never moved to a time that does.
+  function neverHappens(localValue) {
+    return `${localValue.slice(11, 16)} does not happen on ${localValue.slice(0, 10)}: the clocks go forward and skip it. Change the time.`;
   }
   // "UTC-04:00 (EDT)": what tells the two apart.
   function offsetLabel(d) {
@@ -1305,11 +1338,12 @@
   // when the clocks go back names two instants (an entry made at the second
   // 01:30 would be stored at the first, an hour early). Otherwise it is the
   // minute in the input, in UTC, and for a time that happens twice the one
-  // the person chose. INP's value must be a valid date and time, and a time
-  // that happens twice must have been chosen (saveEntry checks both first).
+  // the person chose. INP's value must be a date and time that happens, and
+  // of one that happens twice one must have been chosen (saveEntry checks
+  // all three first).
   function occurredText(inp) {
-    if (inp.dataset.stored && inp.value === inp.dataset.shown) return inp.dataset.stored;
-    return (occurredChosen(inp) || new Date(inp.value)).toISOString();
+    if (occurredAsPut(inp)) return inp.dataset.stored;
+    return (occurredChosen(inp) || localTimeKind(inp.value).at[0]).toISOString();
   }
 
   function renderHeaderCard(def) {
@@ -1379,7 +1413,7 @@
   function fieldControl(f, idBase, variables) {
     const def = variables[f.variable] || {};
     const units = f.units || def.units;
-    let input, get, set;
+    let input, get, set, problem = null, below = null;
     if (f.widget === "number" || f.widget === "integer") {
       input = el("input", { type: "text", id: idBase, inputmode: f.widget === "integer" ? "numeric" : "decimal", autocomplete: "off", spellcheck: "false" });
       get = () => input.value.trim(); set = (v) => { input.value = v || ""; };
@@ -1397,9 +1431,38 @@
       // A value set here (a correction's) is given back as the text stored
       // while the input still shows it as it was set: only a value changed
       // is written from the input (to the minute, in this browser's zone).
-      let stored = null, shownAs = null;
-      get = () => (stored !== null && input.value === shownAs ? stored : (input.value ? withOffset(input.value) : ""));
-      set = (v) => { const d = v ? new Date(v) : null; input.value = d && !isNaN(d) ? localInputValue(d) : ""; stored = input.value ? v : null; shownAs = input.value; };
+      // A time typed here that happens twice on its date (the clocks go
+      // back) is asked about under the field (below), and one that never
+      // happens (they go forward) is refused: problem() says so, and until
+      // the person has chosen or changed it get() gives the text without an
+      // offset, which is not a value (valueProblem; the database's rule).
+      let stored = null, shownAs = null, fold = null;
+      const asSet = () => stored !== null && input.value === shownAs;
+      const typed = () => (input.value && !asSet() ? localTimeKind(input.value) : null);
+      below = el("div", { class: "msg warn", id: idBase + "-twice", hidden: true });
+      const ask = () => {
+        fold = null;
+        // once chosen, the field is looked at again as when it is left
+        askWhichOfTwo(below, input.value, typed(), idBase + "-fold", "Which one is meant?", (w) => { fold = w; input.dispatchEvent(new Event("change")); });
+        below.hidden = !below.firstChild;
+      };
+      input.addEventListener("input", ask);
+      get = () => {
+        if (asSet()) return stored;
+        const k = typed();
+        const at = !k ? null : k.kind === "twice" ? (fold ? k.at[fold === "second" ? 1 : 0] : null) : k.at[0];
+        return at ? withOffset(input.value, at) : input.value;
+      };
+      // Why the time typed cannot be saved as it is: a sentence; "" for a
+      // time that happens twice while the form is not being saved (the
+      // question under the field says it); null when it is neither.
+      problem = (saving) => {
+        const k = typed();
+        if (k && k.kind === "never") return neverHappens(input.value);
+        if (k && k.kind === "twice" && !fold) return saving ? `${input.value.slice(11, 16)} happens twice on ${input.value.slice(0, 10)}: choose the first or the second, under the field.` : "";
+        return null;
+      };
+      set = (v) => { const d = v ? new Date(v) : null; input.value = d && !isNaN(d) ? localInputValue(d) : ""; stored = input.value ? v : null; shownAs = input.value; ask(); };
     } else if (usesList(f)) {
       input = el("select", { id: idBase }, el("option", { value: "", text: "—" }), ...(f.options || []).map((o) => el("option", { value: o.value, text: o.label || o.value })));
       get = () => input.value; set = (v) => { input.value = v || ""; };
@@ -1416,7 +1479,7 @@
       get = () => { const c = input.querySelector("input:checked"); return c ? c.value : ""; };
       set = (v) => { for (const r of input.querySelectorAll("input")) { r.checked = r.value === v; r.dataset.was = r.checked ? "1" : "0"; } };
     }
-    return { input, get, set, units };
+    return { input, get, set, units, problem, below };
   }
 
   function renderEntry() {
@@ -1446,20 +1509,16 @@
     // the instant it is (occurredText).
     if (!isNaN(now)) { occurred.dataset.stored = ed.mode === "correct" ? ed.entry.occurred_at : new Date(Math.floor(now.getTime() / 60000) * 60000).toISOString(); occurred.dataset.shown = occurred.value; }
     // A time typed here that happens twice on its date (the clocks go back):
-    // said, and asked, never guessed.
+    // said, and asked, never guessed. One that never happens (the clocks go
+    // forward): said, and refused, never moved.
     const foldBox = el("div", { class: "msg warn", id: "f-occurred-twice" });
+    const neverMsg = el("div", { class: "msg", id: "f-occurred-never" });
     const askFold = () => {
       delete occurred.dataset.fold;
-      clear(foldBox);
-      const twice = occurredTwice(occurred);
-      if (!twice) return;
-      const hhmm = occurred.value.slice(11, 16);
-      foldBox.appendChild(el("div", { text: `${hhmm} happens twice on ${occurred.value.slice(0, 10)}: the clocks go back. Which one was the session at?` }));
-      foldBox.appendChild(el("div", { class: "choices", role: "radiogroup", "aria-label": `Which ${hhmm}` }, ["first", "second"].map((k, i) => {
-        const r = el("input", { type: "radio", name: "f-occurred-fold", value: k });
-        r.addEventListener("change", () => { occurred.dataset.fold = k; markInvalid(occurred, false); refreshHeader(); });
-        return el("label", null, r, `the ${k} ${hhmm}, ${offsetLabel(twice[i])}`);
-      })));
+      const k = occurredTyped(occurred), never = !!k && k.kind === "never";
+      askWhichOfTwo(foldBox, occurred.value, k, "f-occurred-fold", "Which one was the session at?", (w) => { occurred.dataset.fold = w; markInvalid(occurred, false); refreshHeader(); });
+      neverMsg.textContent = never ? neverHappens(occurred.value) : "";
+      markInvalid(occurred, never);
     };
     label.value = ed.mode === "correct" ? ed.entry.session_label : defaultLabel(occurred.value);
     labelEdited = ed.mode === "correct";
@@ -1476,7 +1535,7 @@
     label.addEventListener("input", () => { labelEdited = true; checkDup(); });
     checkDup();
     card.appendChild(el("div", { class: "fields form-section" },
-      fieldBox(2, el("label", { class: "flabel", for: "f-occurred", text: "Session date and time" }), occurred, el("div", { class: "help", text: ZONE ? "In your time zone, " + ZONE + "." : "In your time zone." }), foldBox),
+      fieldBox(2, el("label", { class: "flabel", for: "f-occurred", text: "Session date and time" }), occurred, el("div", { class: "help", text: ZONE ? "In your time zone, " + ZONE + "." : "In your time zone." }), foldBox, neverMsg),
       fieldBox(2, el("label", { class: "flabel", for: "f-label", text: "Session label" }), label, el("div", { class: "help", text: "Free text; follows the date and time until you change it." }), dupMsg, labelMsg)));
 
     // the fields, one grid per section
@@ -1502,9 +1561,13 @@
           ctl.input,
           f.help ? el("div", { class: "help", text: f.help }) : null,
           f.show_previous && prev && prev.field_values[f.variable] != null ? el("div", { class: "prev", text: `Previous: ${prev.field_values[f.variable]}${ctl.units ? " " + ctl.units : ""} (${prev.session_label})` }) : null,
-          msg);
+          ctl.below, msg);
         if (ed.mode === "correct") ctl.set(ed.entry.field_values[f.variable]);
-        const check = () => { const v = ctl.get(); msg.textContent = v && v.trim() ? (valueProblem(f, v) || "") : ""; markInvalid(ctl.input, !!msg.textContent); };
+        const check = () => {
+          const v = ctl.get(), own = ctl.problem ? ctl.problem(false) : null;
+          msg.textContent = own !== null ? own : v && v.trim() ? (valueProblem(f, v) || "") : "";
+          markInvalid(ctl.input, !!msg.textContent);
+        };
         const onChange = () => whenPressOver(check);
         ctl.input.addEventListener("change", onChange);
         ctl.input.addEventListener("blur", onChange, true);
@@ -1567,18 +1630,26 @@
     const values = {};
     for (const { f, ctl, msg } of controls) {
       const v = ctl.get();
-      let problem = null;
-      if (!v || !v.trim()) { if (f.required) problem = "is required"; }
+      // a date and time typed that never happens on its date, or happens
+      // twice with no choice of which yet (fieldControl)
+      let problem = ctl.problem ? ctl.problem(true) : null;
+      if (problem) { /* said beside the field */ }
+      else if (!v || !v.trim()) { if (f.required) problem = "is required"; }
       else { problem = valueProblem(f, v); values[f.variable] = v; }
       msg.textContent = problem || "";
       markInvalid(ctl.input, !!problem);
       if (problem && !firstBad) firstBad = ctl.input;
     }
-    const occ = occurred.value ? withOffset(occurred.value) : null;
-    // a time that happens twice on its date, and no choice of which yet
-    const undecided = !!occ && !!occurredTwice(occurred) && !occurred.dataset.fold;
-    if (!occ || undecided) { markInvalid(occurred, true); firstBad = firstBad || occurred; } else markInvalid(occurred, false);
+    // The session time: as the page put it, or one the person typed. Typed,
+    // it must be a time that happens: one that never does on its date (the
+    // clocks go forward) is refused, and of one that happens twice (they go
+    // back) the person must have chosen which.
+    const occKind = occurredTyped(occurred);
+    const never = !!occKind && occKind.kind === "never";
+    const undecided = !!occKind && occKind.kind === "twice" && !occurred.dataset.fold;
+    if (!(occKind || occurredAsPut(occurred)) || never || undecided) { markInvalid(occurred, true); firstBad = firstBad || occurred; } else markInvalid(occurred, false);
     if (undecided) toast(`${occurred.value.slice(11, 16)} happens twice on that date: choose the first or the second, under the session time.`, "error");
+    if (never) toast(`${occurred.value.slice(11, 16)} does not happen on that date (the clocks go forward): change the session time.`, "error");
     const lab = label.value, labProblem = formulaProblem(lab);
     if (!lab.trim() || lab !== lab.trim() || labProblem) { markInvalid(label, true); firstBad = firstBad || label; } else markInvalid(label, false);
     if (labProblem) toast(`The session label ${labProblem}.`, "error");
