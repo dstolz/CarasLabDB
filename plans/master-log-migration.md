@@ -1,7 +1,7 @@
 # Migrate the "CarasLab Master Log" Google Sheet into the `lab` database
 
 ## Context
-The lab's subject records live in the Google Sheet "CarasLab Master Log". The sheet ID is 1IXt471rU74BIis-T1LUcZjV8KystJ83JwCZDxp6Z8kY. The data should move into the `lab` schema. The sheet and the database will run in parallel for a while, and then the sheet will be frozen. The importer therefore has to be safe to run again: it writes only what is new or changed and reports every conflict.
+The lab's subject records live in the Google Sheet "CarasLab Master Log". The sheet ID is `<sheet id>` (kept outside this repository). The data should move into the `lab` schema. The sheet and the database will run in parallel for a while, and then the sheet will be frozen. The importer therefore has to be safe to run again: it writes only what is new or changed and reports every conflict.
 
 Data fidelity is the priority:
 - Every value is kept as typed.
@@ -17,7 +17,7 @@ Data fidelity is the priority:
   - SUBJ-ID-810 has the literal text `Protocol Number` in its protocol cell.
   - 206 animals have no Experiment. Experiment and Data Log # are always blank together.
   - `PNN In vivo` and `PNN IHC` are not in the Experiments tab. Their Data Log # is `#N/A`.
-  - Some values have stray spaces: Experiment titles, Lab Member `Derrick Antwi `, and a Slide Box case variant `DId not save tissue`.
+  - Some values have stray spaces: Experiment titles, one Lab Member name (`<lab member> `, a trailing space), and a Slide Box case variant `DId not save tissue`.
   - `Current Age` is a formula: 1376 of 1376 rows equal (DOD or 2026-11-15) − DOB.
 - **Breeding Log**
   - 210 litters, LITTER-ID-1..210.
