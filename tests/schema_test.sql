@@ -256,6 +256,29 @@ SELECT pg_temp.expect_error(
 SELECT pg_temp.assert(
     (SELECT count(*) FROM lab.fn_artifact_lineage('00000000-0000-0000-0000-0000000000f2', 'up')) = 2,
     'lineage up from f2 is f2 <- e2 <- f1 <- e1 (two rows)');
+-- Who added an edge and when are the database's, whatever is sent; so is the
+-- login that added a subject or a session, and it never changes.
+SAVEPOINT stamps;
+INSERT INTO lab.event (event_id, event_type, occurred_at)
+VALUES ('00000000-0000-0000-0000-0000000057a0', 'analysis', now());
+INSERT INTO lab.event_input (event_id, artifact_id, recorded_login, recorded_at)
+VALUES ('00000000-0000-0000-0000-0000000057a0', '00000000-0000-0000-0000-0000000000f2', 'forged', '2001-01-01');
+INSERT INTO lab.subject (subject_id, project_id, created_login)
+VALUES ('G-stamp', '00000000-0000-0000-0000-0000000000b1', 'forged');
+INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path, created_login)
+SELECT 'G-stamp', 's1', root_id, 'G-stamp/s1', 'forged' FROM lab.storage_root WHERE name = 'nas-test';
+SELECT pg_temp.assert(
+    (SELECT recorded_login = session_user AND recorded_at = now() FROM lab.event_input
+      WHERE event_id = '00000000-0000-0000-0000-0000000057a0')
+    AND (SELECT created_login FROM lab.subject WHERE subject_id = 'G-stamp') = session_user
+    AND (SELECT created_login FROM lab.session WHERE subject_id = 'G-stamp') = session_user,
+    'an input edge, a subject and a session carry the login (and the edge the time) of the database');
+SELECT pg_temp.expect_error($q$UPDATE lab.subject SET created_login = 'x' WHERE subject_id = 'G-stamp'$q$,
+    'lab.subject: created_login is set by the database and never changes');
+SELECT pg_temp.expect_error($q$UPDATE lab.session SET created_login = NULL WHERE subject_id = 'G-stamp'$q$,
+    'lab.session: created_login is set by the database and never changes');
+UPDATE lab.session SET rig = 'booth 1', created_login = created_login WHERE subject_id = 'G-stamp';
+ROLLBACK TO SAVEPOINT stamps;
 
 -- ---------------------------------------------------------------------------
 -- Tags: syntax, vocabulary policy, assignment log, filters
@@ -569,6 +592,74 @@ SELECT pg_temp.assert(
       WHERE relative_path = 'G1/s1/raw.dat') = 'derived',
     'metadata-only artifact correction is active');
 
+-- What is written to a version a correction replaced would never be read: a
+-- tag (added or removed, through fn_tag or a raw INSERT) and an input edge
+-- are refused there, and taken by the version in force. f2 is still in force
+-- although an input of its event is not.
+CREATE FUNCTION pg_temp.expect_replaced(p_sql text, p_begins text, p_hint text) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE v_state text := 'no error'; v_msg text; v_hint text;
+BEGIN
+    BEGIN
+        EXECUTE p_sql;
+    EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_msg = MESSAGE_TEXT, v_hint = PG_EXCEPTION_HINT;
+    END;
+    IF v_state <> '23514' OR NOT starts_with(v_msg, p_begins) OR v_hint <> p_hint THEN
+        RAISE EXCEPTION 'ASSERTION FAILED: % gave % "%" (hint "%")', p_sql, v_state, v_msg, v_hint;
+    END IF;
+END;
+$$;
+SELECT pg_temp.expect_replaced(v.stmt,
+    'event 00000000-0000-0000-0000-0000000000e1 was corrected by 00000000-0000-0000-0000-0000000000e7: '
+    || v.what || ' on the version it replaced',
+    'Change the tags of the current version (lab.fn_event_current).')
+FROM (VALUES
+    ($q$SELECT lab.fn_tag('event', '00000000-0000-0000-0000-0000000000e1', 'Topic:New')$q$,
+     'tag topic:new cannot be changed'),
+    ($q$SELECT lab.fn_tag('event', '00000000-0000-0000-0000-0000000000e1', 'qc:maybe', 'remove')$q$,
+     'tag qc:maybe cannot be changed'),
+    ($q$INSERT INTO lab.tag_assignment (entity_kind, event_id, tag, op)
+        VALUES ('event', '00000000-0000-0000-0000-0000000000e1', 'qc:fail', 'add')$q$,
+     'tag qc:fail cannot be changed')) v(stmt, what);
+SELECT pg_temp.expect_replaced(
+    format($q$SELECT lab.fn_tag('artifact', '00000000-0000-0000-0000-0000000000f1', 'qc:fail', %L)$q$, op),
+    'artifact 00000000-0000-0000-0000-0000000000f1 was corrected by 00000000-0000-0000-0000-0000000000f7: '
+    'tag qc:fail cannot be changed on the version it replaced',
+    'Change the tags of the current version (lab.fn_artifact_current).')
+FROM (VALUES ('add'), ('remove')) v(op);
+SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.tag WHERE tag = 'topic:new'),
+    'a refused tag is not registered on the way');
+SAVEPOINT late_edge;
+INSERT INTO lab.event (event_id, event_type, occurred_at, supersedes)
+VALUES ('00000000-0000-0000-0000-0000000000e3', 'analysis', '2026-09-02 10:00-04',
+        '00000000-0000-0000-0000-0000000000e2');
+INSERT INTO lab.analysis_event (event_id) VALUES ('00000000-0000-0000-0000-0000000000e3');
+SELECT pg_temp.expect_replaced(
+    $q$INSERT INTO lab.event_input (event_id, artifact_id, role)
+       VALUES ('00000000-0000-0000-0000-0000000000e2', '00000000-0000-0000-0000-0000000000f7', 'raw')$q$,
+    'event 00000000-0000-0000-0000-0000000000e2 was corrected by 00000000-0000-0000-0000-0000000000e3: '
+    'an input cannot be added to the version it replaced',
+    'Add it to the current version (lab.fn_event_current).');
+INSERT INTO lab.event_input (event_id, artifact_id, role)
+SELECT '00000000-0000-0000-0000-0000000000e3', artifact_id, role FROM lab.event_input
+WHERE event_id = '00000000-0000-0000-0000-0000000000e2';
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.event_input WHERE event_id = '00000000-0000-0000-0000-0000000000e3') = 1,
+    'a correction copies its predecessor''s edges onto itself');
+-- A retracted row has no successor, so it still takes a tag; one that
+-- superseded it is the version in force.
+SELECT lab.fn_retract('event', '00000000-0000-0000-0000-0000000000e3', 'test');
+SELECT lab.fn_tag('event', '00000000-0000-0000-0000-0000000000e3', 'topic:spikes');
+INSERT INTO lab.event (event_id, event_type, occurred_at, supersedes)
+VALUES ('00000000-0000-0000-0000-0000000000e4', 'analysis', '2026-09-02 10:00-04',
+        '00000000-0000-0000-0000-0000000000e3');
+SELECT lab.fn_tag('event', '00000000-0000-0000-0000-0000000000e4', 'topic:spikes');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_tag('event', '00000000-0000-0000-0000-0000000000e3', 'topic:spikes', 'remove')$q$,
+    'was corrected by 00000000-0000-0000-0000-0000000000e4');
+ROLLBACK TO SAVEPOINT late_edge;
+
 -- ---------------------------------------------------------------------------
 -- Edits to mutable tables are recorded (finding 8)
 -- ---------------------------------------------------------------------------
@@ -602,6 +693,156 @@ SELECT pg_temp.assert(
             AND new_row ->> 'notes' = 'renewal due in January'
        FROM lab.row_history WHERE table_name = 'project'),
     'a project''s protocol identifiers and notes are edited in place and recorded');
+
+-- ---------------------------------------------------------------------------
+-- Every date and time a client gives is finite and from 1990 up to 2200
+-- ---------------------------------------------------------------------------
+-- One statement per column (%L is the value), tried with the first and the
+-- last value accepted, with the nearest refused on each side, and with both
+-- infinities. Where another rule of the table is met first, the row names the
+-- message (or_msg), and a value that rule refuses is not required to pass
+-- (no_hi). The second assertion holds a column added later to the same rule.
+SAVEPOINT time_range;
+INSERT INTO lab.scan_directory (scan_directory_id, storage_root_id, relative_path, layout, time_zone,
+                                scan_interval_min, mode)
+OVERRIDING SYSTEM VALUE
+VALUES (990, (SELECT root_id FROM lab.storage_root WHERE name = 'nas-test'), 'time-range', 'epsych',
+        'UTC', 60, 'off');
+INSERT INTO lab.protocol (code) VALUES ('TR-P');
+SELECT lab.fn_publish_form('time range', '{"format": 1, "sections": [{"fields": [{"widget": "text", "variable": "time range"}]}]}');
+INSERT INTO lab.artifact_verification (artifact_id, status, verified_at)
+VALUES ('00000000-0000-0000-0000-0000000000f2', 'ok', '1990-01-01 00:00Z');
+CREATE TEMP TABLE time_range (tbl text, col text, stmt text, or_msg text, no_hi boolean DEFAULT false);
+INSERT INTO time_range (tbl, col, stmt) VALUES
+    ('person', 'created_at', $q$INSERT INTO lab.person (full_name, created_at) VALUES ('TR', %L)$q$),
+    ('project', 'started_on', $q$INSERT INTO lab.project (name, started_on) VALUES ('TR', %L)$q$),
+    ('project', 'created_at', $q$INSERT INTO lab.project (name, created_at) VALUES ('TR', %L)$q$),
+    ('project_member', 'added_at', $q$INSERT INTO lab.project_member (project_id, person_id, added_at)
+        VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', %L)$q$),
+    ('project_artifact', 'created_at', $q$INSERT INTO lab.project_artifact (project_id, title, kind, uri, created_at)
+        VALUES ('00000000-0000-0000-0000-0000000000b1', 'TR', 'url', 'https://example.org', %L)$q$),
+    ('subject', 'date_of_birth', $q$UPDATE lab.subject SET date_of_birth = %L WHERE subject_id = 'G2'$q$),
+    ('subject', 'created_at', $q$INSERT INTO lab.subject (subject_id, project_id, created_at)
+        VALUES ('TR', '00000000-0000-0000-0000-0000000000b1', %L)$q$),
+    ('session', 'started_at', $q$UPDATE lab.session SET started_at = %L WHERE subject_id = 'G2'$q$),
+    ('session', 'ended_at', $q$UPDATE lab.session SET ended_at = %L WHERE subject_id = 'G2'$q$),
+    ('session', 'created_at', $q$UPDATE lab.session SET created_at = %L WHERE subject_id = 'G2'$q$),
+    ('breeder_pair', 'arrived_on', $q$INSERT INTO lab.breeder_pair (pair_code, arrived_on) VALUES ('TR', %L)$q$),
+    ('breeder_pair', 'retired_on', $q$INSERT INTO lab.breeder_pair (pair_code, retired_on) VALUES ('TR', %L)$q$),
+    ('breeder_pair', 'created_at', $q$INSERT INTO lab.breeder_pair (pair_code, created_at) VALUES ('TR', %L)$q$),
+    ('litter', 'born_on', $q$INSERT INTO lab.litter (litter_id, born_on) VALUES ('TR', %L)$q$),
+    ('litter', 'scheduled_wean_on', $q$INSERT INTO lab.litter (litter_id, scheduled_wean_on) VALUES ('TR', %L)$q$),
+    ('litter', 'created_at', $q$INSERT INTO lab.litter (litter_id, created_at) VALUES ('TR', %L)$q$),
+    ('protocol', 'approved_on', $q$INSERT INTO lab.protocol (code, approved_on) VALUES ('TR', %L)$q$),
+    ('protocol', 'expires_on', $q$INSERT INTO lab.protocol (code, expires_on) VALUES ('TR', %L)$q$),
+    ('protocol', 'created_at', $q$INSERT INTO lab.protocol (code, created_at) VALUES ('TR', %L)$q$),
+    ('protocol_species_limit', 'created_at', $q$INSERT INTO lab.protocol_species_limit
+        (protocol_code, species_code, approved_n, created_at) VALUES ('TR-P', 'meriones_unguiculatus', 1, %L)$q$),
+    ('protocol_assignment', 'assigned_on', $q$SELECT lab.fn_assign_protocol('G2', 'TR-P', %L)$q$),
+    ('event', 'occurred_at', $q$INSERT INTO lab.event (event_type, subject_id, occurred_at) VALUES ('birth', 'G2', %L)$q$),
+    ('event', 'recorded_at', $q$INSERT INTO lab.event (event_type, subject_id, occurred_at, recorded_at)
+        VALUES ('birth', 'G2', now(), %L)$q$),
+    ('analysis_event', 'started_at', $q$WITH e AS (INSERT INTO lab.event (event_type, occurred_at)
+        VALUES ('analysis', now()) RETURNING event_id)
+        INSERT INTO lab.analysis_event (event_id, started_at) SELECT event_id, %L FROM e$q$),
+    ('analysis_event', 'finished_at', $q$WITH e AS (INSERT INTO lab.event (event_type, occurred_at)
+        VALUES ('analysis', now()) RETURNING event_id)
+        INSERT INTO lab.analysis_event (event_id, finished_at) SELECT event_id, %L FROM e$q$),
+    ('artifact', 'created_at', $q$INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path,
+        checksum, created_at) SELECT produced_by_event_id, storage_root_id, 'tr/a', checksum, %L FROM lab.artifact
+        WHERE artifact_id = '00000000-0000-0000-0000-0000000000f2'$q$),
+    ('retraction', 'retracted_at', $q$INSERT INTO lab.retraction (entity_kind, event_id, reason, retracted_at)
+        VALUES ('event', '00000000-0000-0000-0000-0000000000e2', 'TR', %L)$q$),
+    ('artifact_disposition', 'occurred_at', $q$INSERT INTO lab.artifact_disposition (artifact_id, disposition,
+        occurred_at) VALUES ('00000000-0000-0000-0000-0000000000f2', 'deleted', %L)$q$),
+    ('artifact_disposition', 'recorded_at', $q$INSERT INTO lab.artifact_disposition (artifact_id, disposition,
+        occurred_at, recorded_at) VALUES ('00000000-0000-0000-0000-0000000000f2', 'deleted', now(), %L)$q$),
+    ('artifact_copy', 'recorded_at', $q$WITH a AS (INSERT INTO lab.artifact (produced_by_event_id, storage_root_id,
+        relative_path, checksum) SELECT produced_by_event_id, storage_root_id, 'tr/a', checksum FROM lab.artifact
+        WHERE artifact_id = '00000000-0000-0000-0000-0000000000f2' RETURNING artifact_id)
+        INSERT INTO lab.artifact_copy (source_artifact_id, artifact_id, recorded_at)
+        SELECT '00000000-0000-0000-0000-0000000000f2', artifact_id, %L FROM a$q$),
+    ('tag_namespace', 'created_at', $q$UPDATE lab.tag_namespace SET created_at = %L WHERE namespace = 'topic'$q$),
+    ('tag', 'retired_at', $q$UPDATE lab.tag SET retired_at = %L WHERE tag = 'stage:raw'$q$),
+    ('tag', 'created_at', $q$UPDATE lab.tag SET created_at = %L WHERE tag = 'stage:raw'$q$),
+    ('tag_assignment', 'applied_at', $q$INSERT INTO lab.tag_assignment (entity_kind, subject_id, tag, op, applied_at)
+        VALUES ('subject', 'G2', 'topic:spikes', 'add', %L)$q$),
+    ('variable', 'retired_at', $q$UPDATE lab.variable SET retired_at = %L WHERE name = 'time range'$q$),
+    ('variable', 'created_at', $q$UPDATE lab.variable SET created_at = %L WHERE name = 'time range'$q$),
+    ('variable_value', 'set_at', $q$INSERT INTO lab.variable_value (entity_kind, event_id, variable, value_text, set_at)
+        VALUES ('event', '00000000-0000-0000-0000-0000000000e2', 'time range', 'x', %L)$q$),
+    ('form', 'retired_at', $q$UPDATE lab.form SET retired_at = %L WHERE name = 'time range'$q$),
+    ('form', 'created_at', $q$UPDATE lab.form SET created_at = %L WHERE name = 'time range'$q$),
+    ('form_version', 'created_at', $q$INSERT INTO lab.form_version (form_name, version, definition, created_at)
+        SELECT form_name, 2, definition, %L FROM lab.form_version WHERE form_name = 'time range'$q$),
+    ('subject_form', 'retired_at', $q$INSERT INTO lab.subject_form (subject_id, project_id, form_name, form_version,
+        retired_at) VALUES ('G2', '00000000-0000-0000-0000-0000000000b1', 'time range', 1, %L)$q$),
+    ('subject_form', 'created_at', $q$INSERT INTO lab.subject_form (subject_id, project_id, form_name, form_version,
+        created_at) VALUES ('G2', '00000000-0000-0000-0000-0000000000b1', 'time range', 1, %L)$q$),
+    ('scan_directory', 'created_at', $q$INSERT INTO lab.scan_directory (storage_root_id, relative_path, layout,
+        time_zone, scan_interval_min, mode, created_at) SELECT storage_root_id, 'time-range-2', layout, time_zone, 60,
+        'off', %L FROM lab.scan_directory WHERE scan_directory_id = 990$q$);
+INSERT INTO time_range VALUES
+    ('artifact_verification', 'verified_at', $q$INSERT INTO lab.artifact_verification (artifact_id, status,
+        verified_at) VALUES ('00000000-0000-0000-0000-0000000000f2', 'missing', %L)$q$, 'is in the future', true),
+    ('artifact_verification_repeat', 'last_verified_at', $q$INSERT INTO lab.artifact_verification_repeat
+        (verification_id, n_repeats, last_verified_at) SELECT verification_id, 1, %L FROM lab.artifact_verification
+        WHERE artifact_id = '00000000-0000-0000-0000-0000000000f2'$q$, 'is in the future|is earlier than the check', true),
+    ('scan_run', 'due_at', $q$INSERT INTO lab.scan_run (scan_directory_id, command, mode, due_at)
+        VALUES (990, 'run', 'report', %L)$q$, 'scan_run_due_ck', true);
+DO $do$
+DECLARE
+    r     record;
+    v     text;
+BEGIN
+    FOR r IN SELECT t.*, c.data_type = 'date' AS is_date
+             FROM time_range t JOIN information_schema.columns c
+               ON c.table_schema = 'lab' AND c.table_name = t.tbl AND c.column_name = t.col LOOP
+        FOREACH v IN ARRAY CASE WHEN r.is_date
+            THEN ARRAY['1989-12-31', '2200-01-01', 'infinity', '-infinity', '0026-11-14']
+            ELSE ARRAY['1989-12-31 23:59:59.999999Z', '2200-01-01 00:00Z', 'infinity', '-infinity',
+                       '0026-11-14 09:30Z'] END LOOP
+            PERFORM pg_temp.expect_error(format(r.stmt, v),
+                                         concat_ws('|', r.tbl || '_time_range_ck', r.or_msg));
+        END LOOP;
+        FOREACH v IN ARRAY CASE WHEN r.is_date THEN ARRAY['1990-01-01', '2199-12-31']
+            ELSE ARRAY['1990-01-01 00:00Z', '2199-12-31 23:59:59.999999Z'] END LOOP
+            CONTINUE WHEN r.no_hi AND v LIKE '2199%';
+            BEGIN
+                EXECUTE format(r.stmt, v);
+                RAISE EXCEPTION USING ERRCODE = 'ZZ001';      -- accepted: undo it
+            EXCEPTION
+                WHEN SQLSTATE 'ZZ001' THEN NULL;
+                WHEN OTHERS THEN
+                    RAISE EXCEPTION 'ASSERTION FAILED: %.% refuses %: %', r.tbl, r.col, v, SQLERRM;
+            END;
+        END LOOP;
+    END LOOP;
+END
+$do$;
+SELECT pg_temp.assert(x.missing IS NULL,
+    'a date or time column is neither held to the range and tried above, nor one only the '
+    'database sets: ' || x.missing)
+FROM (SELECT string_agg(c.table_name || '.' || c.column_name, ', ') AS missing
+      FROM information_schema.columns c
+      JOIN information_schema.tables t USING (table_schema, table_name)
+      WHERE c.table_schema = 'lab' AND t.table_type = 'BASE TABLE'
+        AND (c.data_type = 'date' OR c.data_type LIKE 'timestamp%')
+        AND NOT EXISTS (SELECT 1 FROM time_range r WHERE r.tbl = c.table_name AND r.col = c.column_name)
+        AND (c.table_name, c.column_name) NOT IN (
+            ('schema_version', 'applied_at'), ('project_badge', 'assigned_at'),
+            ('protocol_assignment', 'assigned_at'), ('protocol_assignment_withdrawal', 'withdrawn_at'),
+            ('event_input', 'recorded_at'), ('scan_directory', 'mode_changed_at'),
+            ('scan_run', 'started_at'), ('scan_run_result', 'finished_at'),
+            ('maintenance_log', 'performed_at'), ('row_history', 'changed_at'))) x;
+-- The bounds are instants: they do not move with the session's time zone.
+SET LOCAL TIME ZONE 'Pacific/Kiritimati';
+SELECT pg_temp.assert(
+    lab.fn_time_in_range('1990-01-01 00:00Z') AND NOT lab.fn_time_in_range('1989-12-31 23:59:59Z')
+    AND lab.fn_time_in_range('2199-12-31 23:59:59Z') AND NOT lab.fn_time_in_range('2200-01-01 00:00Z')
+    AND lab.fn_time_in_range(NULL) IS NULL AND lab.fn_date_in_range(NULL) IS NULL,
+    'the range of times is in UTC whatever the session''s zone');
+ROLLBACK TO SAVEPOINT time_range;
 
 -- ---------------------------------------------------------------------------
 -- fn_rename_subject still works end to end, and is recorded
@@ -676,6 +917,68 @@ SELECT pg_temp.assert(
     AND (SELECT count(*) FROM lab.project WHERE name IN ('-3', 'p @ lab')) = 2,
     'a plain number, and "=" or "@" after the first character, are accepted as names');
 ROLLBACK TO SAVEPOINT formula_names;
+
+-- ---------------------------------------------------------------------------
+-- Two subject ids, project names or storage-root names that look the same
+-- ---------------------------------------------------------------------------
+-- A subject id: printable ASCII, no space at either end, one id whatever the
+-- case of A-Z.
+SELECT pg_temp.expect_error(format(
+    'INSERT INTO lab.subject (subject_id, project_id) VALUES (%L, %L)', v.id,
+    '00000000-0000-0000-0000-0000000000b1'), v.pattern)
+FROM (VALUES ('', 'subject_subject_id_check'), (' G2', 'subject_subject_id_check'),
+             ('G2 ', 'subject_subject_id_check'), (E'G2\n', 'subject_subject_id_check'),
+             (E'G2\t', 'subject_subject_id_check'), (E'G2\r', 'subject_subject_id_check'),
+             (E'G2\u00a0', 'subject_subject_id_check'), (E'G\u200b2', 'subject_subject_id_check'),
+             (E'G\u00e92', 'subject_subject_id_check'), (E'G2\x7f', 'subject_subject_id_check'),
+             ('g2', 'uq_subject_id_nocase'), ('g1-RENAMED', 'uq_subject_id_nocase')) v(id, pattern);
+-- A rename is held to the same, with a reason of its own; it may change
+-- nothing but the case, and the subject's rows, input edges among them, follow.
+SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('G2', 'g1-Renamed')$q$,
+    'subject G1-renamed already exists, and g1-Renamed differs from it only in upper and lower case');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('G2', 'G1-renamed')$q$,
+    'subject G1-renamed already exists; merging two subjects is not a rename');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('G2', E'G3\n')$q$,
+    'new subject id "G3\\n" has a character outside printable ASCII');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('G2', 'G3 ')$q$, 'leading/trailing whitespace');
+SAVEPOINT rename_case;
+SELECT lab.fn_set_variable('subject', 'G1-renamed', 'rename case', 1);
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at)
+VALUES ('00000000-0000-0000-0000-00000000ca5e', 'behavior', 'G1-renamed', now());
+INSERT INTO lab.event_input (event_id, artifact_id)
+VALUES ('00000000-0000-0000-0000-00000000ca5e', '00000000-0000-0000-0000-0000000000f2');
+SELECT lab.fn_rename_subject('G1-renamed', 'G1-RENAMED');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.event WHERE subject_id = 'G1-RENAMED') = 3
+    AND (SELECT count(*) FROM lab.artifact WHERE subject_id = 'G1-RENAMED') = 3
+    AND (SELECT count(*) FROM lab.tag_assignment WHERE subject_id = 'G1-RENAMED') = 2
+    AND (SELECT count(*) FROM lab.variable_value WHERE subject_id = 'G1-RENAMED') = 1
+    AND (SELECT count(*) FROM lab.event_input) = 2
+    AND NOT EXISTS (SELECT 1 FROM lab.subject WHERE subject_id = 'G1-renamed'),
+    'a rename may change only the case of an id');
+ROLLBACK TO SAVEPOINT rename_case;
+
+-- A project's or a storage root's name: not empty, no control character, no
+-- white space of any kind at either end; a root's is also one name whatever
+-- the case of A-Z. Characters outside ASCII are a name's.
+SELECT pg_temp.expect_error(format('INSERT INTO lab.%s (name) VALUES (%L)', t.tbl, v.name),
+                            t.tbl || '_name_ck')
+FROM (VALUES ('project'), ('storage_root')) t(tbl),
+     (VALUES (''), (' '), ('P1 '), (' P1'), (E'P1\t'), (E'P1\n'), (E'P\t1'), (E'P1\x7f'), (E'P1\u0085'),
+             (E'P1\u00a0'), (E'\u00a0P1'), (E'P1\u2009'), (E'P1\u200b'), (E'P1\u202f'), (E'P1\u3000'),
+             (E'\ufeffP1')) v(name);
+SELECT pg_temp.expect_error($q$UPDATE lab.project SET name = 'test-project '
+    WHERE project_id = '00000000-0000-0000-0000-0000000000b1'$q$, 'project_name_ck');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.storage_root (name) VALUES ('NAS-Test')$q$,
+    'uq_storage_root_name_nocase');
+SAVEPOINT names;
+INSERT INTO lab.project (name) VALUES ('Test-Project'), (E'H\u00f6rbahn  2 (\u03b3)');
+INSERT INTO lab.storage_root (name) VALUES (E'nas \u00e9t\u00e9 2');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.project WHERE name IN ('Test-Project', E'H\u00f6rbahn  2 (\u03b3)')) = 2
+    AND EXISTS (SELECT 1 FROM lab.storage_root WHERE name = E'nas \u00e9t\u00e9 2'),
+    'a name with spaces inside it or letters outside ASCII is stored as given');
+ROLLBACK TO SAVEPOINT names;
 
 -- ---------------------------------------------------------------------------
 -- Append-only tables reject UPDATE, DELETE and TRUNCATE (findings 5, 6)
@@ -2153,6 +2456,39 @@ SELECT pg_temp.assert(NOT EXISTS (
 SELECT pg_temp.assert(
     pg_temp.obs_error('{"probe depth": "1.35e3", "implant ok": "yes"}', NULL, 'x', :'sf1') LIKE 'CLB02 %',
     'a value problem is SQLSTATE CLB02');
+-- So does a time that is not finite or not plausible, named by its field, also
+-- on the id of an entry that is stored: to_char of an infinity is NULL, so
+-- without this '-infinity' was told 'existing' of an entry at 'infinity'.
+DO $do$
+DECLARE
+    v_sf     uuid := (SELECT subject_form_id FROM lab.observation_event
+                      WHERE event_id = '00000000-0000-0000-0000-00000000f001');
+    v_id     uuid;
+    v_when   timestamptz;
+    v_got    text;
+    v_detail text;
+BEGIN
+    FOREACH v_id IN ARRAY ARRAY['00000000-0000-0000-0000-00000000f001', gen_random_uuid()]::uuid[] LOOP
+        FOREACH v_when IN ARRAY ARRAY['infinity', '-infinity', '0026-11-14 09:30Z',
+                                      '1989-12-31 23:59:59Z', '2200-01-01 00:00Z']::timestamptz[] LOOP
+            v_detail := NULL;
+            BEGIN
+                v_got := lab.fn_record_observation(v_id, v_sf, v_when, 'x',
+                                                   '{"probe depth": "1", "implant ok": "yes"}');
+            EXCEPTION WHEN OTHERS THEN
+                GET STACKED DIAGNOSTICS v_got = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
+                v_got := v_got || ' ' || SQLERRM;
+            END;
+            PERFORM pg_temp.assert(
+                v_got LIKE 'CLB02 the entry cannot be stored: occurred_at: must lie from 1990-01-01%'
+                AND v_detail::jsonb -> 0 ->> 'field' = 'occurred_at'
+                AND v_detail::jsonb -> 0 ->> 'problem' LIKE 'must lie from%'
+                AND jsonb_array_length(v_detail::jsonb) = 1,
+                format('an entry at %s is refused, CLB02: %s', v_when, v_got));
+        END LOOP;
+    END LOOP;
+END
+$do$;
 -- An entry on a subject form names that form's subject: a raw detail row
 -- under another subject's event is refused.
 INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at)
@@ -4167,6 +4503,14 @@ SELECT pg_temp.expect_error(
        {"subject_id": "SUBJ-ID-9004"}]', '00000000-0000-0000-0000-0000000000b1')$q$,
     'named more than once: SUBJ-ID-9004');
 SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[{"subject_id": "SUBJ-ID-9004"},
+       {"subject_id": "subj-id-9001"}]', '00000000-0000-0000-0000-0000000000b1')$q$,
+    'in the database already: SUBJ-ID-9001');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[{"subject_id": "SUBJ-ID-9004"},
+       {"subject_id": "subj-id-9004"}]', '00000000-0000-0000-0000-0000000000b1')$q$,
+    'named more than once: (SUBJ-ID-9004 = subj-id-9004|subj-id-9004 = SUBJ-ID-9004)');
+SELECT pg_temp.expect_error(
     $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[{"sex": "F"}, {"subject_id": "SUBJ-ID-9004", "sex": "f"},
        {"subject_id": "SUBJ-ID-9005", "birth_weight_g": "1e1"}, {"subject_id": "SUBJ-ID-9006", "strain": "x"}, 7,
        {"subject_id": "SUBJ-ID-9007", "birth_weight_g": 0.0}]',
@@ -4702,6 +5046,17 @@ SELECT pg_temp.assert(
     AND (SELECT p->>'problem' FROM re_bad, jsonb_array_elements(detail::jsonb) p WHERE p->>'field' = 'outputs[0].size_bytes')
     = 'must be a whole number (got 0.5)',
     'the problems say what is wrong');
+SELECT pg_temp.expect_state($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000008", "event_type": "analysis",
+        "occurred_at": "0026-11-14T09:30:00-05:00", "recorded_at": "2200-01-01T00:00:00Z",
+        "detail": {"started_at": "1989-12-31T23:59:59Z", "finished_at": "9999-01-01T00:00:00Z"}}',
+        repeat('8', 64))$q$,
+    'CLB02', 'occurred_at: must lie from 1990-01-01 up to 2200-01-01 UTC \(got 0026-11-14T09:30:00-05:00\)'
+             '.*recorded_at: must lie from.*started_at: must lie from.*finished_at: must lie from');
+SELECT pg_temp.expect_state($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000008", "event_type": "analysis",
+        "occurred_at": "infinity"}', repeat('8', 64))$q$,
+    'CLB02', 'occurred_at: must be a date and time that states its offset');
 SELECT pg_temp.expect_state($q$
     SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-000000000008", "event_type": "recording",
         "occurred_at": "2026-11-14 09:30:00", "detail": {"n_channels": 64.6}}', repeat('8', 64))$q$,

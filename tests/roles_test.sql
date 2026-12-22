@@ -228,6 +228,39 @@ SELECT pg_temp.expect_error(
     $q$INSERT INTO lab.project (name) VALUES ('@SUM(1)')$q$,
     'project name @SUM\(1\) starts with "@"');
 
+-- An input edge, a subject and a session a member adds carry the member's
+-- login (the edge the database's time too), whatever the member sends, and no
+-- member can change any of it afterwards, not even one with UPDATE on the
+-- whole table (lab.session).
+SAVEPOINT stamps;
+INSERT INTO lab.event (event_id, event_type, occurred_at)
+VALUES ('00000000-0000-0000-0000-0000000057a0', 'analysis', now());
+INSERT INTO lab.event_input (event_id, artifact_id, recorded_login, recorded_at)
+VALUES ('00000000-0000-0000-0000-0000000057a0', '00000000-0000-0000-0000-0000000000f1',
+        'someone_else', '2001-01-01');
+INSERT INTO lab.subject (subject_id, project_id, created_login)
+VALUES ('R-stamp', '00000000-0000-0000-0000-0000000000b1', 'someone_else');
+INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path, created_login)
+SELECT 'R-stamp', 's1', root_id, 'R-stamp/s1', 'someone_else'
+FROM lab.storage_root WHERE name = 'nas-roles-test';
+SELECT pg_temp.assert(
+    (SELECT recorded_login = 'rt_member' AND recorded_at = now() FROM lab.event_input
+      WHERE event_id = '00000000-0000-0000-0000-0000000057a0')
+    AND (SELECT created_login || '|' || created_by FROM lab.subject WHERE subject_id = 'R-stamp')
+        = 'rt_member|00000000-0000-0000-0000-0000000000a1'
+    AND (SELECT created_login || '|' || created_by FROM lab.session WHERE subject_id = 'R-stamp')
+        = 'rt_member|00000000-0000-0000-0000-0000000000a1',
+    'an input edge, a subject and a session carry the member''s login; the person is the default');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.event_input SET recorded_login = 'someone_else'$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.subject SET created_login = 'someone_else' WHERE subject_id = 'R-stamp'$q$,
+    'permission denied');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.session SET created_login = 'someone_else' WHERE subject_id = 'R-stamp'$q$,
+    'created_login is set by the database and never changes');
+ROLLBACK TO SAVEPOINT stamps;
+
 -- May record what became of a file; the record is permanent and carries the
 -- member's login and person, whatever the member sends.
 INSERT INTO lab.artifact_disposition (artifact_id, disposition, occurred_at, recorded_login)
