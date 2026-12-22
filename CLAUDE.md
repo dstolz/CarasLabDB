@@ -240,8 +240,11 @@ data. This repository has these parts (the clients and the app are elsewhere):
   an item only if it is still there unchanged (`obIfStill`). A correction
   sends a datetime value or session time the person did not change as the
   text the server gave. A new entry sends the minute the form was opened at
-  as that instant; a typed session time that happens twice (clocks going
-  back) is asked about, never guessed. A note change names the
+  as that instant; a typed session time or datetime field value that happens
+  twice on its date (clocks going back) is asked about, never guessed, and
+  one that does not happen (clocks going forward) is refused beside its
+  field, never moved (`localTimeKind`, the one classification, in the
+  browser's zone). A note change names the
   `note_value_id` the page showed (`expect_value_id`) and is refused (409,
   nothing written) when the newest row of the entry's note is another,
   compared under the locks `fn_set_entry_note` takes; the refused item stays
