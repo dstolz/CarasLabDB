@@ -54,7 +54,10 @@ time; every way of leaving a form, or a template being built, with something
 typed in it; the approved numbers of one species after another; a shortcut
 pressed over a dialog; an entry the server fails on, and the ones after it;
 what is left on the page after a sign-out or the end of a sign-in; a login
-disabled while the page is open; the ids of pups; the network dropping and coming back; and that the
+disabled while the page is open; the ids of pups; a template changed during
+a project (two publishers, what a draft changes, who is on which version and
+the move of several, an entry caught by a move, fields filled in later, the
+list and the plot over versions, a weight on a version without the mark); the network dropping and coming back; and that the
 browser's console and the server's log stay clean (no script error, no CSP
 violation, no traceback).
 

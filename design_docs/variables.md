@@ -212,6 +212,9 @@ SELECT lab.fn_set_variable('session', 'cccccccc-0000-0000-0000-000000000002', 'r
 -- ERROR:  variable reference electrode was retired at ... and takes no new values
 ```
 
+A variable that a form in use stores a field under cannot be retired: the edit is
+refused and names the form ([forms.md](forms.md) §4).
+
 A variable is never deleted, and its name is never changed.
 
 ## 6. History and "latest value"

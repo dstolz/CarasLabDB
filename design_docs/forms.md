@@ -52,7 +52,13 @@ recorded under that login.
    (`lab.project_badge`); the page shows the stored picture and draws none.
    The page opens the form you used last, or the only one.
 2. **No form yet?** Pick a template under *Add a form from a template*. Pick
-   the project (the subject's own is preselected), then press *Add*.
+   the project (the subject's own is preselected) and the **version** of the
+   template, then press *Add*. The version chosen for you is the one most of the
+   project's subject forms on that template use (of two used by as many, the
+   newer), and the newest when the project has none yet: a subject added during an
+   experiment is asked what the others are asked. A form the subject has already is
+   not added twice: it stays on its version, is brought back into use if it was
+   retired, and the page says which version that is.
 3. **The top of the form** shows what the template's designer chose: the
    project, the subject's species, sex, age at the session, latest weight
    on record and % of its baseline (§2.3), chosen variables, the previous
@@ -97,8 +103,8 @@ recorded under that login.
 
 **Leaving a form.** While a form holds something you typed or chose that is
 not saved, whatever would take it off the screen asks first: another subject
-or the same one again, another subject form, *Retire* or *Use vN* of its
-form, *Correct* on an entry, *Clear*, *Cancel correction*, *Withdraw* of the
+or the same one again, another subject form, *Retire*, *Use vN* or *Version…* of
+its form, *Correct* on an entry, *Clear*, *Cancel correction*, *Withdraw* of the
 entry being corrected, signing out, and signing in as another login after
 the sign-in ended. **Stay on the form** (Esc, or Enter) keeps all of it;
 **Discard it** goes on. An untouched form, a saved one, and one whose entry is
@@ -117,15 +123,34 @@ Under the form, **Entries on this form** lists the entries, newest first:
 the newest 500 at most. When there are more, the heading says *the newest
 500; there are more*, and a line under it says that the older ones, which
 are in the database and in the CSV, cannot be changed from this list.
-Each row shows the session time and label, the values of the form's first four
-fields only, the tags, the note and who entered it; *Correct* shows every
-field.
-Each has these actions:
+Each row shows the session time and label, the value of every field, the tags,
+the note and who entered it. The columns are the fields of all the versions the
+listed entries were made on, in the CSV's order (§6), with their units; two
+fields with the same label also show their variable's name. A value is shown as
+stored, a choice's with the label it had in the entry's own version. Three things
+that look alike are told apart:
+
+| In the list | Means |
+|---|---|
+| *not on v1* | the entry was made on version 1, which did not have the field: nobody was asked |
+| an empty cell | the version had the field, and it was left blank |
+| a value marked *added later* | the version did not have the field, and a correction filled it in afterwards (below) |
+
+A list of many fields scrolls sideways in its own frame; the session time and the
+actions stay in view.
+Each row has these actions:
 
 - **Correct** loads the entry back into the form. Saving it records a
   correction: the old version stays in the database, and the new one
   replaces it in the list and the CSV. A correction keeps the form version
-  the entry was made on. A value it leaves unchanged is kept even when its
+  the entry was made on, and shows that version's fields. Under them, **Fields added
+  since version N** has the fields that later versions of the template added:
+  fill one in when you know the value for that session. It is held to its rules in
+  the newest version that has it, none is required, and it is stored on the entry,
+  which stays on its version; the list and the plot mark it as added later, and the
+  CSV has it in the field's column. Clearing it in a later correction takes it off
+  again. A weight filled in so is not a body weight for the card (§2.3), which goes
+  by the entry's version. A value it leaves unchanged is kept even when its
   variable has been retired since; a changed one of a retired variable is
   refused. The session time and a date-and-time field that you leave as
   shown are sent back exactly as stored (seconds, offset and all); only one
@@ -188,14 +213,23 @@ needs the server.
 
 - **Field** lists every field the template has had, in any version. A
   number field is drawn as a line. A choice or a yes/no is drawn as dots on
-  a scale of its options. Text, dates and times are listed but cannot be
-  chosen. The page remembers the field per template.
+  a scale of its options, those of the newest version first, then those only
+  earlier versions had. A value that has had more than one label has them all on
+  its line, each with its versions, and the note under the plot says so; pointing
+  at a dot gives the label the entry's own version had. A field that was a choice
+  in one version and is a text now is still drawn: what was typed as text gets a
+  line of its own, or, when there are more than six such texts, one line *other
+  text*. Other text, dates and times are listed but cannot be chosen. Two fields
+  with the same label (a field stored under another variable since) also show the
+  variable's name. The page remembers the field per template.
 - **The horizontal axis is the session number**: the place of an entry
   among the subject's entries on this form, by session time (and not in the
   order they were typed in). Every entry counts as a session, whether or
   not it has a value for the field. A corrected entry is drawn with its
   current value; a withdrawn entry is not counted.
 - A session without a value is a **gap**: the line is not drawn across it.
+  Pointing at it says when the entry's version did not have the field; pointing at
+  a value says when it was filled in later.
 - **Compare with** (number fields only):
   - *All subjects* draws every other subject that has the template, thin
     and grey, behind this one. Each is on its own session numbers, so
@@ -326,6 +360,13 @@ percentage says the same in words.
     save and its session time is not before the latest on record. A
     correction's value replaces the entry it corrects. Clearing the box, or
     leaving the form, goes back to the latest on record.
+- **An entry whose weight is not compared is said.** Only the field a version
+  marks is a body weight. When the subject's newest entry is on a version without
+  such a field, while an earlier version of that template had one, and it is later
+  than the latest weight, the card says so under the weight, and so do the top of
+  the form and the dashboard (*Needs attention*, the subject's page): a weight
+  typed there does not colour anything, and the percentage shown is of an older
+  one. An unmarked field is never taken for a body weight.
 - The comparison uses the baseline as it is now, as the top of the form
   does: a weight recorded before the baseline was changed is compared with
   the new one.
@@ -510,8 +551,35 @@ list, and start a new section where a new group begins.
 
 **Checks** lists every problem as you build; the server checks too. When
 there are none, **Publish** (Ctrl+S) stores version 1, or the next version
-of an existing template. Publishing an unchanged template stores nothing.
-Publishing defines any new variables (§4).
+of an existing template, with the **version note** you wrote. Publishing defines
+any new variables (§4).
+
+- **Changes from vN.** For an existing template, *Checks* also lists what the draft
+  changes of the version you opened: fields added, removed, stored under another
+  variable or relabelled; type, units, required, limits, options, help; the
+  body-weight mark; the tags; the order, the texts, the top of the form. The
+  database makes the list (`lab.fn_form_changes`), and it is the same one a move of
+  subjects and the list of versions show.
+- **Two changes are asked about before publishing**, because they change what data
+  already there mean, or take a warning away. *A value of a choice gets another
+  label*: entries keep the value, so `2` would mean *deep* in the old ones and
+  *mild* in the new. Give the new meaning a value of its own, or store the field
+  under a new variable. (A value one version dropped and a later one uses again is
+  found too.) *No field is the body weight any more*: a low weight entered on the
+  new version is pointed out nowhere (§2.3). **Go back to the template** publishes
+  nothing, **Publish it as it is** goes on.
+- **Nothing changed.** Without a change in the definition no version is stored. The
+  template's label and description are not part of a version: a change of them is
+  saved, and the page says that only that was. A version note is kept with a new
+  version only, and the page says when one was not kept.
+- **Somebody else published meanwhile.** A publication names the version it was made
+  from. When there is a newer one, or the label or description was changed, nothing
+  is written, and the page shows what the newer version changed, by whom and with
+  which note. **Go on from version N** keeps your draft and compares it with that
+  version, so *Changes from vN* lists what it would undo: put back what should stay,
+  then publish. **Open version N instead** drops the draft (it asks). **Decide
+  later** (Esc) leaves everything as it is; publishing then asks again. The two are
+  never merged for you.
 
 **Tags (the list under the templates).** *Templates → Tags* lists the tags
 that can be put on an entry, by namespace with what each namespace allows,
@@ -520,11 +588,83 @@ filling in is made, when no template needs it on every entry. Retiring a
 tag and making a namespace are done from MATLAB or SQL
 ([tagging.md](tagging.md) §5, §10).
 
-**Versions.** A subject form keeps the version it was added with. When a
-newer one exists, the subject's form shows *Use vN*. Entries already made
-keep the version they were made on. A template or a subject form that is no
-longer used can be **retired**: it leaves the pickers, and nothing is
-deleted.
+**Versions.** A subject form keeps its version until somebody moves it, and entries
+already made keep the version they were made on. Publishing moves nobody. A
+template is shared by all projects, so a version published for one project is
+offered to every subject on the template.
+
+- *One subject.* When a newer version exists, the subject's form shows *Use vN*;
+  **Version…** offers every version, an earlier one too. The dialog lists what
+  changes.
+- *Several subjects.* **Versions** beside a template (shown by itself after a
+  publication while subject forms are on older versions) lists the versions with
+  their notes, authors, *Show* (the form as it was, to read) and *What changed*,
+  and, under **Versions in use**, every subject form by project with its version,
+  number of entries and last entry. Tick them (a project's box ticks all of its
+  forms in use), choose any version and press **Move…**; the dialog lists what
+  changes for them.
+- A move names the version the page showed for each form. When somebody moved one
+  of them since, none is moved, the page says which and reads the list again with
+  your ticks kept. A move needs the server, is one transaction, touches no entry,
+  and is kept in `lab.row_history` with the login that made it.
+- A page that is shown again after a while looks whether the form on it was moved.
+  An untouched form is drawn on the version in use; one being filled in stays as it
+  is and says so.
+- A version that stores a field under a retired variable cannot be used: every
+  entry with the field would be refused (§4).
+
+A template or a subject form that is no longer used can be **retired**: it leaves
+the pickers, and nothing is deleted. A subject form used again is on the version
+it had, which the page says.
+
+### 3.1 Changing a form during a project
+
+An example: a project follows twelve gerbils, `SUBJ-ID-0123` to `SUBJ-ID-0134`, on
+a *Daily check*. After two weeks you want the pupil size too, and a finer scale of
+sedation.
+
+1. **Decide for each field: the same measurement, or a new one?** The same one
+   keeps its variable. A new one, in another unit or with another meaning, gets a
+   new variable, and then has its own column.
+
+   | You change | Values already recorded | The CSV and the plot |
+   |---|---|---|
+   | A label, the help, the order | stay | nothing: the column is named by the variable |
+   | The variable of a field | stay under the old variable | two columns, two fields of the plot |
+   | The units or the type | cannot be changed for a variable in use; store the field under a new one (`pupil size um`) | two columns |
+   | A field is added | earlier entries were not asked; a correction can fill it in (§2) | a new column, empty for them |
+   | A field is removed | stay | the column stays |
+   | An option is added | stay | the same column |
+   | An option is removed | stay; a correction of such an entry stays valid on its version | the same column |
+   | An existing value gets another label | stay, and one value has two meanings: avoid it, use a new value | one column; the codebook says which meaning belongs to which version |
+   | Required, minimum, maximum | stay; an old entry is judged by its own version | nothing |
+   | The body-weight mark goes | stay | weights entered from now on are not compared with the baseline |
+   | The tags on every entry | stay as they are | later entries have the new ones |
+
+2. **Does another project use the template and should not follow?** Then *Copy* it
+   and change the copy. Otherwise that project's subjects are offered the new
+   version as well.
+3. **Have everybody save, and check that *Unsent* is empty** on the computers where
+   data are entered.
+4. **Edit, read *Changes from v1*, write the version note, publish.** Here: a new
+   number field *Pupil size*, in mm; for sedation `4 | very deep` as a new value,
+   not a new label for `3`.
+5. **Move the subjects, all or some, between two sessions.** The page shows them
+   after publishing: *12 subject forms still use an older version*. Tick the
+   project, *Move…*, *Move*. Subjects of a control group can stay on version 1.
+6. **Reading mixed data.** The CSV's `Form version` says what each row was asked,
+   and the codebook beside it (§6) what every version's fields and values meant. In
+   the list, *not on v1* is a field that was not asked, an empty cell one left
+   blank.
+7. **Old entries.** You wrote down the pupil size of `SUBJ-ID-0123` on paper last
+   week: *Correct* that entry and fill it in under *Fields added since version 1*.
+   The entry stays on version 1. A correction never changes an entry's version, and
+   cannot fill in a field that no version of the template has.
+8. **An entry refused after the move.** Somebody had the form open, or was offline,
+   when you moved the subject. Their entry is not stored; they choose between going
+   on with it on version 2 and saving it as version 1 (§7).
+9. **Undoing it.** Move the subjects back to version 1, or publish version 1's fields
+   again as version 3. Entries made meanwhile stay on version 2.
 
 ## 4. Fields are variables
 
@@ -532,14 +672,24 @@ Every field is stored under a **variable**: a named value with a fixed type
 and fixed units ([variables.md](variables.md)).
 
 - Typing a variable name that already exists reuses it. The builder shows
-  its type and units, and they must match the field: a number widget for a
-  number variable, the same units.
+  its type and units, whether the name was picked from the list or typed, and they
+  must match the field: a number widget for a
+  number variable, the same units. When they do not, *Checks* names the remedy, a
+  new variable (such as `pupil size um`). An empty *Units* box is no change: the
+  field then shows the variable's units.
 - Once a version is published, the type and units of its fields' variables
   can no longer change, even before any entry has a value (the database
   refuses the edit): the version says "a number, in g", and so must every
   value stored under it. An entry on a field whose variable no longer holds
   what the field says is refused, and `lab.fn_check_integrity()` reports
   one stored before (`observation_invalid`).
+- A variable cannot be **retired** while a subject form in use is on a version with
+  a field stored under it: every entry with that field would be refused. The
+  database refuses the retirement, from whichever client, and names the template
+  and how many subject forms use it. Publish a version without the field and move
+  the subjects first. For the same reason no subject form comes onto a version with
+  a retired variable. `lab.fn_check_integrity()` reports a form in that state
+  (`form_variable_retired`).
 - A new name defines a new variable when the template is published. It
   holds numbers for number widgets and text for the others, in the field's
   units, and applies to events.
@@ -608,16 +758,18 @@ The server keeps one file per subject per project:
 | `Corrected` | `yes` when the entry has been corrected |
 | `Note` | the current note |
 | `Tags` | the entry's current tags, as they are shown (a tag without a namespace bare), separated by `; `, in the order of the stored tags (a tag without a namespace is stored as `tag:<value>`) |
-| one column per variable | `name` or `name (units)`, in the order the subject's forms were added, then field order; a variable on two forms is one column |
+| one column per variable | `name` or `name (units)`: form by form in the order the subject's forms were added, and within a form in the order the fields first appear across its versions, up to the one in use (a field added in version 2 comes after version 1's); a variable on two forms is one column. A field only a later version has is a column once an entry was given a value for it |
 
 There is one row per entry, ordered by session time. A cell is empty when
 the entry has no value for that variable, including a field its form
-version did not have. Values are exactly the text stored. The file is UTF-8
+version did not have. A value in the column of a field the row's `Form version` did
+not have was filled in afterwards, by a correction (§2). Values are exactly the text stored. The file is UTF-8
 with a byte-order mark, so Excel reads it as UTF-8, and has CRLF line
 endings.
 
 **The file is rewritten from the database after every change**: an entry, a
-correction, a note, a change of tags, a withdrawal. It shows the current state; the
+correction, a note, a change of tags, a withdrawal, a move of the subject's form to
+another version (which changes the columns). It shows the current state; the
 database keeps the history. The save does not wait for it: the server answers
 once the database has the change, and one background writer then rewrites the
 file, usually within a second (later when the CSV folder is slow). When the server starts, the writer looks at every
@@ -656,6 +808,26 @@ same folder and then moved into place, so a reader never sees half a file.
   writing its file, so neither writes an older reading over a newer one, nor
   the manifest from two readings of it.
 
+**The codebook.** Beside the subjects' files, each project's folder has
+`_codebook.csv`: what every column and every value meant, in each version of the
+forms the project's subjects have. One row per field of a version, and for a choice
+or a yes/no one per option:
+
+| Columns | |
+|---|---|
+| `Form`, `Form label`, `Form version` | join `Form` and `Form version` with a subject's file |
+| `Published`, `Published by`, `Version note` | when (in the CSV time zone), by whom, and what the note says |
+| `Field`, `Column`, `Variable` | the field's place in the form, the heading its values have in the subjects' files, and its variable |
+| `Label`, `Type`, `Units` | as the version showed them; the type is the widget (§9.1) |
+| `Value`, `Value label` | an option's stored value and its label in that version |
+| `Required`, `Minimum`, `Maximum`, `Body weight`, `Help` | the field's settings |
+
+It is written, guarded against edits and rebuilt like the other files, and
+rewritten when a version is published, a label changes, or a form is added to a
+subject or moved. The subjects' files get no column for any of this. A label, a
+help text or a note that a spreadsheet would run as a formula gets one `'` in front
+here (it is no value of an entry).
+
 A CSV file is a copy for analysis, not a record. It is not registered as an
 artifact, because it is rewritten. MATLAB reads it with `readtable(file,
 "VariableNamingRule", "preserve")`, which keeps the column names.
@@ -686,7 +858,7 @@ the database:
   correction or a note of an entry set aside waits for it, and the tab says so.
   When the server cannot be reached, or says that it is busy (`502`, `503`,
   `504`, or no answer), everything waits, in order.
-- An entry the server refuses (a value, a tag, the template's version, a
+- An entry the server refuses (a value, a tag, a
   correction of something changed since) was not stored. It stays in the
   outbox, *refused*, with the reason and what was typed, and is never sent
   again by itself. While its form is still open, correct it there and save
@@ -694,6 +866,23 @@ the database:
   is gone, type it again from the *Unsent* tab and discard it there. Only a
   refused entry is ever changed under its id; one that may have been stored
   (no answer came) is sent again exactly as it was, and its form is cleared.
+- **An entry made on another version than the subject's form uses now** is refused
+  too: the form was moved after the person opened it. Saving it again as it is
+  would be refused again, so the page asks, on the form while it is open and in the
+  item's row on the *Unsent* tab, and shows what differs between the two versions:
+  - **Continue on version N** opens the form of the version in use, as a new entry,
+    filled in with every value whose variable is still a field there and that is
+    still valid; the session time, label, note and chosen tags go along. What has no
+    place is listed with the reason, and *Add them to the note* puts it into the
+    note. The person checks and saves. The refused entry stays on the *Unsent* tab
+    until the new one is in the database, or until it is discarded there.
+  - **Save as version M**, the version it was filled in on, stores it as it was
+    typed, on that version. It is said in what is sent (`keep_form_version`), and
+    the database takes only a version that this subject form has used, which
+    `lab.row_history` proves.
+
+  Nothing is stored on either version without that choice. Both need the server;
+  while it cannot be reached they are shown and wait.
 - An entry is sent only while its author is signed in. Entries of another
   login wait for that login. A browser has one sign-in for all its tabs:
   when someone signs in in another tab, a tab still showing the earlier
@@ -767,8 +956,9 @@ the same.
   lists only the subjects opened here.
 - **An entry names the version of the template it was made on.** When it
   arrives after the subject's form has moved to another version, it is
-  refused (`409`), nothing is stored, and it stays in *Unsent* with the
-  reason: enter it again on the current version.
+  refused (`409`), nothing is stored, and it stays in *Unsent* until its author has
+  chosen to go on with it on the version in use or to save it on the one it was
+  filled in on (§7).
 - **Signing out** deletes what the page kept for offline use. When the
   server cannot be reached, the sign-out is completed with it the next time
   it answers, and until then the page does not use the browser's sign-in.
@@ -793,8 +983,10 @@ to move unsent entries from a computer whose browser cannot reach the server.
   server, uses *Check and send*: each entry is shown with its subject form
   as the database describes it now (subject, form, project) beside what the
   file says, and with its values, note and tags. One whose subject is not
-  the file's, whose subject form does not exist, or whose template version
-  has changed stays held; discard it, or enter it again by hand. *Send*
+  the file's or whose subject form does not exist stays held; discard it, or
+  enter it again by hand. One filled in on another version than the subject form
+  uses now has the two choices of §7: *Continue on version N*, or *Save as version
+  M*, ticked to send it with the others. *Send*
   then sends the others, the usual way. Imported items of another login
   wait for that login to sign in here.
 
@@ -924,9 +1116,11 @@ to move unsent entries from a computer whose browser cannot reach the server.
 
 | Function / view | Does |
 |---|---|
-| `lab.fn_publish_form(name, definition, p_label, p_description, p_note)` | defines the fields' variables, registers the template's tags, creates the template on first use, appends a version unless the definition is unchanged; returns `(version_number, is_new)` |
-| `lab.fn_add_subject_form(subject_id, form_name, project_id, form_version)` | returns the subject form for (subject, project, template), creating it if needed |
-| `lab.fn_record_observation(event_id, subject_form_id, occurred_at, session_label, values, note, p_supersedes, p_session_id, p_attributes, p_recorded_by, p_tags)` | records an entry or its correction in one transaction, with the form's tags and the chosen ones (`p_tags`, existing tags only); returns `inserted` or `existing` |
+| `lab.fn_publish_form(name, definition, p_label, p_description, p_note, p_by, p_expect_version)` | defines the fields' variables, registers the template's tags, creates the template on first use, appends a version unless the definition is unchanged; returns `(version_number, is_new, label_changed, description_changed)`. `p_expect_version` is the version the definition was made from (0: a new template): `CLB12`, nothing written, when another was published since |
+| `lab.fn_form_changes(form, from_version, definition)` | what a definition changes of a version, one row per difference with a sentence (`message`), `asks` for what is confirmed before publishing |
+| `lab.fn_form_fields(definition)`, `lab.fn_form_later_fields(form, version)` | a definition's fields with the labels and units shown; the fields later versions have and this one has not |
+| `lab.fn_add_subject_form(subject_id, form_name, project_id, form_version)` | returns the subject form for (subject, project, template), creating it if needed; an existing one stays on its version |
+| `lab.fn_record_observation(event_id, subject_form_id, occurred_at, session_label, values, note, p_supersedes, p_session_id, p_attributes, p_recorded_by, p_tags, p_form_version, p_added_values)` | records an entry or its correction in one transaction, with the form's tags and the chosen ones (`p_tags`, existing tags only); returns `inserted` or `existing`. `p_form_version` puts a new entry on another version its subject form has used; `p_added_values` is a correction's values for later fields |
 | `lab.fn_set_entry_note(event_id, note)` | changes an entry's note (not a withdrawn one's); returns `set`, `unset` or `unchanged` |
 | `lab.fn_set_entry_tags(event_id, tags)` | sets the tags an entry has besides its form's own: adds the chosen ones it lacks, removes the others (not on a withdrawn entry); returns `changed` or `unchanged` |
 | `lab.fn_retract('event', event_id, reason)` | withdraws an entry |
@@ -934,7 +1128,7 @@ to move unsent entries from a computer whose browser cannot reach the server.
 | `lab.fn_set_variable('subject', subject_id, 'baseline weight', p_number => value, p_note => note)` | sets a subject's baseline weight (§2.3); `p_units => 'g'` only when the variable is not defined yet |
 | `lab.observation_active` | active entries with `field_values` (values as stored text), `note` and `tags` (current tags, as stored); the plot reads it too |
 | `lab.fn_subject_project_columns(subject_id, project_id)` | a subject's CSV columns for a project |
-| `lab.fn_form_definition_problems(definition, strict)`, `lab.fn_observation_problems(form, version, values)`, `lab.fn_formula_problem(text)` | the checks, for clients to run first (`fn_formula_problem` is the spreadsheet-formula rule, NULL when a text is fine) |
+| `lab.fn_form_definition_problems(definition, strict)`, `lab.fn_observation_problems(form, version, values)`, `lab.fn_added_value_problems(form, version, values)`, `lab.fn_formula_problem(text)` | the checks, for clients to run first (`fn_formula_problem` is the spreadsheet-formula rule, NULL when a text is fine) |
 | `lab.fn_tag_problem(kind, tag)` | what stops a tag from being put on that kind of entity, or `NULL` |
 | `lab.fn_entry_tag_problems(form, version, tags, current)`, `lab.fn_form_tags(form, version)` | the checks of an entry's chosen tags; the tags a version puts on every entry |
 
@@ -957,7 +1151,8 @@ field `tags`.
 
 `lab.fn_record_observation` stores a SHA-256 digest of the entry in
 `event.attributes.client_digest`, computed over the subject form, time,
-label, session, predecessor, note and non-blank values, and over the
+label, session, predecessor, note and non-blank values, over `p_form_version` and
+the added values when they are given, and over the
 chosen tags when `p_tags` is given (canonical and in order, so their
 spelling and order do not matter; a call without `p_tags` has the digest
 it would have had before entries carried tags):
@@ -972,6 +1167,14 @@ it would have had before entries carried tags):
   (field: its variable; §5). A correction holds every value of its entry, so
   it is refused as well while it leaves such a value, stored another way than
   through a form, as it was.
+- A new entry is on its subject form's version. `p_form_version` puts it on another
+  only when the subject form has used it (its row, or an earlier one in
+  `lab.row_history`); any other version is refused, and a correction takes none but
+  its entry's.
+- `p_added_values` (`{"variable": "text as typed"}`, `null` to clear one) is for a
+  correction. A variable that is not a field of a later version of the template is
+  `CLB02`, as is a value its field there does not take. One that is not named stays
+  as the entry has it.
 - Correcting an entry that was already corrected is `CLB03`.
 - Correcting an entry that was withdrawn is `CLB10` (`entry <id> has been
   withdrawn, so …`), and so is a change of its note or tags. The correction
@@ -982,7 +1185,8 @@ it would have had before entries carried tags):
   withdrawal and a correction made at the same time, the second is refused.
 
 `lab.fn_check_integrity()` reports `observation_invalid` when a stored entry
-breaks its version's rules, for example after a value is unset from MATLAB.
+breaks its version's rules, for example after a value is unset from MATLAB. A value
+for a field the entry's version lacks is not judged.
 
 ### 9.3 HTTP
 
@@ -990,15 +1194,15 @@ The page uses these JSON endpoints, under the page's own path.
 
 | Method | Endpoints |
 |---|---|
-| `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/variables?q=`, `api/tags`, `api/tag/check?tag=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/series?subject_form=&variable=&compare=`, `api/note-history?event_id=`, `api/baseline?subject=`, `api/colony` |
-| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw`, `api/baseline`, `api/colony/save`, `api/colony/pups`, `api/colony/limit`, `api/colony/assign`, `api/colony/withdraw` |
+| `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/form/changes?name=&from=&to=`, `api/form/usage?name=`, `api/variables?q=`, `api/tags`, `api/tag/check?tag=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/series?subject_form=&variable=&compare=`, `api/note-history?event_id=`, `api/baseline?subject=`, `api/colony` |
+| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/subject-form/move`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw`, `api/baseline`, `api/colony/save`, `api/colony/pups`, `api/colony/limit`, `api/colony/assign`, `api/colony/withdraw` |
 
 Every `POST` but `api/login` and `api/logout` names, in `X-CarasLab-Login`
 (percent-encoded), the login the page shows; when that is not the
 session's login it is answered `401` with `signed_out`, nothing done and the
 session left as it is (§8). A request of a session whose login may no longer sign in is
 `401` with `signed_out` too, and ends the session (§8). The answers carry the database's own messages
-for refusals: `409` for `CLB01`, `CLB03`, `CLB10` and `CLB11`, `422` for `CLB02` with its
+for refusals: `409` for `CLB01`, `CLB03`, `CLB10`, `CLB11` and `CLB12`, `422` for `CLB02` with its
 `problems`. A statement that fails on a working connection (a statement or
 lock timeout, a deadlock) is `503` with its SQLSTATE as `code` and without
 `signed_out`: nothing was changed, and the request may be sent again. A lost
@@ -1047,6 +1251,27 @@ carries, so no change that the correction would undo goes unseen. A
 correction the database has already is `existing` whatever changed since, and
 one of an entry corrected since is `CLB03`, of one withdrawn since `CLB10`.
 The page keeps the refused correction in the outbox with both (`conflict`) until its author decides (§2).
+Two members concern versions (§3.1, §7). `keep_form_version: true`, for a new entry
+that names its `form_version`, stores it on that version although the subject form
+uses another. `added`, for a correction, is `{"variable": "text as typed"}` for
+fields later versions have and the entry's has not; `null` clears one, and one not
+named stays.
+
+**Changing a form.** `api/form/publish` takes `expect_version`, always: the version
+the draft was made from, 0 for a new template; and, when the person changed them,
+`label` and `description` with what the page showed (`expect_label`,
+`expect_description`). When the template has another version, label or description by
+then, nothing is written: `409` with `code` `form_changed`, `changed`, the template
+as it is (`now`) and what the newer version changed (`changes`). The answer of a
+publication says `is_new`, `label_changed`, `description_changed` and
+`on_older_versions`, how many subject forms in use are on earlier versions.
+`api/form/validate` with `name` and `base_version` also gives the draft's `changes`.
+`api/subject-form/update` with a `form_version` takes `expect_form_version`, and
+`api/subject-form/move` a `form_name`, a `form_version` and `subject_forms`, a list of
+`{subject_form_id, expect_form_version}`: compared under the rows' locks, all moved or
+none, `409` with `code` `version_changed` and the forms that are elsewhere (`now`).
+`api/subject-form/add` answers the `form_version` the subject form has, and whether it
+was there already (`existing`) and retired (`was_retired`).
 
 `csv`, in the answers of `api/entry/submit`, `api/entry/note`,
 `api/entry/tags` and `api/entry/withdraw`, is `status` and `message`:
@@ -1059,7 +1284,11 @@ gives `csv` as `pending` or `conflict` with its `message`, or `null`.
 
 `api/entries` lists the newest `limit` (500) active entries of a subject
 form, newest first, and `more` is `true` when there are older ones it does
-not list.
+not list. `columns` are the fields to list them with (§2), each with the `title` to
+show, and `versions` says for each of their versions which variables it has and how it
+labelled its options. A point of `api/series` has the entry's `form_version`, whether
+that version has the field (`asked`) and the `label` it gave the value; an option that
+has had more than one label has them all in `labels`, each with its `versions`.
 
 Tags (§2.2): `api/tags` lists the tags that can be put on an entry, retired
 ones marked, each with its namespace's `mutability` and `cardinality`, and

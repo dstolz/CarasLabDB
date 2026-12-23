@@ -336,9 +336,25 @@ data. This repository has these parts (the clients and the app are elsewhere):
   entries into the outbox only for that login and only until that stated
   end, using what it read (IndexedDB `caraslab-forms-context`, cleared by an
   explicit sign-out; never a password). An entry sends `form_version`; one
-  whose subject form has moved since is 409, not stored. *Import (JSON)*
+  whose subject form has moved since is 409, not stored, and its author chooses
+  (`item.moved`, `versionChoices`; on the form `inst.chooseVersion`): *Continue on
+  version N* (`continueEntry`: a new drawing filled in with what fits, the rest
+  listed; the refused item is named in `item.replaces` and deleted only in the
+  transaction that takes out the sent one) or *Save as version M*
+  (`keep_form_version`). Never either one silently. *Import (JSON)*
   checks every item's shape, never writes over an id with other content, and
   holds what it adds until its author, signed in, checks and sends it.
+  **Versions** (`forms.md` §3, §3.1; the "versions of a template" section of
+  `forms.js`): a publication names the version, label and description its draft was
+  made from (`expect_*`, 409 `form_changed`), a move of one or many subject forms
+  the version shown for each (409 `version_changed`, all or none, under the rows'
+  locks; `move_subject_forms` in `server.py` is the one writer), and the person
+  decides. The list of entries has every field of the versions listed
+  (`entry_columns`), and *not on vN* is never shown as a blank; a value's label is
+  its own version's, here and in the plot. The codebook (`_codebook.csv`, one per
+  project folder, `csv_export.export_codebook`; key `(None, project)` in the
+  writer) is where a column's and a code's meaning per version is written; the
+  subjects' CSV files get no column for it.
   **Plot over sessions** (`forms.md` §2.1; `GET api/series`, the "plot"
   section of `forms.js`): one field of the form over the subject's sessions,
   and for a number field every other subject on the template and the mean
@@ -419,7 +435,9 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `kg`, which is not converted), a baseline without units is taken as g (as
   the husbandry grid and `SubjectCache` take it) and the page says so,
   anything else is said, not guessed; the server returns the
-  text stored and does no arithmetic. **Project badges**: `api/subject`
+  text stored and does no arithmetic. An unmarked field is never a body weight:
+  when the newest entry is on a version that lost the mark, the card, the form's
+  top and the dashboards say so (`weight_unmarked`, `newestUnmarked`). **Project badges**: `api/subject`
   and `api/context` carry `project_badge` (the stored SVG text, NULL when
   none) on the subject and each subject form; `badgeImg` shows it on the
   subject card, each subject form and the entry form's title, as an `img`
@@ -990,6 +1008,21 @@ records:
   and, with `p_tags`, is then set to them. The digest covers `p_tags` only
   when the caller gives a list, so a call without one has the digest it
   always had. `observation_active.tags` is the read.
+  **A form changed while it is in use.** Rules a change must keep: versions are
+  append-only, no publication moves a subject form, and an entry keeps its
+  version. `lab.fn_form_changes` is the one comparison of two versions (the
+  builder, the version list, a move and the page's explanations read it; its
+  `asks` rows are confirmed before publishing). `fn_publish_form` with
+  `p_expect_version` refuses a definition made from an older version (`CLB12`,
+  beginning `form <name> has version `), never merges. `fn_record_observation`
+  puts a new entry on another version than its subject form's only when
+  `p_form_version` says so and `row_history` proves that the subject form used
+  it; `p_added_values` lets a correction fill in fields later versions added
+  (`fn_form_later_fields`; not named is kept, null clears), and both are in the
+  digest only when given. A variable that a subject form in use has a field for
+  is not retired (`trg_variable_guard`), and no subject form comes onto a version
+  with a retired one (`trg_subject_form_version_policy`), both under the lock per
+  variable; `form_variable_retired` reports the state.
 - **Directory searches** (`database-design.md` §3.10, `nas-import.md`).
   `scan_directory` is the administrator's list of NAS directories to search
   (mutable, in `row_history`, as is `scan_layout`); `scan_run`,
