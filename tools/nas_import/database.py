@@ -156,6 +156,25 @@ class MemoryWrite:
             object.__setattr__(self, "reason", shown(self.reason))
 
 
+def _under(path: str, value: str = "%s") -> str:
+    """SQL: the expression PATH lies under a directory (its parameters:
+    :func:`_under_values`; VALUE is how each is written).
+
+    starts_with is the definition. Beside it, the same as a range of
+    text_pattern_ops' operators, which the path indexes serve also where
+    starts_with is not served (PostgreSQL 14, a generic plan): what begins with
+    'd/' sorts, byte by byte, from 'd/' to before 'd0' ('0' follows '/'),
+    whatever characters come after, so it holds for lower() of a path too.
+    """
+    return ("pg_catalog.starts_with({p}, {v}) AND {p} ~>=~ {v} AND {p} ~<~ {v}"
+            .format(p=path, v=value))
+
+
+def _under_values(directory: str) -> tuple[str, str, str]:
+    """The parameters of :func:`_under` for DIRECTORY (no '/' at its end)."""
+    return directory + "/", directory + "/", directory + "0"
+
+
 def _safe(value):
     """VALUE (a run's message or details) with every text in it safe to store: names.shown,
     line by line."""
@@ -491,8 +510,8 @@ class Database:
             "l.reason_code, l.reason, l.artifact_id::text, l.scan_run_id, "
             "(extract(epoch FROM r.started_at) * 1000000)::bigint "
             "FROM lab.scan_file_latest l JOIN lab.scan_run r ON r.scan_run_id = l.scan_run_id "
-            "WHERE l.storage_root_id = %s AND pg_catalog.starts_with(l.relative_path, %s)",
-            (root_id, directory_path + "/"))
+            "WHERE l.storage_root_id = %s AND " + _under("l.relative_path"),
+            (root_id, *_under_values(directory_path)))
         return {r[0]: MemoryRow(*r) for r in rows}
 
     def write_memory(self, run_id: int, root_id: int, rows: list[MemoryWrite]) -> None:
@@ -556,9 +575,9 @@ class Database:
         """Paths of lab.artifact_present under the directory (compared without case)."""
         return [r[0] for r in self.all(
             "SELECT DISTINCT relative_path FROM lab.artifact_present WHERE storage_root_id = %s "
-            "AND pg_catalog.starts_with(pg_catalog.lower(relative_path), pg_catalog.lower(%s)) "
-            "ORDER BY 1",
-            (root_id, directory_path + "/"))]
+            "AND " + _under("pg_catalog.lower(relative_path)", "pg_catalog.lower(%s)")
+            + " ORDER BY 1",
+            (root_id, *_under_values(directory_path)))]
 
     def raw_copies(self, checksums) -> dict[str, list[tuple[str, str, str]]]:
         """checksum -> [(event_id, artifact_id, "root:path")] of active ``raw`` artifacts.

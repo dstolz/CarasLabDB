@@ -44,7 +44,8 @@ sys.path.insert(0, TOOLS)
 
 import check_nas_import_parsing as P  # noqa: E402  (the fixture builders)
 import psycopg  # noqa: E402
-from nas_import import engine, ids, reviewed, rhd as rhd_module  # noqa: E402
+from nas_import import database, engine, ids, reviewed, rhd as rhd_module  # noqa: E402
+from psycopg import sql as pgsql  # noqa: E402
 
 ZONE = "America/New_York"
 PREFIX = "nasimp-"
@@ -4074,6 +4075,66 @@ def run_and_check_write_their_status_files_and_a_run_by_hand_writes_none():
     check(not os.path.exists(nowhere[1]), "the status folder was created")
     w.off()
     other.off()
+
+
+@named
+def the_tools_searches_under_a_directory_are_index_ranges():
+    """memory() and present_under(): what lies under the directory, found by the path
+    indexes also in a generic plan, where starts_with alone is not (nor on PostgreSQL 14)."""
+    sent = []
+
+    class Recording(database.Database):
+        def all(self, sql, params=()):
+            sent.append((sql, tuple(params)))
+            return super().all(sql, params)
+
+    db = Recording()
+    db.conn = conn
+    with conn.transaction(force_rollback=True):
+        conn.execute("INSERT INTO lab.storage_root (name) VALUES (%s)", (PREFIX + TAG + "-ix",))
+        root = q1("SELECT root_id FROM lab.storage_root WHERE name = %s", (PREFIX + TAG + "-ix",))
+        conn.execute("SET LOCAL session_replication_role = replica")    # rows without parents
+        under = ["D_1%/a", "D_1%/~~", "D_1%/sub/b c"]
+        beside = ["D_1%", "D_1%0", "D_1%-x/a", "D_1%~/a", "Dx1%/a", "D_1x/a"]
+        for path in under + beside + ["M%d/f%d" % (n % 300, n) for n in range(20000)]:
+            conn.execute(
+                "INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, "
+                "relative_path, checksum) VALUES (gen_random_uuid(), %s, %s, %s)",
+                (root, path, "a" * 64))
+        conn.execute(
+            "INSERT INTO lab.scan_file (scan_run_id, storage_root_id, relative_path, "
+            "size_bytes, mtime_ns, status) SELECT 1, storage_root_id, relative_path, 1, 1, "
+            "'pending' FROM lab.artifact WHERE storage_root_id = %s", (root,))
+        conn.execute("SET LOCAL session_replication_role = origin")
+        conn.execute("ANALYZE lab.artifact")
+        conn.execute("ANALYZE lab.scan_file")
+        present = db.present_under(root, "d_1%")       # without regard to case
+        check(sorted(present) == sorted(under), "present_under: %s" % present)
+        sent_present = sent[-1]
+        db.memory(root, "D_1%")
+        sent_memory = sent[-1]
+        conn.execute("SET LOCAL plan_cache_mode = force_generic_plan")
+        for (statement, params), index in ((sent_present, "ix_artifact_path_lower"),
+                                           (sent_memory, "ix_scan_file_path_prefix")):
+            parts = statement.split("%s")
+            text = "".join(p + ("$%d" % n if n < len(parts) else "")
+                           for n, p in enumerate(parts, 1))
+            conn.execute("PREPARE nasimp_plan AS " + text)
+            # No parameters given: a '%' in a literal is then only a '%'.
+            plan = conn.execute("EXPLAIN (FORMAT JSON) EXECUTE nasimp_plan(%s)" % ", ".join(
+                pgsql.Literal(v).as_string(conn) for v in params)).fetchone()[0]
+            conn.execute("DEALLOCATE nasimp_plan")
+            conditions = index_conditions(plan[0]["Plan"], index)
+            check(any("~>=~" in c and "~<~" in c for c in conditions),
+                  "%s is not searched by a range: %s" % (index, json.dumps(plan)))
+
+
+def index_conditions(node, index):
+    """The index conditions of every scan of INDEX in the plan NODE."""
+    found = [node.get("Index Cond", "")] if node.get("Index Name") == index else []
+    for child in node.get("Plans", ()):
+        found += index_conditions(child, index)
+    return found
 
 
 def age_runs(directory, hours):

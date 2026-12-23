@@ -997,7 +997,12 @@ records:
   Like tags it stores no derived id (no subject column: a rename would have
   to follow it); its composite FK `(artifact_id, storage_root_id,
   relative_path)` to the `UNIQUE` on `lab.artifact` keeps a memory row from
-  naming another path's artifact. `trg_scan_directory_policy` (advisory lock
+  naming another path's artifact. A prefix search over `artifact` or
+  `scan_file` paths is `starts_with` with its index range beside it, on the
+  stored column (`path ~>=~ p AND path ~<~ p || chr(127)`, exact because
+  paths are printable ASCII; under a directory, `d/` to before `d0`, which
+  the importer's `database._under` writes; the comment at `ix_artifact_path`
+  in `schema.sql`). `trg_scan_directory_policy` (advisory lock
   per storage root) allows no two directories that are not `off` on one root
   to be equal or nested -- compared with `lower()` and `starts_with`, never
   `LIKE` -- freezes root, path, layout and time zone once the directory has a
