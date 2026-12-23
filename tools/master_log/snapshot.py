@@ -10,6 +10,11 @@ The file is one JSON object::
 and is written readable by its owner only (on Windows: as the folder's
 permissions say). Every number in it is kept as its text: nothing of the log
 passes through a float.
+
+An answer that is byte for byte the newest snapshot's is not saved again
+(:func:`same_as_newest`): the run is made from that file, whose modification
+time says when an answer of the Sheet was last found to be it.
+:func:`prune` removes snapshots not read for a number of days.
 """
 
 from __future__ import annotations
@@ -18,10 +23,17 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import string
+import time
 from dataclasses import dataclass
 
 FORMAT = "caraslabdb-master-log-snapshot/1"
+_NAME = re.compile(r"master_log_\d{8}T\d{6}_\d{6}Z[.]json")
+_ABANDONED = re.compile(r"master_log_\d{8}T\d{6}_\d{6}Z[.]\d+[.]tmp")
+# The reports of report.py: what they name of a snapshot keeps it.
+_REPORT = re.compile(r"\d{8}T\d{6}_\d{6}Z_master_log_\w+[.](csv|txt)")
+_MARK = b', "response": '
 
 
 class SnapshotError(Exception):
@@ -55,6 +67,7 @@ class Snapshot:
     sha256: str                      # of the file
     path: str
     tabs: dict                       # tab name -> list of rows, each a list of Cell
+    first_read_at: datetime.datetime | None = None   # set when the file is an earlier read's
 
 
 def column_name(index):
@@ -90,6 +103,96 @@ def save(folder, response, read_at):
             pass
         raise SnapshotError("the snapshot cannot be written: %s" % exc) from None
     return stem + ".json"
+
+
+def _answer_of(data):
+    """The API's answer in the bytes of a snapshot file, or None for another file."""
+    start = data.find(_MARK)
+    if not data.startswith(b'{"format": ' + json.dumps(FORMAT).encode("ascii")) or start < 0 \
+            or not data.endswith(b"}\n"):
+        return None
+    return data[start + len(_MARK):-2]
+
+
+def same_as_newest(folder, response):
+    """The newest snapshot of FOLDER when its answer is byte for byte RESPONSE, else None.
+    A file that cannot be read is another answer: what was read is saved."""
+    try:
+        names = sorted(n for n in os.listdir(folder) if _NAME.fullmatch(n))
+        if not names:
+            return None
+        path = os.path.join(folder, names[-1])
+        with open(path, "rb") as src:
+            held = _answer_of(src.read())
+    except OSError:
+        return None
+    if held is None or hashlib.sha256(held).digest() != hashlib.sha256(response).digest():
+        return None
+    try:
+        os.utime(path)               # read again today: its age counts from now
+    except OSError:
+        pass                         # it is the newest, so it is kept anyway
+    return path
+
+
+def _named_in_reports(report_dir, since):
+    """(SHA-256s, snapshot names) the reports written since SINCE name. OSError when one
+    cannot be read: what it names is then not known."""
+    shas, names = set(), set()
+    for name in os.listdir(report_dir):
+        path = os.path.join(report_dir, name)
+        if not _REPORT.fullmatch(name) or os.path.getmtime(path) < since:
+            continue
+        with open(path, encoding="utf-8", errors="replace") as src:
+            text = src.read()
+        shas.update(re.findall(r"\b[0-9a-f]{64}\b", text))
+        names.update(_NAME.findall(text))
+    return shas, names
+
+
+def prune(folder, days, keep, report_dir=None, now=None):
+    """Remove the snapshots of FOLDER not read for DAYS days (0: none). Kept whatever their
+    age: the path KEEP, the newest, and any that a report of REPORT_DIR written within
+    those days names. Returns (how many were removed, sentences about what could not be
+    done); it raises nothing."""
+    removed, problems = 0, []
+    if not days:
+        return removed, problems
+    since = (time.time() if now is None else now) - days * 86400
+    try:
+        shas, named = set(), set()
+        if report_dir and os.path.isdir(report_dir):
+            shas, named = _named_in_reports(report_dir, since)
+    except OSError as exc:
+        return removed, ["no snapshot was removed, because a report could not be read (%s)"
+                         % (exc.strerror or "error")]
+    try:
+        all_names = sorted(os.listdir(folder))
+    except OSError as exc:
+        return removed, ["the snapshot folder could not be listed (%s)" % (exc.strerror or "error")]
+    snapshots = [n for n in all_names if _NAME.fullmatch(n)]
+    for name in all_names:
+        path = os.path.join(folder, name)
+        abandoned = _ABANDONED.fullmatch(name)
+        if not abandoned and (name not in snapshots[:-1] or name in named
+                              or os.path.abspath(path) == os.path.abspath(keep)):
+            continue
+        try:
+            # A part-written file of a run that stopped holds the log too: after a day.
+            limit = (time.time() if now is None else now) - 86400 if abandoned else since
+            if os.path.getmtime(path) >= limit:
+                continue
+            if not abandoned and shas:
+                with open(path, "rb") as src:
+                    if hashlib.sha256(src.read()).hexdigest() in shas:
+                        continue
+            os.remove(path)
+            removed += not abandoned
+        except FileNotFoundError:
+            pass                     # another run removed it
+        except OSError as exc:
+            problems.append("%s could not be removed (%s)" % (name, exc.strerror or "error"))
+    return removed, problems
 
 
 def _value(given):

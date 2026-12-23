@@ -48,7 +48,13 @@ Where the log comes from
                        (else CARASLABDB_MASTER_LOG_ID)
 --snapshot-dir DIR     where what was read is saved, before it is judged
                        (tools/master_log/snapshot.py); required with the live
-                       Sheet, must exist, and holds people's names
+                       Sheet, must exist, and holds people's names. An answer
+                       byte for byte the newest one's is not saved again
+--keep-snapshots DAYS  after a live read, remove the snapshots not read for DAYS
+                       days (default 90; 0 keeps all). Never the newest, nor one
+                       a report of --report-dir written within those days names;
+                       a file that cannot be removed is said, and changes no
+                       exit status
 --from-snapshot FILE   run from a saved snapshot instead of the live Sheet. An
                        old one never replaces a value written after it was read
 
@@ -104,6 +110,7 @@ written whole or not at all, and the next run goes on.
 """
 
 import argparse
+import dataclasses
 import datetime
 import os
 import re
@@ -121,6 +128,7 @@ PROG = "sync_master_log"
 TASK = "master_log_sync"
 ID_VARIABLE = "CARASLABDB_MASTER_LOG_ID"
 KEY_VARIABLE = "GOOGLE_APPLICATION_CREDENTIALS"
+KEEP_DAYS = 90                       # --keep-snapshots
 # The tests' stand-in for Google (loopback addresses only, see google._opener).
 TEST_TOKEN_URL = "CARASLABDB_TEST_GOOGLE_TOKEN_URL"
 TEST_SHEETS_URL = "CARASLABDB_TEST_GOOGLE_SHEETS_URL"
@@ -159,13 +167,25 @@ def test_url(name, default):
     return given or default
 
 
+def said_of_snapshots(args, text):
+    """What could not be done with old snapshots: said, never a reason to fail a run."""
+    text = redact("old snapshots: " + text)
+    print("%s: %s" % (PROG, text), file=sys.stderr)
+    try:
+        report.log_line(args.log_file, "NOTE " + text)
+    except OSError:
+        pass
+
+
 def get_snapshot(args):
-    """The Snapshot: read live and saved, or the one given."""
+    """The Snapshot: read live and saved, or the one given. After a live read, old
+    snapshots are pruned."""
     try:
         if args.from_snapshot:
-            if args.credentials or args.spreadsheet_id or args.snapshot_dir:
-                raise Usage("--from-snapshot goes with none of --credentials, --spreadsheet-id "
-                            "and --snapshot-dir")
+            if args.credentials or args.spreadsheet_id or args.snapshot_dir \
+                    or args.keep_snapshots is not None:
+                raise Usage("--from-snapshot goes with none of --credentials, --spreadsheet-id, "
+                            "--snapshot-dir and --keep-snapshots")
             return snapshot_module.load(args.from_snapshot)
         key = args.credentials or os.environ.get(KEY_VARIABLE)
         sheet = args.spreadsheet_id or os.environ.get(ID_VARIABLE)
@@ -179,7 +199,20 @@ def get_snapshot(args):
         answer = google.fetch(key, sheet, log_module.TABS,
                               test_url(TEST_TOKEN_URL, google.TOKEN_URL),
                               test_url(TEST_SHEETS_URL, google.SHEETS_URL))
-        return snapshot_module.load(snapshot_module.save(args.snapshot_dir, answer, read_at))
+        earlier = snapshot_module.same_as_newest(args.snapshot_dir, answer)
+        if earlier:
+            # This run's read, that file's bytes: what is newer than this read is kept.
+            held = snapshot_module.load(earlier)
+            snapshot = dataclasses.replace(held, read_at=read_at, first_read_at=held.read_at)
+        else:
+            snapshot = snapshot_module.load(
+                snapshot_module.save(args.snapshot_dir, answer, read_at))
+        days = KEEP_DAYS if args.keep_snapshots is None else args.keep_snapshots
+        _removed, problems = snapshot_module.prune(args.snapshot_dir, days, snapshot.path,
+                                                   args.report_dir)
+        for problem in problems:
+            said_of_snapshots(args, problem)
+        return snapshot
     except (google.GoogleError, snapshot_module.SnapshotError) as exc:
         raise Usage(str(exc)) from None
 
@@ -263,6 +296,8 @@ def head(command, snapshot, login, dry, state):
     return ["Master log %s%s" % (command, ": nothing was written to the database" if dry else ""),
             "Snapshot %s" % snapshot.path,
             "read at %s, SHA-256 %s" % (snapshot.read_at.isoformat(), snapshot.sha256),
+            *(["The Sheet's answer is byte for byte that of the read at %s: no new copy was saved"
+               % snapshot.first_read_at.isoformat()] if snapshot.first_read_at else []),
             "The sync's login: %s" % login, entry_line(command, state)]
 
 
@@ -324,8 +359,10 @@ def cmd_sync(args, run):
             db.close()
     needs = sum(i.outcome in engine.NEEDS_A_PERSON for i in work.items)
     said = report.counts(work.items)
-    text = "%s%s: %s; snapshot %s; lab.colony_entry: %s" % (
-        args.command, " (dry run)" if dry else "", said, snapshot.sha256, entered_in)
+    text = "%s%s: %s; snapshot %s%s; lab.colony_entry: %s" % (
+        args.command, " (dry run)" if dry else "", said, snapshot.sha256,
+        " (unchanged since %s)" % os.path.basename(snapshot.path) if snapshot.first_read_at
+        else "", entered_in)
     lines = head(args.command, snapshot, me, dry, entered_in)
     if lost is not None:
         lines.append("STOPPED: the database connection was lost; what is listed was done before")
@@ -423,6 +460,9 @@ def _main(run, argv):
                        help="where what was read is saved (the folder must exist)")
         p.add_argument("--from-snapshot", metavar="FILE",
                        help="use a saved snapshot, not the live Sheet")
+        p.add_argument("--keep-snapshots", type=_count, metavar="DAYS",
+                       help="after reading the live Sheet, remove snapshots not read for DAYS days "
+                            "(default %d; 0 keeps all)" % KEEP_DAYS)
         p.add_argument("--report-dir", metavar="DIR", help="write a CSV and a text report there")
         p.add_argument("--log-file", metavar="FILE", help="append one line per run to FILE")
         if name != "verify":

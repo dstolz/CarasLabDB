@@ -416,11 +416,11 @@ class Ran:
 RUNS = 0
 
 
-def tool(command, *args, login=SYNC, env=None, patch=None):
+def tool(command, *args, login=SYNC, env=None, patch=None, reports=None):
     """Run the tool as LOGIN; PATCH is Python run before its main()."""
     global RUNS
     RUNS += 1
-    reports = folder("report-%d" % RUNS)
+    reports = reports or folder("report-%d" % RUNS)
     full = dict(os.environ, PGUSER=login, PGPASSWORD=PASSWORD, PYTHONIOENCODING="utf-8")
     for name in ("GOOGLE_APPLICATION_CREDENTIALS", "CARASLABDB_MASTER_LOG_ID"):
         full.pop(name, None)
@@ -576,6 +576,148 @@ def reading_google(book):
     check(SHEET_ID not in said and ACCOUNT not in said and said.count("\n") > 5,
           "the log or the status file names the Sheet: " + said)
     return live
+
+
+def aged(path, days):
+    """Set the file's modification time DAYS before now: the clock of the pruning."""
+    then = time.time() - days * 86400
+    os.utime(path, (then, then))
+
+
+def kept_snapshots(book):
+    """One copy of an answer however often it is read; the old ones pruned, never the
+    newest nor one a report names."""
+    empty = contents(True)
+    shots = folder("kept")
+    live = ("--credentials", KEY_FILE, "--spreadsheet-id", SHEET_ID, "--snapshot-dir", shots)
+    other = book.copy()
+    other.animal(1)["notes"] = "another answer"
+
+    def read(b, *args, **more):
+        Google.body = b.response()
+        ran = tool("check", *live, *args, **more)
+        check(ran.code == 1, "a live check: exit %d\n%s" % (ran.code, ran.out))
+        return ran
+
+    def files():
+        return sorted(os.listdir(shots))
+
+    log_file = os.path.join(TMP, "kept.log")
+    read(book, "--log-file", log_file)
+    first = files()
+    path = os.path.join(shots, first[0])
+    original = snapshot_module.load(path)
+    aged(path, 40)
+    ran = read(book, "--log-file", log_file)
+    check(files() == first and time.time() - os.path.getmtime(path) < 3600,
+          "the same answer was saved again, or its file's age was not reset: %s" % files())
+    check(all(r["snapshot"] == original.sha256 for r in ran.rows)
+          and "byte for byte that of the read at %s" % original.read_at.isoformat() in ran.text
+          and "Snapshot %s\n" % path in ran.text
+          and "unchanged since " + first[0] in open(log_file, encoding="utf-8").read(),
+          "the run does not say which snapshot it equals:\n%s" % ran.text[:600])
+    read(other)
+    check(len(files()) == 2, "a changed answer was not saved: %s" % files())
+    read(book)                       # the first answer again: not the newest, so saved
+    check(len(files()) == 3, "an answer that came back: %s" % files())
+    verified = tool("verify", "--from-snapshot", path)
+    check(verified.code == 1 and verified.rows, "verify on a kept snapshot: " + verified.out)
+
+    # Pruning: by the age of the file, which a test sets.
+    for name in files():
+        os.remove(os.path.join(shots, name))
+
+    def old(days, note):
+        b = book.copy()
+        b.animal(1)["notes"] = note
+        when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+        p = snapshot_module.save(shots, b.response(), when)
+        aged(p, days)
+        return p
+
+    gone, recent, named_new, named_old, by_name = (
+        old(200, "gone"), old(80, "recent"), old(150, "named"), old(149, "named long ago"),
+        old(148, "named by its name"))
+    reports = folder("reports-kept")
+    for stamp, ext, said, days in (
+            ("1", "csv", snapshot_module.load(named_new).sha256, 3),
+            ("2", "txt", "SHA-256 " + snapshot_module.load(named_old).sha256, 120),
+            ("3", "txt", "Snapshot %s\n" % by_name, 10)):
+        report_path = os.path.join(reports, "2026010%sT000000_000000Z_master_log_sync.%s"
+                                   % (stamp, ext))
+        with open(report_path, "w", encoding="utf-8") as out:
+            out.write(said)
+        aged(report_path, days)
+    part = os.path.join(shots, "master_log_20260101T000000_000000Z.123.tmp")
+    open(part, "w").close()
+    aged(part, 2)
+    foreign = os.path.join(shots, "notes.txt")
+    open(foreign, "w").close()
+    aged(foreign, 500)
+    ran = read(other, "--keep-snapshots", "0", reports=reports)
+    check(os.path.exists(gone) and os.path.exists(part), "0 keeps everything: %s" % files())
+    newest_before = os.path.join(shots, [n for n in files() if n.endswith("Z.json")][-1])
+    ran = read(other, reports=reports)                        # the default, 90 days
+    left = {os.path.join(shots, n) for n in files()}
+    check(left == {recent, named_new, by_name, newest_before, foreign},
+          "pruned to %s\n%s" % (sorted(left), ran.out))
+    # Never the newest, whatever its age, nor the file the run was made from.
+    for p in (recent, newest_before):
+        aged(p, 400)
+    n, problems = snapshot_module.prune(shots, 1, named_new, now=time.time())
+    check(n == 2 and not problems and os.path.exists(newest_before) and os.path.exists(named_new)
+          and not os.path.exists(recent), "the newest and the run's own: %s" % files())
+    ran = tool("check", "--from-snapshot", named_new)
+    check(ran.code == 1 and ran.rows, "a kept snapshot cannot be run from: " + ran.out)
+    ran = tool("check", "--from-snapshot", named_new, "--keep-snapshots", "3")
+    check(ran.code == 2 and "goes with none of" in ran.out, "pruning without a folder: " + ran.out)
+    ran = tool("check", *live, "--keep-snapshots", "-1")
+    check(ran.code == 2 and "0 or more" in ran.out, "a negative number of days: " + ran.out)
+
+    # A file that cannot be removed, or a report that cannot be read: said, the exit the same.
+    stuck = old(200, "stuck")
+    log_file = os.path.join(TMP, "stuck.log")
+    ran = read(other, "--log-file", log_file, patch=(
+        "import os\nreal = os.remove\n"
+        "def no(p):\n"
+        "    if p.endswith('.json'):\n"
+        "        raise PermissionError(13, 'Permission denied')\n"
+        "    real(p)\n"
+        "os.remove = no"))
+    said = "%s could not be removed (Permission denied)" % os.path.basename(stuck)
+    check(os.path.exists(stuck) and said in ran.out
+          and "NOTE old snapshots: " + said in open(log_file, encoding="utf-8").read(),
+          "a file that cannot be removed: %s" % ran.out)
+    os.mkdir(os.path.join(reports, "20200101T000000_000000Z_master_log_sync.csv"))
+    ran = read(other, reports=reports)
+    check(os.path.exists(stuck) and "no snapshot was removed, because a report could not be read"
+          in ran.out, "an unreadable report: %s" % ran.out)
+    read(other)
+    check(not os.path.exists(stuck), "the next run removes it: %s" % files())
+    unwritten(empty, "reading and pruning")
+    check(not Google.problems, "Google saw: %s" % Google.problems)
+
+
+def read_again(book):
+    """An unchanged answer is judged as read now, not when its file was saved."""
+    shots = folder("kept-again")
+    first, second = book.copy(), book.copy()
+    first.animal(14)["notes"], second.animal(14)["notes"] = "as read first", "as read second"
+    Google.body = first.response()
+    live = ("--credentials", KEY_FILE, "--spreadsheet-id", SHEET_ID, "--snapshot-dir", shots)
+    tool("check", *live)
+    ran = sync(second)
+    check(ran.of("changed", "animal", "SUBJ-ID-14", "Notes"), "the second note: " + ran.text)
+    control = tool("sync", "--dry-run", *live, patch=(
+        "import dataclasses\nreal = dataclasses.replace\n"
+        "tool.dataclasses.replace = lambda s, **k: real(s, first_read_at=k['first_read_at'])"))
+    check(not control.of("changed", "animal", "SUBJ-ID-14", "Notes"),
+          "with the file's own time the outcome is the same, so this proves nothing: "
+          + control.text)
+    ran = tool("sync", *live)
+    check(ran.of("changed", "animal", "SUBJ-ID-14", "Notes") and len(os.listdir(shots)) == 1
+          and q1("SELECT notes FROM lab.subject WHERE subject_id = 'SUBJ-ID-14'")
+          == "as read first", "the first answer, read again: %s" % ran.text)
 
 
 def preconditions(book):
@@ -1488,6 +1630,7 @@ try:
     the_book = Book()
     the_switch(the_book)
     live_args = reading_google(the_book)
+    kept_snapshots(the_book)
     preconditions(the_book)
     logins(the_book)
     HISTORY = q1("SELECT count(*) FROM lab.row_history")
@@ -1504,6 +1647,7 @@ try:
     interrupted(the_book)
     named_as_the_sync(the_book)
     the_lists(the_book)
+    read_again(the_book)
     never_destroys()
 finally:
     server.shutdown()
