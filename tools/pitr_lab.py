@@ -122,7 +122,6 @@ import socket
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 
 import task_status
@@ -302,6 +301,32 @@ def segment_name(timeline, number, seg_size):
 
 def valid_segment_size(size):
     return 1024 * 1024 <= size <= 1024 * 1024 * 1024 and size & (size - 1) == 0
+
+
+def allow_this_account(folder):
+    """Windows: give the account running this tool full control of FOLDER and
+    all in it, by name; elsewhere nothing. pg_ctl (and initdb) run the server
+    without the Administrators group, so a folder that account reaches only as
+    an administrator is closed to the server it then starts."""
+    if os.name != "nt":
+        return
+    system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    who = subprocess.run([os.path.join(system32, "whoami.exe"), "/user", "/fo", "csv", "/nh"],
+                         capture_output=True)
+    sid = re.search(rb"S-1-[0-9-]+", who.stdout)
+    if who.returncode != 0 or not sid:
+        raise Fail("whoami does not say which account this is: %s" % output_of(who))
+    result = subprocess.run([os.path.join(system32, "icacls.exe"), folder, "/grant",
+                             "*%s:(OI)(CI)F" % sid.group().decode("ascii")],
+                            capture_output=True)
+    if result.returncode != 0:
+        raise Fail("icacls could not give this account full control of %s, so the server "
+                   "could not read it: %s" % (folder, output_of(result)))
+
+
+def shell_word(path):
+    """PATH as a word of a command a person pastes into a shell."""
+    return '"%s"' % path if os.name == "nt" else shlex.quote(path)
 
 
 def fsync_directory(path):
@@ -799,7 +824,11 @@ def base_backup(pg, args):
     final = os.path.join(base_dir, name)
     if os.path.lexists(final):
         raise Fail("%s already exists" % final)
-    work = tempfile.mkdtemp(prefix=WORK_PREFIX, dir=base_dir)
+    # Not tempfile.mkdtemp: on Windows that shuts out every grant made on
+    # BASE_DIR, and the folder keeps those permissions under its final name.
+    # Elsewhere the umask (077) keeps it private.
+    work = os.path.join(base_dir, "%s%s.%d" % (WORK_PREFIX, name, os.getpid()))
+    os.mkdir(work)
     try:
         data = os.path.join(work, "data")
         started = server_now(pg)
@@ -1093,7 +1122,8 @@ def prepare_restore(pg, args):
 
     try:
         if created:
-            os.mkdir(target, 0o700)
+            os.mkdir(target)          # on Windows: with its parent's permissions
+        allow_this_account(target)    # before the copy, so that every file gets it
         shutil.copytree(backup.data, target, dirs_exist_ok=True)
         if os.name != "nt":
             os.chmod(target, 0o700)
@@ -1156,7 +1186,8 @@ def prepare_restore(pg, args):
     message = ("%s holds %s (ended %s), to be recovered %s, %s; %s. Start it with: pg_ctl "
                "-D %s -l %s start; it listens on localhost port %d"
                % (target, backup.name, iso(backup.finished), goal, action, coverage,
-                  target, os.path.join(target, "restore.log"), args.new_port))
+                  shell_word(target), shell_word(os.path.join(target, "restore.log")),
+                  args.new_port))
     return message, message
 
 

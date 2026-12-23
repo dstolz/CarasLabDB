@@ -11,7 +11,7 @@
 | File verification | weekly | A file is missing or changed, or could not be read | [§4.2](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#42-file-verification) |
 | Integrity report | daily | Records contradict each other | [§4.3](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#43-integrity-report) |
 | NAS search run | every 15 minutes | New recordings are not registered | [§4.4](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#44-searching-the-nas-for-new-files) |
-| NAS search monitor | daily | A directory has not been searched in time | [§4.4](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#44-searching-the-nas-for-new-files) |
+| NAS search monitor | daily | A search failed in the last day, or a directory has not been searched in time | [§4.4](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#44-searching-the-nas-for-new-files) |
 | Forms CSV rebuild | daily | CSV files may lack changes made outside the forms page | [§3.6](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#36-the-forms-server) |
 | Schema drift check | daily | The database's structure or rights are not the repository's | [§4.7](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#47-schema-drift-check) |
 | Master log sync | daily, during the transition only | See [its report](Master-Log-Sync#reading-a-report) | [§4.9](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#49-the-master-log-sync-during-the-transition) |

@@ -27,7 +27,10 @@ Commands
            from the START of the earlier run; its listing ended at most a
            listing's duration later. Mode ``report`` does everything but
            read files to their end and register.
-``check``  Searches nothing and writes nothing. Exit 1 when a directory is
+``check``  Searches nothing and writes nothing. Exit 1 when a directory that is
+           not ``off`` had a search that ended ``failed`` or ``unreachable`` in
+           the last ``--failed-within`` hours (26; 0: not looked at), each named
+           with whether it was searched successfully since, when a directory is
            overdue, when two listed directories overlap, when more than one
            directory that is not ``off`` pairs with the same one (none of them
            can be searched), when a directory that is not ``off`` is paired
@@ -111,9 +114,8 @@ one-line summary. ``run --now`` and ``run --dry-run`` are runs made by hand:
 they write none (said on stderr), so that one never stands for, or hides, the
 scheduled search. ``scan`` and ``apply`` take neither option. The file of
 ``run`` is that of the latest wake: a wake that found nothing to do replaces
-the file of a failed one. A directory whose latest search failed is named in
-the summary of ``check``, and one that keeps failing becomes overdue, which
-fails ``check``.
+the file of a failed one. ``check`` therefore reads the failed searches from
+the database's log (lab.scan_run_result), and fails for each.
 
 Connection settings come from the standard libpq environment variables
 (PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD or the password file). The
@@ -399,6 +401,36 @@ def run_summary(results, due, skipped, not_searched, unwritten):
     return text
 
 
+# By default a search that failed is reported for this long: a daily check sees
+# every failure once, with a little overlap.
+FAILED_WITHIN_HOURS = 26
+# A run's message in a problem line is cut here: the status file's one line
+# holds 500 characters, and every directory's line should be seen.
+FAILED_MESSAGE_MAX = 120
+
+
+def failed_within(text):
+    """argparse type of --failed-within: a whole number of hours, 0 to 100000."""
+    if not (text.isascii() and text.isdigit()) or int(text) > 100000:
+        raise argparse.ArgumentTypeError("needs a whole number of hours from 0 to 100000, "
+                                         "not %r" % text)
+    return int(text)
+
+
+def failed_problem(row, hours):
+    """The problem line of one row of Database.failed_searches."""
+    text = "directory %d %s:%s: %s at %s, %s" % (
+        row["scan_directory_id"], row["storage_root"], row["relative_path"], row["outcome"],
+        row["at"], "searched successfully since at %s" % row["ok_at"] if row["ok_at"]
+        else "not searched successfully since")
+    if row["n"] > 1:
+        text += " (%d failed searches in %d h)" % (row["n"], hours)
+    message = " ".join((row["message"] or "").split())
+    if len(message) > FAILED_MESSAGE_MAX:
+        message = message[:FAILED_MESSAGE_MAX - 3] + "..."
+    return text + (": " + message if message else "")
+
+
 def cmd_check(args, status):
     roots = parse_roots(args.root)
     db = connect(roots)
@@ -407,12 +439,16 @@ def cmd_check(args, status):
         overlaps = db.overlaps()
         every = db.directories()
         waiting = db.waiting_for_recordings(engine.PAIRS_WITH + "recording:")
+        failed = db.failed_searches(args.failed_within) if args.failed_within else []
     except Exception as exc:
         raise Usage("cannot read the schedule: %s" % str(exc).strip()) from None
     db.close()
     names = {d.id: d.name for d in every}
-    problems = []
-    failing = []        # said, not a problem: overdue is what fails the check
+    # Those not searched since come first: the status file's line is cut.
+    failed.sort(key=lambda r: (bool(r["ok_at"]), r["storage_root"], r["relative_path"]))
+    problems = [failed_problem(r, args.failed_within) for r in failed]
+    reported = {r["scan_directory_id"] for r in failed}
+    failing = []        # said, not a problem: a failure older than the window, or not looked at
     for r in rows:
         if r["mode"] == "off":
             continue
@@ -420,7 +456,8 @@ def cmd_check(args, status):
         print("directory %s (%s): %d pending, %d held file(s)%s"
               % (name, r["mode"], r["n_pending"], r["n_held"],
                  "; last run " + r["last_run_outcome"] if r["last_run_outcome"] else ""))
-        if r["last_run_outcome"] in ("failed", "unreachable"):
+        if r["last_run_outcome"] in ("failed", "unreachable") \
+                and r["scan_directory_id"] not in reported:
             failing.append("%s %s" % (name, r["last_run_outcome"]))
         if r["is_overdue"]:
             problems.append("directory %s is overdue: no search has succeeded for more than one "
@@ -451,8 +488,9 @@ def cmd_check(args, status):
         status.summary = "%d problem(s): %s%s" % (len(problems), "; ".join(problems), latest)
         report.log_line(args.log_file, "ERROR %s" % text)
         return 1
-    text = "check: no directory overdue or overlapping; %d held, %d pending file(s)" % (held,
-                                                                                         pending)
+    text = "check: no directory overdue or overlapping%s; %d held, %d pending file(s)" % (
+        ", no search failed in %d h" % args.failed_within if args.failed_within else "",
+        held, pending)
     status.summary = text + latest
     print("%s: OK: %s" % (PROG, text))
     report.log_line(args.log_file, "OK %s" % text)
@@ -661,16 +699,22 @@ def _main(status, argv):
     run.set_defaults(func=cmd_run)
 
     check = sub.add_parser(
-        "check", help="exit 1 when a directory is overdue (searches nothing)",
+        "check", help="exit 1 when a search failed or a directory is overdue (searches nothing)",
         description="Search nothing and write nothing: say whether the scheduled searches are "
                     "being made, and how many files are pending and held.",
-        epilog="Exit status: 0 when no directory is overdue, none overlap, no directory is "
+        epilog="Exit status: 0 when no directory had a search fail lately (--failed-within), "
+               "none is overdue, none overlap, no directory is "
                "named by more than one that is not off as its pair_with, none that is not off "
                "is paired with a directory of another time_zone, and (with --root) "
                "every due directory's storage root was given; 1 otherwise; 2 on a usage or "
                "connection error. Groups that wait for a recording whose directory is not in "
                "register mode are counted and do not change it.")
     check.add_argument("--root", action="append", default=[], metavar="NAME=PATH", help=root_help)
+    check.add_argument("--failed-within", type=failed_within, default=FAILED_WITHIN_HOURS,
+                       metavar="HOURS",
+                       help="exit 1 for a search that failed or found its directory unreachable "
+                            "in the last HOURS, also when a later one succeeded "
+                            "(default %(default)s; 0: not looked at)")
     check.add_argument("--log-file", metavar="FILE",
                        help="append one line per run (OK or ERROR) to FILE")
     task_status.add_arguments(check)

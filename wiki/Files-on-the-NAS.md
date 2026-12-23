@@ -10,6 +10,11 @@ listed, and registers a recording once it has been seen unchanged long enough (a
 day, unless set otherwise). So a new recording is not in the database at once,
 and that is not a fault.
 
+A second task checks the search once a day. It fails when a search of a
+directory failed or could not reach it since about a day ago, also if a later
+one went well, and when a directory has not been searched in time.
+[What it says](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/nas-import.md#102-check)
+
 - See the list on the dashboard under *System status*, *NAS search*, or in the
   MATLAB app with **Scan directories…**.
 - Each directory is in one of three modes: `off`, `report` (looks and reports,
