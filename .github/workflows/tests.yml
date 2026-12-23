@@ -1,7 +1,7 @@
 # The checks that need no database, once (job `static`: lint, code version, NAS
 # file interpretation, the generated live dashboard page); schema, privilege,
-# migration, schema-drift, live-dashboard, verifier, backup and restore, NAS
-# importer, forms server and MCP server checks against every supported
+# migration, schema-drift, live-dashboard, verifier, integrity report, backup
+# and restore, NAS importer, forms server and MCP server checks against every supported
 # PostgreSQL major version (job `tests`, which also runs the point-in-time
 # recovery drill once); the forms page in a headless browser (`forms-page`);
 # and the server's Python tools and the forms page on Windows, the production
@@ -156,6 +156,14 @@ jobs:
           createdb lab_verify
           psql -X -q -v ON_ERROR_STOP=1 -d lab_verify -f design_docs/schema.sql
           PGDATABASE=lab_verify python tests/check_verify_artifacts.py
+
+      # The scheduled integrity report, as a throw-away lab_ro login, on a
+      # database of its own: it commits integrity errors.
+      - name: Integrity report tool, end to end
+        run: |
+          createdb lab_integrity
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_integrity -f design_docs/schema.sql -f design_docs/grants.sql
+          PGDATABASE=lab_integrity python tests/check_integrity_tool.py
 
       # The unattended search (run), its monitor (check) and the reviewed
       # path (scan, apply), end to end on fixture trees. Creates throw-away
@@ -369,6 +377,13 @@ jobs:
           createdb lab_verify
           psql -X -q -v ON_ERROR_STOP=1 -d lab_verify -f design_docs/schema.sql
           PGDATABASE=lab_verify python tests/check_verify_artifacts.py
+
+      - name: Integrity report tool, end to end
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          createdb lab_integrity
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_integrity -f design_docs/schema.sql -f design_docs/grants.sql
+          PGDATABASE=lab_integrity python tests/check_integrity_tool.py
 
       - name: Backup and restore, end to end
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}

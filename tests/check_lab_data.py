@@ -47,6 +47,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "web", "live"))
+sys.path.append(os.path.join(HERE, "..", "tools"))
 import server  # noqa: E402
 
 # The keys of one row of each collection. This is the contract between
@@ -656,6 +657,39 @@ def export_with_fixture():
     return data, json.loads(lines[-2]), json.loads(lines[-1])
 
 
+def check_expected_tasks(bad):
+    """The tasks the dashboard expects are those tools/task_status.py knows,
+    or those server.py is given with --expect."""
+    import task_status
+    if list(server.STATUS_TASKS) != list(task_status.DEFAULT_STALE_HOURS):
+        bad("the dashboard expects %s, tools/task_status.py knows %s"
+            % (server.STATUS_TASKS, list(task_status.DEFAULT_STALE_HOURS)))
+    with tempfile.TemporaryDirectory() as folder:
+        write_status_folder(folder)
+        command = [sys.executable, server.__file__, "--status-dir", folder]
+        proc = subprocess.run(command + ["--expect", "backup", "nas_search", "--expect",
+                                         "integrity_check", "--dump"],
+                              capture_output=True, text=True, encoding="utf-8")
+        if proc.returncode != 0:
+            bad("--dump with --expect failed: %s" % proc.stderr.strip())
+            return
+        t = json.loads(proc.stdout)["status"]["tasks"]
+        if t["expected"] != ["backup", "nas_search", "integrity_check"]:
+            bad("with --expect the tasks expected are %r" % t["expected"])
+        got = [(f["task"], f["expected"], f["problem"] == "no file") for f in t["files"][:3]]
+        if got != [("backup", True, False), ("nas_search", True, True),
+                   ("integrity_check", True, True)]:
+            bad("with --expect the first files are %r" % got)
+        # a file that is there for a task not expected is still shown
+        others = {f["task"]: f["expected"] for f in t["files"][3:]}
+        if others.get("verify_artifacts") is not False or "wal_check" not in others:
+            bad("with --expect the other files are %r" % others)
+        proc = subprocess.run(command + ["--expect", "../backup", "--dump"],
+                              capture_output=True, text=True, encoding="utf-8")
+        if proc.returncode != 2 or "task name" not in proc.stderr:
+            bad("--expect ../backup gave exit %d: %s" % (proc.returncode, proc.stderr.strip()))
+
+
 FX_TASK_TIME = "2020-01-06T03:04:05.123456+00:00"
 
 
@@ -897,6 +931,7 @@ def check_fixture(data, integrity_counts, stored_badges):
         bad("a file that is not JSON came back as %r" % problems["forms_csv_rebuild.json"])
     if by_file["extra_task.json"]["expected"] or by_file["extra_task.json"]["problem"]:
         bad("the unexpected task's file came back as %r" % (by_file["extra_task.json"],))
+    check_expected_tasks(bad)
     if [x["href"] for x in data["links"]] != ["forms/", "https://example.edu/wiki"]:
         bad("the links came back as %r" % data["links"])
 

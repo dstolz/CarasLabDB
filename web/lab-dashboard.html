@@ -1907,7 +1907,14 @@ try{
       file('base_backup', rec('base_backup', NOW - 9*DAY - 5*HOUR, ri(20,40), 0, `base backup of 3.4 GB to the backup share; WAL from ${wal(0x41)} on is needed to restore it`, 192)),
       file('wal_check', rec('wal_check', NOW - ri(10,50)*MIN, 1, 0, `archive current: segment ${wal(seg)} archived ${ri(1,9)} min before the check`, 2)),
       file('forms_csv_rebuild', null, 'the file is of another format, "caraslabdb-task-status/0" (this dashboard reads caraslabdb-task-status/1)'),
-      file('schema_drift', null, 'no file')
+      file('schema_drift', null, 'no file'),
+      file('nas_search', rec('nas_search', NOW - 9*MIN, 1, 0, '1 of 1 due director(ies) searched, 0 failed, 0 unreachable, 0 partial; 0 group(s) registered, 0 held; 1 file(s) held, 12 pending', 26)),
+      file('nas_search_check', rec('nas_search_check', nightly + 5*HOUR, 1, 1, '1 problem(s): directory 4 nas-archive:legacy/2024 is overdue: no search has succeeded for more than one interval plus 26 hours after one was due', 26)),
+      file('integrity_check', (()=>{
+        const of = sev => integrity.checks.filter(c=>c.severity===sev), n = list => list.reduce((s,c)=>s+c.count,0);
+        const named = sev => of(sev).length ? `; ${sev}: ${of(sev).map(c=>`${c.check_name} (${c.count})`).join(', ')}` : '';
+        const errors = n(of('error'));
+        return rec('integrity_check', nightly + 3*HOUR, 1, errors?1:0, `${errors} error(s), ${n(of('warning'))} warning(s)${named('error')}${named('warning')}`, 26); })())
     ];
     const at = (t, sec) => t==null ? null : sec ? iso(t).replace(/\.\d+Z$/,'Z') : iso(t).replace('Z','000Z');
     const scan = (id, root, path, layout, mode, o) => Object.assign({scan_directory_id:id, storage_root:root, relative_path:path, layout, rig:null, mode,
@@ -1932,7 +1939,8 @@ try{
           last_failed_time:at(NOW-11*DAY-ri(1,9)*HOUR), stats_reset:at(NOW-40*DAY,1)},
         scan_directories:scans},
       tasks:{configured:true, read_at:isoUs(NOW), problem:null,
-        expected:['backup','backup_check','verify_artifacts','base_backup','wal_check','forms_csv_rebuild','schema_drift'], files}
+        expected:['backup','backup_check','verify_artifacts','base_backup','wal_check','forms_csv_rebuild','schema_drift',
+          'nas_search','nas_search_check','integrity_check'], files}
     };
   })();
 
@@ -5850,7 +5858,8 @@ try{
     off:['st-off','off'], running:['st-running','running'], warning:['st-warning','warnings'], info:['st-info','no search yet'], none:['st-info','none listed']};
   const stPill = (state, text) => { const s=STATE[state]||STATE.info; return `<span class="pill ${s[0]}">${esc(text||s[1])}</span>`; };
   const TASK_LABELS = {backup:'Database backup', backup_check:'Backup check', verify_artifacts:'File verification',
-    base_backup:'Base backup (point-in-time recovery)', wal_check:'WAL archive check', forms_csv_rebuild:'Forms CSV rebuild', schema_drift:'Schema drift check'};
+    base_backup:'Base backup (point-in-time recovery)', wal_check:'WAL archive check', forms_csv_rebuild:'Forms CSV rebuild', schema_drift:'Schema drift check',
+    nas_search:'NAS search run', nas_search_check:'NAS search monitor', integrity_check:'Integrity report'};
   // a UTC ISO-8601 text ('…Z' or '…+00:00', up to microseconds) as exact
   // microseconds since the epoch, or null
   function isoMicros(s){

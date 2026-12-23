@@ -4828,7 +4828,8 @@ window.__initDashboard = function(){
     off:['st-off','off'], running:['st-running','running'], warning:['st-warning','warnings'], info:['st-info','no search yet'], none:['st-info','none listed']};
   const stPill = (state, text) => { const s=STATE[state]||STATE.info; return `<span class="pill ${s[0]}">${esc(text||s[1])}</span>`; };
   const TASK_LABELS = {backup:'Database backup', backup_check:'Backup check', verify_artifacts:'File verification',
-    base_backup:'Base backup (point-in-time recovery)', wal_check:'WAL archive check', forms_csv_rebuild:'Forms CSV rebuild', schema_drift:'Schema drift check'};
+    base_backup:'Base backup (point-in-time recovery)', wal_check:'WAL archive check', forms_csv_rebuild:'Forms CSV rebuild', schema_drift:'Schema drift check',
+    nas_search:'NAS search run', nas_search_check:'NAS search monitor', integrity_check:'Integrity report'};
   // a UTC ISO-8601 text ('…Z' or '…+00:00', up to microseconds) as exact
   // microseconds since the epoch, or null
   function isoMicros(s){

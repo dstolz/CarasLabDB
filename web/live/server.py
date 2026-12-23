@@ -30,8 +30,8 @@ The payload is lab_data.sql's JSON with three more keys:
     is ever shipped older than its cache time: once one has expired, the next
     export reads it again and waits for that, however long the server sat
     unused (a backup that failed on Saturday is failed on Monday's first
-    load). Every expected task is listed, its
-    file there or not; a file that is absent, unreadable, malformed or of
+    load). Every expected task (all of them,
+    or those of ``--expect``) is listed, its file there or not; a file that is absent, unreadable, malformed or of
     another format is listed with what is wrong with it, never left out. The
     page judges each one (ok / failed / overdue / not reporting).
 ``links``
@@ -87,6 +87,7 @@ Usage:
 
     # with the scheduled tools' status files:
     PGDATABASE=lab python web/live/server.py --status-dir C:\\ProgramData\\CarasLabDB\\status
+    # (--expect TASK ... names the tasks this deployment runs; default: all)
 
     # or write the payload the page would get to a file and exit:
     PGDATABASE=lab python web/live/server.py --dump > lab-data.json
@@ -238,7 +239,11 @@ def export_deadline():
 # is more than stale_after_hours, not reporting when there is a problem.
 # --------------------------------------------------------------------------
 STATUS_TASKS = ("backup", "backup_check", "verify_artifacts", "base_backup",
-                "wal_check", "forms_csv_rebuild", "schema_drift")
+                "wal_check", "forms_csv_rebuild", "schema_drift", "nas_search",
+                "nas_search_check", "integrity_check")
+# The tasks this deployment runs (--expect); without it, all of them.
+EXPECTED_TASKS = STATUS_TASKS
+TASK_NAME = re.compile(r"^[a-z][a-z0-9_]*$")    # as tools/task_status.py has it
 STATUS_FORMAT = "caraslabdb-task-status/1"
 STATUS_KEYS = ("format", "task", "host", "started_at", "finished_at", "exit_code", "ok",
                "summary", "stale_after_hours")
@@ -411,7 +416,7 @@ def read_task_status(status_dir):
                 keeps the contract (problem null), else null
     """
     out = {"configured": status_dir is not None, "read_at": None, "problem": None,
-           "expected": list(STATUS_TASKS), "files": []}
+           "expected": list(EXPECTED_TASKS), "files": []}
     if status_dir is None:
         return out
     out["read_at"] = utc_now_text()
@@ -422,10 +427,10 @@ def read_task_status(status_dir):
         out["problem"] = "the status folder could not be listed (%s)" % _os_reason(err)
         out["files"] = [{"task": t, "file": t + ".json", "expected": True,
                          "problem": "the status folder could not be listed", "status": None,
-                         "modified_at": None} for t in STATUS_TASKS]
+                         "modified_at": None} for t in EXPECTED_TASKS]
         return out
-    own = {os.path.normcase(t + ".json") for t in STATUS_TASKS}
-    for task in STATUS_TASKS:
+    own = {os.path.normcase(t + ".json") for t in EXPECTED_TASKS}
+    for task in EXPECTED_TASKS:
         name = task + ".json"
         out["files"].append(read_status_file(os.path.join(status_dir, name), name, task, True))
     others = sorted(n for n in names
@@ -715,13 +720,17 @@ _db_status = _SummaryCache("database status", lambda: fetch_lab_data(STATUS_SQL)
                            DB_STATUS_UNAVAILABLE)
 # Reading the files does not fail (what is wrong with a file is said in its
 # entry); the fallback is for an error in the reader itself.
+def tasks_unavailable():
+    """What the payload's ``tasks`` says when the reader itself failed."""
+    return json.dumps({"configured": True, "read_at": None,
+                       "problem": "the status files could not be read; the dashboard server's "
+                                  "log has the cause",
+                       "expected": list(EXPECTED_TASKS), "files": []})
+
+
 _task_status = _SummaryCache(
     "task status files", lambda: json.dumps(read_task_status(STATUS_DIR)),
-    TASK_STATUS_CACHE_SECONDS, 30.0,
-    json.dumps({"configured": True, "read_at": None,
-                "problem": "the status files could not be read; the dashboard server's "
-                           "log has the cause",
-                "expected": list(STATUS_TASKS), "files": []}))
+    TASK_STATUS_CACHE_SECONDS, 30.0, tasks_unavailable())
 
 
 def integrity_json(wait_seconds):
@@ -1025,8 +1034,15 @@ def _forms_url_arg(text):
     return text
 
 
+def _task_arg(text):
+    if not TASK_NAME.match(text):
+        raise argparse.ArgumentTypeError("task name %r: use lower-case letters, digits and _"
+                                         % text)
+    return text
+
+
 def main():
-    global STATUS_DIR, LINKS
+    global STATUS_DIR, LINKS, EXPECTED_TASKS
     ap = argparse.ArgumentParser(description="Live Caras Lab dashboard server.")
     ap.add_argument("--version", action="version",
                     version="caraslabdb dashboard " + code_version(),
@@ -1038,6 +1054,9 @@ def main():
                     help="the folder the scheduled tools write their status files "
                          "(<task>.json) to; without it the System status panel says the "
                          "folder is not configured")
+    ap.add_argument("--expect", action="extend", nargs="+", type=_task_arg, metavar="TASK",
+                    help="the tasks this deployment runs, listed whether their file is there "
+                         "or not (repeatable; default: %s)" % ", ".join(STATUS_TASKS))
     ap.add_argument("--forms-url", type=_forms_url_arg, default="forms/", metavar="URL",
                     help="the data-entry forms page, relative to the dashboard or an "
                          "http(s) address (default forms/, where the deployment guide's "
@@ -1050,6 +1069,8 @@ def main():
     args = ap.parse_args()
 
     STATUS_DIR = args.status_dir
+    EXPECTED_TASKS = tuple(dict.fromkeys(args.expect or STATUS_TASKS))
+    _task_status.unavailable = tasks_unavailable()
     LINKS = tool_links(args.forms_url, args.link)
     if args.db:
         os.environ["PGDATABASE"] = args.db
