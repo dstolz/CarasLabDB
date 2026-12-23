@@ -5861,7 +5861,10 @@ LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- What is wrong with one non-blank value of one form field, or NULL when it
--- is acceptable. p_field is the field's object in the form definition.
+-- is acceptable. p_field is the field's object in the form definition. A date
+-- and a date and time are held to the range of every other one in the database
+-- (lab.fn_date_in_range, lab.fn_time_in_range: a date and time by the instant
+-- its offset makes it, in UTC); the forms page repeats that check.
 CREATE OR REPLACE FUNCTION lab.fn_form_value_problem(p_field jsonb, p_value text)
 RETURNS text
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -5915,6 +5918,10 @@ BEGIN
         IF NOT v_ok THEN
             RETURN format('"%s" is not a date written YYYY-MM-DD', p_value);
         END IF;
+        IF NOT lab.fn_date_in_range(p_value::date) THEN
+            RETURN format('must lie from 1990-01-01 up to, not including, 2200-01-01 (got %s)',
+                          p_value);
+        END IF;
         RETURN NULL;
     ELSIF v_widget = 'time' THEN
         IF p_value !~ '^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$' THEN
@@ -5935,6 +5942,10 @@ BEGIN
         IF NOT v_ok THEN
             RETURN format('"%s" is not a date and time with its UTC offset, written like '
                           '2026-11-14T09:30-05:00', p_value);
+        END IF;
+        IF NOT lab.fn_time_in_range(p_value::timestamptz) THEN
+            RETURN format('must lie from 1990-01-01 up to, not including, 2200-01-01, in UTC '
+                          '(got %s)', p_value);
         END IF;
         RETURN NULL;
     END IF;
@@ -6834,7 +6845,14 @@ $$;
 -- With p_tags the correction's tags are then set to the form's and those
 -- (lab.fn_set_entry_tags); without, they are the carried ones.
 -- Correcting an entry that has already been corrected raises SQLSTATE CLB03
--- naming the current version.
+-- naming the current version. Correcting one that has been withdrawn
+-- (lab.fn_retract) raises SQLSTATE CLB10, 'entry <uuid> has been withdrawn':
+-- the correction would be active, so an entry taken out as made in error would
+-- be back (events at large are different: superseding a retracted event is how
+-- it is restored). lab.fn_set_entry_note and lab.fn_set_entry_tags refuse a
+-- withdrawn entry with the same SQLSTATE and beginning, which no other error
+-- has. It is decided under the lock a retraction of the entry takes, so of a
+-- withdrawal and a correction at once the second is refused.
 CREATE OR REPLACE FUNCTION lab.fn_record_observation(
     p_event_id        uuid,
     p_subject_form_id uuid,
@@ -6943,6 +6961,11 @@ BEGIN
         PERFORM lab.fn_require_read_committed();
         PERFORM pg_advisory_xact_lock(hashtextextended(
             concat_ws(':', 'lab.observation', p_supersedes), 0));
+        -- And the lock a retraction of the entry holds (lab.fn_retraction_policy),
+        -- which the insert below takes too: taken here, before it is read
+        -- whether the entry was withdrawn, so that none passes in between.
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.supersedes', 'event', p_supersedes), 0));
         SELECT o.subject_form_id, o.form_version INTO v_old_sf, v_version
         FROM lab.observation_event o WHERE o.event_id = p_supersedes;
         IF NOT FOUND THEN
@@ -6961,6 +6984,13 @@ BEGIN
                 MESSAGE = format('entry %s has already been corrected; its current version is %s',
                                  p_supersedes, lab.fn_event_current(p_supersedes)),
                 HINT    = 'Correct the current version instead.';
+        END IF;
+        IF EXISTS (SELECT 1 FROM lab.retraction r WHERE r.event_id = p_supersedes) THEN
+            RAISE EXCEPTION USING
+                ERRCODE = 'CLB10',
+                MESSAGE = format('entry %s has been withdrawn, so it cannot be corrected',
+                                 p_supersedes),
+                HINT    = 'If the session should stand after all, enter it as a new entry.';
         END IF;
         -- what the correction will have carried when its tags are set
         SELECT coalesce(array_agg(c.tag), '{}') INTO v_carried
@@ -8438,7 +8468,8 @@ $$;
 -- Only the current version of an entry takes a new note: that is decided
 -- under the entry's lock, which a correction of it holds too
 -- (lab.fn_record_observation), so a note is never set on an entry whose
--- correction has already carried the old one. Returns 'set', 'unset' or
+-- correction has already carried the old one. A withdrawn entry takes none
+-- (SQLSTATE CLB10, as lab.fn_record_observation). Returns 'set', 'unset' or
 -- 'unchanged'.
 CREATE OR REPLACE FUNCTION lab.fn_set_entry_note(
     p_event_id uuid,
@@ -8464,7 +8495,10 @@ BEGIN
             HINT    = 'Change the note of the current version.';
     END IF;
     IF EXISTS (SELECT 1 FROM lab.retraction r WHERE r.event_id = p_event_id) THEN
-        RAISE EXCEPTION 'entry % has been withdrawn', p_event_id;
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB10',
+            MESSAGE = format('entry %s has been withdrawn, so its note cannot be changed',
+                             p_event_id);
     END IF;
     v_msg := lab.fn_formula_problem(v_new);
     IF v_msg IS NOT NULL THEN
@@ -8508,7 +8542,8 @@ $$;
 -- does not exist, two tags in a single-valued namespace, removing a tag of
 -- an immutable namespace) raise SQLSTATE CLB02 with the list as JSON in
 -- DETAIL, and nothing is written. Only the current version of an entry takes
--- the change. Returns 'changed', or 'unchanged' when the entry already has
+-- the change, and a withdrawn one does not (SQLSTATE CLB10, as
+-- lab.fn_record_observation). Returns 'changed', or 'unchanged' when the entry already has
 -- exactly those tags, so sending the same change twice is harmless.
 CREATE OR REPLACE FUNCTION lab.fn_set_entry_tags(
     p_event_id uuid,
@@ -8546,7 +8581,10 @@ BEGIN
             HINT    = 'Change the tags of the current version.';
     END IF;
     IF EXISTS (SELECT 1 FROM lab.retraction r WHERE r.event_id = p_event_id) THEN
-        RAISE EXCEPTION 'entry % has been withdrawn', p_event_id;
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB10',
+            MESSAGE = format('entry %s has been withdrawn, so its tags cannot be changed',
+                             p_event_id);
     END IF;
     v_form := lab.fn_form_tags(v_entry.form_name, v_entry.form_version);
     SELECT coalesce(array_agg(c.tag), '{}') INTO v_have

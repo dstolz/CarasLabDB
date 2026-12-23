@@ -2665,6 +2665,15 @@ INSERT INTO obs_bad VALUES
     ('{"probe depth": "1", "implant ok": "yes", "surgery date": "2026-02-30"}', NULL, 'x', 'not a date'),
     ('{"probe depth": "1", "implant ok": "yes", "start time": "9:30"}', NULL, 'x', 'not a time'),
     ('{"probe depth": "1", "implant ok": "yes", "fed at": "2026-11-13T18:00"}', NULL, 'x', 'UTC offset'),
+    ('{"probe depth": "1", "implant ok": "yes", "surgery date": "0026-08-30"}', NULL, 'x', '^CLB02 .*surgery date: must lie from 1990'),
+    ('{"probe depth": "1", "implant ok": "yes", "surgery date": "1989-12-31"}', NULL, 'x', '^CLB02 .*surgery date: must lie from 1990'),
+    ('{"probe depth": "1", "implant ok": "yes", "surgery date": "2200-01-01"}', NULL, 'x', '^CLB02 .*surgery date: must lie from 1990'),
+    ('{"probe depth": "1", "implant ok": "yes", "surgery date": "9999-12-31"}', NULL, 'x', '^CLB02 .*surgery date: must lie from 1990'),
+    ('{"probe depth": "1", "implant ok": "yes", "fed at": "0026-11-13T18:00-05:00"}', NULL, 'x', '^CLB02 .*fed at: must lie from 1990'),
+    ('{"probe depth": "1", "implant ok": "yes", "fed at": "1989-12-31T18:59:59.999999-05:00"}', NULL, 'x', '^CLB02 .*fed at: must lie from 1990'),
+    ('{"probe depth": "1", "implant ok": "yes", "fed at": "1990-01-01T00:59+01:00"}', NULL, 'x', '^CLB02 .*fed at: must lie from 1990'),
+    ('{"probe depth": "1", "implant ok": "yes", "fed at": "2199-12-31T19:00-05:00"}', NULL, 'x', '^CLB02 .*fed at: must lie from 1990'),
+    ('{"probe depth": "1", "implant ok": "yes", "fed at": "2200-01-01T00:00Z"}', NULL, 'x', '^CLB02 .*fed at: must lie from 1990'),
     ('{"probe depth": "1", "implant ok": "yes", "booth": "two\nlines"}', NULL, 'x', 'single line'),
     ('{"probe depth": "1", "implant ok": "yes", "booth": "=HYPERLINK(1)"}', NULL, 'x', 'formula'),
     ('{"probe depth": "1", "implant ok": "yes", "remarks": "@cmd"}', NULL, 'x', 'formula'),
@@ -2692,6 +2701,19 @@ SELECT pg_temp.assert(NOT EXISTS (
 SELECT pg_temp.assert(
     pg_temp.obs_error('{"probe depth": "1.35e3", "implant ok": "yes"}', NULL, 'x', :'sf1') LIKE 'CLB02 %',
     'a value problem is SQLSTATE CLB02');
+-- The ends of the range of a date and of a date and time field: the first and
+-- the last that are taken (lab.fn_date_in_range / fn_time_in_range; a date and
+-- time by its instant in UTC, whatever year is written).
+SELECT pg_temp.assert(
+    lab.fn_form_value_problem(f.field, f.value) IS NULL,
+    format('a %s field takes %s', f.field->>'widget', f.value))
+FROM (VALUES
+    ('{"widget": "date"}'::jsonb, '1990-01-01'),
+    ('{"widget": "date"}', '2199-12-31'),
+    ('{"widget": "datetime"}', '1990-01-01T00:00Z'),
+    ('{"widget": "datetime"}', '1989-12-31T19:00-05:00'),
+    ('{"widget": "datetime"}', '2199-12-31T18:59:59.999999-05:00'),
+    ('{"widget": "datetime"}', '2200-01-01T00:59+01:00')) f(field, value);
 -- So does a time that is not finite or not plausible, named by its field, also
 -- on the id of an entry that is stored: to_char of an infinity is NULL, so
 -- without this '-infinity' was told 'existing' of an entry at 'infinity'.
@@ -2866,6 +2888,43 @@ SELECT pg_temp.assert(
     NOT EXISTS (SELECT 1 FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f004')
     AND NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity() WHERE check_name = 'observation_invalid'),
     'a withdrawn entry is not active and not judged');
+-- A withdrawn entry stays withdrawn: its correction would be active, so it is
+-- refused, and so are a change of its note and of its tags, all three with
+-- SQLSTATE CLB10 and a beginning no other error has. Nothing is written.
+DO $do$
+DECLARE
+    v_call text;
+    v_got  text;
+BEGIN
+    FOREACH v_call IN ARRAY ARRAY[
+        $q$SELECT lab.fn_record_observation(gen_random_uuid(), o.subject_form_id, now(), 'x',
+               '{"probe depth": "1", "implant ok": "yes"}', p_supersedes => o.event_id)
+           FROM lab.observation_event o WHERE o.event_id = '00000000-0000-0000-0000-00000000f004'$q$,
+        $q$SELECT lab.fn_set_entry_note('00000000-0000-0000-0000-00000000f004', 'x')$q$,
+        $q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f004', '{}')$q$] LOOP
+        v_got := 'no error';
+        BEGIN
+            EXECUTE v_call;
+        EXCEPTION WHEN OTHERS THEN
+            v_got := SQLSTATE || ' ' || SQLERRM;
+        END;
+        PERFORM pg_temp.assert(
+            v_got LIKE 'CLB10 entry 00000000-0000-0000-0000-00000000f004 has been withdrawn, so %',
+            format('a withdrawn entry takes no change: %s -> %s', v_call, v_got));
+    END LOOP;
+END
+$do$;
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.event WHERE supersedes = '00000000-0000-0000-0000-00000000f004')
+    AND NOT EXISTS (SELECT 1 FROM lab.observation_active
+                    WHERE entry_id = '00000000-0000-0000-0000-00000000f004'),
+    'a refused correction of a withdrawn entry wrote nothing, and the entry is not back');
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM pg_proc WHERE pronamespace = 'lab'::regnamespace
+        AND prosrc LIKE '%CLB10%') = 3
+    AND (SELECT count(*) FROM pg_proc WHERE pronamespace = 'lab'::regnamespace
+        AND prosrc LIKE '%has been withdrawn%') = 3,
+    'only the three functions of an entry raise CLB10, or say that it has been withdrawn');
 SELECT pg_temp.assert(
     EXISTS (SELECT 1 FROM lab.fn_check_integrity() WHERE check_name = 'event_missing_detail'
             AND subject = '00000000-0000-0000-0000-00000000f0ff'),
