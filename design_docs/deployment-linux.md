@@ -553,7 +553,8 @@ files on the NAS that the database does not know yet, in the directories the
 administrator lists in `lab.scan_directory` ([nas-import.md](nas-import.md)).
 On a machine that mounts the NAS, as `lab_scanner` (it needs `pip install
 "psycopg[binary]"`), `run` wakes every 15 minutes and searches only the
-directories that are due, and `check` exits 1 when one is overdue. Register
+directories that are due, and `check` exits 1 when a search failed in the last
+26 hours or a directory is overdue. Register
 the storage root, put its `.caraslabdb-root.json` marker in it, and list the
 directories in `report` mode first. Cron *(not verified in this repository's
 testing)*, with the password in that user's `~/.pgpass`; `flock -n` keeps a

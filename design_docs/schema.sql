@@ -1741,6 +1741,16 @@ CREATE INDEX ix_artifact_checksum ON lab.artifact (checksum);
 -- byte by byte, so the prefix search can use the index whatever the
 -- database's collation is (from PostgreSQL 15 on; 14 has no index support for
 -- starts_with and filters); equality is the same under it.
+--
+-- For 14, and for a prefix not known when the plan is made, a prefix search
+-- also gives the index its range, beside starts_with, which stays the answer:
+--     relative_path ~>=~ <prefix> AND relative_path ~<~ (<prefix> || chr(127))
+-- It loses no row because a stored path is printable ASCII (the path CHECKs:
+-- nothing above '~', chr(126)), so what follows the prefix sorts below
+-- chr(127). That holds for the column itself only: not for lower() of it,
+-- which under some collations leaves ASCII (a Turkish 'I'), and not for other
+-- text. Every reader writes it in place; a function holding the three would
+-- not be inlined once it pins search_path, as every function here must.
 CREATE INDEX ix_artifact_path ON lab.artifact (relative_path text_pattern_ops, storage_root_id);
 -- The same two lookups without regard to case, which the NAS importer makes
 -- for every group of files it looks at.
@@ -1813,6 +1823,10 @@ CREATE INDEX ix_observation_event_form        ON lab.observation_event (form_nam
 -- (lab.fn_scan_status).
 CREATE INDEX ix_scan_file_path
     ON lab.scan_file (storage_root_id, relative_path, scan_file_id DESC);
+-- A prefix of the path (getScanFiles(PathPrefix=)), as ix_artifact_path: the
+-- index above orders by the collation, which no prefix range can use.
+CREATE INDEX ix_scan_file_path_prefix
+    ON lab.scan_file (relative_path text_pattern_ops, storage_root_id);
 CREATE INDEX ix_scan_file_run   ON lab.scan_file (scan_run_id, group_key);
 CREATE INDEX ix_scan_file_group ON lab.scan_file (storage_root_id, group_key, scan_file_id DESC)
     WHERE group_key IS NOT NULL;
