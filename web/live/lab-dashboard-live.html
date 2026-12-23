@@ -1282,6 +1282,12 @@ window.__initDashboard = function(){
   });
   varHistory.forEach(m=>m.forEach(rows=>rows.sort((a,b)=>b.value_id-a.value_id)));
   const varLabel = name => { const v=varByName.get(name); return (v&&v.label)||name; };
+  // The label where variables stand side by side (the choices of a plot, the
+  // columns of a table): with the variable's name when another has that label
+  // too, as after a form's field was stored under another variable.
+  const labelUse = new Map();
+  D.variables.forEach(v=>{ const l=(v.label||v.name).toLowerCase(); labelUse.set(l,(labelUse.get(l)||0)+1); });
+  const varTitle = name => { const l=varLabel(name); return l!==name && labelUse.get(l.toLowerCase())>1 ? `${l} · ${name}` : l; };
   const varUnits = name => (varByName.get(name)||{}).units||'';
   // every variable an entity has ever had, current value first: [{name, def, current|null, rows}]
   function entityVariables(kind,id){
@@ -2652,6 +2658,11 @@ window.__initDashboard = function(){
          shown rounded half away from zero to one decimal, or to as many more
          as it takes never to sit on the other side of 80 or 85 from the exact
          value; the exact value is in its tooltip.
+       * An entry on a template version without such a field, when an earlier
+         version of the template had one, may hold a weight that is not
+         compared. When the subject's newest such entry is later than its latest
+         weight, that is said beside it (st.unmarked: the forms server's
+         SQL_WEIGHT_UNMARKED); it is never taken as the weight.
      Everything that shows a weight reads weightStatus(): the weight alert
      (Needs attention), the Subjects table, the subject's page and dialog,
      the project page and the project export. Plots place the numbers;
@@ -2661,6 +2672,19 @@ window.__initDashboard = function(){
   const pow10 = k => 10n**BigInt(k);
   const bodyWeightVars = new Map();          // 'form\u0000version' -> [variable of its body-weight field]
   D.bodyWeightFields.forEach(r=>{ if(r && r.variable!=null) pushInto(bodyWeightVars, r.form_name+'\u0000'+String(r.form_version), String(r.variable)); });
+  const firstMarked = new Map();             // form -> its first version with a body-weight field
+  D.bodyWeightFields.forEach(r=>{ const v=Number(r.form_version); if(!(firstMarked.get(r.form_name)<=v)) firstMarked.set(r.form_name, v); });
+  const isUnmarked = d => firstMarked.get(d.form_name)<Number(d.form_version) && !bodyWeightVars.has(d.form_name+'\u0000'+String(d.form_version));
+  let unmarkedIdx = null;                    // subject_id -> its newest active entry on such a version
+  function newestUnmarked(sid){
+    if(!unmarkedIdx){
+      unmarkedIdx = new Map();
+      D.events.forEach(e=>{ if(e.event_type!=='observation' || !e.subject_id || !isEventActive(e) || !isUnmarked(e.detail||{})) return;
+        const p=unmarkedIdx.get(e.subject_id); if(!p || laterEvent(e,p)) unmarkedIdx.set(e.subject_id, e); });
+    }
+    return unmarkedIdx.get(sid)||null;
+  }
+  const unmarkedText = e => `the entry of ${esc(fmtDateTime(e.occurred_at))} on ${esc(formLabel(e.detail.form_name))} is later, and version ${esc(e.detail.form_version)} of that form has no body-weight field: a weight entered on it is not compared`;
   let weightIdx = null;                      // subject_id -> [weight], oldest first, built on first use
   // a subject's weights: [{e: the event, value: text as stored, units, source: 'husbandry' | 'form', variable}]
   function subjectWeights(sid){
@@ -2744,6 +2768,8 @@ window.__initDashboard = function(){
     const ws=subjectWeights(sid), latest=ws.length?ws[ws.length-1]:null, base=subjectBaseline(sid);
     const st=Object.assign({sid, latest, base, live:!(subjectCurrent.get(sid)||{}).is_endpointed, n:ws.length},
       latest ? weightAgainst(latest.value, latest.units, base) : {why:'no weight recorded'});
+    const un=newestUnmarked(sid);
+    if(un && (!latest || laterEvent(un, latest.e))) st.unmarked=un;
     weightCache.set(sid, st); return st;
   }
   // the order of two compared statuses by their exact ratio, the lowest first
@@ -2766,7 +2792,8 @@ window.__initDashboard = function(){
     {key:'_pct',label:'% of baseline',cls:'num',sortVal:r=>{ const st=weightStatus(sidOf(r)); return st.pct!=null?Number(st.pct):null; },
       render:r=>weightPill(weightStatus(sidOf(r)))}];
   // one sentence on the latest weight against the baseline, for a dialog or a page
-  function weightLine(st){
+  function weightLine(st){ return weightLineOf(st)+(st.unmarked?` <b class="wt-unmarked">Note: ${unmarkedText(st.unmarked)}.</b>`:''); }
+  function weightLineOf(st){
     const w=st.latest, b=st.base;
     const base = b ? `Baseline ${baselineText(b)} (variable <span class="link" data-open-variable="${esc(b.name)}">${esc(varLabel(b.name))}</span>, set ${esc(fmtDate(b.row.set_at))})` : 'No baseline weight is set';
     if(!w) return `${base} · no weight recorded`;
@@ -2777,6 +2804,9 @@ window.__initDashboard = function(){
   }
   // the subject page's header line when a live subject's weight is low
   function weightBanner(st){
+    return lowBanner(st)+(st.live&&st.unmarked?`<div class="wt-banner low wt-unmarked" role="status"><b>The latest weight is not the newest entry:</b> ${unmarkedText(st.unmarked)}.</div>`:'');
+  }
+  function lowBanner(st){
     if(!st.live || !st.pct || st.band==='ok') return '';
     const w=st.latest, crit=st.band==='critical';
     return `<div class="wt-banner ${crit?'critical':'low'}" role="status"><b>${crit?`Weight at or below ${WEIGHT_CRITICAL}% of baseline`:`Weight below ${WEIGHT_LOW}% of baseline`}:</b> ${weightText(w)} on ${esc(fmtDateTime(w.e.occurred_at))} (${esc(weightSource(w))}) is <b title="${esc(pctTitle(st))}">${esc(st.pct)}%</b> of the baseline ${baselineText(st.base)}.</div>`;
@@ -3725,7 +3755,7 @@ window.__initDashboard = function(){
     idx.forEach(x=>{
       if(x.variable==='entry note') return;   // the note on a form entry (reserved): free text, nothing to plot
       const isForm=groupKind(x.group)==='form', def=varByName.get(x.variable)||{};
-      const base=`${varLabel(x.variable)}${def.units?' ('+def.units+')':''}`;
+      const base=`${varTitle(x.variable)}${def.units?' ('+def.units+')':''}`;
       const typ=def.value_type==='number'?'':' · text';
       if(kind==='subject'){
         if(!x.subjects.has(id)) return;
@@ -3843,7 +3873,7 @@ window.__initDashboard = function(){
     const message=(text,cls)=>area.appendChild(htmlEl('p','vp-empty'+(cls?' '+cls:''),text));
     if(!ctx.opt){ title.textContent=''; message(ctx.kind==='subject'?'No variable is set on this subject’s sessions, events or files.':'No variable is set on the sessions, events or files of this project’s subjects.'); return; }
     const opt=ctx.opt, dated=ctx.axis==='date';
-    title.textContent=`${varLabel(opt.variable)}${M.units?' ('+M.units+')':''} on ${groupLabel(opt.group)}${ctx.kind==='subject'?' · '+ctx.id:''}`;
+    title.textContent=`${varTitle(opt.variable)}${M.units?' ('+M.units+')':''} on ${groupLabel(opt.group)}${ctx.kind==='subject'?' · '+ctx.id:''}`;
     if(M.refused){ message(M.refused,'error'); return; }
     if(M.empty){ message(M.empty); return; }
     const {numeric, self, others, mean} = M;
@@ -4336,7 +4366,7 @@ window.__initDashboard = function(){
     if(subVars.length){
       const numV=n=>(varByName.get(n)||{}).value_type==='number';
       const cols=[{key:'_id',label:'Subject',sortVal:m=>m.s.subject_id,render:m=>subjectLink(m.s.subject_id)}].concat(subVars.map(n=>({
-        key:'v:'+n, label:esc(varLabel(n))+(varUnits(n)?` <span class="muted">(${esc(varUnits(n))})</span>`:''), cls:numV(n)?'num':'',
+        key:'v:'+n, label:esc(varTitle(n))+(varUnits(n)?` <span class="muted">(${esc(varUnits(n))})</span>`:''), cls:numV(n)?'num':'',
         sortVal:m=>{ const r=currentRow('subject',m.s.subject_id,n); return r==null?null:numV(n)?Number(r.value):String(r.value); },
         render:m=>{ const r=currentRow('subject',m.s.subject_id,n); return r==null?'<span class="muted">—</span>':`<span class="mono" title="set ${esc(fmtDateTime(r.set_at))}${r.set_by?' by '+esc(personName(r.set_by)):''}">${esc(r.value)}</span>`; }})));
       h+=section('subject-variables',`Subject variables (${fmtNum(subVars.length)})`,
@@ -4451,7 +4481,7 @@ window.__initDashboard = function(){
           {key:'_no',label:'Session',cls:'num',sortVal:e=>no.get(e.event_id)||null,render:e=>no.get(e.event_id)||'<span class="muted">—</span>'},
           {key:'occurred_at',label:'Session time',sortVal:e=>tsKey(e.occurred_at),render:e=>fmtDateTime(e.occurred_at)},
           {key:'_label',label:'Label',sortVal:e=>e.detail.session_label,render:e=>esc(e.detail.session_label||'')},
-          ...fields.map(n=>({key:'f:'+n,label:esc(varLabel(n))+(varUnits(n)?` <span class="muted">(${esc(varUnits(n))})</span>`:''),cls:(varByName.get(n)||{}).value_type==='number'?'num':'',
+          ...fields.map(n=>({key:'f:'+n,label:esc(varTitle(n))+(varUnits(n)?` <span class="muted">(${esc(varUnits(n))})</span>`:''),cls:(varByName.get(n)||{}).value_type==='number'?'num':'',
             sortVal:e=>{ const r=currentRow('event',e.event_id,n); return r==null?null:(varByName.get(n)||{}).value_type==='number'?Number(r.value):String(r.value); },
             render:e=>{ const r=currentRow('event',e.event_id,n); return r==null?'<span class="muted">—</span>':`<span class="mono">${esc(r.value)}</span>`; }})),
           {key:'_note',label:'Note',sortable:false,render:e=>{ const r=currentRow('event',e.event_id,'entry note'); return r?`<span class="var-note">${esc(r.value)}</span>`:''; }},
@@ -5088,7 +5118,7 @@ window.__initDashboard = function(){
     const w=x.latest, s=subjectById.get(x.sid)||{};
     return `<div class="attn-row${x.band==='critical'?' critical':''}">${weightPill(x)} <span class="what">${subjectLink(x.sid)}</span>`+
       ` ${s.project_id?`<span class="muted">${projectLink(s.project_id)}</span>`:''} <span><b>${weightText(w)}</b> <span class="muted">on ${esc(fmtDateTime(w.e.occurred_at))} · ${esc(weightSource(w))}</span></span>`+
-      ` <span class="why">baseline ${baselineText(x.base)}</span> <button type="button" class="linkbtn small" data-open-event="${esc(w.e.event_id)}">entry</button></div>`;
+      ` <span class="why">baseline ${baselineText(x.base)}${x.unmarked?'; '+unmarkedText(x.unmarked):''}</span> <button type="button" class="linkbtn small" data-open-event="${esc(w.e.event_id)}">entry</button></div>`;
   }
   // CRIT (at or below 80%) in full, LOW (below 85%) folded; opts.open opens LOW
   function weightAlertList(crit, low, opts){
@@ -5120,6 +5150,9 @@ window.__initDashboard = function(){
     const integ=integrityAttention();
     const nErr=(D.integrity&&Array.isArray(D.integrity.checks)?D.integrity.checks:[]).filter(c=>c.severity==='error').length;
     let h=`<div class="attn-group"><h4>Weight at or below ${WEIGHT_CRITICAL}% of baseline${crit.length?` (${fmtNum(crit.length)})`:''}${LabHelp.html('dashboard.needs-attention.weight')}</h4>`+weightAlertList(crit, low);
+    const unm=live.filter(x=>x.unmarked).sort((a,b)=>cmpText(a.sid,b.sid));
+    if(unm.length) h+=`<div class="attn-unmarked"><div class="muted small" style="margin:6px 0 2px"><b>${plural(unm.length,'live subject was','live subjects were')} last entered on a form version without a body-weight field</b>: a weight there is not judged. Mark the field in a new version of the form.</div>`+
+      unm.map(x=>`<div class="attn-row"><span class="what">${subjectLink(x.sid)}</span> <span>${x.latest?`${weightText(x.latest)} <span class="muted">on ${esc(fmtDateTime(x.latest.e.occurred_at))}</span>`:'<span class="muted">no weight recorded</span>'}</span> <span class="why">${unmarkedText(x.unmarked)}</span> <button type="button" class="linkbtn small" data-open-event="${esc(x.unmarked.event_id)}">entry</button></div>`).join('')+`</div>`;
     if(notCmp.length || noWeight){
       h+=`<details class="attn-more"><summary>Not judged: ${notCmp.length?plural(notCmp.length,'live subject','live subjects')+' whose weight cannot be compared':''}${notCmp.length&&noWeight?', ':''}${noWeight?plural(noWeight,'live subject','live subjects')+' with no weight recorded':''}</summary><div>`+
         notCmp.map(x=>`<div class="attn-row"><span class="what">${subjectLink(x.sid)}</span> <span>${weightText(x.latest)} <span class="muted">on ${esc(fmtDateTime(x.latest.e.occurred_at))}</span></span> <span class="why">not compared: ${esc(x.why)}</span></div>`).join('')+

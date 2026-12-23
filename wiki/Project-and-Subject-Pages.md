@@ -34,6 +34,7 @@ Draws one variable over an animal's sessions, events, form entries or files.
 - Choose the **Variable** and the horizontal axis: the number in time order, or
   **Date**.
 - Every row counts, and one without a value is a gap.
+- Two variables with the same label show their name too.
 - On an animal's page, **All subjects** and **Mean of subjects** compare numbers
   with other animals of its project, and **Other projects too** with all.
 - On a project's page every animal is drawn; **Highlight** picks one out.

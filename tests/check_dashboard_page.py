@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The dashboards' help links, in a headless browser.
+"""The dashboards' help links, and a form changed during a project, in a
+headless browser.
 
     python tests/check_dashboard_page.py [--channel msedge] [--page FILE] [--live FILE]
 
@@ -9,7 +10,10 @@ own data, with help_url as server.py states it (--help-url), or an error.
 Checked: the header's link follows the tab and the page shown; headings and
 dialogs link their topic; F1 opens it in a new tab and leaves the page; another
 base is used and "" hides every link; the live page's "could not load" notice
-links its help. Nothing leaves the computer.
+links its help. A subject whose newest entry is on a form version without a
+body-weight field is said to be, where its older weight is judged; two variables
+of one label are told apart in "Variables over time"; and the demo's daily check
+is on two versions. Nothing leaves the computer.
 
 --page FILE and --live FILE serve FILE in place of the offline and the live
 page (a negative control: the file before a change).
@@ -157,6 +161,40 @@ def main():
                         "href", url("dashboard.export"))
             data = json.loads(p.evaluate("() => JSON.stringify(window.LAB_DATA)"))
             ctx.close()
+
+            # a form changed during a project: the demo has two versions of the daily check
+            entries = [e for e in data["events"] if e["event_type"] == "observation"
+                       and e["detail"]["form_name"] == "daily check"]
+            check({e["detail"]["form_version"] for e in entries} == {"1", "2"}, "the demo's daily check has one version")
+            # ... and the same data once version 2 had lost the mark, and its new
+            # field were called what another one is
+            changed = json.loads(json.dumps(data))
+            changed["bodyWeightFields"] = [r for r in data["bodyWeightFields"] if r["form_version"] == 1]
+            ended = {e["subject_id"] for e in data["events"] if e["event_type"] == "endpoint"}
+            newest = max((e for e in entries if e["detail"]["form_version"] == "2" and e["subject_id"] not in ended),
+                         key=lambda e: e["occurred_at"])
+            animal = newest["subject_id"]
+            changed["events"] = [e for e in changed["events"]
+                                 if not (e["event_type"] == "husbandry" and e["subject_id"] == animal
+                                         and e["occurred_at"] >= newest["occurred_at"])]
+            next(v for v in changed["variables"] if v["name"] == "pupil size")["label"] = "Body weight"
+            for name, body in (("changed", changed), ("as it is", data)):
+                api.update(status=200, body=json.dumps(body).encode("utf-8"))
+                ctx, p = open_page(browser, "/live")
+                p.locator("#live-status.ok").wait_for()
+                note = p.locator("#attention-body .attn-unmarked")
+                if name == "changed":
+                    expect(note).to_contain_text("version 2 of that form has no body-weight field")
+                    expect(note).to_contain_text(animal)
+                else:
+                    expect(note).to_have_count(0)
+                p.evaluate("h => { location.hash = h; }", "page=subject:" + animal)
+                expect(p.locator(".wt-banner.wt-unmarked")).to_have_count(1 if name == "changed" else 0)
+                if name == "changed":
+                    opts = p.locator("#pg-sec-plot select option").all_inner_texts()
+                    twice = [o for o in opts if o.startswith("Body weight")]
+                    check(len(twice) >= 2 and len(set(twice)) == len(twice), "the plot's choices are %r" % opts)
+                ctx.close()
 
             # the live page: the server's base, another one, none, and no data
             for base in (WIKI, OTHER, ""):

@@ -1091,6 +1091,86 @@ for level in (psycopg.IsolationLevel.REPEATABLE_READ, psycopg.IsolationLevel.SER
           "an immutable single-valued namespace got a second value in a %s transaction"
           % level.name)
 
+# ---------------------------------------------------------------------------
+# A form changed while it is in use: two publishers, a move against an entry
+# being recorded, and a retirement of a variable against a publication and
+# against a move.
+# ---------------------------------------------------------------------------
+fform, fvar, fvar2 = "cq changing " + tag, "cq fv a " + tag, "cq fv b " + tag
+
+
+def fields(*names):
+    return ('{"format": 1, "sections": [{"fields": [%s]}]}'
+            % ", ".join('{"widget": "text", "variable": "%s"}' % n for n in names))
+
+
+publish = "SELECT version_number FROM lab.fn_publish_form(%s, %s, p_expect_version => %s)"
+s.execute(publish, (fform, fields(fvar), 0))
+subject = "CQFV-" + tag
+s.execute("INSERT INTO lab.subject (subject_id, project_id) VALUES (%s, %s)", (subject, project))
+sf = one("SELECT lab.fn_add_subject_form(%s, %s)::text", (subject, fform))
+first.execute(publish, (fform, fields(fvar, "cq fv ann " + tag), 1))
+second = Second(publish, (fform, fields(fvar, "cq fv ben " + tag), 1))
+second.waits("two publishers of one template")
+first.commit()
+refused(second.finish(), "has version 2 by now", "two publishers of one template")
+check(second.error.sqlstate == "CLB12"
+      and one("SELECT count(*) FROM lab.form_version WHERE form_name = %s", (fform,)) == 2
+      and one("SELECT count(*) FROM lab.variable WHERE name = %s", ("cq fv ben " + tag,)) == 0,
+      "the second publisher undid the first")
+
+version_of = "SELECT form_version FROM lab.observation_event WHERE event_id = %s"
+move = "UPDATE lab.subject_form SET form_version = %s WHERE subject_form_id = %s"
+entry = str(uuid.uuid4())
+first.execute(new_entry, (entry, sf, '{"%s": "x"}' % fvar))
+second = Second(move, (2, sf))
+second.waits("an entry, then a move of its form")
+first.commit()
+check(second.finish().error is None and one(version_of, (entry,)) == 1,
+      "an entry recorded before a move is not on the version it was checked on: %r" % second.error)
+entry = str(uuid.uuid4())
+first.execute(move, (1, sf))
+second = Second(new_entry, (entry, sf, '{"%s": "x"}' % ("cq fv ann " + tag)))
+second.waits("a move, then an entry on the form")
+first.commit()
+refused(second.finish(), "is not a field of form %s version 1" % fform,
+        "an entry judged on the version before the move")
+
+retire = "UPDATE lab.variable SET retired_at = now() WHERE name = %s"
+s.execute("SELECT lab.fn_define_variable(%s, 'text', p_applies_to => ARRAY['event'])", (fvar2,))
+first.execute(retire, (fvar2,))
+second = Second(publish, (fform, fields(fvar, fvar2), 2))
+second.waits("a retirement, then a publication that binds the variable")
+first.commit()
+refused(second.finish(), "variable %s is retired" % fvar2,
+        "a retirement, then a publication that binds the variable")
+s.execute("UPDATE lab.variable SET retired_at = NULL WHERE name = %s", (fvar2,))
+# published first: nobody is on that version yet, so the retirement passes, and
+# then no subject form comes onto it
+first.execute(publish, (fform, fields(fvar, fvar2), 2))
+second = Second(retire, (fvar2,))
+second.waits("a publication that binds the variable, then its retirement")
+first.commit()
+check(second.finish().error is None, "the retirement failed: %r" % second.error)
+second = Second(move, (3, sf))
+second.start()
+refused(second.finish(), "stores a field under a retired variable (%s)" % fvar2,
+        "a move onto a version with a retired variable")
+s.execute("UPDATE lab.variable SET retired_at = NULL WHERE name = %s", (fvar2,))
+first.execute(move, (3, sf))
+second = Second(retire, (fvar2,))
+second.waits("a move onto a version, then the retirement of its variable")
+first.commit()
+refused(second.finish(), "1 subject form uses it (version 3)",
+        "a move onto a version, then the retirement of its variable")
+s.execute(move, (1, sf))
+first.execute(retire, (fvar2,))
+second = Second(move, (3, sf))
+second.waits("a retirement, then a move onto a version with the variable")
+first.commit()
+refused(second.finish(), "stores a field under a retired variable",
+        "a retirement, then a move onto a version with the variable")
+
 first.close()
 
 print("check_schema_concurrency: OK")
