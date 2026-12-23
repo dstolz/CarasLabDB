@@ -18,7 +18,8 @@ def register(app):
 
         Each row: code (e.g. "R-JUN-22-31"), title, description,
         approved_on, expires_on (dates; null when not recorded), created_at,
-        created_by, and is_expired -- the database's answer now
+        created_by (the person named as creator), created_login (the
+        database login that added it), and is_expired -- the database's answer now
         (lab.fn_protocol_expired): a protocol is in force through its
         expires_on date, and expired from the day after, by the calendar
         date in America/New_York whatever the time zone of the session;

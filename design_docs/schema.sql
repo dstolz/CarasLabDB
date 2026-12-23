@@ -213,12 +213,12 @@ CREATE TABLE lab.project (
     -- by commas. Who works on the project is lab.project_member, and its
     -- documents and logs are lab.project_artifact.
     protocol_ids text,
+    notes       text,
     -- The database login that added the project, set by
     -- trg_project_stamp_login whatever the client sends and never changed
     -- (trg_project_created_login_guard), as for a subject: created_by names a
     -- person, whom a client may name.
     created_login text,
-    notes       text,
     -- See "Name rules" above CREATE TABLE lab.storage_root.
     CONSTRAINT project_name_ck CHECK (
             name <> ''

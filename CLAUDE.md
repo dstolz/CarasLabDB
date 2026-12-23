@@ -729,7 +729,8 @@ records:
   name a person. The database also
   stamps the login: `event.recorded_login`, `artifact.created_login`,
   `event_input.recorded_login` (with `recorded_at`, the database's clock),
-  `subject.created_login`, `session.created_login` (never changed
+  `subject.created_login`, `session.created_login` and the `created_login` of
+  `project`, `breeder_pair`, `litter` and `protocol` (never changed
   afterwards, `trg_*_created_login_guard`),
   `artifact_verification.verified_login`, `tag_assignment.applied_login`,
   `retraction.retracted_login`, `variable_value.set_login`,
@@ -1186,8 +1187,8 @@ records:
     (`State.refusals`: its own CHECK expression evaluated in a SELECT, never the
     rule written again in Python; a protocol that is not registered).
   - It changes only what its own login wrote: `Engine.decide` is the one place,
-    from the stamped logins, `row_history.changed_by`, and `created_by` for the
-    four tables without a `created_login`. Everything else is reported. It never
+    from the stamped logins and `row_history.changed_by` (`created_by`, a person
+    a client may name, decides nothing). Everything else is reported. It never
     deletes, retracts, withdraws, unsets or renames, and never replaces a value
     written after its snapshot was read.
   - Every statement is in `database.py`, one transaction per record; a write that

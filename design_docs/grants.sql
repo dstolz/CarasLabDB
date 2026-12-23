@@ -187,7 +187,7 @@ GRANT UPDATE ON lab.session, lab.project_member,
 -- table-level grant of an earlier version of this script.
 REVOKE UPDATE ON lab.project FROM lab_rw;
 GRANT UPDATE (project_id, name, description, started_on, is_active, created_at,
-              created_by, protocol_ids) ON lab.project TO lab_rw;
+              created_by, protocol_ids, notes) ON lab.project TO lab_rw;
 
 -- Remove: only a project's membership and its documents. Who works on a
 -- project and which links it keeps are current-state facts that members

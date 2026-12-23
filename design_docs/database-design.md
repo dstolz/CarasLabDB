@@ -1136,7 +1136,8 @@ a *person*. The database also records the *login* that was connected, in
 `protocol_assignment.assigned_login` and
 `protocol_assignment_withdrawal.withdrawn_login`, in `event_input.recorded_login`
 (with `recorded_at` the database's too; an edge names no person), in
-`subject.created_login` and `session.created_login` (which never change
+`subject.created_login`, `session.created_login` and the `created_login` of
+`project`, `breeder_pair`, `litter` and `protocol` (which never change
 afterwards: `row_history` records no INSERT), and for the importer
 `scan_directory.created_login` and `scan_run.run_login`: `trg_*_stamp_login` sets each to `session_user`
 whatever the client sends, the same guarantee `row_history` gives for the

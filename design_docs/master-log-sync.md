@@ -146,8 +146,9 @@ VALUES ('Master log sync', 'scheduled task', 'lab_master_log');
 everything the tool adds and edit everything it edits. The login cannot edit a
 person or a probe, set `db_login`, rename an animal or delete anything. `sync`
 refuses every other login, a member's and the owner's too. Never put a person's
-login in the role, and never map `lab_master_log` to another person: a litter,
-a pair, a protocol and a project carry no login, only the person who made them.
+login in the role: whose a value is, is told by the login the database stamped
+on it, never by the person a row names as its creator. Keep `lab_master_log`
+mapped to its own person, so that the rows it adds name it.
 
 People: the tool adds the names of the *Personnel* tab to `lab.person`. When
 you onboard a member after that, set `email` and `db_login` on the row that is

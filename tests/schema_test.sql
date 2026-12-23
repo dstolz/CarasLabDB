@@ -278,6 +278,26 @@ SELECT pg_temp.expect_error($q$UPDATE lab.subject SET created_login = 'x' WHERE 
 SELECT pg_temp.expect_error($q$UPDATE lab.session SET created_login = NULL WHERE subject_id = 'G-stamp'$q$,
     'lab.session: created_login is set by the database and never changes');
 UPDATE lab.session SET rig = 'booth 1', created_login = created_login WHERE subject_id = 'G-stamp';
+-- A project, a breeder pair, a litter and a protocol carry it too, so whose
+-- row it is never rests on created_by, a person a client may name.
+INSERT INTO lab.project (name, created_login) VALUES ('G-stamp project', 'forged');
+INSERT INTO lab.breeder_pair (pair_code, created_login) VALUES ('G-stamp', 'forged');
+INSERT INTO lab.litter (litter_id, created_login) VALUES ('G-stamp', 'forged');
+INSERT INTO lab.protocol (code, created_login) VALUES ('G-stamp', 'forged');
+SELECT pg_temp.assert(
+    (SELECT created_login FROM lab.project WHERE name = 'G-stamp project') = session_user
+    AND (SELECT created_login FROM lab.breeder_pair WHERE pair_code = 'G-stamp') = session_user
+    AND (SELECT created_login FROM lab.litter WHERE litter_id = 'G-stamp') = session_user
+    AND (SELECT created_login FROM lab.protocol WHERE code = 'G-stamp') = session_user,
+    'a project, a pair, a litter and a protocol carry the login of the database');
+SELECT pg_temp.expect_error($q$UPDATE lab.project SET created_login = 'x' WHERE name = 'G-stamp project'$q$,
+    'lab.project: created_login is set by the database and never changes');
+SELECT pg_temp.expect_error($q$UPDATE lab.breeder_pair SET created_login = NULL WHERE pair_code = 'G-stamp'$q$,
+    'lab.breeder_pair: created_login is set by the database and never changes');
+SELECT pg_temp.expect_error($q$UPDATE lab.litter SET created_login = 'x' WHERE litter_id = 'G-stamp'$q$,
+    'lab.litter: created_login is set by the database and never changes');
+SELECT pg_temp.expect_error($q$UPDATE lab.protocol SET created_login = 'x' WHERE code = 'G-stamp'$q$,
+    'lab.protocol: created_login is set by the database and never changes');
 ROLLBACK TO SAVEPOINT stamps;
 
 -- ---------------------------------------------------------------------------
