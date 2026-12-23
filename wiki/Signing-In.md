@@ -32,6 +32,10 @@ sent.
 One browser has one sign-in for all its tabs. When somebody signs in as another
 login in another tab, this tab is signed out too: sign in again here.
 
+When the administrator has disabled your login or taken it out of the lab's
+members, the page signs you out at your next step and says so. Nothing is done
+under that login from then on; entries not yet saved are kept in this browser.
+
 ## Sign out
 
 Press **Sign out** when you leave a shared computer. If something is still

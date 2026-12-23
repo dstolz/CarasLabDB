@@ -4,7 +4,10 @@ On a Mac, use `Cmd` for `Ctrl` on the forms page.
 
 ## Forms page shortcuts
 
-`Ctrl+?` lists them on the page.
+`Ctrl+?` lists them on the page. It can be asked for while a dialog is open: the
+list opens over the dialog, which is as you left it when the list is closed.
+While a dialog is open the other shortcuts of the page do nothing; a dialog is
+left by its buttons or `Esc`.
 
 | Keys | Does |
 |---|---|

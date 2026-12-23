@@ -31,6 +31,11 @@ animal's weight, in `g`: it colours the animal's card.
 opened with **Edit**. A published version never changes. Publishing without a
 change stores nothing. Write in *Version note* what you changed.
 
+If you changed a template and go elsewhere before publishing (another template,
+closing it, signing out, reloading), the page asks *Discard what you typed?*
+**Stay on the template** keeps it, **Discard it** goes on. Changing the tab at
+the top asks nothing: the template stays as it is.
+
 ## Versions and subjects
 
 Publishing does not move anyone. Each animal's form keeps the version it was
