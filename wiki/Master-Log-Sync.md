@@ -6,6 +6,9 @@ Sheet, never deletes anything, and never overwrites a value somebody else
 entered. What to tell the members:
 [The master log during the transition](Master-Log-for-Members).
 
+What it copies, column by column, the lists of viruses and rigs among it, is in
+[§7](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/master-log-sync.md#7-how-each-column-is-taken).
+
 ## Before the first run
 
 1. Settle the [open decisions](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/master-log-sync.md#9-open-decisions-of-the-owners):

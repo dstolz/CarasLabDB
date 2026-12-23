@@ -69,7 +69,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `scan_directory`, `scan_run`, `scan_run_result`, `scan_file`) and the
   colony and protocol tables (`breeder_pair`, `litter`, `protocol`,
   `protocol_species_limit`, `protocol_assignment`,
-  `protocol_assignment_withdrawal`), `colony_entry` and `project_badge`; `design_docs/tagging.md`, `design_docs/variables.md`,
+  `protocol_assignment_withdrawal`), the lists of names `virus` and `rig`
+  (nothing refers to them), `colony_entry` and `project_badge`; `design_docs/tagging.md`, `design_docs/variables.md`,
   `design_docs/forms.md` and `design_docs/nas-import.md` are the user-facing
   guides.
 - **`web/lab-dashboard.html`** — a standalone HTML/JS dashboard that
@@ -1158,8 +1159,8 @@ records:
   which clients may rely): while it is `master_log` only a login in `lab_log_sync`
   (`session_user`) and a role with the owner's privileges (`current_user`) write
   what `lab.fn_colony_entry_guard` holds, on the tables' `trg_*_colony_entry`
-  triggers. What is held is what `tools/master_log/` writes, `person`, `probe`
-  and `project` rows excepted, and nothing else: a column, table or variable the
+  triggers. What is held is what `tools/master_log/` writes, `person`, `probe`,
+  `virus`, `rig` and `project` rows excepted, and nothing else: a column, table or variable the
   sync starts to write is added to the guard (`check_master_log_sync.py` compares
   the lists), and a member's other work is never held. The role is looked up in
   `pg_roles`, never named, since `schema.sql` is applied without it. Writers take

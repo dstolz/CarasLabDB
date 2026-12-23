@@ -45,7 +45,7 @@ alike, with the reason:
 
 Everything else goes on: recordings, behavior, weights and husbandry, surgeries,
 histology, analyses, forms, tags, files, sessions, every other variable, an
-animal's strain, genotype and source, projects, people, probes, and the approved
+animal's strain, genotype and source, projects, people, probes, viruses, rigs, and the approved
 numbers of a protocol. The forms page's *Colony* tab shows what was copied, says
 so at its top and offers the approved numbers only.
 
@@ -364,8 +364,9 @@ marking `5-6` that the Sheet turned into a date is held.
 | Breeder Pairs | `lab.breeder_pair`; each dam and sire is a subject in the project "Breeding colony", without a date of birth |
 | Protocols, Personnel, Electrodes | `lab.protocol`, `lab.person`, `lab.probe` (the electrode's text is its `description`) |
 | Experiments | `lab.project`; *Data Log #* is the project variable `data log number` |
+| Viruses, Rigs | `lab.virus`, `lab.rig`: one column of names each (headers *Virus* and *Experimental Rig*), as written. An empty cell is no row. A name is added once and never renamed or retired; the same name in two rows is noted; one the database does not take (white space at either end, a control character) is refused; one that differs only in the case of `A`-`Z` from a name there, or from another in the tab, is held. A name the sync added that left the tab is reported as no longer in the log. Nothing else refers to these lists, and the dashboards and clients do not show them yet |
 | Data Log # and Current Age per animal or litter; the tabs ALIVE, UNASSIGNED, Current Animal Counts | not imported: the Sheet computes them |
-| Viruses, Rigs, and the lists of markings, sexes, manners of death and slide boxes | not imported |
+| The lists of markings, sexes, manners of death and slide boxes | not imported |
 
 A date without a time of day is filed as the database's own function for pups
 (`lab.fn_add_litter_pups`) files a birth: 12:00 in America/New_York with
@@ -433,7 +434,8 @@ are in the database by then, so decide before the first real sync where you can.
    animals. Check them first?
 9. **Electrodes**: the whole text is the description. Should maker and model be
    filled in?
-10. **Viruses and rigs** are left out: no place holds their names as written.
+10. **Viruses and rigs** are kept as two lists of names that nothing refers to.
+    Should a session, a surgery or an animal name one?
 11. **An animal without an experiment** is in the project "Unassigned".
 
 ## 10. Tests
