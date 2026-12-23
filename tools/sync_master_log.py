@@ -8,6 +8,12 @@ it, on a schedule or by hand. It never writes to the Sheet and never deletes,
 retracts or clears anything in the database. After the cut-over the task is
 removed.
 
+Where the colony is entered is the database's to say (lab.colony_entry, which
+only its owner changes). While it says 'master_log' the database takes the
+Sheet's facts from this tool's login and refuses them to members; while it says
+'database', before the transition and after the cut-over, ``sync`` writes
+nothing. ``check`` and ``verify`` work in both states and say which they found.
+
     python tools/sync_master_log.py check  --credentials KEY.json \\
         --snapshot-dir D --report-dir R
     python tools/sync_master_log.py sync   --credentials KEY.json \\
@@ -75,7 +81,9 @@ Other options
                        deployment names it with ``--expect`` while the
                        transition lasts.
 
-What stops a run before any write (exit 1): an id column that is still a
+What stops a run before any write (exit 1): lab.colony_entry says 'database'
+(``sync`` only, ``--dry-run`` excepted; it is looked at before the Sheet is
+read, and cannot be changed until the run has ended); an id column that is still a
 formula, an id in two rows, a header row that is not as expected, too many
 identity changes. A cell that no rule reads (tools/master_log/log.py), a date
 among them, holds its own record and what needs it; the rest goes on.
@@ -197,6 +205,20 @@ def connect():
     return db
 
 
+def require_transition(db):
+    """Stop unless the database says that the colony is entered in the master log."""
+    try:
+        state = db.hold_switch()
+    except Exception as exc:
+        raise Usage("cannot read lab.colony_entry: %s" % " ".join(str(exc).split())) from None
+    if state != "master_log":
+        raise Stopped("lab.colony_entry says '%s': colony records are entered in the database, "
+                      "because the transition from the master log is over or has not begun. "
+                      "Nothing was written. To begin it, the database's owner runs: UPDATE "
+                      "lab.colony_entry SET entered_in = 'master_log'; if it is over, remove this "
+                      "task (design_docs/master-log-sync.md)" % state)
+
+
 def sync_login(db, args):
     """Whose writes are the sync's own."""
     if args.sync_login:
@@ -229,11 +251,19 @@ def may_sync(db):
         raise Usage("another sync is running")
 
 
-def head(command, snapshot, login, dry):
+def entry_line(command, state):
+    line = "Colony records are entered in the %s (lab.colony_entry: %s)" % (
+        "master log" if state == "master_log" else "database", state)
+    if state != "master_log" and command != "verify":
+        line += ": a sync would write nothing until its owner sets it to master_log"
+    return line
+
+
+def head(command, snapshot, login, dry, state):
     return ["Master log %s%s" % (command, ": nothing was written to the database" if dry else ""),
             "Snapshot %s" % snapshot.path,
             "read at %s, SHA-256 %s" % (snapshot.read_at.isoformat(), snapshot.sha256),
-            "The sync's login: %s" % login]
+            "The sync's login: %s" % login, entry_line(command, state)]
 
 
 def stem(command):
@@ -259,11 +289,15 @@ def finish(args, run, code, text, write):
 
 def cmd_sync(args, run):
     dry = args.command == "check" or args.dry_run
-    snapshot = get_snapshot(args)
-    run.summary = "snapshot %s" % snapshot.sha256
-    log = read_log(snapshot)
-    db = connect()
+    db = None
     try:
+        if not dry:
+            db = connect()
+            require_transition(db)
+        snapshot = get_snapshot(args)
+        run.summary = "snapshot %s" % snapshot.sha256
+        log = read_log(snapshot)
+        db = db or connect()
         if args.command == "sync":
             may_sync(db)
             me = db.login()
@@ -271,6 +305,7 @@ def cmd_sync(args, run):
             me = sync_login(db, args)
         names = list(log_module.SUBJECT_VARIABLES) + list(log_module.PROJECT_VARIABLES)
         try:
+            entered_in = db.entered_in()
             state = db.read_state(me, names, engine.texts_to_judge(log))
         except Exception as exc:
             raise Usage("cannot read the database: %s" % " ".join(str(exc).split())) from None
@@ -285,12 +320,13 @@ def cmd_sync(args, run):
         except ConnectionLost as exc:
             lost = str(exc)
     finally:
-        db.close()
+        if db is not None:
+            db.close()
     needs = sum(i.outcome in engine.NEEDS_A_PERSON for i in work.items)
     said = report.counts(work.items)
-    text = "%s%s: %s; snapshot %s" % (args.command, " (dry run)" if dry else "", said,
-                                      snapshot.sha256)
-    lines = head(args.command, snapshot, me, dry)
+    text = "%s%s: %s; snapshot %s; lab.colony_entry: %s" % (
+        args.command, " (dry run)" if dry else "", said, snapshot.sha256, entered_in)
+    lines = head(args.command, snapshot, me, dry, entered_in)
     if lost is not None:
         lines.append("STOPPED: the database connection was lost; what is listed was done before")
     body = report.text_of(lines, work.items, log.conversions, work.same)
@@ -320,6 +356,7 @@ def cmd_verify(args, run):
     try:
         me = sync_login(db, args)
         try:
+            entered_in = db.entered_in()
             result = verify.reconcile(snapshot, db, me, reasons)
         except (KeyError, TypeError):
             raise
@@ -330,12 +367,13 @@ def cmd_verify(args, run):
     failing = result.failing
     explained = sum(f.what == "absent" and not f.fails for f in result.findings)
     text = ("verify: %d of %d mapped cells are in the database as written, %d absent for a stated "
-            "reason, %d not accounted for (%s); snapshot %s" % (
+            "reason, %d not accounted for (%s); snapshot %s; lab.colony_entry: %s" % (
                 sum(result.same.values()), sum(result.cells.values()), explained, len(failing),
                 ", ".join("%d %s" % (sum(f.what == w for f in failing), w.replace("_", " "))
                           for w in ("absent", "different", "database_only", "repeated")),
-                snapshot.sha256))
-    body = report.verify_text(head("verify", snapshot, me, True), result, verify._column)
+                snapshot.sha256, entered_in))
+    body = report.verify_text(head("verify", snapshot, me, True, entered_in), result,
+                              verify._column)
     if not args.report_dir:
         print(body)
     return finish(args, run, 1 if failing else 0, text,

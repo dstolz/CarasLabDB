@@ -47,6 +47,7 @@ sys.path.insert(0, TOOLS)
 import psycopg  # noqa: E402
 from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import padding, rsa  # noqa: E402
+from master_log import database as database_module  # noqa: E402
 from master_log import log as log_module  # noqa: E402
 from master_log import snapshot as snapshot_module  # noqa: E402
 from master_log.engine import event_id  # noqa: E402
@@ -61,6 +62,7 @@ SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly"
 N_ASSERTS = 0
 
 conn = psycopg.connect(autocommit=True)
+OWNER = (conn.info.user, os.environ.get("PGPASSWORD", ""))
 TMP = tempfile.mkdtemp(prefix="check_master_log_")
 
 
@@ -474,6 +476,27 @@ def as_member(sql, params=(), login=MEMBER):
         return cur.fetchone() if cur.description else None
 
 
+def enter_in(where):
+    """The owner's change of the switch."""
+    q("UPDATE lab.colony_entry SET entered_in = %s RETURNING 1", (where,))
+
+
+def before_it(sql, params=()):
+    """A colony fact MEMBER wrote while the database took colony records: refused with the
+    database's reason in the transition, so written with the switch open for it."""
+    try:
+        as_member(sql, params)
+    except psycopg.Error as exc:
+        check(exc.sqlstate == "CLB11" and str(exc).startswith(
+            "colony records are entered in the master log until cut-over: "),
+            "a member's colony write was refused for another reason: %s" % exc)
+    else:
+        fail("a member wrote a colony fact in the transition: %s" % sql)
+    enter_in("database")
+    as_member(sql, params)
+    enter_in("master_log")
+
+
 def one(rows, what):
     check(len(rows) == 1, "%s: %d line(s) in the report: %s" % (what, len(rows), rows))
     return rows[0]
@@ -596,6 +619,76 @@ def preconditions(book):
     ran = tool("sync", "--from-snapshot", path)
     check(ran.code == 1 and "there is no tab Experiments" in ran.out, "a tab missing: " + ran.out)
     unwritten(empty, "a run whose preconditions did not hold")
+
+
+def the_switch(book):
+    """lab.colony_entry: a sync writes only while it says 'master_log' and holds it so; check
+    and verify work in both states; what the database refuses to members is what a sync writes."""
+    empty = contents(True)
+    check(q("SELECT entered_in FROM lab.colony_entry") == [("database",)], "a fresh switch")
+    path, states = saved(book), folder("status-switch")
+    sheet = ["--credentials", os.path.join(TMP, "no-key.json"), "--spreadsheet-id", SHEET_ID,
+             "--snapshot-dir", folder("snapshots-switch"), "--status-dir", states]
+    for args in (["--from-snapshot", path], sheet):       # looked at before anything is read
+        ran = tool("sync", *args)
+        check(ran.code == 1 and "the transition from the master log is over or has not begun" in ran.out
+              and "UPDATE lab.colony_entry SET entered_in = 'master_log'" in ran.out and not ran.rows,
+              "a sync while the database has the colony: exit %d, %s" % (ran.code, ran.out))
+    doc = json.load(open(os.path.join(states, "master_log_sync.json"), encoding="utf-8"))
+    check(doc["exit_code"] == 1 and "lab.colony_entry says 'database'" in doc["summary"],
+          "the status file: %s" % doc)
+    unwritten(empty, "a sync while the database has the colony")
+    # Without the rule it writes: this check would see it.
+    seen = tool("sync", "--from-snapshot", path, patch=(
+        "tool.require_transition = lambda db: None\n"
+        "def cut(*a, **k): raise database.ConnectionLost('it would write')\n"
+        "database.Database._write = cut"))
+    check(seen.code == 2 and "it would write" in seen.out, "without the rule: " + seen.out)
+    unwritten(empty, "the negative control")
+    counts = {}
+    for where, said in (("database", "a sync would write nothing until its owner sets it"),
+                        ("master_log", "Colony records are entered in the master log")):
+        enter_in(where)
+        for command, extra in (("check", ()), ("sync", ("--dry-run",)), ("verify", ())):
+            ran = tool(command, "--from-snapshot", path, *extra)
+            check(ran.code == 1 and "lab.colony_entry: %s" % where in ran.out
+                  and "(lab.colony_entry: %s)" % where in ran.text
+                  and (command == "verify" or said in ran.text),
+                  "%s with %s: exit %d, %s\n%s" % (command, where, ran.code, ran.out, ran.text[:600]))
+            check(counts.setdefault(command, len(ran.rows)) == len(ran.rows) > 0,
+                  "%s says something else with %s" % (command, where))
+    # The owner's change waits for a running sync, so a run never goes on past it.
+    ran = tool("sync", "--from-snapshot", path, patch=(
+        "real = database.Database.read_state\n"
+        "def then_flip(self, *a):\n"
+        "    import psycopg\n"
+        "    with psycopg.connect(user=%r, password=%r, autocommit=True) as other:\n"
+        "        other.execute(\"SET lock_timeout = '300ms'\")\n"
+        "        try:\n"
+        "            other.execute(\"UPDATE lab.colony_entry SET entered_in = 'database'\")\n"
+        "        except psycopg.errors.LockNotAvailable:\n"
+        "            raise ValueError('the change waited')\n"
+        "    raise ValueError('the change did not wait')\n"
+        "database.Database.read_state = then_flip" % OWNER))
+    check(ran.code == 2 and "the change waited" in ran.out, "a change during a sync: " + ran.out)
+    # What is refused to a member is what a sync writes, each way.
+    guarded = {r[0] for r in q("SELECT tgrelid::regclass::text FROM pg_trigger "
+                               "WHERE tgfoid = 'lab.fn_colony_entry_guard()'::regprocedure")}
+    open_to_all = {"person", "probe", "project", "variable"}
+    check(guarded == {"lab." + t for t in (*database_module.INSERTS, *database_module.EDITED)
+                      if t not in open_to_all}
+          | {"lab.retraction", "lab.protocol_assignment_withdrawal"},
+          "the tables refused to members are %s" % sorted(guarded))
+    source = q1("SELECT prosrc FROM pg_proc WHERE oid = 'lab.fn_colony_entry_guard()'::regprocedure")
+    names = re.findall(r"v_id (?:IN \(|= )((?:'[^']+'[,\s]*)+)", source)
+    check([sorted(re.findall("'([^']+)'", n)) for n in names]
+          == [sorted(log_module.SUBJECT_VARIABLES), sorted(log_module.PROJECT_VARIABLES)],
+          "the variables refused to members are %s" % names)
+    columns = q1("SELECT array_agg(a.attname::text ORDER BY 1) FROM pg_trigger t JOIN pg_attribute a "
+                 "ON a.attrelid = t.tgrelid AND a.attnum = ANY (t.tgattr) "
+                 "WHERE t.tgname = 'trg_subject_colony_entry'")
+    check(sorted(columns) == sorted(database_module.EDITED["subject"][1]),
+          "the columns of an animal refused to members are %s" % columns)
 
 
 def logins(book):
@@ -893,24 +986,24 @@ def changed_in_the_sheet(book):
 
 def changed_in_the_database(book):
     """What another login wrote is reported, never written over -- and is, without that rule."""
-    as_member("UPDATE lab.subject SET notes = 'written in the database' "
+    before_it("UPDATE lab.subject SET notes = 'written in the database' "
               "WHERE subject_id = 'SUBJ-ID-10'")
-    as_member("UPDATE lab.litter SET n_pups = 9 WHERE litter_id = 'LITTER-ID-1'")
-    as_member("UPDATE lab.breeder_pair SET notes = 'member''s note' WHERE pair_code = 'B'")
-    as_member("UPDATE lab.protocol SET title = 'Another title' WHERE code = 'P-TEST-01'")
-    as_member("SELECT lab.fn_set_variable('subject', 'SUBJ-ID-4', 'marking', p_text => 'Tail')")
-    as_member("SELECT lab.fn_unset_variable('subject', 'SUBJ-ID-1', 'slide box')")
-    as_member("SELECT lab.fn_assign_protocol('SUBJ-ID-1', 'P-TEST-02')")
-    as_member("SELECT lab.fn_withdraw_protocol_assignment(assignment_id, 'wrong animal') "
+    before_it("UPDATE lab.litter SET n_pups = 9 WHERE litter_id = 'LITTER-ID-1'")
+    before_it("UPDATE lab.breeder_pair SET notes = 'member''s note' WHERE pair_code = 'B'")
+    before_it("UPDATE lab.protocol SET title = 'Another title' WHERE code = 'P-TEST-01'")
+    before_it("SELECT lab.fn_set_variable('subject', 'SUBJ-ID-4', 'marking', p_text => 'Tail')")
+    before_it("SELECT lab.fn_unset_variable('subject', 'SUBJ-ID-1', 'slide box')")
+    before_it("SELECT lab.fn_assign_protocol('SUBJ-ID-1', 'P-TEST-02')")
+    before_it("SELECT lab.fn_withdraw_protocol_assignment(assignment_id, 'wrong animal') "
               "FROM lab.protocol_assignment_current WHERE subject_id = 'SUBJ-ID-17'")
-    as_member("SELECT lab.fn_supersede_event(event_id, '{}', '{\"method\": \"Overdose\"}') "
+    before_it("SELECT lab.fn_supersede_event(event_id, '{}', '{\"method\": \"Overdose\"}') "
               "FROM lab.event_active WHERE subject_id = 'SUBJ-ID-3' AND event_type = 'endpoint'")
-    as_member("SELECT lab.fn_retract('event', event_id, 'it is alive') "
+    before_it("SELECT lab.fn_retract('event', event_id, 'it is alive') "
               "FROM lab.event_active WHERE subject_id = 'SUBJ-ID-12' AND event_type = 'endpoint'")
-    as_member("UPDATE lab.subject SET project_id = (SELECT project_id FROM lab.project "
+    before_it("UPDATE lab.subject SET project_id = (SELECT project_id FROM lab.project "
               "WHERE name = 'Never used') WHERE subject_id = 'SUBJ-ID-2'")
     # Equal now, whoever wrote it: left alone and not reported.
-    as_member("SELECT lab.fn_set_variable('subject', 'SUBJ-ID-20', 'marking', p_text => %s)",
+    before_it("SELECT lab.fn_set_variable('subject', 'SUBJ-ID-20', 'marking', p_text => %s)",
               ("Odd",))
     book.animal(20)["marking"] = "Odd"
     want = {("SUBJ-ID-10", "Notes"), ("LITTER-ID-1", "Number of Pups"), ("B", "Notes"),
@@ -984,7 +1077,7 @@ def only_reported(book, previous):
           "removed from the Sheet: %s missing\n%s" % (removed - got, ran.text))
     unwritten(before, "a sync of a Sheet with values and rows removed")
 
-    as_member("INSERT INTO lab.subject (subject_id, project_id, species_code, sex) SELECT "
+    before_it("INSERT INTO lab.subject (subject_id, project_id, species_code, sex) SELECT "
               "'SUBJ-ID-900', project_id, 'meriones_unguiculatus', 'F' FROM lab.project "
               "WHERE name = 'Unassigned'")
     as_member("INSERT INTO lab.project (name) VALUES ('Made in the database')")
@@ -1002,7 +1095,7 @@ def only_reported(book, previous):
     check(ran.code == 1 and one(ran.of("added"), "its birth")["key"] == "SUBJ-ID-900"
           and one(ran.of("reported"), "its date of birth")["column"] == "Date of Birth",
           "an animal both have: %s\n%s" % (ran.count(), ran.text))
-    as_member("UPDATE lab.subject SET date_of_birth = '2025-11-20' "
+    before_it("UPDATE lab.subject SET date_of_birth = '2025-11-20' "
               "WHERE subject_id = 'SUBJ-ID-900'")
     check(sync(book).code == 0, "SUBJ-ID-900 settled")
 
@@ -1229,7 +1322,7 @@ def interrupted(book):
     check(ran.code == 0 and len(ran.of("added", "animal", column="")) == 7,
           "the next run: exit %d, %s" % (ran.code, ran.count()))
     check(tool("verify", "--from-snapshot", saved(b)).code == 0, "verify after it")
-    # Changed by someone between the reading and the write: reported, not written.
+    # Changed by the owner between the reading and the write: reported, not written.
     b.animal(50)["notes"], b.animal(50)["marking"] = "from the Sheet", "Sheet"
     ran = tool("sync", "--from-snapshot", saved(b), patch=(
         "real = database.Database.read_state\n"
@@ -1242,7 +1335,7 @@ def interrupted(book):
         "        other.execute(\"SELECT lab.fn_set_variable('subject', 'SUBJ-ID-50', \"\n"
         "                      \"'marking', p_text => 'Meanwhile')\")\n"
         "    return state\n"
-        "database.Database.read_state = then_changed" % (MEMBER, PASSWORD)))
+        "database.Database.read_state = then_changed" % OWNER))
     check(ran.code == 1 and len(ran.of("reported", "animal", "SUBJ-ID-50")) == 2
           and not ran.of("changed")
           and q1("SELECT notes FROM lab.subject WHERE subject_id = 'SUBJ-ID-50'") == "meanwhile",
@@ -1275,6 +1368,7 @@ try:
                  "('Master log sync', 'scheduled task', %s), ('Mia Member', 'member', %s)",
                  (SYNC, MEMBER))
     the_book = Book()
+    the_switch(the_book)
     live_args = reading_google(the_book)
     preconditions(the_book)
     logins(the_book)
