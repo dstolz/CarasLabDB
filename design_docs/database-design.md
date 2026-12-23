@@ -1228,7 +1228,7 @@ real event everywhere and renders as a blank row.
 
 `lab.fn_check_integrity()` is the scheduled check for that and related
 conditions — run it on a schedule (the deployment guides' scheduled jobs);
-it has 19 checks, and an empty result means healthy:
+it has 20 checks, and an empty result means healthy:
 
 ```sql
 SELECT * FROM lab.fn_check_integrity();
@@ -1251,6 +1251,7 @@ SELECT * FROM lab.fn_check_integrity();
 | `duplicate_active_path` | warning | Two present artifacts at one path; the file can only be one of them, so one was overwritten without a `replaced` disposition (§4.4) |
 | `disposed_file_found` | warning | A file recorded as replaced, moved or deleted that a later checksum check found at its path with its bytes: one of the two records is wrong |
 | `observation_invalid` | warning | Active form entry whose current values break the rules of the form version it was made on (a required value unset since, a number out of range, a value whose variable's type or units are not the field's); `lab.fn_record_observation` refuses such entries, so this catches values changed afterwards by another client (§3.9) |
+| `form_variable_retired` | warning | Version of a form, used by subject forms that are not retired, with a field stored under a variable that has been retired: every new entry with that field is refused. `trg_variable_guard` refuses such a retirement and `trg_subject_form_version_policy` a move onto such a version, so this reports one that got past them (triggers off). One row per form version and variable (§3.9) |
 | `scan_directory_overlap` | warning | Two directories of the importer's list, neither `off`, that are the same directory or one inside the other on one storage root (compared without regard to case). `trg_scan_directory_policy` refuses such a row, but it is a trigger and not a constraint, so a pair that got past it (triggers off, or two writers under snapshot isolation) is reported. One row per pair, under the lower id (§3.10) |
 | `birth_parents_disagree_with_litter` | warning | Active birth event whose dam or sire is not the one of the breeder pair its litter is of. A parent that one side does not record is not a disagreement (§3.11) |
 | `protocol_limit_exceeded` | error | More distinct subjects of a species have been assigned to a protocol, and not withdrawn, than it is approved for (`protocol_usage`). Reported against the protocol code, one row per species |

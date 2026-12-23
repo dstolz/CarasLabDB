@@ -1215,7 +1215,7 @@ records:
   image (`<img src="data:image/svg+xml,...">`), never as markup inserted into
   the page. The dashboards and the forms page show them (above, and
   `web/forms/`), and the MATLAB app (CarasLabDB-app).
-- `lab.fn_check_integrity()` has 19 checks (see `database-design.md` §4.2);
+- `lab.fn_check_integrity()` has 20 checks (see `database-design.md` §4.2);
   a new invariant that a constraint cannot enforce gets a check there.
 
 Any schema change must preserve this pattern: never add a mutable column

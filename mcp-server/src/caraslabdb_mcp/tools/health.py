@@ -12,7 +12,7 @@ def register(app):
         An empty result means healthy. Each row is (severity, check_name,
         subject, detail): severity is "error" or "warning", and subject is the
         id (or storage_root:path, or protocol code) of the offending row.
-        The 19 checks (protocol_limit_exceeded has two severities):
+        The 20 checks (protocol_limit_exceeded has two severities):
 
         - event_missing_detail (error): a typed event with no detail row.
         - artifact_verification_failed (error): the latest checksum check of
@@ -49,6 +49,10 @@ def register(app):
         - observation_invalid (warning): an active form entry (an
           observation event) whose current values break the rules of the
           form version it was made on, e.g. a required value unset since.
+        - form_variable_retired (warning): a version of a form that subject
+          forms use has a field stored under a retired variable, so new
+          entries with that field are refused; subject is the form and its
+          version.
         - scan_directory_overlap (warning): two directories of the NAS
           search list (get_scan_directories), neither switched off, that
           are the same directory or lie one inside the other; their files

@@ -3194,11 +3194,22 @@ CREATE TRIGGER trg_variable_normalize
 -- units, applies_to and retired_at never change, whoever asks (the owner
 -- too: a retired or retyped note would make every entry with a note fail).
 -- Its label and description stay editable.
+--
+-- A variable that a form in use stores a field under is not retired: every new
+-- entry with that field would be refused, on a form that looks as it always
+-- did. In use is a subject form that is not retired, on a version with such a
+-- field. It is decided under the same lock, which
+-- trg_subject_form_version_policy takes shared when a subject form comes onto
+-- a version, so neither passes unseen by the other. lab.fn_check_integrity
+-- reports a form that got there another way (form_variable_retired).
 CREATE OR REPLACE FUNCTION lab.fn_variable_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    v_form    text;
-    v_version integer;
+    v_form     text;
+    v_version  integer;
+    v_versions text;
+    v_n        bigint;
+    v_others   bigint;
 BEGIN
     IF NEW.name IS DISTINCT FROM OLD.name THEN
         RAISE EXCEPTION USING
@@ -3242,6 +3253,38 @@ BEGIN
                                  OLD.name, v_form, v_version),
                 HINT    = 'Define a new variable for different units and publish a version of '
                           'the form that uses it.';
+        END IF;
+    END IF;
+    IF OLD.retired_at IS NULL AND NEW.retired_at IS NOT NULL THEN
+        PERFORM lab.fn_require_read_committed();
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.variable_definition', OLD.name), 0));
+        SELECT u.form_name, u.n, u.versions, count(*) OVER () - 1
+          INTO v_form, v_n, v_versions, v_others
+        FROM (SELECT sf.form_name, count(*) AS n,
+                     string_agg(DISTINCT sf.form_version::text, ', ') AS versions
+              FROM lab.subject_form sf
+              JOIN lab.form_version fv
+                ON fv.form_name = sf.form_name AND fv.version = sf.form_version
+              WHERE sf.retired_at IS NULL
+                AND jsonb_path_exists(fv.definition,
+                                      '$.sections[*].fields[*] ? (@.variable == $v)',
+                                      jsonb_build_object('v', OLD.name))
+              GROUP BY sf.form_name) u
+        ORDER BY u.form_name COLLATE "C"
+        LIMIT 1;
+        IF FOUND THEN
+            RAISE EXCEPTION USING
+                ERRCODE = 'check_violation',
+                MESSAGE = format('variable %s cannot be retired: form %s stores a field under it, '
+                                 'and %s it (version %s)%s', OLD.name, v_form,
+                                 CASE v_n WHEN 1 THEN '1 subject form uses'
+                                          ELSE v_n || ' subject forms use' END, v_versions,
+                                 CASE v_others WHEN 0 THEN ''
+                                               WHEN 1 THEN '; so does 1 other form'
+                                               ELSE '; so do ' || v_others || ' other forms' END),
+                HINT    = 'First publish a version of the form without that field and move its '
+                          'subject forms to it, or retire those subject forms.';
         END IF;
     END IF;
     RETURN NEW;
@@ -3545,6 +3588,59 @@ $$;
 CREATE TRIGGER trg_subject_form_guard
     BEFORE UPDATE ON lab.subject_form
     FOR EACH ROW EXECUTE FUNCTION lab.fn_subject_form_guard();
+
+-- The version a subject form comes onto (when it is added, moved, or brought
+-- back into use) exists, and stores no field under a retired variable: every
+-- entry with that field would be refused. The other half of the rule in
+-- trg_variable_guard, whose lock per variable is taken here, shared. A retired
+-- subject form takes no entries, so its version may have one.
+CREATE OR REPLACE FUNCTION lab.fn_subject_form_version_policy() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_def     jsonb;
+    v_retired text;
+BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.form_version = OLD.form_version
+       AND NOT (OLD.retired_at IS NOT NULL AND NEW.retired_at IS NULL) THEN
+        RETURN NEW;
+    END IF;
+    SELECT fv.definition INTO v_def
+    FROM lab.form_version fv WHERE fv.form_name = NEW.form_name AND fv.version = NEW.form_version;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'foreign_key_violation',
+            MESSAGE = format('form %s has no version %s', NEW.form_name, NEW.form_version);
+    END IF;
+    IF NEW.retired_at IS NOT NULL THEN
+        RETURN NEW;
+    END IF;
+    PERFORM lab.fn_require_read_committed();
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+                concat_ws(':', 'lab.variable_definition', x.name), 0))
+    FROM (SELECT DISTINCT f.value->>'variable' AS name
+          FROM jsonb_path_query(v_def, '$.sections[*].fields[*]') f(value)
+          WHERE f.value ? 'variable' ORDER BY 1) x;
+    SELECT string_agg(v.name, ', ' ORDER BY v.name COLLATE "C") INTO v_retired
+    FROM lab.variable v
+    WHERE v.retired_at IS NOT NULL
+      AND v.name IN (SELECT f.value->>'variable'
+                     FROM jsonb_path_query(v_def, '$.sections[*].fields[*]') f(value));
+    IF v_retired IS NOT NULL THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'check_violation',
+            MESSAGE = format('version %s of form %s stores a field under a retired variable (%s), '
+                             'so no entry with it could be saved', NEW.form_version, NEW.form_name,
+                             v_retired),
+            HINT    = 'Use another version, or bring the variable back into use (clear its '
+                      'retired_at).';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_subject_form_version_policy
+    BEFORE INSERT OR UPDATE ON lab.subject_form
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_subject_form_version_policy();
 
 -- An entry is about the subject its subject form belongs to. The event row
 -- carries the subject, the detail row the subject form, so this cannot be a
@@ -6542,15 +6638,22 @@ BEGIN
                 IF FOUND THEN
                     IF v_row.value_type <> v_type THEN
                         v_n := v_n + 1; ord := v_n; path := v_p;
-                        problem := format('variable %s holds %s, so it cannot be a %s field',
+                        problem := format('variable %s holds %s, so it cannot be a %s field: '
+                                          'store this field under a new variable',
                                           v_var, CASE v_row.value_type WHEN 'number' THEN 'numbers'
                                                       ELSE 'text' END, v_widget);
                         RETURN NEXT;
                     END IF;
                     IF v_fld ? 'units' AND (v_fld->>'units') IS DISTINCT FROM v_row.units THEN
                         v_n := v_n + 1; ord := v_n; path := v_p;
-                        problem := format('variable %s is recorded in %s, not in %s', v_var,
+                        problem := format('variable %s is recorded in %s, not in %s: for another '
+                                          'unit, store the field under a new variable', v_var,
                                           coalesce(v_row.units, 'no units'), v_fld->>'units');
+                        -- a name for it, when the units make a valid one ("pupil size um")
+                        v_msg := lab.fn_canonical_variable(concat_ws(' ', v_var, v_fld->>'units'));
+                        IF v_msg ~ '^[a-z][a-z0-9_-]*( [a-z0-9_-]+)*$' AND length(v_msg) <= 63 THEN
+                            problem := format('%s, such as %s', problem, v_msg);
+                        END IF;
                         RETURN NEXT;
                     END IF;
                     IF v_row.retired_at IS NOT NULL THEN
@@ -6704,6 +6807,414 @@ BEGIN
 END;
 $$;
 
+-- The fields of a form definition that take a value, in the order they are
+-- filled in, each with the label and the units a person sees (the field's own,
+-- else its variable's) and the field's object as defined. A draft that is not
+-- valid yet is read as far as it goes: a field without a variable is left out,
+-- and a variable used twice is listed once.
+CREATE OR REPLACE FUNCTION lab.fn_form_fields(p_def jsonb)
+RETURNS TABLE (field_no integer, variable text, widget text, label text, units text, field jsonb)
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT (row_number() OVER (ORDER BY x.sn, x.fn))::integer, x.variable, x.widget,
+           coalesce(nullif(btrim(x.field->>'label'), ''), v.label, x.variable),
+           CASE WHEN x.widget IN ('number', 'integer')
+                THEN coalesce(nullif(btrim(x.field->>'units'), ''), v.units) END,
+           x.field
+    FROM (SELECT DISTINCT ON (f.value->>'variable')
+                 s.n AS sn, f.n AS fn, f.value->>'variable' AS variable,
+                 f.value->>'widget' AS widget, f.value AS field
+          FROM jsonb_array_elements(CASE jsonb_typeof(p_def->'sections')
+                                    WHEN 'array' THEN p_def->'sections' ELSE '[]' END)
+                   WITH ORDINALITY s(value, n)
+          CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(s.value->'fields')
+                                    WHEN 'array' THEN s.value->'fields' ELSE '[]' END)
+                   WITH ORDINALITY f(value, n)
+          WHERE jsonb_typeof(f.value) = 'object'
+            AND f.value->>'widget' NOT IN ('heading', 'instruction')
+            AND btrim(coalesce(f.value->>'variable', '')) <> ''
+          ORDER BY f.value->>'variable', s.n, f.n) x
+    LEFT JOIN lab.variable v ON v.name = x.variable
+    ORDER BY 1;
+$$;
+
+-- What differs between version p_from of form p_form_name and the definition
+-- p_def: the draft of its next version, or another version's definition. It is
+-- the one comparison of two versions: the template builder, the list of a
+-- template's versions, a move of subject forms to another version and the
+-- forms' codebook all show these rows. One row per difference, in reading
+-- order; none when p_def is the version's definition, and at least one when it
+-- is not. message is the sentence to show. asks marks what changes the meaning
+-- of data already there or takes a warning away, which a client has confirmed
+-- before it publishes: a choice's value given another label (compared with the
+-- newest version up to p_from that had the value, so one removed and used
+-- again is found), and the body-weight mark removed. change is one of:
+--   field_added, field_removed, field_rebound (the field with that label is
+--   stored under another variable), label, type, units, required, minimum,
+--   maximum, option_added, option_removed, option_relabelled, help,
+--   show_previous, body_weight_added, body_weight_moved, body_weight_removed,
+--   tag_added, tag_removed, order, texts (section titles, headings,
+--   instructions), header, other
+-- was and now are the two values compared, as text; value is the choice's
+-- value an option row is about.
+CREATE OR REPLACE FUNCTION lab.fn_form_changes(p_form_name text, p_from integer, p_def jsonb)
+RETURNS TABLE (ord integer, change text, variable text, label text, value text, was text,
+               now text, asks boolean, message text)
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    c_widgets constant jsonb := '{"number": "Number", "integer": "Whole number",
+        "text": "Text (one line)", "longtext": "Text (several lines)", "choice": "Choice",
+        "yesno": "Yes / no", "date": "Date", "time": "Time", "datetime": "Date and time"}';
+    v_old    jsonb;
+    v_name   text := lab.fn_canonical_variable(p_form_name);
+    v_n      integer := 0;
+    r        record;
+    o        record;
+    v_key    text;
+    v_old_bw record;
+    v_new_bw record;
+BEGIN
+    SELECT fv.definition INTO v_old FROM lab.form_version fv
+    WHERE fv.form_name = v_name AND fv.version = p_from;
+    IF NOT FOUND OR p_def IS NULL OR v_old = p_def THEN
+        RETURN;
+    END IF;
+
+    -- The fields of both, paired: by variable, else (a field stored under
+    -- another variable now) by the label, when just one field each has it.
+    FOR r IN
+        WITH a AS (SELECT * FROM lab.fn_form_fields(v_old)),
+             b AS (SELECT * FROM lab.fn_form_fields(p_def)),
+             gone AS (SELECT a.* FROM a WHERE a.variable NOT IN (SELECT b.variable FROM b)),
+             come AS (SELECT b.* FROM b WHERE b.variable NOT IN (SELECT a.variable FROM a)),
+             moved AS (SELECT g.variable AS old_variable, c.variable AS new_variable
+                       FROM gone g JOIN come c ON c.label = g.label
+                       WHERE (SELECT count(*) FROM gone x WHERE x.label = g.label) = 1
+                         AND (SELECT count(*) FROM come x WHERE x.label = c.label) = 1)
+        SELECT a.variable AS old_variable, b.variable AS new_variable,
+               a.label AS old_label, b.label AS new_label, a.units AS old_units,
+               b.units AS new_units, a.widget AS old_widget, b.widget AS new_widget,
+               a.field AS old_field, b.field AS new_field
+        FROM a
+        LEFT JOIN moved m ON m.old_variable = a.variable
+        FULL JOIN b ON b.variable = coalesce(m.new_variable, a.variable)
+        ORDER BY coalesce(b.field_no, 100000), a.field_no
+    LOOP
+        variable := coalesce(r.new_variable, r.old_variable);
+        label := coalesce(r.new_label, r.old_label);
+        value := NULL; was := NULL; now := NULL; asks := false;
+        IF r.old_variable IS NULL THEN
+            v_n := v_n + 1; ord := v_n; change := 'field_added'; now := r.new_variable;
+            message := format('Field added: %s%s, stored under %s.', r.new_label,
+                              coalesce(' (' || r.new_units || ')', ''), r.new_variable);
+            RETURN NEXT;
+            CONTINUE;
+        ELSIF r.new_variable IS NULL THEN
+            v_n := v_n + 1; ord := v_n; change := 'field_removed'; was := r.old_variable;
+            message := format('Field removed: %s%s. Values already recorded stay under %s.',
+                              r.old_label, coalesce(' (' || r.old_units || ')', ''),
+                              r.old_variable);
+            RETURN NEXT;
+            CONTINUE;
+        END IF;
+        IF r.old_variable <> r.new_variable THEN
+            v_n := v_n + 1; ord := v_n; change := 'field_rebound';
+            was := r.old_variable; now := r.new_variable;
+            message := format('%s: values already recorded stay under %s; from this version on they '
+                              'go to %s. The two are separate columns in the CSV and separate '
+                              'fields in the plot.', r.new_label, r.old_variable, r.new_variable);
+            RETURN NEXT;
+        END IF;
+        IF r.old_label <> r.new_label THEN
+            v_n := v_n + 1; ord := v_n; change := 'label'; was := r.old_label; now := r.new_label;
+            message := format('Label changed: %s is now %s (stored under %s, as before).',
+                              r.old_label, r.new_label, r.new_variable);
+            RETURN NEXT;
+        END IF;
+        IF r.old_widget <> r.new_widget THEN
+            v_n := v_n + 1; ord := v_n; change := 'type'; was := r.old_widget; now := r.new_widget;
+            message := format('%s: entered as %s, before as %s.', r.new_label,
+                              coalesce(c_widgets->>r.new_widget, r.new_widget),
+                              coalesce(c_widgets->>r.old_widget, r.old_widget));
+            RETURN NEXT;
+        END IF;
+        IF r.old_units IS DISTINCT FROM r.new_units THEN
+            v_n := v_n + 1; ord := v_n; change := 'units'; was := r.old_units; now := r.new_units;
+            message := format('%s: in %s, before in %s.', r.new_label,
+                              coalesce(r.new_units, 'no units'), coalesce(r.old_units, 'no units'));
+            RETURN NEXT;
+        END IF;
+        IF coalesce(r.old_field->'required', 'false') <> coalesce(r.new_field->'required', 'false') THEN
+            v_n := v_n + 1; ord := v_n; change := 'required';
+            was := coalesce(r.old_field->>'required', 'false');
+            now := coalesce(r.new_field->>'required', 'false');
+            message := format('%s: %s required.', r.new_label,
+                              CASE now WHEN 'true' THEN 'now' ELSE 'no longer' END);
+            RETURN NEXT;
+        END IF;
+        FOREACH v_key IN ARRAY ARRAY['min', 'max'] LOOP
+            IF (r.old_field->>v_key) IS DISTINCT FROM (r.new_field->>v_key) THEN
+                v_n := v_n + 1; ord := v_n;
+                change := CASE v_key WHEN 'min' THEN 'minimum' ELSE 'maximum' END;
+                was := r.old_field->>v_key; now := r.new_field->>v_key;
+                message := format('%s: the %s is %s, before %s.', r.new_label, change,
+                                  coalesce(now, 'none'), coalesce(was, 'none'));
+                RETURN NEXT;
+            END IF;
+        END LOOP;
+        was := NULL; now := NULL;
+        IF r.old_widget = 'choice' AND r.new_widget = 'choice' THEN
+            FOR o IN
+                WITH a AS (SELECT x.value->>'value' AS v,
+                                  coalesce(x.value->>'label', x.value->>'value') AS l, x.n
+                           FROM jsonb_array_elements(r.old_field->'options')
+                                    WITH ORDINALITY x(value, n)),
+                     b AS (SELECT x.value->>'value' AS v,
+                                  coalesce(x.value->>'label', x.value->>'value') AS l, x.n
+                           FROM jsonb_array_elements(CASE jsonb_typeof(r.new_field->'options')
+                                    WHEN 'array' THEN r.new_field->'options' ELSE '[]' END)
+                                    WITH ORDINALITY x(value, n)),
+                     -- what an option this version has not had stood for before it
+                     h AS (SELECT DISTINCT ON (x.value->>'value') x.value->>'value' AS v,
+                                  coalesce(x.value->>'label', x.value->>'value') AS l,
+                                  fv.version
+                           FROM lab.form_version fv
+                           CROSS JOIN LATERAL lab.fn_form_fields(fv.definition) f
+                           CROSS JOIN LATERAL jsonb_array_elements(f.field->'options') x(value)
+                           WHERE fv.form_name = v_name AND fv.version <= p_from
+                             AND f.variable = r.new_variable AND f.widget = 'choice'
+                           ORDER BY x.value->>'value', fv.version DESC)
+                SELECT coalesce(b.v, a.v) AS v, coalesce(a.l, h.l) AS old_l, b.l AS new_l,
+                       a.v IS NOT NULL AS had, coalesce(h.version, p_from) AS old_version
+                FROM a FULL JOIN b ON b.v = a.v LEFT JOIN h ON h.v = b.v
+                ORDER BY coalesce(b.n, 100000), a.n
+            LOOP
+                value := o.v; was := o.old_l; now := o.new_l; asks := false;
+                IF o.new_l IS NULL THEN
+                    change := 'option_removed';
+                    message := format('%s: option removed: %s. Entries that have it keep it.',
+                                      r.new_label,
+                                      o.v || CASE WHEN o.old_l <> o.v THEN ' (' || o.old_l || ')'
+                                                  ELSE '' END);
+                ELSIF o.old_l IS NOT NULL AND o.old_l <> o.new_l THEN
+                    change := 'option_relabelled'; asks := true;
+                    message := format('%s: the value %s meant "%s" up to version %s and now means '
+                                      '"%s". Entries that have %s keep it, so the CSV would hold one '
+                                      'value with two meanings. Give the new meaning a value of its '
+                                      'own, or store the field under a new variable.', r.new_label,
+                                      o.v, o.old_l, o.old_version, o.new_l, o.v);
+                ELSIF NOT o.had THEN
+                    change := 'option_added';
+                    message := format('%s: option added: %s.', r.new_label,
+                                      o.v || CASE WHEN o.new_l <> o.v THEN ' (' || o.new_l || ')'
+                                                  ELSE '' END);
+                ELSE
+                    CONTINUE;
+                END IF;
+                v_n := v_n + 1; ord := v_n;
+                RETURN NEXT;
+            END LOOP;
+            value := NULL; asks := false;
+        END IF;
+        IF (r.old_field->>'help') IS DISTINCT FROM (r.new_field->>'help') THEN
+            v_n := v_n + 1; ord := v_n; change := 'help';
+            was := r.old_field->>'help'; now := r.new_field->>'help';
+            message := format('%s: the help text changed.', r.new_label);
+            RETURN NEXT;
+        END IF;
+        IF coalesce(r.old_field->'show_previous', 'false')
+           <> coalesce(r.new_field->'show_previous', 'false') THEN
+            v_n := v_n + 1; ord := v_n; change := 'show_previous';
+            was := coalesce(r.old_field->>'show_previous', 'false');
+            now := coalesce(r.new_field->>'show_previous', 'false');
+            message := format('%s: the previous entry''s value is %s shown.', r.new_label,
+                              CASE now WHEN 'true' THEN 'now' ELSE 'no longer' END);
+            RETURN NEXT;
+        END IF;
+    END LOOP;
+
+    -- the body weight
+    value := NULL; asks := false;
+    SELECT f.variable, f.label INTO v_old_bw FROM lab.fn_form_fields(v_old) f
+    WHERE f.field->'body_weight' = 'true' LIMIT 1;
+    SELECT f.variable, f.label INTO v_new_bw FROM lab.fn_form_fields(p_def) f
+    WHERE f.field->'body_weight' = 'true' LIMIT 1;
+    IF v_old_bw.variable IS DISTINCT FROM v_new_bw.variable THEN
+        v_n := v_n + 1; ord := v_n;
+        was := v_old_bw.variable; now := v_new_bw.variable;
+        variable := coalesce(now, was); label := coalesce(v_new_bw.label, v_old_bw.label);
+        IF now IS NULL THEN
+            change := 'body_weight_removed'; asks := true;
+            message := format('No field is the body weight any more (it was %s). A weight entered on '
+                              'this version is not compared with the baseline, so a low one is not '
+                              'pointed out: not on the subject''s card, not on the dashboard.',
+                              v_old_bw.label);
+        ELSIF was IS NULL THEN
+            change := 'body_weight_added';
+            message := format('%s is now the body weight, compared with the baseline.', label);
+        ELSE
+            change := 'body_weight_moved';
+            message := format('The body weight is now %s (stored under %s), before %s (%s).',
+                              label, now, v_old_bw.label, was);
+        END IF;
+        RETURN NEXT;
+    END IF;
+
+    -- the tags every entry is given
+    variable := NULL; label := NULL; asks := false;
+    FOR r IN
+        WITH a AS (SELECT t.tag FROM jsonb_array_elements_text(
+                       CASE jsonb_typeof(v_old->'tags') WHEN 'array' THEN v_old->'tags' ELSE '[]' END) t(tag)),
+             b AS (SELECT t.tag FROM jsonb_array_elements_text(
+                       CASE jsonb_typeof(p_def->'tags') WHEN 'array' THEN p_def->'tags' ELSE '[]' END) t(tag))
+        SELECT a.tag AS old_tag, b.tag AS new_tag
+        FROM a FULL JOIN b ON b.tag = a.tag
+        WHERE a.tag IS NULL OR b.tag IS NULL
+        ORDER BY coalesce(a.tag, b.tag) COLLATE "C"
+    LOOP
+        v_n := v_n + 1; ord := v_n; was := r.old_tag; now := r.new_tag;
+        change := CASE WHEN r.old_tag IS NULL THEN 'tag_added' ELSE 'tag_removed' END;
+        message := format('Tag on every entry %s: %s.',
+                          CASE WHEN r.old_tag IS NULL THEN 'added' ELSE 'removed' END,
+                          regexp_replace(coalesce(r.new_tag, r.old_tag), '^tag:', ''));
+        RETURN NEXT;
+    END LOOP;
+
+    -- what is left: order, texts, the top of the form
+    was := NULL; now := NULL;
+    IF (SELECT array_agg(f.variable ORDER BY f.field_no) FROM lab.fn_form_fields(v_old) f
+        WHERE f.variable IN (SELECT g.variable FROM lab.fn_form_fields(p_def) g))
+       IS DISTINCT FROM
+       (SELECT array_agg(f.variable ORDER BY f.field_no) FROM lab.fn_form_fields(p_def) f
+        WHERE f.variable IN (SELECT g.variable FROM lab.fn_form_fields(v_old) g)) THEN
+        v_n := v_n + 1; ord := v_n; change := 'order';
+        message := 'The order of the fields changed.';
+        RETURN NEXT;
+    END IF;
+    IF jsonb_path_query_array(v_old, '$.sections[*].title')
+         <> jsonb_path_query_array(p_def, '$.sections[*].title')
+       OR jsonb_path_query_array(v_old, '$.sections[*].fields[*] ? (@.widget == "heading" || @.widget == "instruction")')
+         <> jsonb_path_query_array(p_def, '$.sections[*].fields[*] ? (@.widget == "heading" || @.widget == "instruction")') THEN
+        v_n := v_n + 1; ord := v_n; change := 'texts';
+        message := 'Section titles, headings or instructions changed.';
+        RETURN NEXT;
+    END IF;
+    IF coalesce(v_old->'header', '[]') <> coalesce(p_def->'header', '[]') THEN
+        v_n := v_n + 1; ord := v_n; change := 'header';
+        message := 'What is shown at the top of the form changed.';
+        RETURN NEXT;
+    END IF;
+    IF v_n = 0 THEN
+        ord := 1; change := 'other';
+        message := 'How the fields are arranged changed.';
+        RETURN NEXT;
+    END IF;
+END;
+$$;
+
+-- The fields that later versions of form p_form_name have and version
+-- p_form_version has not, each as the newest version with it defines it, in
+-- the order they first appear. An entry made on p_form_version was never asked
+-- for them; a correction of it may fill them in (lab.fn_record_observation,
+-- p_added_values).
+CREATE OR REPLACE FUNCTION lab.fn_form_later_fields(p_form_name text, p_form_version integer)
+RETURNS TABLE (field_no integer, variable text, form_version integer, label text, units text,
+               field jsonb)
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    WITH f AS (
+        SELECT fv.version, x.*
+        FROM lab.form_version fv CROSS JOIN LATERAL lab.fn_form_fields(fv.definition) x
+        WHERE fv.form_name = p_form_name AND fv.version > p_form_version
+          AND x.variable NOT IN (
+              SELECT g.variable
+              FROM lab.form_version own CROSS JOIN LATERAL lab.fn_form_fields(own.definition) g
+              WHERE own.form_name = p_form_name AND own.version = p_form_version)
+    ), first AS (
+        SELECT DISTINCT ON (f.variable) f.variable, f.version, f.field_no
+        FROM f ORDER BY f.variable, f.version
+    ), newest AS (
+        SELECT DISTINCT ON (f.variable) f.*
+        FROM f ORDER BY f.variable, f.version DESC
+    )
+    SELECT (row_number() OVER (ORDER BY first.version, first.field_no))::integer,
+           n.variable, n.version, n.label, n.units, n.field
+    FROM newest n JOIN first ON first.variable = n.variable
+    ORDER BY 1;
+$$;
+
+-- What is wrong with one non-blank value of a form field once its variable is
+-- looked at as well: the value itself (lab.fn_form_value_problem), a variable
+-- that no longer holds what the field says, one retired since (not with
+-- p_stored, nor when the value is the one carried, p_carried). NULL when it is
+-- acceptable.
+CREATE OR REPLACE FUNCTION lab.fn_form_field_problem(
+    p_field   jsonb,
+    p_value   text,
+    p_stored  boolean DEFAULT false,
+    p_carried text DEFAULT NULL
+) RETURNS text
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_name text := p_field->>'variable';
+    v_msg  text := lab.fn_form_value_problem(p_field, p_value);
+    v_var  lab.variable%ROWTYPE;
+    v_type text := CASE WHEN p_field->>'widget' IN ('number', 'integer') THEN 'number'
+                        ELSE 'text' END;
+BEGIN
+    IF v_msg IS NOT NULL THEN
+        RETURN v_msg;
+    END IF;
+    SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = v_name;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    IF v_var.value_type <> v_type THEN
+        RETURN format('variable %s holds %s, so it cannot be a %s field', v_name,
+                      CASE v_var.value_type WHEN 'number' THEN 'numbers' ELSE 'text' END,
+                      p_field->>'widget');
+    END IF;
+    IF p_field ? 'units' AND (p_field->>'units') IS DISTINCT FROM v_var.units THEN
+        RETURN format('variable %s is recorded in %s, not in %s', v_name,
+                      coalesce(v_var.units, 'no units'), p_field->>'units');
+    END IF;
+    IF NOT p_stored AND v_var.retired_at IS NOT NULL AND p_carried IS DISTINCT FROM p_value THEN
+        RETURN 'its variable has been retired and takes no new values';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- What is wrong with the values p_values ({variable: text, or null to clear})
+-- that a correction fills in, on an entry made on version p_form_version, for
+-- fields later versions of its form have and that version has not
+-- (lab.fn_form_later_fields): one row per problem, none when they can be
+-- stored. Each is held to its field as the newest version with it defines it;
+-- none is required. p_carried is as in lab.fn_observation_problems.
+CREATE OR REPLACE FUNCTION lab.fn_added_value_problems(
+    p_form_name    text,
+    p_form_version integer,
+    p_values       jsonb,
+    p_carried      jsonb DEFAULT NULL
+) RETURNS TABLE (field text, problem text)
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT x.key, x.problem
+    FROM (SELECT v.key,
+                 CASE WHEN l.variable IS NULL THEN
+                          format('is not a field that a version of form %s after version %s added',
+                                 p_form_name, p_form_version)
+                      WHEN jsonb_typeof(v.value) NOT IN ('string', 'null') THEN
+                          format('must be sent as text (a JSON string), not as a JSON %s, so that '
+                                 'it is stored exactly as typed', jsonb_typeof(v.value))
+                      WHEN btrim(coalesce(v.value #>> '{}', '')) <> '' THEN
+                          lab.fn_form_field_problem(l.field, v.value #>> '{}', false,
+                                                    p_carried->>v.key)
+                 END AS problem
+          FROM jsonb_each(coalesce(p_values, '{}')) v
+          LEFT JOIN lab.fn_form_later_fields(p_form_name, p_form_version) l
+                 ON l.variable = v.key) x
+    WHERE x.problem IS NOT NULL
+    ORDER BY x.key;
+$$;
+
 -- What is wrong with the values of one entry on version p_form_version of
 -- form p_form_name, one row per problem; no rows means they can be stored.
 -- p_values is {variable: value}, each value the text as typed (a JSON
@@ -6733,8 +7244,6 @@ DECLARE
     v_val    jsonb;
     v_txt    text;
     v_msg    text;
-    v_var    lab.variable%ROWTYPE;
-    v_type   text;
 BEGIN
     SELECT fv.definition INTO v_def FROM lab.form_version fv
     WHERE fv.form_name = p_form_name AND fv.version = p_form_version;
@@ -6782,24 +7291,7 @@ BEGIN
             END IF;
             CONTINUE;
         END IF;
-        v_msg := lab.fn_form_value_problem(v_fld, v_txt);
-        IF v_msg IS NULL THEN
-            SELECT v.* INTO v_var FROM lab.variable v WHERE v.name = v_key;
-            v_type := CASE WHEN v_fld->>'widget' IN ('number', 'integer') THEN 'number'
-                           ELSE 'text' END;
-            IF v_var.name IS NOT NULL AND v_var.value_type <> v_type THEN
-                v_msg := format('variable %s holds %s, so it cannot be a %s field', v_key,
-                                CASE v_var.value_type WHEN 'number' THEN 'numbers' ELSE 'text' END,
-                                v_fld->>'widget');
-            ELSIF v_var.name IS NOT NULL AND v_fld ? 'units'
-                  AND (v_fld->>'units') IS DISTINCT FROM v_var.units THEN
-                v_msg := format('variable %s is recorded in %s, not in %s', v_key,
-                                coalesce(v_var.units, 'no units'), v_fld->>'units');
-            ELSIF NOT p_stored AND v_var.retired_at IS NOT NULL
-                  AND (p_carried->>v_key) IS DISTINCT FROM v_txt THEN
-                v_msg := 'its variable has been retired and takes no new values';
-            END IF;
-        END IF;
+        v_msg := lab.fn_form_field_problem(v_fld, v_txt, p_stored, p_carried->>v_key);
         IF v_msg IS NOT NULL THEN
             field := v_key; problem := v_msg; RETURN NEXT;
         END IF;
@@ -6815,8 +7307,17 @@ $$;
 -- tags the definition puts on every entry are registered (lab.fn_register_tag:
 -- a value new to an open namespace becomes vocabulary now).
 -- Publishing a definition identical to the latest version appends nothing
--- and returns that version with is_new false. p_label and p_description, when
--- given, also update the template's label and description.
+-- and returns that version with is_new false; p_note is then not kept. p_label
+-- and p_description, when given, also update the template's label and
+-- description; label_changed and description_changed say whether they did.
+--
+-- p_expect_version is the version the definition was made from: the latest when
+-- its author opened the template, 0 for a template that did not exist. When
+-- another has been published since, nothing is written, and SQLSTATE CLB12
+-- ('form <name> has version ...', which no other error begins like) says so: the
+-- definition would undo what the other author changed. The very definition that
+-- is the latest version is no conflict (the same publication sent again). NULL
+-- publishes on top of whatever is there.
 --
 --     SELECT * FROM lab.fn_publish_form('daily check', '{"format": 1, "sections": [...]}',
 --                                       p_label => 'Daily check');
@@ -6826,8 +7327,10 @@ CREATE OR REPLACE FUNCTION lab.fn_publish_form(
     p_label       text DEFAULT NULL,
     p_description text DEFAULT NULL,
     p_note        text DEFAULT NULL,
-    p_by          uuid DEFAULT NULL
-) RETURNS TABLE (version_number integer, is_new boolean)
+    p_by          uuid DEFAULT NULL,
+    p_expect_version integer DEFAULT NULL
+) RETURNS TABLE (version_number integer, is_new boolean, label_changed boolean,
+                 description_changed boolean)
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_name     text := lab.fn_canonical_variable(p_name);
@@ -6848,6 +7351,23 @@ BEGIN
     PERFORM lab.fn_require_read_committed();
     PERFORM pg_advisory_xact_lock(hashtextextended(
         concat_ws(':', 'lab.form_version', v_name), 0));
+    label_changed := false;
+    description_changed := false;
+
+    SELECT fv.* INTO v_latest FROM lab.form_version fv
+    WHERE fv.form_name = v_name ORDER BY fv.version DESC LIMIT 1;
+    IF p_expect_version IS NOT NULL AND coalesce(v_latest.version, 0) <> p_expect_version
+       AND v_latest.definition IS DISTINCT FROM p_definition THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB12',
+            MESSAGE = format('form %s has version %s by now%s, so nothing was published', v_name,
+                             coalesce(v_latest.version, 0),
+                             CASE p_expect_version
+                             WHEN 0 THEN ' (this definition was made as a new form)'
+                             ELSE ' (this definition was made from version ' || p_expect_version || ')'
+                             END),
+            HINT    = 'Look at what the newer version changed, and publish again naming it.';
+    END IF;
 
     SELECT string_agg(p.path || ': ' || p.problem, '; ' ORDER BY p.ord),
            jsonb_agg(jsonb_build_object('path', p.path, 'problem', p.problem) ORDER BY p.ord)::text
@@ -6872,9 +7392,12 @@ BEGIN
         END IF;
         IF nullif(btrim(p_label), '') IS NOT NULL AND p_label IS DISTINCT FROM v_form.label THEN
             UPDATE lab.form SET label = p_label WHERE name = v_name;
+            label_changed := true;
         END IF;
-        IF p_description IS NOT NULL AND p_description IS DISTINCT FROM v_form.description THEN
+        IF p_description IS NOT NULL
+           AND nullif(p_description, '') IS DISTINCT FROM v_form.description THEN
             UPDATE lab.form SET description = nullif(p_description, '') WHERE name = v_name;
+            description_changed := true;
         END IF;
     END IF;
 
@@ -6897,9 +7420,7 @@ BEGIN
         PERFORM lab.fn_register_tag(v_var, NULL, coalesce(p_by, lab.fn_current_person()));
     END LOOP;
 
-    SELECT fv.* INTO v_latest FROM lab.form_version fv
-    WHERE fv.form_name = v_name ORDER BY fv.version DESC LIMIT 1;
-    IF FOUND AND v_latest.definition = p_definition THEN
+    IF v_latest.definition = p_definition THEN
         version_number := v_latest.version;
         is_new := false;
         RETURN NEXT;
@@ -6916,8 +7437,8 @@ $$;
 -- Put a template to use for a subject: returns the subject form for
 -- (subject, project, template), creating it if there is none. The project
 -- defaults to the subject's own and the version to the template's latest.
--- An existing subject form is returned as it is (whatever p_form_version
--- says), and brought back into use if it had been retired.
+-- An existing subject form is returned as it is, on the version it has
+-- (whatever p_form_version says: read it back), and brought back into use if it had been retired.
 CREATE OR REPLACE FUNCTION lab.fn_add_subject_form(
     p_subject_id   text,
     p_form_name    text,
@@ -7115,6 +7636,20 @@ $$;
 -- tag. When p_tags is given the digest covers it, so the same id with other
 -- tags is CLB01; without p_tags the digest is what it always was.
 --
+-- Versions. A new entry is on the version its subject form uses now.
+-- p_form_version, given on purpose, puts it on another: the one it was filled
+-- in on, when the subject form has been moved since. It must be a version this
+-- subject form uses or has used, which lab.row_history proves; any other is
+-- refused, never guessed. The digest covers it when it is given. A correction
+-- takes no version but its entry's.
+--
+-- Fields added later. p_added_values ({variable: text, or null to clear}), for
+-- a correction only, fills in fields that later versions of the form have and
+-- the entry's version has not (lab.fn_form_later_fields), each held to its field
+-- there (lab.fn_added_value_problems, CLB02). The entry keeps its version. A
+-- variable that is not named keeps the value the entry has; the digest covers
+-- the ones that are.
+--
 -- A correction (p_supersedes) stays on the same subject form and keeps the
 -- form version of the entry it corrects. trg_event_carry_variables copies the
 -- predecessor's values onto it; then values that changed are set, values
@@ -7146,11 +7681,14 @@ CREATE OR REPLACE FUNCTION lab.fn_record_observation(
     p_session_id      uuid DEFAULT NULL,
     p_attributes      jsonb DEFAULT NULL,
     p_recorded_by     uuid DEFAULT NULL,
-    p_tags            text[] DEFAULT NULL
+    p_tags            text[] DEFAULT NULL,
+    p_form_version    integer DEFAULT NULL,
+    p_added_values    jsonb DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_values   jsonb := coalesce(p_values, '{}'::jsonb);
+    v_added    jsonb := coalesce(p_added_values, '{}'::jsonb);
     v_note     text := CASE WHEN btrim(coalesce(p_note, '')) = '' THEN NULL ELSE p_note END;
     v_digest   text;
     v_type     text;
@@ -7178,6 +7716,12 @@ BEGIN
     END IF;
     IF p_attributes IS NOT NULL AND jsonb_typeof(p_attributes) <> 'object' THEN
         RAISE EXCEPTION 'the attributes must be a JSON object';
+    END IF;
+    IF jsonb_typeof(v_added) <> 'object' THEN
+        RAISE EXCEPTION 'the added values must be a JSON object {variable: value}';
+    END IF;
+    IF v_added <> '{}'::jsonb AND p_supersedes IS NULL THEN
+        RAISE EXCEPTION 'only a correction fills in fields that were added after its version';
     END IF;
     -- Before the digest, which writes the time with to_char: that is NULL for
     -- an infinity, so two different records would have one digest.
@@ -7214,6 +7758,16 @@ BEGIN
                                   AND btrim(e.value #>> '{}') = ''))))
         || CASE WHEN p_tags IS NULL THEN '{}'::jsonb
                 ELSE jsonb_build_object('tags', to_jsonb(lab.fn_canonical_tags(p_tags))) END
+        || CASE WHEN p_form_version IS NULL THEN '{}'::jsonb
+                ELSE jsonb_build_object('form_version', p_form_version) END
+        || CASE WHEN v_added = '{}'::jsonb THEN '{}'::jsonb
+                -- (a cleared one is said too: leaving it out would leave it as it is)
+                ELSE jsonb_build_object('added_values',
+                         (SELECT jsonb_object_agg(e.key,
+                                     CASE WHEN jsonb_typeof(e.value) = 'string'
+                                               AND btrim(e.value #>> '{}') = '' THEN 'null'::jsonb
+                                          ELSE e.value END)
+                          FROM jsonb_each(v_added) e)) END
         )::text, 'UTF8')), 'hex');
 
     SELECT e.event_type, e.attributes->>'client_digest' INTO v_type, v_stored
@@ -7229,13 +7783,26 @@ BEGIN
                       'send it with a new event id and p_supersedes.';
     END IF;
 
-    SELECT sf.* INTO v_sf FROM lab.subject_form sf WHERE sf.subject_form_id = p_subject_form_id;
+    -- FOR SHARE: a move of the subject form to another version waits until this
+    -- entry is stored, or is seen here.
+    SELECT sf.* INTO v_sf FROM lab.subject_form sf WHERE sf.subject_form_id = p_subject_form_id
+    FOR SHARE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'subject form % does not exist', p_subject_form_id;
     END IF;
 
     IF p_supersedes IS NULL THEN
-        v_version := v_sf.form_version;
+        v_version := coalesce(p_form_version, v_sf.form_version);
+        IF v_version <> v_sf.form_version AND NOT EXISTS (
+               SELECT 1 FROM lab.row_history h
+               WHERE h.table_name = 'subject_form'
+                 AND h.row_key = jsonb_build_object('subject_form_id', p_subject_form_id)
+                 AND (h.old_row->>'form_version')::integer = v_version) THEN
+            RAISE EXCEPTION USING
+                MESSAGE = format('this subject form has never used version %s of form %s, so an '
+                                 'entry cannot be put on it', v_version, v_sf.form_name),
+                HINT    = format('It uses version %s.', v_sf.form_version);
+        END IF;
     ELSE
         -- One change of an entry at a time: the lock lab.fn_set_entry_note and
         -- lab.fn_set_entry_tags take on the entry they change. Whether it has
@@ -7258,6 +7825,11 @@ BEGIN
             RAISE EXCEPTION USING
                 MESSAGE = format('entry %s was made on subject form %s; its correction must be too',
                                  p_supersedes, v_old_sf);
+        END IF;
+        IF p_form_version IS NOT NULL AND p_form_version <> v_version THEN
+            RAISE EXCEPTION USING
+                MESSAGE = format('entry %s was made on version %s of its form; its correction '
+                                 'stays on it', p_supersedes, v_version);
         END IF;
         SELECT e.event_id INTO v_next FROM lab.event e WHERE e.supersedes = p_supersedes;
         IF v_next IS NOT NULL THEN
@@ -7293,6 +7865,10 @@ BEGIN
           FROM lab.fn_observation_problems(v_sf.form_name, v_version, v_values,
                                            p_carried => v_carried_values) p
           UNION ALL
+          SELECT a.field, a.problem
+          FROM lab.fn_added_value_problems(v_sf.form_name, v_version, v_added,
+                                           v_carried_values) a
+          UNION ALL
           SELECT 'session label', 'must not be blank or have surrounding spaces'
           WHERE p_session_label IS NULL OR p_session_label = ''
              OR p_session_label <> btrim(p_session_label)
@@ -7323,7 +7899,9 @@ BEGIN
     VALUES (p_event_id, p_subject_form_id, v_sf.form_name, v_version, p_session_label);
 
     -- Values: compared as text with what the event already holds (nothing for
-    -- a new entry, the carried values for a correction).
+    -- a new entry, the carried values for a correction). Then the fields added
+    -- after the entry's version that the correction names.
+    v_values := v_values || v_added;
     FOR v_fld IN
         SELECT f.value
         FROM lab.form_version fv,
@@ -7331,6 +7909,9 @@ BEGIN
              jsonb_array_elements(s.value->'fields') f
         WHERE fv.form_name = v_sf.form_name AND fv.version = v_version
           AND f.value->>'widget' NOT IN ('heading', 'instruction')
+        UNION ALL
+        SELECT l.field FROM lab.fn_form_later_fields(v_sf.form_name, v_version) l
+        WHERE v_added ? l.variable
         UNION ALL
         SELECT jsonb_build_object('variable', 'entry note', 'widget', 'longtext')
     LOOP
@@ -8964,7 +9545,8 @@ CREATE VIEW lab.observation_active AS
 -- the fields first appear across its versions (a field added in version 2
 -- comes after version 1's). A variable on two forms is one column, listed
 -- where it first appears. The versions counted are those up to the one each
--- subject form uses, and any its entries were made on.
+-- subject form uses, and any its entries were made on; of a later version, the
+-- fields an entry has been given a value for (filled in by a correction).
 CREATE OR REPLACE FUNCTION lab.fn_subject_project_columns(p_subject_id text, p_project_id uuid)
 RETURNS TABLE (column_no integer, variable text, label text, units text, value_type text,
                widget text, form_name text)
@@ -8978,17 +9560,20 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
         SELECT sf.form_no, sf.form_name, fv.version, sec.n AS section_no, fld.n AS field_no,
                fld.value AS field
         FROM sf
-        JOIN lab.form_version fv
-          ON fv.form_name = sf.form_name
-         AND (fv.version <= sf.form_version
-              OR EXISTS (SELECT 1 FROM lab.observation_event o
-                         WHERE o.subject_form_id = sf.subject_form_id
-                           AND o.form_version = fv.version))
+        JOIN lab.form_version fv ON fv.form_name = sf.form_name
         CROSS JOIN LATERAL jsonb_array_elements(fv.definition->'sections')
                                WITH ORDINALITY AS sec(value, n)
         CROSS JOIN LATERAL jsonb_array_elements(sec.value->'fields')
                                WITH ORDINALITY AS fld(value, n)
         WHERE fld.value->>'widget' NOT IN ('heading', 'instruction')
+          AND (fv.version <= sf.form_version
+               OR EXISTS (SELECT 1 FROM lab.observation_event o
+                          WHERE o.subject_form_id = sf.subject_form_id
+                            AND o.form_version = fv.version)
+               OR EXISTS (SELECT 1 FROM lab.observation_event o
+                          JOIN lab.variable_value vv ON vv.event_id = o.event_id
+                          WHERE o.subject_form_id = sf.subject_form_id
+                            AND vv.variable = fld.value->>'variable'))
     ), firsts AS (
         SELECT DISTINCT ON (f.field->>'variable')
                f.field->>'variable' AS variable, f.form_no, f.version, f.section_no,
@@ -9764,6 +10349,22 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET jit = off AS $$
     CROSS JOIN LATERAL lab.fn_observation_problems(oa.form_name, oa.form_version,
                                                    oa.field_values, true) p
     GROUP BY oa.event_id, oa.form_name, oa.form_version
+
+    UNION ALL
+    -- Forms in use with a field under a retired variable: every new entry with
+    -- that field is refused. trg_variable_guard refuses the retirement and
+    -- trg_subject_form_version_policy a move onto such a version; this reports
+    -- one that got there another way (triggers off, or before the rule). One
+    -- row per form version and variable.
+    SELECT 'warning', 'form_variable_retired', format('%s version %s', u.form_name, u.form_version),
+           format('the variable %s is retired, but %s subject form(s) in use have a field stored '
+                  'under it, so entries with that field are refused', v.name, u.n)
+    FROM (SELECT sf.form_name, sf.form_version, count(*) AS n
+          FROM lab.subject_form sf WHERE sf.retired_at IS NULL
+          GROUP BY sf.form_name, sf.form_version) u
+    JOIN lab.form_version fv ON fv.form_name = u.form_name AND fv.version = u.form_version
+    CROSS JOIN LATERAL lab.fn_form_fields(fv.definition) f
+    JOIN lab.variable v ON v.name = f.variable AND v.retired_at IS NOT NULL
 
     UNION ALL
     -- Two directories to search, neither 'off', that are the same directory

@@ -971,12 +971,12 @@ def test_integrity_docstring_lists_every_check(seed):
     # (severity, name) pairs: protocol_limit_exceeded is reported with two
     # severities, so there is one pair more than there are checks.
     checks = set(re.findall(r"SELECT '(error|warning)', '([a-z_]+)'", source))
-    assert len({name for _, name in checks}) == 19 and len(checks) == 20
+    assert len({name for _, name in checks}) == 20 and len(checks) == 21
     doc = {t.name: t.description for t in asyncio.run(app.list_tools())}["get_integrity_report"]
-    assert "The 19 checks" in doc
+    assert "The 20 checks" in doc
     for severity, name in checks:
         assert f"- {name} ({severity})" in doc, name
-    assert len(re.findall(r"^\s*- [a-z_]+ \((?:error|warning)\)", doc, re.M)) == 20
+    assert len(re.findall(r"^\s*- [a-z_]+ \((?:error|warning)\)", doc, re.M)) == 21
 
 
 def test_artifact_file_lookup(seed5):

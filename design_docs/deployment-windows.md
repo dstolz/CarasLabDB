@@ -899,7 +899,7 @@ recorded before a database error stay recorded).
 ### 4.3 Integrity report
 
 `tools\check_integrity.py` calls `lab.fn_check_integrity()`, which returns
-one row per problem (19 checks; see
+one row per problem (20 checks; see
 [database-design.md](database-design.md) §4.2), and prints every row as
 `time|severity|check|subject|detail`, errors first, then a line with the
 number of each severity. It only reads; any login in `lab_ro` can run it, so

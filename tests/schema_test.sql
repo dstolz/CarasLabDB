@@ -2667,7 +2667,7 @@ SELECT pg_temp.expect_error(format($q$
     'cannot be moved to another subject');
 SELECT pg_temp.expect_error(format($q$
     UPDATE lab.subject_form SET form_version = 9 WHERE subject_form_id = %L$q$, :'sf1'),
-    'foreign key');
+    'form daily check has no version 9');
 
 -- Entries: inserted, then the same entry again is 'existing' (also with the
 -- time sent with another offset and blank values left out); another entry
@@ -3378,8 +3378,20 @@ ALTER TABLE lab.variable ENABLE TRIGGER trg_variable_guard;
 
 -- A correction may keep the value of a variable retired since: the value is
 -- carried, not written again. A changed value of it, or the same value in a
--- new entry, is a new value and is refused.
+-- new entry, is a new value and is refused. (The guard refuses to retire the
+-- variable while a form in use stores a field under it: turned off here, and
+-- the state is reported.)
+SELECT pg_temp.expect_error($q$UPDATE lab.variable SET retired_at = now() WHERE name = 'rules depth'$q$,
+    'variable rules depth cannot be retired: form rules check stores a field under it, and '
+    '1 subject form uses it \(version 1\)');
+ALTER TABLE lab.variable DISABLE TRIGGER trg_variable_guard;
 UPDATE lab.variable SET retired_at = now() WHERE name = 'rules depth';
+ALTER TABLE lab.variable ENABLE TRIGGER trg_variable_guard;
+SELECT pg_temp.assert(
+    (SELECT subject || '|' || detail FROM lab.fn_check_integrity() WHERE check_name = 'form_variable_retired')
+        = 'rules check version 1|the variable rules depth is retired, but 1 subject form(s) in use '
+          'have a field stored under it, so entries with that field are refused',
+    'form_variable_retired reports a form in use with a field under a retired variable');
 SELECT pg_temp.assert(lab.fn_record_observation(
     '00000000-0000-0000-0000-00000000f202', :'sfr', '2026-11-22 09:00-05', 'day 1',
     '{"rules mass": "250", "rules count": "3", "rules depth": "1.50", "rules comment": "fixed"}',
@@ -3402,6 +3414,185 @@ SELECT pg_temp.assert(
         ~ '^CLB02 .*rules depth: its variable has been retired',
     'a new entry is refused the retired variable, also with the value another entry holds');
 UPDATE lab.variable SET retired_at = NULL WHERE name = 'rules depth';
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity() WHERE check_name = 'form_variable_retired'),
+    'form_variable_retired is empty once the variable is back in use');
+
+-- ---------------------------------------------------------------------------
+-- Forms: a template changed while it is in use
+-- ---------------------------------------------------------------------------
+INSERT INTO lab.project (project_id, name)
+VALUES ('00000000-0000-0000-0000-0000000000b4', 'forms-versions-project');
+INSERT INTO lab.subject (subject_id, project_id) VALUES
+    ('F8', '00000000-0000-0000-0000-0000000000b4'), ('F9', '00000000-0000-0000-0000-0000000000b4');
+CREATE TEMP TABLE fv_def (v integer, def jsonb);
+INSERT INTO fv_def VALUES
+(1, $j${"format": 1, "tags": ["tag:fv_daily"], "sections": [{"title": "Check", "fields": [
+    {"widget": "number", "variable": "fv weight", "label": "Weight", "units": "g", "body_weight": true},
+    {"widget": "choice", "variable": "fv coat", "label": "Coat", "options": [{"value": "good"}, {"value": "poor"}]},
+    {"widget": "choice", "variable": "fv sedation", "label": "Sedation",
+     "options": [{"value": "1", "label": "light"}, {"value": "2", "label": "deep"}]},
+    {"widget": "text", "variable": "fv remark", "label": "Remark"}]}]}$j$),
+(2, $j${"format": 1, "header": [{"item": "sex"}], "sections": [{"title": "Check", "fields": [
+    {"widget": "number", "variable": "fv weight", "label": "Weight", "units": "g", "min": "0"},
+    {"widget": "choice", "variable": "fv coat condition", "label": "Coat", "options": [{"value": "good"}]},
+    {"widget": "choice", "variable": "fv sedation", "label": "Sedation", "required": true,
+     "options": [{"value": "1", "label": "light"}, {"value": "2", "label": "mild"}, {"value": "3", "label": "deep"}]},
+    {"widget": "number", "variable": "fv pupil", "label": "Pupil", "units": "mm", "min": "0", "max": "9"}]}]}$j$),
+(3, $j${"format": 1, "header": [{"item": "sex"}], "sections": [{"title": "Check", "fields": [
+    {"widget": "number", "variable": "fv weight", "label": "Weight", "units": "g", "min": "0"},
+    {"widget": "choice", "variable": "fv coat condition", "label": "Coat", "options": [{"value": "good"}]},
+    {"widget": "number", "variable": "fv pupil", "label": "Pupil size", "units": "mm", "min": "0", "max": "12"},
+    {"widget": "text", "variable": "fv observer"}]}]}$j$);
+
+-- A publication names the version it was made from: another published since is
+-- CLB12 and nothing is written, not even the label; the very definition that
+-- is there already is no conflict; 0 is "there is no such template yet".
+SELECT pg_temp.assert(
+    (SELECT version_number || '|' || is_new || '|' || label_changed FROM lab.fn_publish_form(
+        'fv check', (SELECT def FROM fv_def WHERE v = 1), p_label => 'FV', p_expect_version => 0)) = '1|true|false'
+    AND (SELECT version_number || '|' || is_new FROM lab.fn_publish_form(
+        'fv check', (SELECT def FROM fv_def WHERE v = 1), p_expect_version => 0)) = '1|false',
+    'a new template is published naming 0, and sent again it is there already');
+SELECT lab.fn_add_subject_form('F8', 'fv check') AS fvsf \gset
+SELECT lab.fn_add_subject_form('F9', 'fv check') AS fvsf9 \gset
+SELECT pg_temp.assert((SELECT version_number FROM lab.fn_publish_form(
+    'fv check', (SELECT def FROM fv_def WHERE v = 2), p_expect_version => 1)) = 2, 'version 2 is published');
+DO $$
+BEGIN
+    PERFORM * FROM lab.fn_publish_form('fv check', (SELECT def FROM fv_def WHERE v = 3),
+                                       p_label => 'Mine', p_expect_version => 1);
+    RAISE EXCEPTION 'ASSERTION FAILED: a definition made from an older version was published';
+EXCEPTION WHEN SQLSTATE 'CLB12' THEN
+    PERFORM pg_temp.assert(SQLERRM ~ '^form fv check has version 2 by now \(this definition was made from version 1\)',
+                           'a publication from an older version is CLB12: ' || SQLERRM);
+END $$;
+SELECT pg_temp.assert((SELECT label FROM lab.form WHERE name = 'fv check') = 'FV'
+    AND (SELECT max(version) FROM lab.form_version WHERE form_name = 'fv check') = 2
+    AND NOT EXISTS (SELECT 1 FROM lab.variable WHERE name = 'fv observer'),
+    'a refused publication writes nothing');
+SELECT pg_temp.assert(
+    (SELECT version_number || '|' || is_new || '|' || label_changed || '|' || description_changed
+     FROM lab.fn_publish_form('fv check', (SELECT def FROM fv_def WHERE v = 2), p_label => 'FV check',
+                              p_description => '')) = '2|false|true|false',
+    'what a publication without a new version changed is reported');
+
+-- The one comparison of two versions.
+SELECT pg_temp.assert(
+    (SELECT string_agg(change || coalesce(' ' || variable, '') || coalesce(' ' || value, '')
+                       || CASE WHEN asks THEN '!' ELSE '' END, ', ' ORDER BY ord)
+     FROM lab.fn_form_changes('fv check', 1, (SELECT def FROM fv_def WHERE v = 2)))
+    = 'minimum fv weight, field_rebound fv coat condition, option_removed fv coat condition poor, '
+      'required fv sedation, option_relabelled fv sedation 2!, option_added fv sedation 3, '
+      'field_added fv pupil, field_removed fv remark, body_weight_removed fv weight!, tag_removed, header',
+    'fn_form_changes lists every difference: '
+    || (SELECT string_agg(change || coalesce(' ' || variable, '') || coalesce(' ' || value, ''), ', ' ORDER BY ord)
+        FROM lab.fn_form_changes('fv check', 1, (SELECT def FROM fv_def WHERE v = 2))));
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.fn_form_changes('fv check', 2, (SELECT def FROM fv_def WHERE v = 2)))
+    AND NOT EXISTS (SELECT 1 FROM lab.fn_form_changes('fv check', 0, (SELECT def FROM fv_def WHERE v = 2))),
+    'the same definition, and a template with no version before, have no changes');
+-- a value removed in one version and used again in a later one is found
+SELECT version_number FROM lab.fn_publish_form('fv check', (SELECT def FROM fv_def WHERE v = 3), p_expect_version => 2);
+SELECT pg_temp.assert(
+    (SELECT version_number FROM lab.fn_publish_form('fv codes', '{"format": 1, "sections": [{"fields": [
+        {"widget": "choice", "variable": "fv code", "options": [{"value": "a"}, {"value": "b", "label": "blue"}]}]}]}')) = 1
+    AND (SELECT version_number FROM lab.fn_publish_form('fv codes', '{"format": 1, "sections": [{"fields": [
+        {"widget": "choice", "variable": "fv code", "options": [{"value": "a"}]}]}]}')) = 2,
+    'two versions of a coded choice');
+SELECT pg_temp.assert(
+    (SELECT string_agg(change || asks || '|' || was || '|' || now, ',') FROM lab.fn_form_changes('fv codes', 2,
+        '{"format": 1, "sections": [{"fields": [{"widget": "choice", "variable": "fv code",
+          "options": [{"value": "a"}, {"value": "b", "label": "black"}]}]}]}')) = 'option_relabelledtrue|blue|black',
+    'a value used again with another label after a version without it is a relabelling');
+
+-- A new entry on a version the subject form has used, and on no other. The
+-- version is part of the digest.
+UPDATE lab.subject_form SET form_version = 3 WHERE subject_form_id = :'fvsf';
+SELECT pg_temp.assert(lab.fn_record_observation('00000000-0000-0000-0000-00000000f301', :'fvsf',
+        '2026-11-20 09:00-05', 'v1 entry', '{"fv weight": "70.10", "fv coat": "poor", "fv remark": "calm"}',
+        p_form_version => 1) = 'inserted', 'the entry is stored');
+SELECT pg_temp.assert(lab.fn_record_observation('00000000-0000-0000-0000-00000000f301', :'fvsf',
+        '2026-11-20 09:00-05', 'v1 entry', '{"fv weight": "70.10", "fv coat": "poor", "fv remark": "calm"}',
+        p_form_version => 1) = 'existing',
+    'the entry is stored');
+SELECT pg_temp.assert((SELECT form_version || '|' || (field_values->>'fv coat') || '|' || array_to_string(tags, ',')
+         FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f301') = '1|poor|tag:fv_daily',
+    'an entry is put on a version its subject form has used, with that version''s tags, once');
+SELECT pg_temp.expect_error(format($q$SELECT lab.fn_record_observation('00000000-0000-0000-0000-00000000f301', %L,
+        '2026-11-20 09:00-05', 'v1 entry', '{"fv weight": "70.10", "fv coat": "poor", "fv remark": "calm"}')$q$, :'fvsf'),
+    'already exists and is not this entry');
+SELECT pg_temp.expect_error(format($q$SELECT lab.fn_record_observation(gen_random_uuid(), %L,
+        '2026-11-20 09:00-05', 'x', '{}', p_form_version => 2)$q$, :'fvsf'),
+    'this subject form has never used version 2 of form fv check');
+SELECT pg_temp.expect_error(format($q$SELECT lab.fn_record_observation(gen_random_uuid(), %L,
+        '2026-11-20 09:00-05', 'x', '{}', p_form_version => 9)$q$, :'fvsf'),
+    'this subject form has never used version 9 of form fv check');
+
+-- Fields added since: filled in by a correction, on the entry's own version.
+SELECT pg_temp.assert(
+    (SELECT string_agg(variable || ' v' || form_version || ' ' || label, ', ' ORDER BY field_no)
+     FROM lab.fn_form_later_fields('fv check', 1))
+        = 'fv coat condition v3 Coat, fv pupil v3 Pupil size, fv observer v3 fv observer'
+    AND NOT EXISTS (SELECT 1 FROM lab.fn_form_later_fields('fv check', 3)),
+    'the fields later versions added, each as its newest version has it');
+SELECT pg_temp.assert(
+    (SELECT string_agg(field || ': ' || problem, '; ') FROM lab.fn_added_value_problems('fv check', 1,
+        '{"fv pupil": "13", "fv observer": null, "fv weight": "3", "nope": "1", "fv coat condition": 1}'))
+    ~ ('^fv coat condition: must be sent as text .*; fv pupil: 13 is above the maximum, 12; '
+       'fv weight: is not a field that a version of form fv check after version 1 added; nope: is not a field'),
+    'an added value is held to the later version''s field, and only such a field takes one');
+SELECT pg_temp.expect_error(format($q$SELECT lab.fn_record_observation(gen_random_uuid(), %L,
+        '2026-11-20 09:00-05', 'x', '{}', p_added_values => '{"fv pupil": "3"}')$q$, :'fvsf'),
+    'only a correction fills in fields that were added after its version');
+SELECT pg_temp.assert(lab.fn_record_observation('00000000-0000-0000-0000-00000000f302', :'fvsf',
+        '2026-11-20 09:00-05', 'v1 entry', '{"fv weight": "70.10", "fv coat": "poor"}',
+        p_supersedes => '00000000-0000-0000-0000-00000000f301',
+        p_added_values => '{"fv pupil": "3.10", "fv observer": "Member A"}') = 'inserted',
+    'the entry is stored');
+SELECT pg_temp.assert((SELECT form_version || '|' || field_values::text FROM lab.observation_active
+         WHERE event_id = '00000000-0000-0000-0000-00000000f302')
+        = '1|{"fv coat": "poor", "fv pupil": "3.10", "fv weight": "70.10", "fv observer": "Member A"}',
+    'a correction fills in later fields as typed, and the entry keeps its version');
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity() WHERE check_name = 'observation_invalid'),
+    'values for fields the entry''s version lacks are no integrity problem');
+-- not named: kept; null: cleared, and the two are different corrections
+SELECT pg_temp.assert(lab.fn_record_observation('00000000-0000-0000-0000-00000000f303', :'fvsf',
+        '2026-11-20 09:00-05', 'v1 entry', '{"fv weight": "70.10", "fv coat": "good"}',
+        p_supersedes => '00000000-0000-0000-0000-00000000f302',
+        p_added_values => '{"fv observer": null}') = 'inserted',
+    'the entry is stored');
+SELECT pg_temp.assert((SELECT field_values::text FROM lab.observation_active WHERE event_id = '00000000-0000-0000-0000-00000000f303')
+        = '{"fv coat": "good", "fv pupil": "3.10", "fv weight": "70.10"}',
+    'an added value not named is kept, one named null is cleared');
+SELECT pg_temp.expect_error(format($q$SELECT lab.fn_record_observation('00000000-0000-0000-0000-00000000f303', %L,
+        '2026-11-20 09:00-05', 'v1 entry', '{"fv weight": "70.10", "fv coat": "good"}',
+        p_supersedes => '00000000-0000-0000-0000-00000000f302')$q$, :'fvsf'),
+    'already exists and is not this entry');
+-- moved back to version 1, the CSV keeps the column of the value filled in
+UPDATE lab.subject_form SET form_version = 1 WHERE subject_form_id = :'fvsf';
+SELECT pg_temp.assert(
+    (SELECT string_agg(variable, ', ' ORDER BY column_no)
+     FROM lab.fn_subject_project_columns('F8', '00000000-0000-0000-0000-0000000000b4'))
+        = 'fv weight, fv coat, fv sedation, fv remark, fv pupil, fv observer',
+    'the CSV has a column for every field that has been given a value');
+
+-- A variable of a form in use is not retired; once no subject form in use has
+-- it, it may be, and then none comes back onto such a version.
+SELECT pg_temp.expect_error($q$UPDATE lab.variable SET retired_at = now() WHERE name = 'fv remark'$q$,
+    'form fv check stores a field under it, and 2 subject forms use it \(version 1\)');
+UPDATE lab.subject_form SET form_version = 3 WHERE form_name = 'fv check';
+UPDATE lab.variable SET retired_at = now() WHERE name = 'fv remark';
+SELECT pg_temp.expect_error(format('UPDATE lab.subject_form SET form_version = 1 WHERE subject_form_id = %L', :'fvsf'),
+    'version 1 of form fv check stores a field under a retired variable \(fv remark\)');
+UPDATE lab.subject_form SET retired_at = now(), form_version = 1 WHERE subject_form_id = :'fvsf';
+SELECT pg_temp.expect_error(format('UPDATE lab.subject_form SET retired_at = NULL WHERE subject_form_id = %L', :'fvsf'),
+    'stores a field under a retired variable');
+UPDATE lab.subject_form SET retired_at = NULL, form_version = 3 WHERE subject_form_id = :'fvsf';
+SELECT pg_temp.expect_error($q$INSERT INTO lab.subject_form (subject_id, project_id, form_name, form_version)
+    VALUES ('F9', '00000000-0000-0000-0000-0000000000b3', 'fv check', 1)$q$, 'stores a field under a retired variable');
+UPDATE lab.variable SET retired_at = NULL WHERE name = 'fv remark';
 
 -- The spreadsheet-formula rule (lab.fn_formula_problem): a text that starts
 -- with "=", "@", a tab or a carriage return, or with "+" or "-" and is not a
