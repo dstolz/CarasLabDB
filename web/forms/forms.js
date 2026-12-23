@@ -362,6 +362,10 @@
   const q = (params) => "?" + new URLSearchParams(params).toString();
 
   // ---------------------------------------------------------------- outbox
+  // An entry's item may also have: moved ({form_version}: refused, since the
+  // subject's form uses that version by now; its author chooses,
+  // versionChoices) and replaces (the ids of the refused entries it goes on
+  // from; they are deleted when the database has this one, obIfStill).
   // IndexedDB store "outbox" (keyPath id). Falls back to memory, with a
   // warning, where the browser refuses storage.
   const OB = { db: null, mem: null };

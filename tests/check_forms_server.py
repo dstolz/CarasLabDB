@@ -2453,4 +2453,4 @@ print("check_forms_server: OK (sign-in, templates, subject forms, entries, corre
       "a note changed by someone else meanwhile, "
       "withdrawal, the CSV files, the plot's series, the tags, the baseline weight, the latest "
       "weight, the colony, the formula rule, the service worker, the session's stated end, a login disabled during its session, the template "
-      "version of an entry and the rebuild's status file)")
+      "version of an entry, a template changed during a project, the codebook and the rebuild's status file)")
