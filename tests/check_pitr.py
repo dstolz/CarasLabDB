@@ -7,13 +7,15 @@ Run it as an account PostgreSQL accepts, not root (initdb refuses root). It
 needs initdb, pg_ctl, postgres, psql, pg_basebackup, pg_verifybackup and
 pg_waldump of one version, from --pg-bin, else `pg_config --bindir`, else the
 newest /usr/lib/postgresql/<v>/bin, else the PATH (else, on Windows, the
-newest C:\Program Files\PostgreSQL\<v>\bin; it is written to run there too,
-but has been run on Linux only). Everything happens in a temporary folder, on
+newest C:\Program Files\PostgreSQL\<v>\bin). On Windows an administrator may
+run it: pg_ctl and initdb drop that group for the server. Everything happens in a temporary folder, on
 free ports of 127.0.0.1; no other server is touched, and the PG* environment
 variables are not used. Standard library only.
 
 First, as text: the archive_command a Windows server gets (quoted for cmd.exe
-and postgresql.conf) is the line deployment-windows.md shows. Then it
+and postgresql.conf) is the line deployment-windows.md shows, and the grant
+prepare-restore makes there is made as it should be. Every path of the drill
+has a space in it. Then it
 initialises a cluster that archives through `pitr_lab.py archive-wal`
 (init-archive marks the folder), applies design_docs/schema.sql and
 grants.sql, and checks the helpers on real segments: the same bytes again is
@@ -36,10 +38,12 @@ both status files say so; `check` also fails on a base backup damaged since,
 or older than --max-base-age. Exits non-zero on the first problem.
 """
 import argparse
+import ctypes
 import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -191,12 +195,17 @@ def sha(path):
 
 
 tag = uuid.uuid4().hex[:8]
-work = tempfile.mkdtemp(prefix="check_pitr.")
+# Every path of the drill has a space in it, as "C:\Program Files" does.
+work = tempfile.mkdtemp(prefix="check pitr.")
+# Windows: mkdtemp lets in SYSTEM, Administrators and the owner, and initdb and
+# pg_ctl run the server without the Administrators group (the owner, for an
+# administrator): the account is granted by name, as on a server's folders.
+pitr_lab.allow_this_account(work)
 primary, archive, base, sock, status, out_dir, scratch = (
     os.path.join(work, n) for n in ("primary", "archive", "base", "sock", "status", "out",
                                     "scratch"))
 for folder in (archive, base, sock, status, out_dir, scratch):
-    os.mkdir(folder, 0o700)
+    os.mkdir(folder)          # inside work, which only this account may enter
 port, port2 = free_port(), free_port()
 while port2 == port:
     port2 = free_port()
@@ -308,6 +317,38 @@ finally:
 if posix != """'/opt/x y/python3' /srv/100%%/t.py "%p\"""":
     fail("a POSIX command line is %s" % posix)
 
+def acl(path, *changes):
+    """Windows: icacls on PATH; its listing, when no CHANGES are given."""
+    exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "icacls.exe")
+    return run([exe, path, *changes])[1]
+
+
+def shown(path):
+    """PATH as prepare-restore writes it into the command it prints."""
+    return '"%s"' % path if os.name == "nt" else shlex.quote(path)
+
+
+# What prepare-restore does on Windows alone, as calls (checked here off
+# Windows): the account that builds a data directory is granted it by its SID.
+class Ran:
+    def __init__(self, out):
+        self.returncode, self.stdout, self.stderr = 0, out, b""
+
+
+calls = []
+real_run = pitr_lab.subprocess.run
+pitr_lab.os.name = "nt"
+pitr_lab.subprocess.run = lambda cmd, **kw: calls.append(cmd) or Ran(
+    b'"lab\\someone","S-1-5-21-1-2-3-1001"\r\n' if "whoami" in cmd[0] else b"")
+try:
+    pitr_lab.allow_this_account("restored")
+finally:
+    pitr_lab.os.name = real_os_name
+    pitr_lab.subprocess.run = real_run
+if len(calls) != 2 or "icacls" not in calls[1][0] \
+        or calls[1][1:] != ["restored", "/grant", "*S-1-5-21-1-2-3-1001:(OI)(CI)F"]:
+    fail("the grant on Windows is made as %s" % calls)
+
 try:
     # -- The helpers, before any server: refusals that need no segment.
     expect(pitr("archive-wal", archive, os.path.join(scratch, "000000010000000000000001"),
@@ -406,6 +447,14 @@ try:
     if len(first) != 1 or os.listdir(base) != first:
         fail("the base backup folder holds %s" % os.listdir(base))
     status_of(status, "base_backup", 0, 192, first[0], "verified by pg_verifybackup")
+    # The backup has the permissions of the folder it is in: on Windows the
+    # grants made there reach it (inherited entries), elsewhere it is private.
+    made = os.path.join(base, first[0])
+    if os.name == "nt":
+        if "(I)" not in acl(made):
+            fail("the base backup does not inherit its folder's permissions: %s" % acl(made))
+    elif os.stat(made).st_mode & 0o777 != 0o700:
+        fail("the base backup is mode %o" % (os.stat(made).st_mode & 0o777))
     with open(os.path.join(base, first[0], "backup.json"), encoding="utf-8") as src:
         info1 = json.load(src)
     if info1["system_identifier"] != system or not info1["verified"]:
@@ -453,9 +502,19 @@ try:
         fail("a refused prepare-restore left %s" % restored)
 
     # -- To the end of the archive: every archived row, not the one after it.
-    restored_end = os.path.join(work, "restored_end")
+    holder = os.path.join(work, "restores")
+    os.mkdir(holder)
+    if os.name == "nt" and ctypes.windll.shell32.IsUserAnAdmin():
+        # A folder that lets an administrator in through that group only: the
+        # server pg_ctl starts reads its data only by prepare-restore's grant.
+        acl(holder, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F",
+            "*S-1-5-18:(OI)(CI)F")
+    restored_end = os.path.join(holder, "restored_end")
     expect(pitr("prepare-restore", base, restored_end, "--end-of-archive", *goal), 0,
-           "to the end of the WAL archive", "prepare-restore to the end of the archive")
+           "pg_ctl -D %s -l %s start" % (shown(restored_end), shown(os.path.join(
+               restored_end, "restore.log"))), "prepare-restore to the end of the archive")
+    if os.name != "nt" and os.stat(restored_end).st_mode & 0o777 != 0o700:
+        fail("the restored data directory is mode %o" % (os.stat(restored_end).st_mode & 0o777))
     start(restored_end, "restored_end.log")
     wait_for_restore(restored_end, "restored_end.log", "SELECT NOT pg_is_in_recovery()", "t",
                      "the restore to the end to open")

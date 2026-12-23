@@ -15,7 +15,7 @@ automated tests (`tests/schema_test.sql`, `tests/roles_test.sql`,
 `tests/check_lab_data.py`, `tests/check_nas_import_parsing.py`,
 `tests/check_import_nas_files.py`, `mcp-server/tests/`), which CI (`.github/workflows/tests.yml`) runs on
 PostgreSQL 14, 15, 16 and 17; its `windows` job also runs the tools' checks
-(not the schema, role, MCP or point-in-time recovery ones) on Windows. The
+(not the schema, role or MCP ones) on Windows. The
 clients and the MATLAB app are tested in their own repositories.
 
 The parts this guide covers and how each is tested:
@@ -425,8 +425,8 @@ to it), takes the database out of that cluster with `backup_lab.py` and
 `restore_lab.py`, restores to the end of the archive, prunes with a second
 base backup, and checks that `check` fails on broken archiving, a damaged and
 an old base backup, and that a base backup prunes nothing while archiving
-fails. It is written to run on Windows as well (`--pg-bin "C:\Program
-Files\PostgreSQL\16\bin"`), but has been run on Linux only.
+fails. CI runs it on Linux and on Windows (`--pg-bin "C:\Program
+Files\PostgreSQL\16\bin"`), where an administrator may run it too.
 
 The file verifier and the live dashboard's export have end-to-end checks.
 `tests/check_verify_artifacts.py` writes rows, so give it its own database;
@@ -519,7 +519,7 @@ another client's copy (`copy_partial`); a retracted recording and the session
 paired with it; a group too large for one transaction; a file registered with
 md5 or blake3; daylight-saving times; `report` mode against `register` mode;
 two processes on one directory; the scanner login against a plain member;
-`check` exiting 1 when overdue, overlapping or a root is not given; every file
+`check` exiting 1 after a failed search, when overdue, overlapping or a root is not given; every file
 accounted for; overrides; `--dry-run`; a lost connection, a window that
 closes and a file that changes while it is read; an unwritable cache (a
 warning) and an unwritable report folder (exit 1, nothing undone); and that

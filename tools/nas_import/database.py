@@ -156,6 +156,25 @@ class MemoryWrite:
             object.__setattr__(self, "reason", shown(self.reason))
 
 
+def _under(path: str, value: str = "%s") -> str:
+    """SQL: the expression PATH lies under a directory (its parameters:
+    :func:`_under_values`; VALUE is how each is written).
+
+    starts_with is the definition. Beside it, the same as a range of
+    text_pattern_ops' operators, which the path indexes serve also where
+    starts_with is not served (PostgreSQL 14, a generic plan): what begins with
+    'd/' sorts, byte by byte, from 'd/' to before 'd0' ('0' follows '/'),
+    whatever characters come after, so it holds for lower() of a path too.
+    """
+    return ("pg_catalog.starts_with({p}, {v}) AND {p} ~>=~ {v} AND {p} ~<~ {v}"
+            .format(p=path, v=value))
+
+
+def _under_values(directory: str) -> tuple[str, str, str]:
+    """The parameters of :func:`_under` for DIRECTORY (no '/' at its end)."""
+    return directory + "/", directory + "/", directory + "0"
+
+
 def _safe(value):
     """VALUE (a run's message or details) with every text in it safe to store: names.shown,
     line by line."""
@@ -397,6 +416,37 @@ class Database:
                         "ORDER BY storage_root, relative_path, scan_directory_id")
         return [dict(zip(cols, r)) for r in rows]
 
+    def failed_searches(self, hours: int) -> list[dict]:
+        """The directories, not ``off``, with a search that ended ``failed`` or
+        ``unreachable`` in the last HOURS by the database's clock.
+
+        One dict per directory: ``outcome``, ``at`` (UTC, as text) and ``message``
+        are those of the latest such search, ``n`` counts them, and ``ok_at`` is
+        when the first later search that ended ``ok`` finished (None: there is
+        none). Searches are the ``run`` command's; an ``apply`` is a person's own.
+        """
+        cols = ("scan_directory_id", "storage_root", "relative_path", "outcome", "at",
+                "message", "n", "ok_at")
+        at = "pg_catalog.to_char(%s.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"')"
+        rows = self.all(
+            "SELECT DISTINCT ON (d.scan_directory_id) d.scan_directory_id, sr.name, "
+            "d.relative_path, x.outcome, " + at % "x" + ", x.message, "
+            "pg_catalog.count(*) OVER (PARTITION BY d.scan_directory_id), "
+            "(SELECT " + at % "y" + " FROM lab.scan_run s "
+            " JOIN lab.scan_run_result y ON y.scan_run_id = s.scan_run_id "
+            " WHERE s.scan_directory_id = d.scan_directory_id AND s.command = 'run' "
+            "   AND s.scan_run_id > r.scan_run_id AND y.outcome = 'ok' "
+            " ORDER BY s.scan_run_id LIMIT 1) "
+            "FROM lab.scan_directory d "
+            "JOIN lab.storage_root sr ON sr.root_id = d.storage_root_id "
+            "JOIN lab.scan_run r ON r.scan_directory_id = d.scan_directory_id "
+            "JOIN lab.scan_run_result x ON x.scan_run_id = r.scan_run_id "
+            "WHERE d.mode <> 'off' AND r.command = 'run' "
+            "  AND x.outcome IN ('failed', 'unreachable') "
+            "  AND x.finished_at > pg_catalog.now() - pg_catalog.make_interval(hours => %s::integer) "
+            "ORDER BY d.scan_directory_id, r.scan_run_id DESC", (hours,))
+        return [dict(zip(cols, r)) for r in rows]
+
     def overlaps(self) -> list[tuple[str, str]]:
         return self.all("SELECT subject, detail FROM lab.fn_check_integrity() "
                         "WHERE check_name = 'scan_directory_overlap' ORDER BY subject, detail")
@@ -460,8 +510,8 @@ class Database:
             "l.reason_code, l.reason, l.artifact_id::text, l.scan_run_id, "
             "(extract(epoch FROM r.started_at) * 1000000)::bigint "
             "FROM lab.scan_file_latest l JOIN lab.scan_run r ON r.scan_run_id = l.scan_run_id "
-            "WHERE l.storage_root_id = %s AND pg_catalog.starts_with(l.relative_path, %s)",
-            (root_id, directory_path + "/"))
+            "WHERE l.storage_root_id = %s AND " + _under("l.relative_path"),
+            (root_id, *_under_values(directory_path)))
         return {r[0]: MemoryRow(*r) for r in rows}
 
     def write_memory(self, run_id: int, root_id: int, rows: list[MemoryWrite]) -> None:
@@ -525,9 +575,9 @@ class Database:
         """Paths of lab.artifact_present under the directory (compared without case)."""
         return [r[0] for r in self.all(
             "SELECT DISTINCT relative_path FROM lab.artifact_present WHERE storage_root_id = %s "
-            "AND pg_catalog.starts_with(pg_catalog.lower(relative_path), pg_catalog.lower(%s)) "
-            "ORDER BY 1",
-            (root_id, directory_path + "/"))]
+            "AND " + _under("pg_catalog.lower(relative_path)", "pg_catalog.lower(%s)")
+            + " ORDER BY 1",
+            (root_id, *_under_values(directory_path)))]
 
     def raw_copies(self, checksums) -> dict[str, list[tuple[str, str, str]]]:
         """checksum -> [(event_id, artifact_id, "root:path")] of active ``raw`` artifacts.
