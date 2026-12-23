@@ -936,7 +936,9 @@ holds for a person and how to read its reports are in
 - `run` wakes every 15 minutes and searches only the directories that are
   **due** (the database decides, by each directory's own interval and hours),
   so most wakes end in a second;
-- `check` runs once a day and exits 1 when a directory is overdue, when two
+- `check` runs once a day and exits 1 when a search of a directory ended
+  `failed` or `unreachable` in the last 26 hours (`--failed-within`;
+  [nas-import.md](nas-import.md) §10.2), when a directory is overdue, when two
   listed directories overlap, when more than one directory that is not `off`
   names the same directory in `pair_with`, or when a due directory's storage
   root was not given with `--root`. A root that is not mounted here (missing
@@ -1023,9 +1025,10 @@ search of a large tree reads every file once and can take hours).
 - **Status files.** With `--status-dir`, `run` leaves `nas_search.json` and
   `check` leaves `nas_search_check.json` (stale after 26 hours), which §4.8
   and the dashboard read. `nas_search.json` is the latest wake's: the next
-  wake, 15 minutes later, replaces the file of a failed search, so a single
-  failure may not be mailed. The daily `check` names the directories whose
-  latest search failed, and fails once one is overdue. The first search of a
+  wake, 15 minutes later, replaces the file of a failed search. The daily
+  `check` reads the failed searches from the database's log, names each
+  directory that had one in the last 26 hours and whether it was searched
+  successfully since, and exits 1, so §4.8 mails it. The first search of a
   large tree writes no file until it ends, so the task can show as missing or
   stale until then. A deployment that does not run the NAS search leaves both
   tasks out with `--expect` (§3.4, §4.8).
@@ -1315,12 +1318,11 @@ without the NAS search, for instance:
 ```
 
 What it covers of the integrity report and the NAS search: a report with an
-error, one that did not run, a `check` that found a problem (an overdue
-directory among them) and either NAS task that stopped running. What it does
-not: the dashboard and forms servers write no status file; the warnings of
-the integrity report and the files the NAS search holds for a person fail no
-task; and one failed search that a later wake replaced is seen only in the
-database (§4.4). Watch the two servers with the proxy's health monitoring,
+error, one that did not run, a `check` that found a problem (a search that
+failed in the last day or an overdue directory among them) and either NAS
+task that stopped running. What it does not: the dashboard and forms servers
+write no status file; and the warnings of the integrity report and the files
+the NAS search holds for a person fail no task. Watch the two servers with the proxy's health monitoring,
 or open `https://<server>/` and `/forms/` as part of a weekly look; read the
 warnings in `integrity.log`, the held files and `nas-search.log` then too.
 

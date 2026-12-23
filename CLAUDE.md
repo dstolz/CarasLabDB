@@ -530,7 +530,10 @@ data. This repository has these parts (the clients and the app are elsewhere):
   (a directory `failed` or `unreachable`, a due directory not searched
   because the connection was lost on it, or a report that could not be
   written) / 2 (usage, connection, missing privilege); `check` is its
-  monitor and only reads: exit 1 when a directory is overdue, two overlap,
+  monitor and only reads: exit 1 when a directory that is not `off` had a
+  search end `failed` or `unreachable` in the last `--failed-within` hours
+  (26; 0 off; read from `lab.scan_run_result`, since the next wake replaces
+  `nas_search.json`), when a directory is overdue, two overlap,
   more than one directory that is not `off` names the same `pair_with`, a
   directory that is not `off` is paired with one of another `time_zone`, or a
   due directory's root was not given with `--root` (it also prints how many

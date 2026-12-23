@@ -397,6 +397,37 @@ class Database:
                         "ORDER BY storage_root, relative_path, scan_directory_id")
         return [dict(zip(cols, r)) for r in rows]
 
+    def failed_searches(self, hours: int) -> list[dict]:
+        """The directories, not ``off``, with a search that ended ``failed`` or
+        ``unreachable`` in the last HOURS by the database's clock.
+
+        One dict per directory: ``outcome``, ``at`` (UTC, as text) and ``message``
+        are those of the latest such search, ``n`` counts them, and ``ok_at`` is
+        when the first later search that ended ``ok`` finished (None: there is
+        none). Searches are the ``run`` command's; an ``apply`` is a person's own.
+        """
+        cols = ("scan_directory_id", "storage_root", "relative_path", "outcome", "at",
+                "message", "n", "ok_at")
+        at = "pg_catalog.to_char(%s.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"')"
+        rows = self.all(
+            "SELECT DISTINCT ON (d.scan_directory_id) d.scan_directory_id, sr.name, "
+            "d.relative_path, x.outcome, " + at % "x" + ", x.message, "
+            "pg_catalog.count(*) OVER (PARTITION BY d.scan_directory_id), "
+            "(SELECT " + at % "y" + " FROM lab.scan_run s "
+            " JOIN lab.scan_run_result y ON y.scan_run_id = s.scan_run_id "
+            " WHERE s.scan_directory_id = d.scan_directory_id AND s.command = 'run' "
+            "   AND s.scan_run_id > r.scan_run_id AND y.outcome = 'ok' "
+            " ORDER BY s.scan_run_id LIMIT 1) "
+            "FROM lab.scan_directory d "
+            "JOIN lab.storage_root sr ON sr.root_id = d.storage_root_id "
+            "JOIN lab.scan_run r ON r.scan_directory_id = d.scan_directory_id "
+            "JOIN lab.scan_run_result x ON x.scan_run_id = r.scan_run_id "
+            "WHERE d.mode <> 'off' AND r.command = 'run' "
+            "  AND x.outcome IN ('failed', 'unreachable') "
+            "  AND x.finished_at > pg_catalog.now() - pg_catalog.make_interval(hours => %s::integer) "
+            "ORDER BY d.scan_directory_id, r.scan_run_id DESC", (hours,))
+        return [dict(zip(cols, r)) for r in rows]
+
     def overlaps(self) -> list[tuple[str, str]]:
         return self.all("SELECT subject, detail FROM lab.fn_check_integrity() "
                         "WHERE check_name = 'scan_directory_overlap' ORDER BY subject, detail")

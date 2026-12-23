@@ -519,7 +519,7 @@ another client's copy (`copy_partial`); a retracted recording and the session
 paired with it; a group too large for one transaction; a file registered with
 md5 or blake3; daylight-saving times; `report` mode against `register` mode;
 two processes on one directory; the scanner login against a plain member;
-`check` exiting 1 when overdue, overlapping or a root is not given; every file
+`check` exiting 1 after a failed search, when overdue, overlapping or a root is not given; every file
 accounted for; overrides; `--dry-run`; a lost connection, a window that
 closes and a file that changes while it is read; an unwritable cache (a
 warning) and an unwritable report folder (exit 1, nothing undone); and that

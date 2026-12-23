@@ -85,7 +85,7 @@ def q1(sql, params=()):
 # --------------------------------------------------------------------------- the tool
 AUDIT = os.path.join(TMP, "statements.tsv")
 
-# Every statement a run or a scan sends, one line each: "<command>\t<statement>".
+# Every statement a run, a scan or a check sends, one line each: "<command>\t<statement>".
 AUDIT_PATCH = (
     "import os, psycopg\n"
     "_audit = open(os.environ['NASIMP_AUDIT'], 'a', encoding='utf-8')\n"
@@ -107,12 +107,12 @@ AUDIT_PATCH = (
 def tool(*args, env=None, patch=None):
     """Run the tool; (exit status, stdout + stderr). PATCH is Python run before main().
 
-    The statements of ``run`` and ``scan`` are written to AUDIT (see
+    The statements of ``run``, ``scan`` and ``check`` are written to AUDIT (see
     :func:`audit_statements`).
     """
     full = dict(os.environ)
     full.update(env or {})
-    if args and args[0] in ("run", "scan") and "--help" not in args:
+    if args and args[0] in ("run", "scan", "check") and "--help" not in args:
         full.update(NASIMP_AUDIT=AUDIT, NASIMP_COMMAND=str(args[0]))
         patch = AUDIT_PATCH + (patch or "")
     if patch is None:
@@ -3632,7 +3632,11 @@ def a_pairing_of_two_time_zones_fails_both_searches_and_check_tells_it():
     i = w.directory(I, "intan", pair_with=e)
     w.ok(i, e, times=2)
     w.ok(e)
+    # The runs that failed are still reported, with their recovery; nothing else is left.
     code, out = tool("check")
+    check(code == 1 and "%s: failed at " % E in out and "searched successfully since at" in out,
+          "check after the fix: %d %s" % (code, out))
+    code, out = tool("check", "--failed-within", "0")
     check("time zone" not in out, "check after the fix: %s" % out)
     arts = w.artifacts()
     check(set(arts) == set(rec) | set(beh)
@@ -4029,9 +4033,13 @@ def run_and_check_write_their_status_files_and_a_run_by_hand_writes_none():
     name = w.last(gone)["outcome"]
     status_file(states, "nas_search", 1, "1 of 1 due", "1 unreachable", "gone/Data " + name)
 
-    # check: exit 0 names the directory whose latest search failed; then a
+    # check: that failed search is a problem; with the test of failed searches
+    # off, exit 0 names the directory whose latest search failed; then another
     # problem, exit 1; then a usage error, exit 2.
     code, out = tool("check", "--root", w.root_arg(), *to)
+    check(code == 1, "check after a failed search: %d %s" % (code, out))
+    status_file(states, "nas_search_check", 1, "1 problem(s)", "gone/Data: unreachable at")
+    code, out = tool("check", "--root", w.root_arg(), "--failed-within", "0", *to)
     check(code == 0, "check: %d %s" % (code, out))
     status_file(states, "nas_search_check", 0, "no directory overdue or overlapping",
                 "latest search of: %d %s:gone/Data unreachable" % (gone, w.name))
@@ -4058,7 +4066,7 @@ def run_and_check_write_their_status_files_and_a_run_by_hand_writes_none():
     nowhere = ["--status-dir", os.path.join(TMP, "no-such", "status")]
     for args, want in ((["run", "--root", w.root_arg(), "--directory", str(d)], 0),
                        (["run", "--root", w.root_arg(), "--directory", "2147483000"], 2),
-                       (["check", "--root", w.root_arg()], 0),
+                       (["check", "--root", w.root_arg(), "--failed-within", "0"], 0),
                        (["check", "--root", other.root_arg()], 1)):
         code, out = tool(*args, *nowhere)
         check(code == want and "could not write the status file" in out,
@@ -4068,13 +4076,92 @@ def run_and_check_write_their_status_files_and_a_run_by_hand_writes_none():
     other.off()
 
 
+def age_runs(directory, hours):
+    """Make every run result of DIRECTORY end HOURS ago (the log is append-only: the
+    triggers are stepped round as the superuser)."""
+    conn.execute("SET session_replication_role = replica")
+    conn.execute("UPDATE lab.scan_run_result x SET finished_at = clock_timestamp() - "
+                 "make_interval(hours => %s) FROM lab.scan_run r WHERE r.scan_run_id = "
+                 "x.scan_run_id AND r.scan_directory_id = %s", (hours, directory))
+    conn.execute("SET session_replication_role = origin")
+
+
+@named
+def check_reports_a_failed_search_that_a_later_wake_replaced():
+    w = World("failed")
+    states = os.path.join(TMP, "status_failed_%d" % w.n)
+    os.makedirs(states)
+    to = ["--status-dir", states]
+    d = w.directory(I, "intan")
+    recording(w, w.subject(), "260307_101800", blocks=SHORT)
+    gone = w.directory("gone/Data", "intan")
+    shutil.rmtree(w.abs("gone"))
+    check_args = ["check", "--root", w.root_arg()]
+
+    # A scheduled search of each fails; the next wake finds nothing due and its
+    # status file replaces the failed one.
+    code, out = w.run(d, gone, now=False, extra=to, patch=unlistable_patch(w.abs(I)))
+    check(code == 1, "a run with a failed and an unreachable directory: %d %s" % (code, out))
+    status_file(states, "nas_search", 1, "1 failed, 1 unreachable")
+    w.ok(d, gone, now=False, extra=to)
+    status_file(states, "nas_search", 0, "0 of 0 due")
+
+    # The monitor reads the log: both are named, and its file fails.
+    failed = "PROBLEM directory %d %s:%s: failed at " % (d, w.name, I)
+    unreachable = "PROBLEM directory %d %s:gone/Data: unreachable at " % (gone, w.name)
+    code, out = tool(*check_args, *to)
+    check(code == 1 and failed in out and unreachable in out
+          and out.count("not searched successfully since") == 2 and "latest search of" not in out,
+          "check after a clean wake: %d %s" % (code, out))
+    summary = status_file(states, "nas_search_check", 1, "2 problem(s)", "failed at",
+                          "unreachable at", "not searched successfully since")
+    check("latest search of" not in summary, "a failure is said twice: %s" % summary)
+
+    # A later search that succeeds does not take the failure back.
+    w.ok(d)
+    code, out = tool(*check_args)
+    line = [x for x in out.splitlines() if x.startswith(failed)]
+    check(code == 1 and len(line) == 1 and ", searched successfully since at " in line[0]
+          and "not searched" not in line[0], "a recovered directory: %d %s" % (code, out))
+
+    # The window is by the database's clock: 26 hours unless said otherwise.
+    age_runs(d, 27)
+    age_runs(gone, 25)
+    code, out = tool(*check_args)
+    check(code == 1 and failed not in out and unreachable in out,
+          "27 and 25 hours ago: %d %s" % (code, out))
+    code, out = tool(*check_args, "--failed-within", "28")
+    check(code == 1 and failed in out and unreachable in out,
+          "--failed-within 28: %d %s" % (code, out))
+    code, out = tool(*check_args, "--failed-within", "24")
+    check(code == 0, "--failed-within 24: %d %s" % (code, out))
+
+    # 0 switches the test off; the latest search that failed is still named.
+    code, out = tool(*check_args, "--failed-within", "0", *to)
+    check(code == 0 and "PROBLEM" not in out, "--failed-within 0: %d %s" % (code, out))
+    status_file(states, "nas_search_check", 0, "no directory overdue or overlapping",
+                "latest search of: %d %s:gone/Data unreachable" % (gone, w.name))
+    for bad in ("-1", "1.5", "x"):
+        code, out = tool(*check_args, "--failed-within", bad)
+        check(code == 2 and "--failed-within" in out, "--failed-within %s: %d %s"
+              % (bad, code, out))
+
+    # A directory that is off is not reported.
+    conn.execute("UPDATE lab.scan_directory SET mode = 'off' WHERE scan_directory_id = %s",
+                 (gone,))
+    code, out = tool(*check_args)
+    check(code == 0, "a directory that is off: %d %s" % (code, out))
+    w.off()
+
+
 def audit_statements():
     """Every statement of every run sent in this check: a SELECT, or an INSERT into one of
     the nine tables an unattended run writes (never with a supersedes column); every
-    statement of a scan: a SELECT. A SELECT calls no lab function but those that read."""
+    statement of a scan or a check: a SELECT. A SELECT calls no lab function but those that
+    read."""
     with open(AUDIT, encoding="utf-8") as fh:
         lines = [line.rstrip("\n").split("\t", 1) for line in fh]
-    seen = {"run": 0, "scan": 0}
+    seen = {"run": 0, "scan": 0, "check": 0}
     bad = []
     for command, sql in lines:
         seen[command] += 1
@@ -4089,7 +4176,8 @@ def audit_statements():
         if any(name not in READ_FUNCTIONS for name in re.findall(r"lab\.fn_\w+", sql)):
             bad.append((command, sql))
     check(not bad, "statements a run or a scan may not send: %s" % bad[:5])
-    check(seen["run"] > 1000 and seen["scan"] > 100, "too few statements audited: %s" % seen)
+    check(seen["run"] > 1000 and seen["scan"] > 100 and seen["check"] > 50,
+          "too few statements audited: %s" % seen)
     return seen
 
 
@@ -4112,9 +4200,9 @@ def main():
         if not only and os.path.exists(AUDIT):
             seen = audit_statements()
             ran += 1
-            print("ok  %-70s (%d run, %d scan statements)"
+            print("ok  %-70s (%d run, %d scan, %d check statements)"
                   % ("every_run_statement_is_a_select_or_an_insert_into_nine_tables",
-                     seen["run"], seen["scan"]))
+                     seen["run"], seen["scan"], seen["check"]))
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
     conn.close()
