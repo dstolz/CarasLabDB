@@ -982,7 +982,7 @@ def as_published(book):
     """The stand-in's log and the query the tool sends are of the published shape."""
     published(json.loads(book.response()), "Spreadsheet", "answer")
     # the field mask names published members only
-    mask, at, path = google_module.FIELDS, ["Spreadsheet"], []
+    mask, at = google_module.FIELDS, ["Spreadsheet"]
     for word, sep in re.findall(r"([A-Za-z.]*)([(),]|$)", mask):
         if word:
             kind = at[-1]
