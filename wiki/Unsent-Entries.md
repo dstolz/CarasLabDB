@@ -23,6 +23,9 @@ copy. **Download (CSV)** is a copy to read; it cannot be imported again.
 
 ## When the server cannot be reached
 
+The **Help** links open this wiki on the internet (or the copy the server was
+set to point at), so they need that connection even while entries are kept.
+
 The header says *Server unreachable* and a banner starting *Offline:* says what
 you can still do.
 

@@ -93,6 +93,7 @@ LOADER = '''<script>
     fetch('api/data', {headers:{'Accept':'application/json'}})
       .then(r => r.json().then(j => ({ok:r.ok, status:r.status, body:j})))
       .then(res => {
+        LabHelp.setBase(res.body && res.body.help_url);
         if(!res.ok || (res.body && res.body.error)){
           const msg = (res.body && res.body.detail) || (res.body && res.body.error) || ('HTTP ' + res.status);
           throw new Error(msg);
@@ -111,6 +112,8 @@ LOADER = '''<script>
           '<div class="boot-hint">The server could not read the database. Check that Postgres is ' +
           'running, the <code>lab</code> schema is applied, and the <code>PG*</code> connection ' +
           'environment variables are set. See <code>web/live/README.md</code>.</div>' +
+          '<div class="boot-hint">' + LabHelp.html('dashboard.not-loading', 'Help: when the dashboard does not load') +
+          ' &nbsp;·&nbsp; ' + LabHelp.html('dashboard.messages', 'Messages and what to do') + '</div>' +
           '</div>');
         const m = overlay.querySelector('.boot-msg'); if(m) m.textContent = String(err.message || err);
         const b = overlay.querySelector('.boot-retry'); if(b) b.onclick = boot;

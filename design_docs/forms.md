@@ -161,11 +161,23 @@ Each has these actions:
   use Correct instead.
 
 Keyboard: Ctrl+S save (or publish, in the builder), Ctrl+K subject search,
-Ctrl+E change the note of the focused entry, Alt+P the plot, Alt+1/2/3/4 the
+Ctrl+E change the note of the focused entry, Alt+P the plot, F1 help on the
+wiki, Alt+1/2/3/4 the
 four tabs, Ctrl+O import a downloaded file of unsent entries (§7.3), Esc
 close, and Ctrl+? to list them all. While a dialog is open the shortcuts of the
 page behind it do nothing, and the list opens over the dialog, which is there
 again, with what you typed, once the list is closed.
+
+Help: **Help** in the header (every view, the sign-in too) and in the title row
+of every dialog, and links beside what people get stuck on, open a page of the
+lab's wiki in a new tab; F1 opens the dialog's, else the view's. The links are
+`server.py --help-url` plus `<Page>#<heading>`: by default the wiki on GitHub;
+another `https://` address or a relative path for a copy; `--help-url ""` hides
+every link and F1 does nothing (a lab without internet access). The page learns
+it from `api/session` and keeps it for a page opened while the server is down,
+where the links still are links but cannot be followed without that network.
+A link carries its topic and nothing of the data. `forms.js`'s `HELP_TOPICS`
+is held equal to `wiki/help-topics.json` by `tests/check_wiki.py`.
 
 ### 2.1 Plotting a field over sessions
 

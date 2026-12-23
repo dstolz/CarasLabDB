@@ -507,6 +507,11 @@ To run just `web/live/server.py` natively:
        >> /volume1/docker/caraslabdb/app/web/live/server.log 2>&1 &
    ```
 
+   The pages' Help links go to the lab's wiki on GitHub; `--help-url URL` (`https://`
+   or a relative path) names a copy of its pages, and `--help-url ""` leaves them
+   out on a network without internet access (the forms server takes the same
+   option).
+
 6. Put a proxy in front of it that provides HTTPS **and** a login. DSM's
    built-in reverse proxy (**Control Panel → Login Portal → Advanced →
    Reverse Proxy**) provides HTTPS; whether your DSM version can also

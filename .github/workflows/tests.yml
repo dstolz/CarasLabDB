@@ -313,6 +313,10 @@ jobs:
           psql -X -q -v ON_ERROR_STOP=1 -d lab_formspage -f design_docs/schema.sql -f design_docs/grants.sql
           PGDATABASE=lab_formspage python tests/check_forms_page.py --work-dir "$RUNNER_TEMP/forms-page"
 
+      # No database: the pages are served by the check itself.
+      - name: Dashboard help links, in a headless browser
+        run: python tests/check_dashboard_page.py
+
       # What a failed check needs to be understood: the server's log.
       - name: The forms server's log
         if: failure()

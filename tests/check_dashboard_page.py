@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""The dashboards' help links, in a headless browser.
+
+    python tests/check_dashboard_page.py [--channel msedge] [--page FILE] [--live FILE]
+
+No database: the offline page is opened from a local server, and the live
+page is served with a stand-in for /api/data that answers the offline page's
+own data, with help_url as server.py states it (--help-url), or an error.
+Checked: the header's link follows the tab and the page shown; headings and
+dialogs link their topic; F1 opens it in a new tab and leaves the page; another
+base is used and "" hides every link; the live page's "could not load" notice
+links its help. Nothing leaves the computer.
+
+--page FILE and --live FILE serve FILE in place of the offline and the live
+page (a negative control: the file before a change).
+
+It needs Playwright (and `playwright install chromium`, or --channel). Prints
+"check_dashboard_page: OK" and exits 0, or what failed and exits 1.
+"""
+import argparse
+import json
+import os
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from playwright.sync_api import expect, sync_playwright
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WIKI = "https://github.com/dstolz/CarasLabDB/wiki/"
+OTHER = "https://help.example/lab/wiki/"
+
+
+def check(ok, what):
+    if not ok:
+        raise AssertionError(what)
+
+
+def serve(pages, api):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/api/data":
+                status, body, kind = api["status"], api["body"], "application/json"
+            elif path in pages:
+                status, body, kind = 200, pages[path], "text/html; charset=utf-8"
+            else:
+                status, body, kind = 404, b"", "text/plain"
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, "http://127.0.0.1:%d" % httpd.server_address[1]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--channel", default="")
+    ap.add_argument("--page", default=os.path.join(REPO, "web", "lab-dashboard.html"))
+    ap.add_argument("--live", default=os.path.join(REPO, "web", "live", "lab-dashboard-live.html"))
+    args = ap.parse_args()
+    with open(os.path.join(REPO, "wiki", "help-topics.json"), encoding="utf-8") as fh:
+        topics = json.load(fh)["topics"]
+
+    def url(topic, base=WIKI):
+        t = topics[topic]
+        return base + t["page"] + ("#" + t["anchor"] if t["anchor"] else "")
+
+    pages = {}
+    for name, path in (("/", args.page), ("/live", args.live)):
+        with open(path, "rb") as fh:
+            pages[name] = fh.read()
+    api = {"status": 200, "body": b"{}"}
+    httpd, site = serve(pages, api)
+    errors = []
+
+    def open_page(browser, path):
+        ctx = browser.new_context()
+        ctx.set_default_timeout(10000)
+        # nothing leaves the computer: the chart library is refused, the help answered here
+        ctx.route("**/*", lambda r: r.continue_() if r.request.url.startswith(site)
+                  else r.fulfill(status=200, body="help", content_type="text/plain")
+                  if r.request.url.startswith((WIKI, OTHER)) else r.abort())
+        p = ctx.new_page()
+        p.on("pageerror", lambda e: errors.append(str(e)))
+        p.goto(site + path)
+        return ctx, p
+
+    def f1(ctx, p, want):
+        here = p.url
+        with ctx.expect_page(timeout=5000) as new:
+            p.keyboard.press("F1")
+        got = new.value
+        got.wait_for_load_state()
+        check(got.url == want, "F1 opened %s, not %s" % (got.url, want))
+        got.close()
+        check(p.url == here, "F1 navigated the page away to %s" % p.url)
+
+    def links(p, base):
+        top = p.locator("#help-top")
+        expect(top).to_be_visible()
+        expect(top).to_have_attribute("href", url("dashboard", base))
+        expect(top).to_have_attribute("target", "_blank")
+        expect(top).to_have_attribute("rel", "noopener noreferrer")
+
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel=args.channel or None)
+
+            # the offline page
+            ctx, p = open_page(browser, "/")
+            top = p.locator("#help-top")
+            links(p, WIKI)
+            f1(ctx, p, url("dashboard"))
+            for sel, topic in (("#attention-card .attn-head a", "dashboard.needs-attention"),
+                               ("#status-card > a.help-link", "dashboard.system-status"),
+                               ("#integrity-card > a.help-link", "dashboard.integrity"),
+                               (".filters > a.help-link", "dashboard.filters")):
+                expect(p.locator(sel)).to_have_attribute("href", url(topic))
+            for topic in ("dashboard.needs-attention.weight", "dashboard.needs-attention.protocols"):
+                expect(p.locator('#attention-body a[data-help="%s"]' % topic)).to_have_attribute("href", url(topic))
+            for key, topic in (("2", "dashboard.tabs"), ("8", "dashboard.colony"), ("1", "dashboard")):
+                p.keyboard.press(key)
+                expect(top).to_have_attribute("href", url(topic))
+            dialog = p.locator("#modal-help")
+            p.keyboard.press("?")
+            expect(p.locator("#modal-body")).to_contain_text("F1")
+            expect(dialog).to_have_attribute("href", url("dashboard.shortcuts"))
+            f1(ctx, p, url("dashboard.shortcuts"))
+            p.keyboard.press("Escape")
+            # a quick look, then the pages
+            p.keyboard.press("5")
+            p.locator("#view-events tbody tr").first.click()
+            expect(dialog).to_have_attribute("href", url("dashboard.dialogs"))
+            f1(ctx, p, url("dashboard.dialogs"))
+            p.keyboard.press("Escape")
+            sid = p.evaluate("() => window.LAB_DATA.subjects[0].subject_id")
+            pid = p.evaluate("() => window.LAB_DATA.projects[0].project_id")
+            for page_id, topic in (("subject:%s" % sid, "dashboard.subject-page"),
+                                   ("project:%s" % pid, "dashboard.project-page"),
+                                   ("activity", "dashboard.activity")):
+                p.evaluate("h => { location.hash = h; }", "page=" + page_id)
+                expect(top).to_have_attribute("href", url(topic))
+                expect(p.locator(".pg-kind a.help-link")).to_have_attribute("href", url(topic))
+                f1(ctx, p, url(topic))
+                if topic != "dashboard.activity":
+                    expect(p.locator("#pg-sec-plot a.help-link")).to_have_attribute("href", url("dashboard.plot"))
+                if topic == "dashboard.project-page":
+                    expect(p.locator('.pg-export a[data-help="dashboard.export"]')).to_have_attribute(
+                        "href", url("dashboard.export"))
+            data = json.loads(p.evaluate("() => JSON.stringify(window.LAB_DATA)"))
+            ctx.close()
+
+            # the live page: the server's base, another one, none, and no data
+            for base in (WIKI, OTHER, ""):
+                api.update(status=200, body=json.dumps(dict(data, help_url=base.rstrip("/"))).encode("utf-8"))
+                ctx, p = open_page(browser, "/live")
+                p.locator("#live-status.ok").wait_for()
+                if base:
+                    links(p, base)
+                    f1(ctx, p, url("dashboard", base))
+                else:
+                    check(p.locator("a.help-link:visible").count() == 0, "a help link shows with help_url ''")
+                    check(p.locator("a.help-link[href]").count() == 0, "a help link has an address with help_url ''")
+                    p.keyboard.press("?")
+                    expect(p.locator("#modal-title")).to_have_text("Keyboard shortcuts")
+                    check("F1" not in p.locator("#modal-body").inner_text(), "F1 is listed with help off")
+                    p.keyboard.press("Escape")
+                    n = len(ctx.pages)
+                    p.keyboard.press("F1")
+                    p.wait_for_timeout(500)
+                    check(len(ctx.pages) == n, "F1 opened a page with help_url ''")
+                ctx.close()
+            for base in (WIKI, OTHER, ""):
+                api.update(status=503, body=json.dumps({"error": "no", "help_url": base.rstrip("/")}).encode("utf-8"))
+                ctx, p = open_page(browser, "/live")
+                p.locator(".boot-card.err").wait_for()
+                notice = p.locator('.boot-card a[data-help="dashboard.not-loading"]')
+                if base:
+                    expect(notice).to_have_attribute("href", url("dashboard.not-loading", base))
+                else:
+                    check(p.locator(".boot-card a").count() == 0, "the notice links help with help_url ''")
+                ctx.close()
+            browser.close()
+        check(not errors, "a script error: %s" % "; ".join(errors[:3]))
+    except Exception as e:
+        print("check_dashboard_page: FAILED: %s: %s" % (type(e).__name__, " ".join(str(e).split())[:700]))
+        sys.exit(1)
+    finally:
+        httpd.shutdown()
+    print("check_dashboard_page: OK")
+
+
+if __name__ == "__main__":
+    main()
