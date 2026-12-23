@@ -140,6 +140,19 @@ exits 1 when something is wrong. `scan` and `apply` are run by hand (§10.3).
 §4.4 has the task definitions; [deployment-linux.md](deployment-linux.md)
 §5 and [deployment-synology.md](deployment-synology.md) §5 the equivalents.
 
+Both scheduled tasks are given `--status-dir DIR` and leave
+`nas_search.json` (`run`) and `nas_search_check.json` (`check`) there when
+they end, whatever the outcome (`tools/task_status.py`; stale after 26
+hours, `--status-stale-hours H` to change it): the exit status and one line
+on what was searched, registered and held, or what is wrong. The dashboard
+reads them, and `task_status.py check` tells somebody. `run --now` and `run
+--dry-run`, made by hand, write none; `scan` and `apply` take no
+`--status-dir`. The file of `run` is the latest wake's, so a wake that found
+nothing due replaces that of a failed search; `check` names the directories
+whose latest search failed (and fails once one is overdue, §5). A deployment
+that does not run the search names the tasks it does run with `--expect`
+([deployment-windows.md](deployment-windows.md) §4.8).
+
 ## 4. The list of directories
 
 One row of `lab.scan_directory` is one directory to search. Add one in the
@@ -837,6 +850,8 @@ the result row, writes the report.
 | `--cache-file FILE` | The header cache (§11). A cache that cannot be written is a warning in the run's line, not an error. |
 | `--report-dir DIR` | Where the reports go (§9.1). Created if missing. |
 | `--log-file FILE` | Append one line per process run, `OK` or `ERROR`. The folder of this file must exist. |
+| `--status-dir DIR` | Write `DIR/nas_search.json` when the run ends (§3.4). The folder must exist; a file that cannot be written is a warning and does not change the exit status. None with `--now` or `--dry-run`. |
+| `--status-stale-hours H` | After how many hours without a new file the task counts as stale (default 26). |
 | `--dry-run` | Write nothing to the database, the cache or a report; read no file to its end; print the text report of what would be done. |
 
 Exit status:
@@ -854,6 +869,7 @@ or stops. A group is never half written.
 
 ```
 python tools/import_nas_files.py check [--root NAME=PATH ...] [--log-file FILE]
+                                       [--status-dir DIR] [--status-stale-hours H]
 ```
 
 It searches nothing and writes nothing. It prints each directory that is not
@@ -868,7 +884,8 @@ so, when no `--root` is given. Held files do not make it fail: read them
 (§9). It also says how many groups wait for a recording whose directory is
 not in `register` mode (§6.5); that does not change the exit status.
 Schedule it and alert on it, as for `backup_lab.py --check`. Exit 0 means
-none of this; 2 is a usage or connection error.
+none of this; 2 is a usage or connection error. With `--status-dir` it leaves
+`nas_search_check.json` (§3.4).
 
 ### 10.3 `scan` and `apply`
 

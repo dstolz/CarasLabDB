@@ -498,11 +498,17 @@ other setting is PostgreSQL's default. A setting raised in `/etc`
 parameter settings".
 
 **Status files for the dashboard.** Give the backup, backup check, verifier,
-base-backup and WAL check jobs `--status-dir /var/lib/caraslabdb/status` (a
-folder that exists, writable by the accounts that run them and readable by
-the dashboard's); each writes `<task>.json` there when it ends, whatever the
-outcome ([deployment-windows.md](deployment-windows.md) §4.6). The folder
-holds no secrets.
+integrity report, NAS search, NAS search check, base-backup and WAL check
+jobs `--status-dir /var/lib/caraslabdb/status` (a folder that exists,
+writable by the accounts that run them and readable by the dashboard's);
+each writes `<task>.json` there when it ends, whatever the outcome
+([deployment-windows.md](deployment-windows.md) §4.6). The folder holds no
+secrets. `tools/task_status.py check --status-dir
+/var/lib/caraslabdb/status`, run daily from cron (with `--mail-to` and
+`--smtp`), says which job failed or did not run; what it does and does not
+see, and `--expect` for a deployment that does not run every task (the NAS
+search is optional; the dashboard server takes `--expect` too), are in
+[deployment-windows.md](deployment-windows.md) §4.8.
 
 **File verification and integrity report.** On a machine that mounts the NAS,
 as `lab_verifier` (it needs `pip install "psycopg[binary]"`):
@@ -512,13 +518,22 @@ PGHOST=dbhost PGDATABASE=lab PGUSER=lab_verifier \
     python3 /srv/CarasLabDB/tools/verify_artifacts.py --root nas-main=/mnt/nas-main
 ```
 
-and, as any login (e.g. `lab_dashboard`), `psql -X -tA -h localhost -U
-lab_dashboard -d lab -c "SELECT * FROM lab.fn_check_integrity()"`: an empty
-result is healthy. Schedule the verifier weekly and the integrity report
-daily from cron, with the password in that OS user's `~/.pgpass`, and alert
-on the verifier's non-zero exit: 1 a file missing or mismatched, 3 a file it
-could not check, 2 an error ([deployment-windows.md](deployment-windows.md)
-§4.2).
+and the integrity report, as any login in `lab_ro` (e.g. `lab_dashboard`):
+
+```bash
+PGHOST=dbhost PGDATABASE=lab PGUSER=lab_dashboard \
+    python3 /srv/CarasLabDB/tools/check_integrity.py \
+    --log-file /var/log/caraslabdb/integrity.log --status-dir /var/lib/caraslabdb/status
+```
+
+It prints each row of `lab.fn_check_integrity()` and exits 0 when none is an
+error (warnings are printed and counted), 1 when one is, and 2 on a usage,
+connection or database error
+([deployment-windows.md](deployment-windows.md) §4.3). Schedule the verifier
+weekly and the integrity report daily from cron, with the password in that OS
+user's `~/.pgpass`, and alert on either's non-zero exit; the verifier's are 1
+a file missing or mismatched, 3 a file it could not check, 2 an error
+([deployment-windows.md](deployment-windows.md) §4.2).
 
 **Searching the NAS for new files.** `tools/import_nas_files.py` registers the
 files on the NAS that the database does not know yet, in the directories the
@@ -533,8 +548,8 @@ slow search from piling up processes (the tool also takes a lock per
 directory):
 
 ```cron
-*/15 * * * * PGHOST=dbhost PGDATABASE=lab PGUSER=lab_scanner flock -n /var/lock/caraslabdb-nas-search.lock python3 /srv/CarasLabDB/tools/import_nas_files.py run --root nas-rig3=/mnt/nas-rig3 --report-dir /var/lib/caraslabdb/nas-reports --cache-file /var/lib/caraslabdb/nas-headers.json --log-file /var/log/caraslabdb/nas-search.log
-15 8 * * *   PGHOST=dbhost PGDATABASE=lab PGUSER=lab_scanner python3 /srv/CarasLabDB/tools/import_nas_files.py check --root nas-rig3=/mnt/nas-rig3 --log-file /var/log/caraslabdb/nas-check.log || echo "CarasLabDB NAS search needs attention" | mail -s "CarasLabDB NAS search" admin@example.edu
+*/15 * * * * PGHOST=dbhost PGDATABASE=lab PGUSER=lab_scanner flock -n /var/lock/caraslabdb-nas-search.lock python3 /srv/CarasLabDB/tools/import_nas_files.py run --root nas-rig3=/mnt/nas-rig3 --status-dir /var/lib/caraslabdb/status --report-dir /var/lib/caraslabdb/nas-reports --cache-file /var/lib/caraslabdb/nas-headers.json --log-file /var/log/caraslabdb/nas-search.log
+15 8 * * *   PGHOST=dbhost PGDATABASE=lab PGUSER=lab_scanner python3 /srv/CarasLabDB/tools/import_nas_files.py check --root nas-rig3=/mnt/nas-rig3 --status-dir /var/lib/caraslabdb/status --log-file /var/log/caraslabdb/nas-check.log || echo "CarasLabDB NAS search needs attention" | mail -s "CarasLabDB NAS search" admin@example.edu
 ```
 
 `run` exits 1 when a directory ended `failed` or `unreachable`, or a report
@@ -543,7 +558,7 @@ The folder of `--log-file` must exist; a `--cache-file` that cannot be written
 is only a warning. `scan` and `apply`, which resolve what `run` holds for a
 person, are run by hand, not from cron ([nas-import.md](nas-import.md)
 §10.3). [deployment-windows.md](deployment-windows.md) §4.4 describes the
-exit codes and the first run.
+exit codes, the status files and the first run.
 
 **Schema upgrades** (from launch on) follow [deployment-windows.md](deployment-windows.md) §6:
 back up, stop the clients, apply the migration as `lab_admin` with
