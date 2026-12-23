@@ -494,6 +494,19 @@ with `lab.fn_normalized_path(<given>)`, never with the text as given (the
 clients' record, move and by-path reads; a path prefix is a prefix, matched
 as given).
 
+**A prefix search and its index.** `ix_artifact_path`,
+`ix_artifact_path_lower` and `ix_scan_file_path_prefix` are
+`text_pattern_ops` indexes. `starts_with(relative_path, <prefix>)` is the
+answer of a prefix search, but the planner turns it into an index range only
+from PostgreSQL 15 on, and only for a prefix it knows when planning. Beside it
+a search therefore gives the range itself:
+`relative_path ~>=~ <prefix> AND relative_path ~<~ (<prefix> || chr(127))`.
+It drops no row, a stored path being printable ASCII (below), and it is for
+the stored column only (not `lower()` of it). A search for what lies under a
+directory, `d/`, may take `d0` as the upper bound, which holds for `lower()`
+too. The MCP server matches with an escaped `LIKE`, which has its own range on
+every version.
+
 **Names are printable ASCII, and Windows can open them.** Every path CHECK
 (`session`, `artifact`, `project_artifact`, `scan_directory`, `scan_file`)
 refuses a character outside printable ASCII (space to `~`) and the characters

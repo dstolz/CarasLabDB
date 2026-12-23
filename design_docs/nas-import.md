@@ -135,7 +135,8 @@ one (§12).
 
 Two tasks on a machine that mounts the NAS: `run` every 15 minutes, which
 searches only the directories that are due, and `check` once a day, which
-exits 1 when something is wrong. `scan` and `apply` are run by hand (§10.3).
+exits 1 when something is wrong, a failed search of the last 26 hours
+included. `scan` and `apply` are run by hand (§10.3).
 [deployment-windows.md](deployment-windows.md)
 §4.4 has the task definitions; [deployment-linux.md](deployment-linux.md)
 §5 and [deployment-synology.md](deployment-synology.md) §5 the equivalents.
@@ -148,8 +149,8 @@ on what was searched, registered and held, or what is wrong. The dashboard
 reads them, and `task_status.py check` tells somebody. `run --now` and `run
 --dry-run`, made by hand, write none; `scan` and `apply` take no
 `--status-dir`. The file of `run` is the latest wake's, so a wake that found
-nothing due replaces that of a failed search; `check` names the directories
-whose latest search failed (and fails once one is overdue, §5). A deployment
+nothing due replaces that of a failed search. The failure stays in the
+database's log, and `check` reads it there and fails (§10.2). A deployment
 that does not run the search names the tasks it does run with `--expect`
 ([deployment-windows.md](deployment-windows.md) §4.8).
 
@@ -874,6 +875,8 @@ python tools/import_nas_files.py check [--root NAME=PATH ...] [--log-file FILE]
 
 It searches nothing and writes nothing. It prints each directory that is not
 `off` with its pending and held files and its last outcome, and exits 1 when
+a search of one of them ended `failed` or `unreachable` in the last 26 hours
+(`--failed-within HOURS`; 0 switches this off), when
 a directory is overdue (§5), when two listed directories overlap, when more
 than one directory that is not `off` names the same directory in `pair_with`
 (none of them can be searched, §6.5), when a directory that is not `off` is
@@ -883,6 +886,24 @@ a storage root not given with `--root`. The last test is skipped, and says
 so, when no `--root` is given. Held files do not make it fail: read them
 (§9). It also says how many groups wait for a recording whose directory is
 not in `register` mode (§6.5); that does not change the exit status.
+
+A failed search is read from `lab.scan_run_result`, by the database's clock,
+so it is reported also when a later wake or a later search went well; a daily
+check sees each one once. One line per directory gives the latest failure,
+`failed at …` or `unreachable at …` (UTC), then `searched successfully since at
+…` or `not searched successfully since`, the number of failures when there
+were several, and the run's message. For *not searched successfully since*:
+put right what the message names (mount the share, restore the folder, give
+the login its access) and search once by hand (`run --now --directory ID`);
+for a failure searched successfully since, find out why it happened if it
+comes back. The searches counted are those of `run`, by hand (`--now`) too,
+not those of `apply`, which tells the person who runs it. What leaves no
+ended run in the log is not seen here: a usage or connection error (exit 2), a
+directory not searched because the connection was lost as it was started, a
+run that was interrupted, a report that could not be written (exit 1 of
+`run`, `nas_search.json` of that wake and `--log-file` say those; a directory
+that stays unsearched becomes overdue).
+
 Schedule it and alert on it, as for `backup_lab.py --check`. Exit 0 means
 none of this; 2 is a usage or connection error. With `--status-dir` it leaves
 `nas_search_check.json` (§3.4).

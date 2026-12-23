@@ -542,7 +542,10 @@ data. This repository has these parts (the clients and the app are elsewhere):
   (a directory `failed` or `unreachable`, a due directory not searched
   because the connection was lost on it, or a report that could not be
   written) / 2 (usage, connection, missing privilege); `check` is its
-  monitor and only reads: exit 1 when a directory is overdue, two overlap,
+  monitor and only reads: exit 1 when a directory that is not `off` had a
+  search end `failed` or `unreachable` in the last `--failed-within` hours
+  (26; 0 off; read from `lab.scan_run_result`, since the next wake replaces
+  `nas_search.json`), when a directory is overdue, two overlap,
   more than one directory that is not `off` names the same `pair_with`, a
   directory that is not `off` is paired with one of another `time_zone`, or a
   due directory's root was not given with `--root` (it also prints how many
@@ -1008,7 +1011,12 @@ records:
   Like tags it stores no derived id (no subject column: a rename would have
   to follow it); its composite FK `(artifact_id, storage_root_id,
   relative_path)` to the `UNIQUE` on `lab.artifact` keeps a memory row from
-  naming another path's artifact. `trg_scan_directory_policy` (advisory lock
+  naming another path's artifact. A prefix search over `artifact` or
+  `scan_file` paths is `starts_with` with its index range beside it, on the
+  stored column (`path ~>=~ p AND path ~<~ p || chr(127)`, exact because
+  paths are printable ASCII; under a directory, `d/` to before `d0`, which
+  the importer's `database._under` writes; the comment at `ix_artifact_path`
+  in `schema.sql`). `trg_scan_directory_policy` (advisory lock
   per storage root) allows no two directories that are not `off` on one root
   to be equal or nested -- compared with `lower()` and `starts_with`, never
   `LIKE` -- freezes root, path, layout and time zone once the directory has a
@@ -1327,9 +1335,9 @@ step). The `forms-page` job drives the forms page in
 a headless browser (`tests/check_forms_page.py`, Playwright's Chromium)
 against a PostgreSQL 16 service, and the dashboards' help links
 (`tests/check_dashboard_page.py`). The `windows` job runs the NAS importer,
-master log sync, verifier, integrity report, backup and restore, drift, forms server and forms page checks on
-Windows with the runner image's PostgreSQL (not the point-in-time recovery
-drill, nor the schema and role assertions). The clients' and the app's CI are
+master log sync, verifier, integrity report, backup and restore, drift, forms server and forms page checks and the
+point-in-time recovery drill on Windows with the runner image's PostgreSQL (not
+the schema and role assertions). The clients' and the app's CI are
 in their own repositories. There is no package.json. Practical ways to exercise the
 code:
 
@@ -1363,7 +1371,11 @@ code:
   as an account that is not root, with the PostgreSQL server programs
   installed (`initdb`, `pg_ctl`, `pg_basebackup`, `pg_verifybackup`, ...);
   it builds its own clusters on free ports and uses no `PG*` variable
-  (prints `check_pitr: OK`). The tool: `python tools/pitr_lab.py
+  (prints `check_pitr: OK`; on Windows as any account, an administrator too).
+  In `pitr_lab.py` no folder is made with mode 0700 or `tempfile.mkdtemp`
+  (on Windows, from Python 3.12.4, that drops the parent's grants), and
+  `prepare-restore` grants its account the new data directory by name
+  (`pg_ctl` runs the server without the Administrators group). The tool: `python tools/pitr_lab.py
   init-archive | archive-wal | restore-wal | base-backup | check |
   prepare-restore` (its docstring; deployment-windows.md §4.5, §5.1).
 - **Migrations and drift**: as a superuser, `python tests/check_migrations.py`

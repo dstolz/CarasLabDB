@@ -38,8 +38,8 @@ only where noted.
 > run on Linux against PostgreSQL 16. CI also runs the Python tools on Windows
 > (the `windows` job: the NAS importer, the master log sync, the verifier, the
 > integrity report, backup and restore, the drift check, the forms server and
-> its page), but not `tools\pitr_lab.py`, `web\live\server.py` or the SQL
-> assertions. Steps that only exist on Windows (the
+> its page, and the recovery drill of `tools\pitr_lab.py`), but not
+> `web\live\server.py` or the SQL assertions. Steps that only exist on Windows (the
 > installer, services, Task Scheduler, Windows Firewall, file ACLs, IIS) and
 > anything MECM does are marked *(not verified in this repository's
 > testing)*. Check those on the machine, and where this guide says **confirm
@@ -940,7 +940,9 @@ holds for a person and how to read its reports are in
 - `run` wakes every 15 minutes and searches only the directories that are
   **due** (the database decides, by each directory's own interval and hours),
   so most wakes end in a second;
-- `check` runs once a day and exits 1 when a directory is overdue, when two
+- `check` runs once a day and exits 1 when a search of a directory ended
+  `failed` or `unreachable` in the last 26 hours (`--failed-within`;
+  [nas-import.md](nas-import.md) §10.2), when a directory is overdue, when two
   listed directories overlap, when more than one directory that is not `off`
   names the same directory in `pair_with`, or when a due directory's storage
   root was not given with `--root`. A root that is not mounted here (missing
@@ -1027,9 +1029,10 @@ search of a large tree reads every file once and can take hours).
 - **Status files.** With `--status-dir`, `run` leaves `nas_search.json` and
   `check` leaves `nas_search_check.json` (stale after 26 hours), which §4.8
   and the dashboard read. `nas_search.json` is the latest wake's: the next
-  wake, 15 minutes later, replaces the file of a failed search, so a single
-  failure may not be mailed. The daily `check` names the directories whose
-  latest search failed, and fails once one is overdue. The first search of a
+  wake, 15 minutes later, replaces the file of a failed search. The daily
+  `check` reads the failed searches from the database's log, names each
+  directory that had one in the last 26 hours and whether it was searched
+  successfully since, and exits 1, so §4.8 mails it. The first search of a
   large tree writes no file until it ends, so the task can show as missing or
   stale until then. A deployment that does not run the NAS search leaves both
   tasks out with `--expect` (§3.4, §4.8).
@@ -1040,10 +1043,10 @@ search of a large tree reads every file once and can take hours).
 
 ### 4.5 Continuous archiving and base backups (point-in-time recovery)
 
-*(The `postgresql.conf` lines, the folder permissions and the tasks are not
-verified on Windows in this repository's testing. `tools\pitr_lab.py` and the
-restore drill run on Linux in CI (`tests/check_pitr.py`), which also checks
-the Windows quoting of the `archive_command` line below, as text.)*
+*(The folder permissions and the tasks are not verified on Windows in this
+repository's testing. `tools\pitr_lab.py` and the restore drill run in CI on
+Linux and on Windows (`tests/check_pitr.py`, on clusters of its own, not an
+installed service).)*
 
 The daily dump (§4.1) holds the database as it was at 02:30. What is written
 after it is only in the server's write-ahead log (WAL) until the next dump: a
@@ -1319,12 +1322,11 @@ without the NAS search, for instance:
 ```
 
 What it covers of the integrity report and the NAS search: a report with an
-error, one that did not run, a `check` that found a problem (an overdue
-directory among them) and either NAS task that stopped running. What it does
-not: the dashboard and forms servers write no status file; the warnings of
-the integrity report and the files the NAS search holds for a person fail no
-task; and one failed search that a later wake replaced is seen only in the
-database (§4.4). Watch the two servers with the proxy's health monitoring,
+error, one that did not run, a `check` that found a problem (a search that
+failed in the last day or an overdue directory among them) and either NAS
+task that stopped running. What it does not: the dashboard and forms servers
+write no status file; and the warnings of the integrity report and the files
+the NAS search holds for a person fail no task. Watch the two servers with the proxy's health monitoring,
 or open `https://<server>/` and `/forms/` as part of a weekly look; read the
 warnings in `integrity.log`, the held files and `nas-search.log` then too.
 
@@ -1422,8 +1424,9 @@ On a new server, follow §5.2.
 
 ### 5.1 Point-in-time recovery
 
-*(Run on Linux in this repository's testing, by `tests/check_pitr.py`; the
-Windows commands below are not verified.)*
+*(Run in this repository's testing on Linux and Windows, by
+`tests/check_pitr.py`, on throw-away clusters; the commands below, with their
+folders and accounts, are not verified as typed.)*
 
 A point-in-time recovery builds a **new cluster** from a base backup and the
 WAL archive (§4.5), stopped at a moment you choose, on another port; nothing
@@ -1458,7 +1461,17 @@ production with `restore_lab.py`, as in §5. Use it
    `postgresql.auto.conf`, the recovery settings, port 5433, `localhost`
    only and `archive_mode = off` (the copy never writes into the archive).
    At the target it pauses (`--target-action pause`, the default).
-2. Start it (the account needs read access to the archive folder):
+2. Start it. `pg_ctl` runs the server without the Administrators group, so
+   the account that starts it needs access by name: `prepare-restore` grants
+   the account that runs it full control of the new data directory (run both
+   as the same account), and that account needs read access to the archive
+   folder, which the permissions of §4.5 give only through Administrators
+   (on a share, IT grants the same):
+
+   ```powershell
+   icacls E:\CarasLabDB\wal-archive /grant "$(whoami):(OI)(CI)RX"
+   ```
+
 
    ```powershell
    & "C:\Program Files\PostgreSQL\16\bin\pg_ctl.exe" -D D:\CarasLabDB\pitr\lab_1405 `

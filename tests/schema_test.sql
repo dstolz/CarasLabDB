@@ -2373,6 +2373,102 @@ END;
 $$;
 ROLLBACK TO SAVEPOINT artifact_indexes;
 
+-- A path prefix is found by index on every version: starts_with stays the
+-- answer, and beside it stands the range of text_pattern_ops' own operators,
+-- path ~>=~ prefix AND path ~<~ prefix || chr(127). The range changes no
+-- answer because every stored path is printable ASCII (the path CHECKs).
+-- Rows enough that the planner takes the index by itself (no enable_* is
+-- set). The plans are generic ones, of a prefix not known when planning,
+-- which starts_with alone serves on no version (checked first). LIKE with a
+-- constant prefix, the MCP server's form, has its own range on every version.
+SAVEPOINT path_prefix;
+SET LOCAL session_replication_role = replica;     -- no parents: the plans only
+INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path, checksum)
+SELECT gen_random_uuid(), 1, 'G' || g % 400 || '/s/f' || g, repeat('a', 64)
+FROM generate_series(1, 20000) g;
+INSERT INTO lab.scan_file (scan_run_id, storage_root_id, relative_path, size_bytes, mtime_ns,
+                           status)
+SELECT 1, 1, 'G' || g % 400 || '/s/f' || g, 1, 1, 'pending' FROM generate_series(1, 20000) g;
+-- Paths with the characters a prefix may trip over, the last one (~) too.
+INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path, checksum)
+SELECT gen_random_uuid(), 1, v.p, repeat('b', 64)
+FROM (VALUES ('P%q/a'), ('Pxq/a'), ('P_q/a'), ('P q/a'), ('P~/a'), ('P~'), ('P~~~'),
+             ('P}/a'), ('Q'), ('~'), ('~~')) v(p);
+SET LOCAL session_replication_role = origin;
+ANALYZE lab.artifact;
+ANALYZE lab.scan_file;
+
+-- Whether the plan of p_sql (one parameter, $1) scans p_index with a range on
+-- the path in its index condition.
+CREATE FUNCTION pg_temp.ranged(p_sql text, p_value text, p_index text) RETURNS boolean
+LANGUAGE plpgsql AS $$
+DECLARE v_plan json; v_found boolean;
+BEGIN
+    EXECUTE 'PREPARE pg_temp_ranged(text) AS ' || p_sql;
+    EXECUTE format('EXPLAIN (FORMAT JSON) EXECUTE pg_temp_ranged(%L)', p_value) INTO v_plan;
+    DEALLOCATE pg_temp_ranged;
+    SELECT EXISTS (
+        SELECT 1 FROM jsonb_path_query(v_plan::jsonb, 'strict $.** ? (exists (@."Index Name"))') n
+        WHERE n->>'Index Name' = p_index AND n->>'Index Cond' LIKE '%relative_path%~>=~%~<~%')
+    INTO v_found;
+    RETURN v_found;
+END;
+$$;
+
+SET LOCAL plan_cache_mode = force_generic_plan;
+DO $$
+DECLARE
+    v record;
+    c_range CONSTANT text := 'starts_with(relative_path, $1) AND relative_path ~>=~ $1 '
+                             'AND relative_path ~<~ ($1 || chr(127))';
+BEGIN
+    PERFORM pg_temp.assert(NOT pg_temp.ranged(
+        'SELECT * FROM lab.artifact WHERE starts_with(relative_path, $1)', 'G3/s/',
+        'ix_artifact_path'), 'starts_with alone has no range in a generic plan');
+    FOR v IN
+        SELECT * FROM (VALUES
+            ('ix_artifact_path', 'lab.artifact WHERE '),
+            ('ix_artifact_path', 'lab.artifact WHERE storage_root_id = 1 AND '),
+            ('ix_artifact_path', 'lab.artifact_active WHERE '),
+            ('ix_artifact_path', 'lab.artifact_version WHERE storage_root_id = 1 AND '),
+            ('ix_artifact_path', 'lab.artifact_present WHERE '),
+            ('ix_scan_file_path_prefix', 'lab.scan_file WHERE '),
+            ('ix_scan_file_path_prefix', 'lab.scan_file_latest WHERE '),
+            ('ix_scan_file_path_prefix', 'lab.scan_file_latest WHERE storage_root_id = 1 AND '))
+            AS t(index_name, source)
+    LOOP
+        PERFORM pg_temp.assert(pg_temp.ranged(
+            'SELECT * FROM ' || v.source || c_range, 'G3/s/', v.index_name),
+            format('%s serves a prefix of %s', v.index_name, v.source));
+    END LOOP;
+END;
+$$;
+SET LOCAL plan_cache_mode = auto;
+SELECT pg_temp.assert(pg_temp.ranged(
+    format($q$SELECT * FROM %s WHERE relative_path LIKE 'G3/s/%%' ESCAPE '\' AND $1 = ''$q$,
+           v.source), '', v.index_name), format('%s serves LIKE over %s', v.index_name, v.source))
+FROM (VALUES ('lab.artifact_active', 'ix_artifact_path'),
+             ('lab.scan_file_latest', 'ix_scan_file_path_prefix')) v(source, index_name);
+
+-- The same rows with the range and without, for every such prefix, the empty
+-- one included (every path).
+SELECT pg_temp.assert(
+           (SELECT array_agg(relative_path ORDER BY artifact_id) FROM lab.artifact
+            WHERE starts_with(relative_path, v.p))
+           IS NOT DISTINCT FROM
+           (SELECT array_agg(relative_path ORDER BY artifact_id) FROM lab.artifact
+            WHERE starts_with(relative_path, v.p)
+              AND relative_path ~>=~ v.p AND relative_path ~<~ (v.p || chr(127))),
+           format('the range changes the answer for the prefix "%s"', v.p))
+FROM (VALUES (''), ('P'), ('P%'), ('P_'), ('P '), ('P~'), ('P~~'), ('~'), ('P}'), ('G1'),
+             ('G1/'), ('P' || chr(127)), ('P' || chr(233)), ('nothing')) v(p);
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.artifact WHERE starts_with(relative_path, v.p)
+        AND relative_path ~>=~ v.p AND relative_path ~<~ (v.p || chr(127))) = v.n,
+    format('%s paths begin with "%s"', v.n, v.p))
+FROM (VALUES ('P%', 1), ('P_', 1), ('P ', 1), ('P~', 3), ('~', 2)) v(p, n);
+ROLLBACK TO SAVEPOINT path_prefix;
+
 -- The log is append-only.
 SELECT pg_temp.expect_error('UPDATE lab.artifact_disposition SET note = ''x''', 'append-only log');
 SELECT pg_temp.expect_error('DELETE FROM lab.artifact_disposition', 'append-only log');
