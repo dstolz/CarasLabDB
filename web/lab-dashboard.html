@@ -2077,7 +2077,7 @@ try{
     bodyWeightFields, integrity, status, NOW,
     breederPairs:colony.breederPairs, litters:colony.litters, protocols:colony.protocols,
     protocolLimits:colony.protocolLimits, protocolAssignments:colony.protocolAssignments,
-    protocolUsage:colony.protocolUsage
+    protocolUsage:colony.protocolUsage, colonyEntry:'database'
   };
 })();
 </script>
@@ -3984,7 +3984,8 @@ try{
      date's distance are worked out here, from the lab's calendar date at NOW
      (America/New_York, the zone of fn_protocol_expired); they never decide
      "expired". The records are changed on the forms page (Colony) or in the
-     MATLAB app, never here. */
+     MATLAB app, never here; while they are entered in the master log
+     (colonyEntry, lab.colony_entry) the page says so in place of its links. */
   const protocolByCode = new Map(D.protocols.map(p=>[p.code,p]));
   const pairByCode = new Map(D.breederPairs.map(p=>[p.pair_code,p]));
   const assignmentsBySubject = new Map();
@@ -4038,7 +4039,8 @@ try{
   }
   const weanText = l => { if(!l.scheduled_wean_on) return '—'; const d=daysFromToday(l.scheduled_wean_on);
     return `${esc(l.scheduled_wean_on)}${d==null?'':d>0?` <span class="muted">in ${plural(d,'day','days')}</span>`:d===0?' <span class="muted">today</span>':` <span class="muted">${plural(-d,'day','days')} ago</span>`}`; };
-  function colonyEditHref(){ const f=formsLink(); if(!f) return null; const h=toolHref(f.href); return h ? h.replace(/#.*$/,'')+'#colony' : null; }
+  const colonyInLog = D.colonyEntry==='master_log';
+  function colonyEditHref(){ const f=formsLink(); if(!f||colonyInLog) return null; const h=toolHref(f.href); return h ? h.replace(/#.*$/,'')+'#colony' : null; }
   function colonyEditLink(text){ const h=colonyEditHref(); return h ? `<a class="link" href="${esc(h)}" title="Change colony records on the forms page, signed in as yourself">${esc(text||'Edit on the forms page →')}</a>` : ''; }
 
   // the forms page's litter dialog, for a pair when one is named: the record
@@ -4050,7 +4052,7 @@ try{
     const hit = text => q.every(w=>String(text).toLowerCase().includes(w));
     const history=document.getElementById('colony-history').checked;
     const edit=colonyEditLink();
-    document.getElementById('colony-edit').innerHTML=edit;
+    document.getElementById('colony-edit').innerHTML=colonyInLog?'<span class="muted">Entered in the master log until cut-over; shown here as copied from it.</span>':edit;
     const nLive=[...currentAssignment.values()].filter(r=>!(subjectCurrent.get(r.subject_id)||{}).is_endpointed).length;
     document.getElementById('colony-meta').textContent =
       `${plural(D.protocols.length,'protocol','protocols')} · ${plural(nLive,'live animal','live animals')} on a protocol · ${plural(D.breederPairs.length,'breeder pair','breeder pairs')} · ${plural(D.litters.length,'litter','litters')} · lab-wide, not filtered`;

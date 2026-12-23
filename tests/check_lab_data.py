@@ -183,7 +183,7 @@ def check_shape(data, source):
     def bad(msg):
         fail("[%s] %s" % (source, msg))
 
-    expected = set(ARRAYS) | {"NOW", "integrity", "status", "links"}
+    expected = set(ARRAYS) | {"NOW", "integrity", "status", "links", "colonyEntry"}
     if set(data) != expected:
         bad("keys differ: missing %s, extra %s"
             % (sorted(expected - set(data)), sorted(set(data) - expected)))
@@ -417,6 +417,9 @@ def check_shape(data, source):
             bad("assignment %s attributes is %r, not the JSON text of an object"
                 % (r["assignment_id"], r["attributes"]))
 
+    if data["colonyEntry"] not in ("database", "master_log"):
+        bad("colonyEntry is %r" % (data["colonyEntry"],))
+
     check_status(data["status"], bad)
     links = data["links"]
     if not isinstance(links, list):
@@ -592,6 +595,7 @@ BEGIN
     -- litter; a protocol that has expired and one in force, with an approved
     -- number; the subject assigned to the first, moved to the second, and a
     -- wrong third assignment withdrawn
+    UPDATE lab.colony_entry SET entered_in = 'master_log';
     INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, arrived_on, retired_on, notes)
         VALUES ('CLD-PAIR', '%(subject)s', '2019-01-02', '2020-02-03', 'check_lab_data pair');
     INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on, n_pups,
@@ -935,7 +939,9 @@ def check_fixture(data, integrity_counts, stored_badges):
     if [x["href"] for x in data["links"]] != ["forms/", "https://example.edu/wiki"]:
         bad("the links came back as %r" % data["links"])
 
-    # the colony, as stored
+    # the colony, as stored (and, from the fixture, entered in the master log)
+    if data["colonyEntry"] != "master_log":
+        bad("the fixture's lab.colony_entry came back as %r" % (data["colonyEntry"],))
     pairs = [(r["pair_code"], r["dam_subject_id"], r["sire_subject_id"], r["arrived_on"],
               r["retired_on"], r["notes"]) for r in data["breederPairs"] if r["pair_code"] == "CLD-PAIR"]
     if pairs != [("CLD-PAIR", FX_SUBJECT, None, "2019-01-02", "2020-02-03", "check_lab_data pair")]:
