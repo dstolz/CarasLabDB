@@ -1315,9 +1315,9 @@ logins), runs the MCP server's pytest suite (a skipped test fails the
 step). The `forms-page` job drives the forms page in
 a headless browser (`tests/check_forms_page.py`, Playwright's Chromium)
 against a PostgreSQL 16 service. The `windows` job runs the NAS importer,
-master log sync, verifier, integrity report, backup and restore, drift, forms server and forms page checks on
-Windows with the runner image's PostgreSQL (not the point-in-time recovery
-drill, nor the schema and role assertions). The clients' and the app's CI are
+master log sync, verifier, integrity report, backup and restore, drift, forms server and forms page checks and the
+point-in-time recovery drill on Windows with the runner image's PostgreSQL (not
+the schema and role assertions). The clients' and the app's CI are
 in their own repositories. There is no package.json. Practical ways to exercise the
 code:
 
@@ -1351,7 +1351,11 @@ code:
   as an account that is not root, with the PostgreSQL server programs
   installed (`initdb`, `pg_ctl`, `pg_basebackup`, `pg_verifybackup`, ...);
   it builds its own clusters on free ports and uses no `PG*` variable
-  (prints `check_pitr: OK`). The tool: `python tools/pitr_lab.py
+  (prints `check_pitr: OK`; on Windows as any account, an administrator too).
+  In `pitr_lab.py` no folder is made with mode 0700 or `tempfile.mkdtemp`
+  (on Windows, from Python 3.12.4, that drops the parent's grants), and
+  `prepare-restore` grants its account the new data directory by name
+  (`pg_ctl` runs the server without the Administrators group). The tool: `python tools/pitr_lab.py
   init-archive | archive-wal | restore-wal | base-backup | check |
   prepare-restore` (its docstring; deployment-windows.md §4.5, §5.1).
 - **Migrations and drift**: as a superuser, `python tests/check_migrations.py`

@@ -4,8 +4,8 @@
 # and restore, NAS importer, forms server and MCP server checks against every supported
 # PostgreSQL major version (job `tests`, which also runs the point-in-time
 # recovery drill once); the forms page in a headless browser (`forms-page`);
-# and the server's Python tools and the forms page on Windows, the production
-# platform (`windows`). The clients (MATLAB, Python, R) and the app are in
+# and the server's Python tools, the recovery drill and the forms page on
+# Windows, the production platform (`windows`). The clients (MATLAB, Python, R) and the app are in
 # CarasLabDB-client and CarasLabDB-app, with their own tests.
 
 name: tests
@@ -326,7 +326,8 @@ jobs:
   # password, which the sign-in checks need), with the image's public default
   # password of postgres. The checkout keeps Git's Windows default (CR LF), as
   # a clone on the lab's server does. The point-in-time recovery drill
-  # (tests/check_pitr.py) is not run here: it has run on Linux only.
+  # (tests/check_pitr.py) uses that PostgreSQL's programs only: it builds
+  # clusters of its own on free ports.
   windows:
     name: Windows (server tools and forms page)
     runs-on: windows-latest
@@ -420,6 +421,13 @@ jobs:
       - name: Schema drift check, end to end
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python tests/check_schema_drift.py
+
+      # The runner's account is an administrator: pg_ctl and initdb drop that
+      # group for the server, as on the lab's server.
+      - name: Point-in-time recovery drill
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 15
+        run: python tests/check_pitr.py --pg-bin "$PGBIN"
 
       - name: Forms server, end to end
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
