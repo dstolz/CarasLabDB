@@ -5996,6 +5996,245 @@ SELECT pg_temp.assert(
 SELECT lab.fn_require_read_committed();
 
 -- ---------------------------------------------------------------------------
+-- Where the colony is entered (lab.colony_entry): the switch of the transition
+-- ---------------------------------------------------------------------------
+-- A fresh install is open. The one row can take one of two values; it cannot
+-- be doubled, removed or truncated, by the owner either.
+SELECT pg_temp.assert(
+    (SELECT array_agg(entered_in) FROM lab.colony_entry) = ARRAY['database'],
+    'a fresh install takes colony records in the database');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.colony_entry (entered_in) VALUES ('database')$q$,
+    'colony_entry_pkey');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.colony_entry (only_row) VALUES (false)$q$,
+    'colony_entry_only_row_check');
+SELECT pg_temp.expect_error($q$UPDATE lab.colony_entry SET entered_in = 'both'$q$,
+    'colony_entry_entered_in_ck');
+SELECT pg_temp.expect_error($q$UPDATE lab.colony_entry SET entered_in = NULL$q$, 'null value');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.colony_entry$q$, 'DELETE on lab.colony_entry is not allowed');
+SELECT pg_temp.expect_error($q$TRUNCATE lab.colony_entry$q$, 'TRUNCATE on lab.colony_entry is not allowed');
+
+-- One definition: one function has the refusal's SQLSTATE and its beginning,
+-- and every trigger that holds a colony fact is that of the guard.
+SELECT pg_temp.assert(
+    (SELECT string_agg(proname, ',') FROM pg_proc WHERE pronamespace = 'lab'::regnamespace
+        AND prosrc LIKE '%CLB11%') = 'fn_require_colony_entry'
+    AND (SELECT string_agg(proname, ',') FROM pg_proc WHERE pronamespace = 'lab'::regnamespace
+        AND prosrc LIKE '%colony records are entered in%') = 'fn_require_colony_entry',
+    'only lab.fn_require_colony_entry raises CLB11 and says that the colony is entered elsewhere');
+SELECT pg_temp.assert(
+    (SELECT array_agg(c.relname::text ORDER BY c.relname) FROM pg_trigger t
+     JOIN pg_class c ON c.oid = t.tgrelid
+     WHERE t.tgfoid = 'lab.fn_colony_entry_guard()'::regprocedure)
+    = ARRAY['birth_event', 'breeder_pair', 'endpoint_event', 'event', 'litter', 'protocol',
+            'protocol_assignment', 'protocol_assignment_withdrawal', 'retraction', 'subject',
+            'variable_value'],
+    'the tables with colony facts are guarded, and no other');
+
+-- Run p_sql in a subtransaction that is always undone: 'ok', or its SQLSTATE
+-- and message.
+CREATE FUNCTION pg_temp.attempt(p_sql text) RETURNS text
+LANGUAGE plpgsql AS $$
+BEGIN
+    BEGIN
+        EXECUTE p_sql;
+        RAISE EXCEPTION USING ERRCODE = 'ZZ001', MESSAGE = 'undone';
+    EXCEPTION
+        WHEN SQLSTATE 'ZZ001' THEN RETURN 'ok';
+        WHEN OTHERS THEN RETURN SQLSTATE || ' ' || SQLERRM;
+    END;
+END;
+$$;
+
+INSERT INTO lab.project (project_id, name) VALUES
+    ('c0100000-0000-0000-0000-0000000000b1', 'colony entry'),
+    ('c0100000-0000-0000-0000-0000000000b2', 'colony entry, another');
+INSERT INTO lab.subject (subject_id, project_id, species_code) VALUES
+    ('CE-DAM',  'c0100000-0000-0000-0000-0000000000b1', 'meriones_unguiculatus'),
+    ('CE-SIRE', 'c0100000-0000-0000-0000-0000000000b1', 'meriones_unguiculatus'),
+    ('CE-1',    'c0100000-0000-0000-0000-0000000000b1', 'meriones_unguiculatus');
+INSERT INTO lab.protocol (code) VALUES ('CE-P1'), ('CE-P2');
+INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, sire_subject_id)
+VALUES ('CE-PAIR', 'CE-DAM', 'CE-SIRE');
+INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on)
+VALUES ('CE-LITTER', 'CE-PAIR', 1, '2026-05-01');
+SELECT lab.fn_assign_protocol('CE-1', 'CE-P1') AS ce_pa \gset
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at) VALUES
+    ('c0100000-0000-0000-0000-0000000000e1', 'birth',     'CE-1',    '2026-05-01 12:00-04'),
+    ('c0100000-0000-0000-0000-0000000000e2', 'endpoint',  'CE-1',    '2026-11-01 12:00-04'),
+    ('c0100000-0000-0000-0000-0000000000e3', 'husbandry', 'CE-1',    '2026-10-01 12:00-04'),
+    ('c0100000-0000-0000-0000-0000000000e4', 'birth',     'CE-DAM',  '2025-05-01 12:00-04'),
+    ('c0100000-0000-0000-0000-0000000000e5', 'endpoint',  'CE-SIRE', '2026-11-01 12:00-04');
+INSERT INTO lab.birth_event (event_id, litter_id) VALUES ('c0100000-0000-0000-0000-0000000000e1', 'CE-LITTER');
+INSERT INTO lab.endpoint_event (event_id) VALUES ('c0100000-0000-0000-0000-0000000000e2');
+INSERT INTO lab.husbandry_event (event_id, measure, weight_g)
+VALUES ('c0100000-0000-0000-0000-0000000000e3', 'weight', 70);
+SELECT lab.fn_set_variable('subject', 'CE-1', v.name, p_text => 'x')
+FROM unnest(ARRAY['marking', 'lab member', 'slide box', 'housed with which non-littermates',
+                  'favourite food']) AS v(name) \g /dev/null
+SELECT lab.fn_set_variable('project', 'c0100000-0000-0000-0000-0000000000b1', 'data log number',
+                           p_text => '12') \g /dev/null
+
+-- What is held while the master log has the colony, and what the refusal says.
+CREATE TEMP TABLE ce_held (stmt text, what text);
+INSERT INTO ce_held VALUES
+    ($q$INSERT INTO lab.breeder_pair (pair_code) VALUES ('CE-NEW')$q$, 'breeder pair CE-NEW was not added'),
+    ($q$UPDATE lab.breeder_pair SET notes = 'x' WHERE pair_code = 'CE-PAIR'$q$, 'breeder pair CE-PAIR was not changed'),
+    ($q$INSERT INTO lab.litter (litter_id) VALUES ('CE-NEW')$q$, 'litter CE-NEW was not added'),
+    ($q$UPDATE lab.litter SET n_pups = 4 WHERE litter_id = 'CE-LITTER'$q$, 'litter CE-LITTER was not changed'),
+    ($q$INSERT INTO lab.protocol (code) VALUES ('CE-NEW')$q$, 'protocol CE-NEW was not added'),
+    ($q$UPDATE lab.protocol SET title = 'x' WHERE code = 'CE-P1'$q$, 'protocol CE-P1 was not changed'),
+    ($q$SELECT lab.fn_assign_protocol('CE-1', 'CE-P2')$q$, 'subject CE-1 was not put on protocol CE-P2'),
+    ($q$INSERT INTO lab.protocol_assignment (subject_id, protocol_code) VALUES ('CE-DAM', 'CE-P2')$q$,
+        'subject CE-DAM was not put on protocol CE-P2'),
+    (format('SELECT lab.fn_withdraw_protocol_assignment(%s, %L)', :ce_pa, 'wrong animal'),
+        format('protocol assignment %s was not withdrawn', :ce_pa)),
+    ($q$INSERT INTO lab.subject (subject_id, project_id) VALUES ('CE-NEW', 'c0100000-0000-0000-0000-0000000000b1')$q$,
+        'subject CE-NEW was not added'),
+    ($q$SELECT * FROM lab.fn_add_litter_pups('CE-LITTER', '[{"subject_id": "CE-PUP"}]',
+        'c0100000-0000-0000-0000-0000000000b1')$q$, 'subject CE-PUP was not added'),
+    ($q$UPDATE lab.subject SET project_id = 'c0100000-0000-0000-0000-0000000000b2' WHERE subject_id = 'CE-1'$q$,
+        'project_id of subject CE-1 was not changed'),
+    ($q$UPDATE lab.subject SET sex = 'F' WHERE subject_id = 'CE-1'$q$, 'sex of subject CE-1 was not changed'),
+    ($q$UPDATE lab.subject SET date_of_birth = '2026-05-02' WHERE subject_id = 'CE-1'$q$,
+        'date_of_birth of subject CE-1 was not changed'),
+    ($q$UPDATE lab.subject SET strain = 'x', notes = 'x', sex = 'M' WHERE subject_id = 'CE-1'$q$,
+        'sex, notes of subject CE-1 was not changed'),
+    ($q$INSERT INTO lab.event (event_type, subject_id, occurred_at) VALUES ('birth', 'CE-SIRE', now())$q$,
+        'the birth of subject CE-SIRE was not added'),
+    ($q$INSERT INTO lab.event (event_type, subject_id, occurred_at) VALUES ('endpoint', 'CE-DAM', now())$q$,
+        'the endpoint of subject CE-DAM was not added'),
+    ($q$INSERT INTO lab.birth_event (event_id) VALUES ('c0100000-0000-0000-0000-0000000000e4')$q$,
+        'the details of birth event c0100000-0000-0000-0000-0000000000e4 were not added'),
+    ($q$INSERT INTO lab.endpoint_event (event_id) VALUES ('c0100000-0000-0000-0000-0000000000e5')$q$,
+        'the details of endpoint event c0100000-0000-0000-0000-0000000000e5 were not added'),
+    ($q$SELECT lab.fn_supersede_event('c0100000-0000-0000-0000-0000000000e1', '{"notes": "x"}', '{}')$q$,
+        'the birth of subject CE-1 was not corrected'),
+    ($q$SELECT lab.fn_supersede_event('c0100000-0000-0000-0000-0000000000e2', '{}', '{"method": "x"}')$q$,
+        'the endpoint of subject CE-1 was not corrected'),
+    ($q$SELECT lab.fn_retract('event', 'c0100000-0000-0000-0000-0000000000e1', 'x')$q$,
+        'the birth of subject CE-1 was not withdrawn'),
+    ($q$SELECT lab.fn_retract('event', 'c0100000-0000-0000-0000-0000000000e2', 'x')$q$,
+        'the endpoint of subject CE-1 was not withdrawn'),
+    ($q$SELECT lab.fn_set_variable('subject', 'CE-1', ' Marking', p_text => 'Left')$q$,
+        'marking of subject CE-1 was not set'),
+    ($q$SELECT lab.fn_unset_variable('subject', 'CE-1', 'marking')$q$, 'marking of subject CE-1 was not cleared'),
+    ($q$SELECT lab.fn_set_variable('subject', 'CE-1', 'lab member', p_text => 'y')$q$,
+        'lab member of subject CE-1 was not set'),
+    ($q$SELECT lab.fn_set_variable('subject', 'CE-1', 'slide box', p_text => 'y')$q$,
+        'slide box of subject CE-1 was not set'),
+    ($q$SELECT lab.fn_set_variable('subject', 'CE-1', 'housed with which non-littermates', p_text => 'y')$q$,
+        'housed with which non-littermates of subject CE-1 was not set'),
+    ($q$SELECT lab.fn_set_variable('project', 'c0100000-0000-0000-0000-0000000000b1', 'data log number', p_text => '13')$q$,
+        'data log number of project c0100000-0000-0000-0000-0000000000b1 was not set');
+-- What is not: other work goes on.
+CREATE TEMP TABLE ce_open (stmt text);
+INSERT INTO ce_open VALUES
+    ($q$INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n) VALUES ('CE-P1', 'meriones_unguiculatus', 9)$q$),
+    ($q$INSERT INTO lab.project (name) VALUES ('colony entry, new')$q$),
+    ($q$UPDATE lab.project SET notes = 'x' WHERE name = 'colony entry'$q$),
+    ($q$INSERT INTO lab.person (full_name) VALUES ('Colony Entry')$q$),
+    ($q$INSERT INTO lab.probe (description) VALUES ('colony entry')$q$),
+    ($q$UPDATE lab.subject SET strain = 'x', genotype = 'x', source = 'x', species_code = NULL WHERE subject_id = 'CE-1'$q$),
+    ($q$UPDATE lab.subject SET notes = notes, sex = sex, strain = 'x' WHERE subject_id = 'CE-1'$q$),
+    ($q$UPDATE lab.litter SET n_pups = n_pups WHERE litter_id = 'CE-LITTER'$q$),
+    ($q$INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path)
+        SELECT 'CE-1', 's1', root_id, 'CE-1/s1' FROM lab.storage_root WHERE name = 'nas-test'$q$),
+    ($q$SELECT lab.fn_supersede_event('c0100000-0000-0000-0000-0000000000e3', '{"notes": "x"}', '{}')$q$),
+    ($q$SELECT lab.fn_retract('event', 'c0100000-0000-0000-0000-0000000000e3', 'x')$q$),
+    ($q$SELECT lab.fn_set_variable('subject', 'CE-1', 'favourite food', p_text => 'seeds')$q$),
+    ($q$SELECT lab.fn_set_variable('subject', 'CE-1', 'baseline weight', 71.5)$q$),
+    ($q$SELECT lab.fn_set_variable('event', 'c0100000-0000-0000-0000-0000000000e3', 'scale', p_text => 'A')$q$),
+    ($q$SELECT lab.fn_tag('subject', 'CE-1', 'topic:colony_entry')$q$),
+    ($q$SELECT lab.fn_tag('event', 'c0100000-0000-0000-0000-0000000000e1', 'topic:colony_entry')$q$);
+INSERT INTO ce_open
+SELECT format('INSERT INTO lab.event (event_type, subject_id, occurred_at) VALUES (%L, %L, now())', t.code, 'CE-1')
+FROM lab.event_type t WHERE t.code NOT IN ('birth', 'endpoint');
+
+-- Three logins: a member's rights, the same with the sync's role, and a
+-- database that has no role lab_log_sync at all (schema.sql without
+-- grants.sql): one that this server has is set aside until the rollback.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'lab_log_sync') THEN
+        ALTER ROLE lab_log_sync RENAME TO ce_log_sync_set_aside;
+    END IF;
+END;
+$$;
+CREATE ROLE ce_writers;
+GRANT USAGE ON SCHEMA lab TO ce_writers;
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA lab TO ce_writers;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA lab TO ce_writers;
+CREATE ROLE ce_member LOGIN IN ROLE ce_writers;
+CREATE ROLE ce_sync LOGIN IN ROLE ce_writers;
+CREATE ROLE ce_owner_like LOGIN;
+DO $$
+BEGIN
+    EXECUTE format('GRANT %I TO ce_owner_like', (SELECT relowner::regrole::text FROM pg_class
+                                                 WHERE oid = 'lab.colony_entry'::regclass));
+END;
+$$;
+GRANT SELECT ON ce_held, ce_open TO PUBLIC;
+-- As p_login: every statement of both lists that does not end as it should,
+-- one line each; p_refused says whether what is held is refused.
+CREATE FUNCTION pg_temp.ce_wrong(p_refused boolean) RETURNS text
+LANGUAGE sql AS $$
+    SELECT string_agg(x.stmt || ' -> ' || x.got, E'\n')
+    FROM (SELECT h.stmt, pg_temp.attempt(h.stmt) AS got,
+                 CASE WHEN p_refused THEN 'CLB11 colony records are entered in the master log until cut-over: '
+                                          || h.what ELSE 'ok' END AS want
+          FROM ce_held h
+          UNION ALL SELECT o.stmt, pg_temp.attempt(o.stmt), 'ok' FROM ce_open o) x
+    WHERE x.got IS DISTINCT FROM x.want
+$$;
+CREATE TEMP TABLE ce_wrong (state text, login text, wrong text);
+GRANT INSERT, SELECT ON ce_wrong TO PUBLIC;
+
+-- 'database', without the role: open to a member.
+SET SESSION AUTHORIZATION ce_member;
+INSERT INTO ce_wrong SELECT 'database, no role', session_user, pg_temp.ce_wrong(false);
+RESET SESSION AUTHORIZATION;
+-- 'master_log', without the role: a member is refused with the reason, not
+-- with "role does not exist"; the owner and a role with its privileges write.
+UPDATE lab.colony_entry SET entered_in = 'master_log';
+INSERT INTO ce_wrong SELECT 'master_log, no role', session_user, pg_temp.ce_wrong(false);
+SET SESSION AUTHORIZATION ce_owner_like;
+INSERT INTO ce_wrong SELECT 'master_log, no role', session_user, pg_temp.ce_wrong(false);
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION ce_member;
+INSERT INTO ce_wrong SELECT 'master_log, no role', session_user, pg_temp.ce_wrong(true);
+RESET SESSION AUTHORIZATION;
+-- With the role: its member writes, a member of nothing but the same rights
+-- does not.
+CREATE ROLE lab_log_sync NOLOGIN;
+GRANT lab_log_sync TO ce_sync;
+SET SESSION AUTHORIZATION ce_member;
+INSERT INTO ce_wrong SELECT 'master_log', session_user, pg_temp.ce_wrong(true);
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION ce_sync;
+INSERT INTO ce_wrong SELECT 'master_log', session_user, pg_temp.ce_wrong(false);
+-- By the login, not by a role taken on: the same rights under another name.
+SET ROLE ce_writers;
+INSERT INTO ce_wrong SELECT 'master_log, SET ROLE', session_user, pg_temp.ce_wrong(false);
+RESET ROLE;
+RESET SESSION AUTHORIZATION;
+UPDATE lab.colony_entry SET entered_in = 'database';
+SET SESSION AUTHORIZATION ce_member;
+INSERT INTO ce_wrong SELECT 'database again', session_user, pg_temp.ce_wrong(false);
+RESET SESSION AUTHORIZATION;
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM ce_wrong) = 8
+    AND NOT EXISTS (SELECT 1 FROM ce_wrong WHERE wrong IS NOT NULL),
+    'colony facts are held while the master log has them, and nothing else: '
+    || coalesce((SELECT string_agg(state || ', ' || login || E':\n' || wrong, E'\n') FROM ce_wrong), ''));
+-- Who changed the switch, from what to what.
+SELECT pg_temp.assert(
+    (SELECT string_agg(concat_ws('>', h.old_row ->> 'entered_in', h.new_row ->> 'entered_in'), ' '
+                       ORDER BY h.history_id)
+     FROM lab.row_history h WHERE h.table_name = 'colony_entry' AND h.changed_by = session_user
+       AND h.changed_at IS NOT NULL) = 'database>master_log master_log>database',
+    'every change of the switch is in lab.row_history');
+
+-- ---------------------------------------------------------------------------
 -- Client metadata probes
 -- ---------------------------------------------------------------------------
 -- A client's database driver (MATLAB's Database Toolbox) learns a result's column types by first sending a
