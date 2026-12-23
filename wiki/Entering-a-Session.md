@@ -1,6 +1,8 @@
 # Entering a session
 
-On **Enter data** you fill in one form for one session of one animal.
+On **Enter data** you fill in one form for one session of one animal. **Help**
+at the top of the page (`F1`) opens the page of this wiki for what is on the
+screen.
 
 ## Choose the subject
 

@@ -78,7 +78,13 @@ data. This repository has these parts (the clients and the app are elsewhere):
   backend/API calls — it does not talk to the live Postgres database. Its one
   network dependency is Chart.js from a CDN; without it the page shows a
   notice in place of the charts and everything else works. Keep it that way:
-  no backend, no other external resources. Timestamps are shown in the
+  no backend, no other external resources. **Help**: the header's link (the
+  tab or page shown), the links in headings and dialogs, and F1 lead to the
+  lab's wiki (`window.LabHelp`, a `<script>` of its own before the data, one
+  table of topics held equal to `wiki/help-topics.json` by
+  `tests/check_wiki.py`; a link is not a resource the page loads; the live
+  server states another base as `help_url`, `--help-url`, "" for none). A new
+  tab, page or dialog gets a topic. Timestamps are shown in the
   viewer's time zone (`fmtDate` / `fmtDateTime` / `localDay`).
   **The Overview** leads with what a person acts on: *Needs attention* (`a`;
   lab-wide), the projects, *Lab web tools*, *Recently active*, *System
@@ -317,7 +323,12 @@ data. This repository has these parts (the clients and the app are elsewhere):
   under `/forms/` by the proxy), and keeps every entry in an IndexedDB outbox
   until the server confirms it; replays are idempotent by the client-minted
   event id. Shortcuts: Ctrl+S, Ctrl+K, Ctrl+E, Alt+P, Alt+1..4, Ctrl+O,
-  Ctrl+?. **Offline** (`forms.md` §7, §8): `forms-sw.js`, a service worker,
+  Ctrl+?, F1. **Help** (`forms.md` §2; the "help" section of `forms.js`): every
+  view and dialog has a link to the lab's wiki and F1 opens it. `HELP_TOPICS`
+  is the one table of addresses, held equal to `wiki/help-topics.json` by
+  `tests/check_wiki.py`; the base is `--help-url` (https or relative; "" hides
+  all), told by `api/session`. A new dialog or view gets a topic (`openDialog`'s
+  second argument; without one it takes the view's). **Offline** (`forms.md` §7, §8): `forms-sw.js`, a service worker,
   keeps only `forms.html` / `forms.js` / `forms.css` (hashes written into it
   by the server, a cache per version), never an `api/` answer; every JSON
   answer states the cookie's session (`X-CarasLab-Session-Login` /
@@ -565,7 +576,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   page, since its text is its anchor. Rules a change must keep: **a change to a
   page, a label, a shortcut or a message is made in `wiki/` in the same
   change** (`tests/check_wiki.py`, no database: every link, anchor and topic
-  resolves, no page is outside the sidebar, and every bold or italic phrase is
+  resolves, no page is outside the sidebar, the web pages' tables of help topics
+  say what `help-topics.json` says, and every bold or italic phrase is
   a label of the pages' own source, listed in its `LABELS` with the file and
   the text that proves it, or plain emphasis listed in `PLAIN`); nothing
   planned or future; examples are gerbils with ids like `SUBJ-ID-0123`; no

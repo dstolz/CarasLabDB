@@ -317,6 +317,11 @@ PGHOST=localhost PGDATABASE=lab PGUSER=lab_dashboard python3 web/live/server.py 
 # then open http://127.0.0.1:8778/
 ```
 
+The pages' Help links go to the lab's wiki on GitHub; `--help-url URL` (`https://`
+or a relative path) names a copy of its pages, and `--help-url ""` leaves them
+out on a network without internet access (the forms server takes the same
+option).
+
 **Run it as a systemd service** *(not verified in this repository's
 testing)*. Keep the password out of the unit: put it in a password file
 readable only by the service user, e.g. `/etc/caraslabdb/pgpass` owned by

@@ -20,6 +20,10 @@ left by its buttons or `Esc`.
 | `Alt+1` `Alt+2` `Alt+3` `Alt+4` | Enter data, Templates, Unsent, Colony |
 | `↑` `↓` `Enter` | Choose in a list |
 | `Esc` | Close a dialog or the search results |
+| `F1` | Help on this wiki for what is on the screen, or for the dialog that is open |
+
+Every view and dialog also has a **Help** link; the header's opens the help of
+the view shown. F1 and the links open a new tab.
 
 ## Dashboard shortcuts
 
@@ -41,3 +45,4 @@ left by its buttons or `Esc`.
 | `c` | Copy a link to the open record |
 | `t` | Dark or light |
 | `Esc` | Close the dialog |
+| `F1` | Help on this wiki for the tab, page or dialog shown |

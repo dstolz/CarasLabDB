@@ -79,6 +79,7 @@ NOT_TOPICS = (".js", ".css", ".html", ".json")
 # than the phrase where the phrase alone would be found anywhere.
 LABELS = [
     # the forms page: header, tabs, sign-in, Unsent
+    ("Help", FORMS_HTML, 'title="Help on the lab\'s wiki for what is on this page (F1)" hidden>Help<'),
     ("Sign in", FORMS_HTML, '<button type="submit" class="primary">Sign in</button>'),
     ("Sign out", FORMS_HTML, 'id="btn-logout" class="ghost" hidden>Sign out<'),
     ("Enter data", FORMS_HTML, 'title="Alt+1">Enter data<'),
@@ -303,6 +304,7 @@ KEYS = {
     "Ctrl+E": (FORMS_JS, 'ctrl && (e.key === "e"'),
     "Ctrl+O": (FORMS_JS, 'ctrl && !e.altKey && (e.key === "o"'),
     "Ctrl+?": (FORMS_JS, 'ctrl && (e.key === "?"'),
+    "F1": (FORMS_JS, 'e.key === "F1"'),
     "Alt+P": (FORMS_JS, 'e.altKey && !ctrl && (e.code === "KeyP"'),
     "Alt+1": (FORMS_JS, 'Object.keys(VIEWS)[Number(digit) - 1]'),
     "Alt+2": (FORMS_JS, 'Object.keys(VIEWS)[Number(digit) - 1]'),

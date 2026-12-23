@@ -285,6 +285,7 @@ same ones `psql` uses — so there is nothing app-specific to configure:
 | `--status-dir DIR` | The folder the scheduled tools write their status files to (see *System status*). Without it the panel says the folder is not configured. |
 | `--expect TASK ...` | The tasks this deployment runs; the panel lists these whether their files are there or not. Repeatable. Default: every task. |
 | `--forms-url URL` | The data-entry forms page, relative to the dashboard or an `http(s)` address. Default `forms/`, where the deployment guide's reverse proxy serves it beside the dashboard; an empty value leaves the link out. |
+| `--help-url URL` | Where the page's Help links lead: a copy of the lab's wiki, as an `https://` address or a relative path. Default: the wiki on GitHub; an empty value leaves every help link out. |
 | `--link LABEL=URL` | Another lab web tool to link from the Overview (repeatable). |
 
 Only a relative path or an `http(s)` address is accepted as a link
