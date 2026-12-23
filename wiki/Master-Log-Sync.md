@@ -16,7 +16,10 @@ What it copies, column by column, the lists of viruses and rigs among it, is in
 2. Make the Sheet ready: [§2](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/master-log-sync.md#2-what-the-sheet-must-look-like).
    The id columns must be typed values, not formulas.
 3. Set up the access and the login: [§3](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/master-log-sync.md#3-setting-it-up).
-4. Run it on a restored copy of the database first:
+4. Run `check` by hand: it writes nothing, and when it cannot read the Sheet it
+   says what is wrong and what to do:
+   [§3.6](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/master-log-sync.md#36-first-connection).
+5. Run it on a restored copy of the database first:
    [§3.3](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/master-log-sync.md#33-the-first-run).
 
 ## Reading a report
@@ -35,7 +38,7 @@ stopped it. Meanings: [§4](https://github.com/dstolz/CarasLabDB/blob/master/des
 of difference is treated: [§5](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/master-log-sync.md#5-what-a-sync-does-with-a-difference).
 
 The snapshots and reports hold people's names and every note of the log. They
-stay on the server.
+stay on the server. Snapshots not read for 90 days are removed by the tool.
 
 ## The cut-over
 

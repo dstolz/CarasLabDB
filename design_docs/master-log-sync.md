@@ -177,6 +177,9 @@ python tools/sync_master_log.py check --credentials KEY.json --spreadsheet-id ID
     --snapshot-dir SNAPSHOTS --report-dir REPORTS
 ```
 
+The very first read of the Sheet tries the access too: §3.6 says what each
+failure means.
+
 `check` writes nothing to the database, and any login that can read will do. It
 works before the switch is set too, and its report says which state it found.
 Read its report (§4), correct the cells it names, then run `sync` with the same
@@ -252,13 +255,73 @@ status file.
 
 | Folder | What | Holds |
 |---|---|---|
-| `--snapshot-dir` | one file per run: exactly what Google answered, with the time it was read (about 4 MB for the lab's log) | **people's names and every note of the log** |
+| `--snapshot-dir` | what Google answered, byte for byte, with the time it was read (about 3.5 MB a file for the lab's log); one file for each answer that differs from the one before | **people's names and every note of the log** |
 | `--report-dir` | a CSV and a text file per run | names and notes, where something is said about them |
 | `--log-file` | one line per run: the counts and the snapshot's SHA-256; why a run stopped (which names ids and cells) | ids |
 
-Keep these on the server only. Nothing deletes them; after the cut-over keep the
-last snapshot and its reports and remove the others. A saved snapshot runs the
-tool again: `--from-snapshot FILE` with any of the three commands.
+Keep these on the server only. A saved snapshot runs the tool again:
+`--from-snapshot FILE` with any of the three commands.
+
+**One copy of an answer.** The answer is saved before it is judged. When it is
+byte for byte the newest snapshot's, no second copy is saved: the run is made
+from that file, is judged as read now, and its report and log line say which
+read it equals. The Sheet computes its *Current Age* columns from today's date,
+so its answer changes from one day to the next: expect about one file for each
+day, and one for more than one run of a day only when the Sheet was edited in
+between.
+
+**Old snapshots are removed.** After a read of the live Sheet, `check`, `sync`
+and `verify` remove the snapshots whose answer was not read for
+`--keep-snapshots` days (default 90; 0 keeps everything). Ninety days is long
+enough to trace a difference someone notices weeks later, and about 300 MB at
+one file a day; the record of each value (tab, row, column and the text) stays
+in the database whatever is removed. Never removed: the newest snapshot, the
+one the run used, and any that a report of `--report-dir` written within those
+days names. The age is the file's modification time, which a read of the same
+answer renews. A file that cannot be removed, or a report that cannot be read
+(then nothing is removed), is said on the screen and in the log file (`NOTE old
+snapshots: ...`) and changes no exit status. A copy of the folder that lost the
+modification times counts from the copy.
+
+The reports and the log are not removed by the tool. After the cut-over keep the
+last snapshot and its reports and remove the others, by hand: once the task is
+gone nothing prunes them.
+
+### 3.6 First connection
+
+With the account made (§3.1) and the Sheet shared with it, run `check` by hand
+in a terminal, as in §3.3. It writes nothing to the database. When it cannot
+read the Sheet it says one sentence, what is wrong and what to do, and exits 2.
+The sentence is chosen by what Google answers (the status, the error and its
+reason, and the time of the answer against this computer's clock) or by the kind
+of network error; what fits none is given as answered, with no cause guessed.
+
+| The message begins or contains | What to do |
+|---|---|
+| `the key file cannot be read`, `is not JSON` | give `--credentials` the downloaded JSON file, readable by the account that runs the tool |
+| `is not a service account's key`, `is not a whole service account's key`, `private key in the key file ...` | make a new key (§3.1 step 4); an OAuth client's or a person's credentials do not work |
+| `Google does not know the service account of the key file` | the account was deleted: make the account and a key again, and share the Sheet with its new address |
+| `Google refuses the key file's signature` | that key was deleted or the file altered: make a new key |
+| `the clock of this computer is off` | synchronize the computer's time |
+| `the Google Sheets API is not enabled` | enable it in the account's project (§3.1 step 2) and wait a few minutes |
+| `the Sheet is not shared with the service account` | *Share* the Sheet with the address as Viewer (§3.1 step 5). On a terminal the message ends with the address; otherwise it is `client_email` in the key file |
+| `there is no spreadsheet of that id` | copy the id again (§3.1 step 6) |
+| `the spreadsheet has no tab` | the id is of another Sheet, or a tab was renamed or removed |
+| `cannot be resolved`, `cannot be reached`, `did not answer`, `is not trusted`, `the TLS connection`, `the proxy did not let` | the network: the server needs HTTPS to `oauth2.googleapis.com` and `sheets.googleapis.com`; a proxy is named in `HTTPS_PROXY` |
+| `does not answer as Google does`, `redirect`, `without the member access_token` | something between this computer and Google answered, such as a filter or a sign-in page |
+| `limit of requests`, `Google's service failed` | run again later (a `Retry-After` of Google's is waited for, up to two minutes) |
+| `does not have the shape` | Google's answer lacks what the tool reads; the member is named. Keep the snapshot and report it |
+
+The address of the account is printed only to a terminal: the log file, the
+status file and output that a task sends to a file never hold it.
+
+**How far this is tested.** The refusals of the token endpoint for an unknown
+account and of the Sheets API for a missing or made-up token were seen from the
+real service. The others (a shared, unshared or missing spreadsheet, a disabled
+API, a deleted key, a wrong clock, a rate limit) only a real account gets; the
+tool and its tests take them as Google's published error format gives them.
+**A successful token and a successful read have never been made**: the first
+`check` with a real key is that test.
 
 ## 4. Reading a report
 
@@ -442,5 +505,7 @@ are in the database by then, so decide before the first real sync where you can.
 
 `tests/check_master_log_sync.py` runs the tool as a user would against a
 synthetic log, a stand-in for Google on the same computer and a database of its
-own (`CLAUDE.md`, *Running things*). **Not tested**: a real service account. The
-request is built as Google documents it and checked by the stand-in only.
+own (`CLAUDE.md`, *Running things*). The stand-in answers as §3.6 says the
+service was seen or documented to, and the test keeps a table of the members of
+the answer the tool relies on, as the API publishes them. Nothing in it contacts
+Google. **Not tested**: a real service account (§3.6).

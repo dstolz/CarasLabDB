@@ -1354,6 +1354,12 @@ the cut-over (§8), after which the task is removed. It needs, besides `psycopg`
 - The snapshot and report folders hold people's names and the log's notes. They
   stay on this machine, readable by the service account and the administrators,
   as does the key file.
+- **Disk use.** About one snapshot a day of 3.5 MB; those not read for 90 days
+  are removed after a run (`--keep-snapshots DAYS`, 0 keeps all), so about
+  300 MB. Reports are not removed. [master-log-sync.md](master-log-sync.md)
+  §3.5.
+- The first run by hand: `check`, whose message says what is wrong with the
+  access and what to do (§3.6 there).
 
 ---
 
