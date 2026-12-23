@@ -49,8 +49,12 @@ locks it (Windows only), and a CSV folder that does not answer; Save pressed
 twice, an empty form, a refused entry saved again, and going on to the next
 animal while a save is on its way; a correction of an entry whose note or
 tags were changed meanwhile, or that was withdrawn; a change of tags someone
-else changed meanwhile; the range of a date field; every way of leaving a
-form with something typed in it; the network dropping and coming back; and that the
+else changed meanwhile; the range of a date field and of the session
+time; every way of leaving a form, or a template being built, with something
+typed in it; the approved numbers of one species after another; a shortcut
+pressed over a dialog; an entry the server fails on, and the ones after it;
+what is left on the page after a sign-out or the end of a sign-in; a login
+disabled while the page is open; the ids of pups; the network dropping and coming back; and that the
 browser's console and the server's log stay clean (no script error, no CSP
 violation, no traceback).
 
@@ -360,7 +364,7 @@ class Run:
                                    (self.project,))[0][0]
         for key in ("A", "B", "Q", "U", "W", "G", "P", "R", "K", "D", "H", "C", "X", "O", "Y", "N", "I", "L", "V",
                     "T", "E", "Z", "M", "J", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8",
-                    "T1", "T2", "T3", "T4", "T5"):
+                    "T1", "T2", "T3", "T4", "T5", "U1", "U2", "U3", "U4", "U5"):
             sid = "FP%s-%s" % (key, self.tag)
             self.subjects[key] = sid
             self.sql("INSERT INTO lab.subject (subject_id, project_id, species_code, sex, strain, date_of_birth) "
@@ -388,7 +392,8 @@ class Run:
                           ("J", "fp all"), ("S1", "fp all"), ("S2", "fp all"), ("S3", "fp all"),
                           ("S4", "fp all"), ("S5", "fp all"), ("S6", "fp all"), ("S7", "fp all"),
                           ("S8", "fp all"), ("T1", "fp all"), ("T2", "fp all"), ("T3", "fp all"),
-                          ("T3", "fp second"), ("T4", "fp all"), ("T5", "fp all")):
+                          ("T3", "fp second"), ("T4", "fp all"), ("T5", "fp all"), ("U1", "fp all"),
+                          ("U2", "fp all"), ("U3", "fp all"), ("U4", "fp all"), ("U5", "fp all")):
             out = api.ok("POST", "api/subject-form/add", {"subject_id": S[key], "form_name": self.form(form),
                                                           "project_id": None})
             self.sf[(key, form)] = str(out["subject_form_id"])
@@ -2523,11 +2528,11 @@ class Run:
             self.close(ctx)
 
     # What is typed on a form and saved nowhere is never dropped unasked.
-    def _asked(self, p, answer):
+    def _asked(self, p, answer, stay="Stay on the form"):
         """The question is there; answer it from the keyboard."""
         dlg = p.locator("#dialog")
         expect(dlg.locator("h2")).to_have_text("Discard what you typed?")
-        p.wait_for_function("() => document.activeElement.textContent === 'Stay on the form'")
+        p.wait_for_function("(t) => document.activeElement.textContent === t", arg=stay)
         if answer == "stay":
             p.keyboard.press("Escape")
         else:
@@ -2703,6 +2708,440 @@ class Run:
             check(p.input_value("#f-0") == "9.75", "the form lost what was typed")
             p.reload()
             check(warned == ["beforeunload"], "closing a form with something typed: %r" % warned)
+        finally:
+            self.close(ctx)
+
+    # ---------------------------------------------------------- approved numbers
+    def c_approved_numbers(self):
+        """The approved numbers of a protocol, species by species: choosing
+        another species shows that one's number and note (blank when it has
+        none), and what was typed for the first is neither stored for the
+        other nor lost unsaid. The same while the master log has the colony."""
+        other = "fp_sp_" + self.tag
+        self.sql("INSERT INTO lab.species (code, common_name) VALUES (%s, %s)", (other, "FP species"))
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "approved-numbers")
+            self.sign_in(p, self.A)
+            for state in ("database", "master_log"):
+                code = "R-NUM-%s-%s" % (state[0], self.tag)
+                self.sql("UPDATE lab.colony_entry SET entered_in = %s", (state,))
+                self.sql("INSERT INTO lab.protocol (code) VALUES (%s)", (code,))
+                self.sql("INSERT INTO lab.protocol_species_limit (protocol_code, species_code, approved_n, note) "
+                         "VALUES (%s, 'meriones_unguiculatus', 12, 'letter of May')", (code,))
+
+                def stored():
+                    return dict((r[0], r[1:]) for r in self.sql(
+                        "SELECT species_code, approved_n, note FROM lab.protocol_species_limit "
+                        "WHERE protocol_code = %s", (code,)))
+                p.keyboard.press("Alt+4")
+                p.locator("#colony-body").get_by_role("button", name="Reload").click()
+                row = p.locator("#colony-body tr").filter(has=p.get_by_text(code, exact=True))
+                row.get_by_role("button", name="Approved numbers…").click()
+                dlg = p.locator("#dialog")
+                species, n, note = dlg.locator("select"), dlg.get_by_label("Approved number"), dlg.get_by_label("Note")
+                expect(n).to_have_value("12")
+                species.select_option(other)
+                check((n.input_value(), note.input_value()) == ("", ""),
+                      "the other species shows %r" % ((n.input_value(), note.input_value()),))
+                species.select_option("meriones_unguiculatus")
+                check((n.input_value(), note.input_value()) == ("12", "letter of May"), "the first species lost its own")
+                # typed for the first, then the other one is chosen, typed and saved
+                n.fill("15")
+                species.select_option(other)
+                check((n.input_value(), note.input_value()) == ("", ""), "what was typed went over to the other species")
+                expect(dlg.locator("#limit-unsaved")).to_contain_text("Typed and not saved yet: ")
+                n.fill("3")
+                note.fill("pilot")
+                dlg.get_by_role("button", name="Save").click()
+                expect(dlg.locator("#limit-unsaved")).to_contain_text("is not saved yet: Save writes it")
+                check(stored() == {"meriones_unguiculatus": (12, "letter of May"), other: (3, "pilot")},
+                      "after the first Save: %r" % stored())
+                check((species.input_value(), n.input_value(), note.input_value())
+                      == ("meriones_unguiculatus", "15", "letter of May"), "what is not saved is not shown")
+                note.press("Control+s")
+                expect(dlg).to_be_hidden()
+                check(stored() == {"meriones_unguiculatus": (15, "letter of May"), other: (3, "pilot")},
+                      "after the second Save: %r" % stored())
+        finally:
+            self.sql("UPDATE lab.colony_entry SET entered_in = 'database'")
+            self.close(ctx)
+
+    # ---------------------------------------------------------- the outbox when the server fails
+    def c_outbox_steps_aside(self):
+        """An entry the server answers with an error of its own (here: the
+        database fails on it) steps aside: it stays, marked, the entries after
+        it are sent, a correction of it waits behind it, and it is tried again
+        by Send now and by itself later."""
+        self.sql("CREATE FUNCTION public.fp_boom() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                 "IF starts_with(NEW.session_label, 'boom') THEN RAISE EXCEPTION 'made to fail' USING ERRCODE = 'XX000'; END IF; "
+                 "RETURN NEW; END $$")
+        self.sql("CREATE TRIGGER zz_fp_boom BEFORE INSERT ON lab.observation_event FOR EACH ROW EXECUTE FUNCTION public.fp_boom()")
+        ctx = self.context(clock=True)
+        try:
+            p = self.page(ctx, "aside")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "U1")
+            self.fill_in(p, "FP all types")
+            bodies = self.submits(p)
+            for label in ("boom", "after 1", "after 2"):
+                p.fill("#f-0", "4")
+                p.fill("#f-label", label)
+                p.keyboard.press("Control+s")
+                self.wait_until(lambda: any(b["session_label"] == label for b in bodies), "%s was not sent" % label, page=p)
+                expect(p.locator("#f-label")).not_to_have_value(label)
+            self.wait_until(lambda: sorted(r[7] for r in self.entries_of(sid)) == ["after 1", "after 2"],
+                            "the entries after it were not stored", page=p)
+            self.wait_toast(p, "Not saved yet: The database refused the request")
+            left = self.outbox(p)
+            check(len(left) == 1 and left[0]["state"] == "waiting" and set(left[0].get("aside") or {}) == {"at", "error"},
+                  "the outbox holds %r" % left)
+            boom = left[0]
+            check([b["session_label"] for b in bodies].count("boom") == 1, "it was tried at every save")
+            # a correction of it, as made on an entry whose answer was lost
+            fix = dict(boom, id=str(uuid.uuid4()), seq=boom["seq"] + 1, attempts=0, last_error=None)
+            del fix["aside"]
+            fix["payload"] = dict(boom["payload"], event_id=fix["id"], supersedes=boom["id"], session_label="fixed",
+                                  values={"fp volume": "5"}, expect_note_value_id=None)
+            for k in ("form_version", "tags"):
+                fix["payload"].pop(k, None)
+            fix["summary"] = dict(boom["summary"], session_label="fixed")
+            p.evaluate(OUTBOX_WRITE_JS, ["put", fix])
+            n = len(bodies)
+            p.keyboard.press("Alt+3")
+            rows = p.locator("#outbox-list tbody tr")
+            expect(rows).to_have_count(2)
+            p.get_by_role("button", name="Send now").click()
+            self.wait_toast(p, "The server could not store one item")
+            check([b["session_label"] for b in bodies[n:]] == ["boom"], "Send now sent %r" % [b["session_label"] for b in bodies[n:]])
+            expect(rows.nth(0)).to_contain_text("set aside")
+            expect(rows.nth(0)).to_contain_text("The database refused the request")
+            expect(rows.nth(0)).to_contain_text("fp volume: 4")
+            expect(rows.nth(1)).to_contain_text("an earlier item about the same entry, which was set aside")
+            # what is set aside can be downloaded and imported again
+            with p.expect_download() as dl:
+                p.click("#btn-download-json")
+            p.set_input_files("#import-file", dl.value.path())
+            expect(p.locator("#dialog .import-counts")).to_contain_text("2, in this browser already")
+            p.keyboard.press("Escape")
+            # the cause is mended: tried again by itself, in the order they were made
+            self.sql("DROP TRIGGER zz_fp_boom ON lab.observation_event")
+            p.clock.fast_forward("04:30")
+            expect(p.locator("#outbox-count")).to_have_text("0")
+            check([b["session_label"] for b in bodies[n + 1:]] == ["boom", "fixed"],
+                  "then it sent %r" % [b["session_label"] for b in bodies[n + 1:]])
+            got = sorted((r[7], r[2]["fp volume"]) for r in self.entries_of(sid))
+            check(got == [("after 1", "4"), ("after 2", "4"), ("fixed", "5")], "stored: %r" % got)
+        finally:
+            self.sql("DROP FUNCTION public.fp_boom() CASCADE")
+            self.close(ctx)
+
+    def c_outbox_stops_when_busy(self):
+        """A server that says it is busy (its 503 to try again), or a
+        gateway's 502, stops the queue as before: nothing steps aside, and the
+        entries go in the order they were made."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "busy")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "U2")
+            self.fill_in(p, "FP all types")
+            bodies = self.submits(p)
+            answer = {"status": 503}
+            p.route("**/api/entry/submit", lambda r: r.fulfill(status=answer["status"], content_type="application/json",
+                                                               body=json.dumps({"error": "busy", "code": "57014"})))
+            for i, label in enumerate(("first", "second")):
+                answer["status"] = (503, 502)[i]
+                p.fill("#f-0", "4")
+                p.fill("#f-label", label)
+                p.keyboard.press("Control+s")
+                self.wait_until(lambda: len(bodies) == i + 1, "nothing was sent", page=p)
+                expect(p.locator("#f-label")).not_to_have_value(label)
+            check([b["session_label"] for b in bodies] == ["first", "first"], "sent: %r" % [b["session_label"] for b in bodies])
+            check([(i["state"], "aside" in i) for i in self.outbox(p)] == [("waiting", False)] * 2, "outbox: %r" % self.outbox(p))
+            p.unroute("**/api/entry/submit")
+            p.keyboard.press("Alt+3")
+            p.get_by_role("button", name="Send now").click()
+            expect(p.locator("#outbox-count")).to_have_text("0")
+            check([b["session_label"] for b in bodies[2:]] == ["first", "second"] and len(self.entries_of(sid)) == 2,
+                  "after it: %r" % bodies[2:])
+        finally:
+            self.close(ctx)
+
+    # ---------------------------------------------------------- signed out: nothing is left to read
+    SEEN_JS = """(words) => {
+      const all = document.documentElement.outerHTML + [...document.querySelectorAll("input, textarea, select")].map((x) => x.value).join("\\n");
+      return words.filter((w) => all.includes(w)).concat([...document.querySelectorAll(".view")].filter((v) => v.id !== "view-login" && v.getClientRects().length).map((v) => v.id));
+    }"""
+
+    def c_signed_out_shows_nothing(self):
+        """After a sign-out, or once the sign-in has ended, no view is shown
+        and nothing read is in the document; what was typed is there again
+        for the same login (a form, a template, an open dialog), and for
+        nobody else."""
+        S = self.subjects
+        code = "R-OUT-" + self.tag
+        self.sql("INSERT INTO lab.protocol (code, title) VALUES (%s, 'signed out check')", (code,))
+        self.api.entry(self.sf[("U3", "fp all")], "2026-11-09T14:00:00Z", {"fp volume": "31.25"}, note="read by A only")
+        words = [S["U3"], self.project, code, "read by A only", "31.25", "fp all " + self.tag, "typed in"]
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "signed-out")
+            self.sign_in(p, self.A)
+            dlg = p.locator("#dialog")
+
+            def look_around():
+                self.open_subject(p, "U3")
+                self.fill_in(p, "FP all types")
+                p.keyboard.press("Alt+2")
+                expect(p.locator("#template-list")).to_contain_text("fp all " + self.tag)
+                p.keyboard.press("Alt+4")
+                expect(p.locator("#colony-body")).to_contain_text(code)
+                check(set(p.evaluate(self.SEEN_JS, words)) == set(words[:-1]) | {"view-colony"},
+                      "the check sees only %r" % p.evaluate(self.SEEN_JS, words))
+
+            def nothing(what):
+                p.locator("#login-form").wait_for(state="visible")
+                check(p.evaluate(self.SEEN_JS, words) == [], "%s: the page still holds %r" % (what, p.evaluate(self.SEEN_JS, words)))
+            look_around()
+            p.click("#btn-logout")
+            nothing("after a sign-out")
+            self.sign_in(p, self.A, goto=False)
+            check(set(p.evaluate(self.SEEN_JS, words)) <= {code, "view-colony"}, "a new sign-in starts with %r" % p.evaluate(self.SEEN_JS, words))
+            look_around()
+            p.keyboard.press("Alt+2")
+            p.get_by_role("button", name="New template").click()
+            p.locator("#builder").get_by_placeholder("Daily check", exact=True).fill("typed in the builder")
+            p.keyboard.press("Alt+1")
+            p.fill("#f-note", "typed in the form")
+            p.keyboard.press("Alt+4")
+            p.locator("#colony-body").get_by_role("button", name="Add pair…").click()
+            dlg.locator("input").nth(0).fill("typed in a dialog")
+            ctx.clear_cookies()             # the sign-in is gone; the page hears of it at its next request
+            dlg.get_by_role("button", name="Save").click()
+            nothing("after the sign-in ended")
+            check(not dlg.is_visible(), "a dialog is left over the sign-in")
+            self.sign_in(p, self.A, goto=False)
+            expect(dlg.locator("input").nth(0)).to_have_value("typed in a dialog")
+            expect(dlg).to_be_visible()
+            check(self.sql("SELECT count(*) FROM lab.breeder_pair WHERE pair_code = 'typed in a dialog'") == [(0,)], "the pair was written")
+            dlg.get_by_role("button", name="Cancel").click()
+            expect(p.locator("#colony-body")).to_contain_text(code)
+            p.keyboard.press("Alt+1")
+            check(p.input_value("#f-note") == "typed in the form", "the form lost what was typed")
+            p.keyboard.press("Alt+2")
+            expect(p.locator("#builder").get_by_placeholder("Daily check", exact=True)).to_have_value("typed in the builder")
+            # another login: asked once for both, then from an empty page
+            ctx.clear_cookies()
+            p.keyboard.press("Alt+4")
+            nothing("after the sign-in ended again")
+            p.fill("#login-name", self.B)
+            p.fill("#login-pass", self.PW)
+            p.click("#login-form button[type=submit]")
+            expect(dlg).to_contain_text("The template typed in the builder has changes that are not published.")
+            self._asked(p, "discard", "Stay")
+            expect(p.locator("#who")).to_contain_text(self.B)
+            seen = p.evaluate(self.SEEN_JS, words)
+            check(set(seen) <= {code, "view-colony"}, "the other login's page holds %r" % seen)
+            p.keyboard.press("Alt+2")
+            expect(p.locator("#template-list")).to_be_visible()
+        finally:
+            self.close(ctx)
+
+    def c_login_disabled(self):
+        """A member's login is disabled (ALTER ROLE ... NOLOGIN) while the page
+        is open: the next save is not recorded, the page signs out and says
+        why, and the entry is kept for its author."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "disabled")
+            self.sign_in(p, self.B)
+            sid = self.open_subject(p, "U5")
+            self.fill_in(p, "FP all types")
+            p.fill("#f-0", "8")
+            p.fill("#f-label", "offboarded")
+            self.sql("ALTER ROLE %s NOLOGIN" % self.B)
+            p.keyboard.press("Control+s")
+            p.locator("#login-form").wait_for(state="visible")
+            expect(p.locator("#login-error")).to_contain_text("may no longer sign in here")
+            check(self.entries_of(sid) == [], "the entry of a disabled login was recorded")
+            items = self.outbox(p)
+            check(len(items) == 1 and items[0]["state"] == "waiting" and items[0]["login"] == self.B, "outbox: %r" % items)
+            self.sql("ALTER ROLE %s LOGIN" % self.B)
+            self.sign_in(p, self.B, goto=False)
+            expect(p.locator("#outbox-count")).to_have_text("0")
+            check(len(self.entries_of(sid)) == 1, "the kept entry was not sent")
+        finally:
+            self.sql("ALTER ROLE %s LOGIN" % self.B)
+            self.close(ctx)
+
+    # ---------------------------------------------------------- the session time's range
+    def c_session_time_range(self):
+        """The session time takes 1990 up to, not including, 2200, by its
+        instant: refused beside its box before anything is sent, in a new
+        entry and in a correction, as the database would."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "session-range")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "U4")
+            self.fill_in(p, "FP all types")
+            bodies = self.submits(p)
+            save = self.saver(p, sid, bodies)
+            msg = p.locator("#f-occurred-range")
+            sent = 0
+
+            def refused(value):
+                p.fill("#f-occurred", value)
+                p.locator("#f-occurred").press("Shift+Tab")
+                expect(msg).to_contain_text("The session time must lie from 1990-01-01 up to, not including, 2200-01-01, in UTC")
+                p.keyboard.press("Control+s")
+                expect(p.locator(".entry-actions")).to_contain_text("Fix the marked fields.")
+                expect(p.locator("#f-occurred")).to_have_class(re.compile("invalid"))
+                check(p.input_value("#f-occurred") == value and len(bodies) == sent and self.outbox(p) == [], "%s was sent or rewritten" % value)
+            # New York is UTC-05:00 in winter
+            for value, instant in (("0026-03-01T09:30", None), ("1989-12-31T18:59", None), ("1989-12-31T19:00", "1990-01-01T00:00:00.000Z"),
+                                   ("2199-12-31T18:59", "2199-12-31T23:59:00.000Z"), ("2199-12-31T19:00", None), ("9999-12-31T09:30", None)):
+                if instant is None:
+                    refused(value)
+                    continue
+                check(self.sql("SELECT lab.fn_time_in_range(%s::timestamptz)", (instant,)) == [(True,)], "the database refuses " + instant)
+                p.fill("#f-occurred", value)
+                p.locator("#f-occurred").press("Shift+Tab")
+                expect(msg).to_have_text("")
+                sent += 1
+                got = save("at " + value, sent)["occurred_at"]
+                check(got == instant, "%s was sent as %s" % (value, got))
+            p.locator(".entry-actions").get_by_role("button", name="Clear").click()
+            self._asked(p, "discard")
+            p.locator("#history-panel tbody tr").filter(has_text="at 1989").get_by_role("button", name="Correct").click()
+            expect(p.locator("#entry-panel h2")).to_contain_text("Correct the entry")
+            refused("1989-12-31T18:59")
+        finally:
+            self.close(ctx)
+
+    # ---------------------------------------------------------- leaving the template builder
+    def c_leave_builder(self):
+        """Every way of leaving a template with unpublished changes asks,
+        once; Esc stays, a change of tab asks nothing, and nothing is asked
+        when nothing was changed."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "leave-builder")
+            warned = []
+            p.on("dialog", lambda d: warned.append(d.type))         # (accepted by page())
+            self.sign_in(p, self.A)
+            dlg, b, stay = p.locator("#dialog"), p.locator("#builder"), "Stay on the template"
+            p.keyboard.press("Alt+2")
+            new = p.get_by_role("button", name="New template")
+            close = b.get_by_role("button", name="Close")
+            label = b.get_by_placeholder("Daily check", exact=True)
+            new.click()
+            label.fill("x")
+            label.fill("")                                          # taken back: no change
+            close.click()
+            expect(new).to_be_visible()
+            check(not dlg.is_visible(), "an unchanged template asked")
+            new.click()
+            label.fill("half built")
+            b.get_by_role("button", name="+ Field").click()
+            for what, go in (("Close", close.click), ("Sign out", lambda: p.click("#btn-logout"))):
+                go()
+                try:
+                    self._asked(p, "stay", stay)
+                except AssertionError as e:
+                    raise AssertionError("%s did not ask: %s" % (what, e))
+                check(label.input_value() == "half built" and b.locator(".builder-section .builder-field").count() == 2,
+                      "%s: the template lost its changes: %r, %d fields" % (what, label.input_value(), b.locator(".builder-section .builder-field").count()))
+            for key in ("Alt+1", "Alt+3", "Alt+4", "Alt+2"):
+                p.keyboard.press(key)
+                check(not dlg.is_visible(), "%s asked" % key)
+            check(label.input_value() == "half built", "a change of tab lost the changes")
+            close.click()
+            self._asked(p, "discard", stay)
+            expect(new).to_be_visible()
+            # one that exists: opened, unchanged, closed unasked; changed, asked
+            row = p.locator("#template-list tr").filter(has_text=self.form("fp second"))
+            row.get_by_role("button", name="Edit").click()
+            close.click()
+            expect(new).to_be_visible()
+            row.get_by_role("button", name="Edit").click()
+            b.get_by_label("Description").fill("what it is for")
+            close.click()
+            self._asked(p, "stay", stay)
+            p.reload()
+            check(warned == ["beforeunload"], "closing the page over a changed template: %r" % warned)
+            p.locator("#tabs").wait_for(state="visible")
+            p.keyboard.press("Alt+2")
+            new.click()
+            p.reload()
+            check(warned == ["beforeunload"], "closing the page over an unchanged template warned")
+            check(self.sql("SELECT count(*) FROM lab.form_version WHERE form_name = %s", (self.form("fp second"),)) == [(1,)], "published")
+        finally:
+            self.close(ctx)
+
+    # ---------------------------------------------------------- shortcuts over a dialog
+    def c_shortcuts_keep_dialog(self):
+        """No shortcut discards a dialog: the shortcut list opens over it and
+        closes again by itself, and the shortcuts of the page behind do
+        nothing while it is open."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "dialog-shortcuts")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "K")
+            self.fill_in(p, "FP all types")
+            dlg, help_ = p.locator("#dialog"), p.locator("dialog").filter(has=p.get_by_role("heading", name="Keyboard shortcuts"))
+
+            def held(what, box, view):
+                box.fill("typed " + what)
+                p.keyboard.press("Control+Shift+Slash")
+                expect(help_).to_be_visible()
+                p.keyboard.press("Control+Shift+Slash")
+                expect(help_).to_have_count(1)
+                expect(box).to_have_value("typed " + what)
+                p.keyboard.press("Escape")
+                expect(help_).to_have_count(0)
+                for key in ("Control+k", "Control+o", "Control+e", "Alt+p", "Alt+1", "Alt+2", "Alt+3", "Alt+4"):
+                    box.focus()
+                    p.keyboard.press(key)
+                    expect(dlg).to_be_visible()
+                    check(box.input_value() == "typed " + what, "%s took what was typed in %s" % (key, what))
+                    expect(p.locator("#view-" + view)).to_be_visible()
+                p.keyboard.press("Escape")
+                expect(dlg).to_be_hidden()
+            p.locator("#history-panel tbody tr").first.focus()
+            p.keyboard.press("Control+e")
+            held("a note", dlg.locator("textarea"), "enter")
+            p.keyboard.press("Alt+4")
+            p.locator("#colony-body").get_by_role("button", name="Add pair…").click()
+            held("a pair", dlg.locator("input").nth(0), "colony")
+            p.keyboard.press("Alt+3")            # and they work again
+            expect(p.locator("#view-outbox")).to_be_visible()
+        finally:
+            self.close(ctx)
+
+    def c_pup_ids(self):
+        """The pups' ids are the database's next ones (lab.fn_next_pup_ids):
+        an id written with three digits counts, and they go on past four."""
+        pair, litter = "FPQ-" + self.tag, "FPQL-" + self.tag
+        self.sql("INSERT INTO lab.breeder_pair (pair_code) VALUES (%s)", (pair,))
+        self.sql("INSERT INTO lab.litter (litter_id, pair_code, born_on) VALUES (%s, %s, '2026-05-01')", (litter, pair))
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "pup-ids")
+            self.sign_in(p, self.A)
+            dlg = p.locator("#dialog")
+            for taken, following in (("SUBJ-ID-597", ["SUBJ-ID-0598", "SUBJ-ID-0599"]), ("SUBJ-ID-9998", ["SUBJ-ID-9999", "SUBJ-ID-10000"])):
+                self.sql("INSERT INTO lab.subject (subject_id, project_id) VALUES (%s, %s)", (taken, self.project_id))
+                p.keyboard.press("Alt+4")
+                row = p.locator("#colony-body .card").filter(has=p.get_by_role("heading", name="Litters", exact=True)) \
+                    .locator("tr").filter(has=p.get_by_text(litter, exact=True))
+                row.get_by_role("button", name="Add pups…").click()
+                dlg.get_by_label("How many to register").fill("2")
+                got = [dlg.get_by_label("Subject id of pup %d" % k).input_value() for k in (1, 2)]
+                check(got == following, "after %s the page gives %r" % (taken, got))
+                p.keyboard.press("Escape")
         finally:
             self.close(ctx)
 
@@ -2962,6 +3401,15 @@ class Run:
         ("leave_form_slow_answer", "c_leave_form_slow"),
         ("leave_form_other_login", "c_leave_form_other_login"),
         ("withdraw_keeps_form", "c_withdraw_keeps_form"),
+        ("leave_builder_asked", "c_leave_builder"),
+        ("session_time_range", "c_session_time_range"),
+        ("approved_numbers_per_species", "c_approved_numbers"),
+        ("shortcuts_keep_dialog", "c_shortcuts_keep_dialog"),
+        ("outbox_steps_aside", "c_outbox_steps_aside"),
+        ("outbox_stops_when_busy", "c_outbox_stops_when_busy"),
+        ("signed_out_shows_nothing", "c_signed_out_shows_nothing"),
+        ("login_disabled", "c_login_disabled"),
+        ("pup_ids", "c_pup_ids"),
         ("csv_folder_stalled", "c_csv_folder_stalled"),
         ("csv_locked", "c_csv_locked"),
         ("network_back_autosend", "c_network_back_autosend"),

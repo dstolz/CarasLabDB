@@ -31,7 +31,10 @@
   "use strict";
 
   // ---------------------------------------------------------------- helpers
-  const $ = (id) => document.getElementById(id);
+  // While nobody is signed in, the views are not in the document but here
+  // (takeViewsAway): the code that draws in them finds them all the same.
+  const AWAY = document.createDocumentFragment();
+  const $ = (id) => document.getElementById(id) || AWAY.getElementById(id);
 
   function el(tag, attrs, ...children) {
     const e = document.createElement(tag);
@@ -232,6 +235,7 @@
     ctxKept: false,
     offlineSince: null,  // when the server was found unreachable (ms)
     known: undefined,    // the browser's sign-in as last stated: {login, expires_at, stated_at}, or null
+    epoch: 0,            // counts the times everything shown was forgotten (forgetShown)
     statedSeq: 0,        // the request whose statement was applied last (api's counter)
     entriesFor: null,    // the subject form whose entries are listed
   };
@@ -445,26 +449,60 @@
   const SEND_TIMEOUT_MS = 180000;
   // Send what is waiting, oldest first. QUIET is the id of an item whose
   // result the caller reports itself; every other result is reported here.
+  // An item that the server answers with an error of its own (serverFault)
+  // says nothing about the others: it steps aside. It stays in the outbox,
+  // with what the server said and when (item.aside), the items after it are
+  // sent, and it is tried again, after them, by a send that comes
+  // ASIDE_RETRY_MS later or more, or by one a person asks for (EVERYTHING:
+  // Send now). Items about the same entry keep their order (sameEntry): a
+  // correction, or a note, of an entry that has stepped aside stays behind
+  // it. When the server cannot be reached, or says that it is busy (a
+  // gateway's 502, 503 or 504, the server's own 503 for a timeout or a
+  // deadlock), the send stops: the next item would fare no better.
+  const ASIDE_RETRY_MS = 60000;
+  const serverFault = (e) => e instanceof ApiError && e.status >= 500 && ![502, 503, 504].includes(e.status);
+  // The entries IT is about: the one it makes or changes, and the one it corrects.
+  const entriesOf = (it) => [it.payload.event_id, it.payload.supersedes].filter(Boolean);
+  const sameEntry = (it, ids) => entriesOf(it).some((id) => ids.has(id));
+  const waitingOf = (items, login) => items.filter((i) => i.state === "waiting" && i.login === login);
+  // The waiting ITEMS of one login, those that stepped aside and those
+  // behind them last; else in the order they were made.
+  function sendOrder(items) {
+    const ids = new Set(), first = [], last = [];
+    for (const it of items) {
+      if (it.aside || sameEntry(it, ids)) { entriesOf(it).forEach((id) => ids.add(id)); last.push(it); } else first.push(it);
+    }
+    return first.concat(last);
+  }
+  // The earlier item of the same entry that stepped aside and that IT waits for, or null.
+  function behindAside(it, items) {
+    const before = waitingOf(items, it.login).filter((i) => i.seq < it.seq), ids = new Set(entriesOf(it));
+    for (const x of before.reverse()) if (sameEntry(x, ids)) { if (x.aside) return x; entriesOf(x).forEach((id) => ids.add(id)); }
+    return null;
+  }
   // One send at a time: a call made while one runs sends nothing itself
   // (flushRun is the one running, for a caller that reports what was sent).
   // For an item of the caller's (QUIET) that answer is busy: true, and
   // another send follows the one running, which reports it.
-  function flush(quiet) {
+  function flush(quiet, everything) {
     if (flushing && quiet) flushAgain = true;
     if (flushing || !S.session) return Promise.resolve({ sent: 0, waiting: 0, results: {}, busy: flushing });
-    flushRun = flushOnce(quiet);
+    flushRun = flushOnce(quiet, everything);
     return flushRun;
   }
-  async function flushOnce(quiet) {
+  async function flushOnce(quiet, everything) {
     flushing = true;
     const results = {};
     let subjectSent = false; // an entry of the subject shown (not QUIET's): its card's latest weight is read again
     let formSent = false;    // one on the form shown: so is the list of its entries
     const run = async () => {
-      let sent = 0, waiting = 0;
-      for (const item of await obAll()) {
-        // "held": imported from a file, sent only once its author has checked it
-        if (!S.session || item.login !== S.session.login || item.state === "attention" || item.state === "held") continue;
+      let sent = 0, waiting = 0, aside = 0;
+      const stuck = new Set(); // the entries of the items that stay
+      // (an item "held", imported from a file, is sent only once its author has checked it)
+      for (const item of sendOrder(waitingOf(await obAll(), S.session && S.session.login))) {
+        if (!S.session || item.login !== S.session.login) continue;
+        const resting = item.aside && !everything && Math.abs(Date.now() - Date.parse(item.aside.at)) < ASIDE_RETRY_MS;
+        if (resting || sameEntry(item, stuck)) { entriesOf(item).forEach((id) => stuck.add(id)); waiting++; continue; }
         const path = item.kind === "entry" ? "api/entry/submit" : "api/entry/note";
         try {
           const out = await api("POST", path, item.payload, item.login, SEND_TIMEOUT_MS);
@@ -475,12 +513,23 @@
           results[item.id] = out;
           if (item.id !== quiet && csvProblem(out.csv)) toast("Saved." + csvProblem(out.csv), "warn");
         } catch (e) {
+          if (serverFault(e)) {
+            const first = !item.aside;
+            item.attempts++; item.last_error = e.message; item.aside = { at: new Date().toISOString(), error: e.message };
+            entriesOf(item).forEach((id) => stuck.add(id));
+            if (await obIfStill(item, false)) {
+              waiting++; aside++;
+              if (first && item.id !== quiet) toast(`The server could not store ${itemTitle(item)}: ${sentence(e.message)} It is kept on the Unsent tab and tried again later; the others are sent.`, "error");
+            }
+            continue;
+          }
           if (e instanceof NetError || (e instanceof ApiError && (e.status === 401 || e.status >= 500))) {
             item.state = "waiting"; item.attempts++; item.last_error = e.message;
             // (not written back if it was discarded while it was being sent)
             if (await obIfStill(item, false)) waiting++;
-            break; // keep the order: later items wait for this one
+            break; // the server is not there, or busy: the others wait too
           }
+          delete item.aside;
           item.state = "attention"; item.attempts++; item.last_error = e.message;
           results[item.id] = { refused: (e.data && e.data.code) || null };
           item.problems = (e.data && e.data.problems) || null;
@@ -494,7 +543,7 @@
           if (await obIfStill(item, false) && item.kind === "entry" && item.id !== quiet) toast(`Not saved: ${itemTitle(item)}: ${sentence(item.last_error)} It is kept on the Unsent tab.`, "error");
         }
       }
-      return { sent, waiting, results };
+      return { sent, waiting, aside, results };
     };
     try {
       return navigator.locks ? await navigator.locks.request("caraslab-forms-outbox", run) : await run();
@@ -715,7 +764,7 @@
   }
   function showSignedOut(msg) {
     $("tabs").hidden = true; $("btn-logout").hidden = true; $("who").textContent = "";
-    for (const v of ["enter", "templates", "outbox"]) $("view-" + v).hidden = true;
+    takeViewsAway();
     $("view-login").hidden = false;
     const e = $("login-error");
     e.hidden = !msg; e.textContent = msg || "";
@@ -723,17 +772,43 @@
     ($("login-name").value ? $("login-pass") : $("login-name")).focus();
     paintOffline();
   }
-  // The subject and form shown belong to the login that opened them: a
-  // sign-in as another login starts from an empty page.
+  // What is shown belongs to the login that read it. Whoever signs out, or
+  // whose sign-in ends, leaves nothing of it in the document: the views, and
+  // a dialog that is open, are taken out of it (AWAY) until the next
+  // sign-in. The same login finds them as they were, with what was typed in
+  // a form or a dialog and not saved yet; for another login, and after an
+  // explicit sign-out, they are emptied first (forgetShown).
+  function takeViewsAway() {
+    $("toast").hidden = true; $("toast").textContent = "";
+    for (const v of Object.keys(VIEWS)) AWAY.appendChild($("view-" + v)).hidden = true;
+    const d = document.getElementById("dialog");
+    if (d.open && !AWAY.getElementById("dialog")) { d.replaceWith(el("dialog", { id: "dialog" })); AWAY.appendChild(d); }
+  }
+  // SAME: the login is the one that left them.
+  function putViewsBack(same) {
+    const held = AWAY.getElementById("dialog");
+    if (held && !same) { held.remove(); held.onclose(); } // as when it is closed: nothing was chosen
+    for (const v of Object.keys(VIEWS)) document.querySelector("main").appendChild($("view-" + v));
+    if (held && same) {
+      const now = document.getElementById("dialog");
+      if (now.open) now.close();
+      now.replaceWith(held);
+      held.removeAttribute("open");
+      setTimeout(() => { if (held.isConnected) held.showModal(); }, 0); // (over what the sign-in draws and gives the focus)
+    }
+  }
+  // Empty every view: a sign-in as another login starts from an empty page.
+  // An answer still on its way for one of them is then dropped.
   function forgetShown() {
-    S.subject = null; S.ctx = null; S.sfId = null; S.edit = null; S.inst = null; S.typedWeight = null; S.entries = []; S.entriesFor = null;
-    for (const id of ["subject-panel", "entry-panel", "plot-panel", "history-panel"]) { clear($(id)).hidden = true; }
-    $("subject-search").value = "";
+    S.epoch++;
+    for (const v of Object.values(VIEWS)) v.forget();
   }
   // OFFLINE: the sign-in is the browser's as last stated (restoreOffline);
   // the server has not confirmed it since this page opened.
   async function signedIn(sess, offline) {
-    if (S.shownLogin && S.shownLogin !== sess.login) forgetShown();
+    const same = S.shownLogin === sess.login;
+    if (!same) forgetShown();
+    putViewsBack(same);
     S.shownLogin = sess.login;
     S.session = Object.assign({}, sess, { offline: !!offline });
     if (!offline) { lsSet("caraslab-forms-login", sess.login); lsSet("caraslab-forms-logout-pending", ""); keepProfile(sess); }
@@ -766,8 +841,8 @@
     // another login starts from an empty page (signedIn); this one's form,
     // left when its sign-in ended, is still there
     const login = $("login-name").value.trim();
-    if (S.shownLogin && login !== S.shownLogin && !(await leaveForm(null, `The form was filled in as ${S.shownLogin}, and signing in as ${login} empties it.`))) {
-      err.textContent = `Not signed in. The form filled in as ${S.shownLogin} is still here: sign in as ${S.shownLogin} to save it.`;
+    if (S.shownLogin && login !== S.shownLogin && !(await leave(EVERY_WORK, null, `It was typed as ${S.shownLogin}, and signing in as ${login} discards it.`))) {
+      err.textContent = `Not signed in. What was typed as ${S.shownLogin} is still here: sign in as ${S.shownLogin} to save it.`;
       err.hidden = false;
       return;
     }
@@ -786,7 +861,7 @@
   // cannot be reached, the sign-out is completed with it later: until then
   // the page does not use the browser's sign-in (logout-pending).
   async function doLogout() {
-    if (!(await leaveForm(null, "Signing out empties the form."))) return;
+    if (!(await leave(EVERY_WORK, null, "Signing out discards it."))) return;
     const mine = (await obAll()).filter((i) => S.session && i.login === S.session.login);
     if (mine.length && !(await confirmDialog("Sign out?", `${mine.length} entr${mine.length === 1 ? "y has" : "ies have"} not been sent yet. They stay in this browser and are sent the next time you sign in here.`, "Sign out"))) return;
     lsSet("caraslab-forms-logout-pending", "1");
@@ -803,9 +878,32 @@
   }
 
   // ----------------------------------------------------------------- views
+  // Every view, in the order of the tabs (Alt+1, ...), with how to empty it
+  // of what was read, and of what is known of it, when its reader has gone.
+  // This is the one list of them: a view added here is hidden, taken away
+  // and emptied with the others.
+  const VIEWS = {
+    enter: { forget() {
+      ++pickSeq; ++sfSeq; ++searchSeq; ++P.seq;
+      S.subject = null; S.subjectAt = null; S.ctx = null; S.ctxAt = null; S.sfId = null; S.edit = null; S.inst = null; S.typedWeight = null;
+      S.entries = []; S.entriesMore = false; S.entriesFor = null; S.projects = null;
+      P.key = null; P.data = null; P.error = null; P.pending = null;
+      T.tags = []; T.byTag = new Map(); T.namespaces = new Map(); T.at = 0;
+      for (const id of ["subject-panel", "entry-panel", "plot-panel", "history-panel", "subject-results"]) { clear($(id)).hidden = true; }
+      $("subject-results")._rows = [];
+      $("subject-search").value = "";
+    } },
+    templates: { forget() {
+      S.templates = []; S.builder = null; S.saveAction = null;
+      clear($("template-list")).hidden = false;
+      clear($("builder")).hidden = true;
+    } },
+    outbox: { forget() { clear($("outbox-list")); } },
+    colony: { forget() { CO.data = null; CO.filter = ""; CO.full = false; clear($("colony-body")); } },
+  };
   function showView(v) {
     S.view = v;
-    for (const name of ["enter", "templates", "outbox", "colony"]) {
+    for (const name of Object.keys(VIEWS)) {
       $("view-" + name).hidden = name !== v;
       const t = document.querySelector(`.tab[data-view="${name}"]`);
       if (t) t.classList.toggle("active", name === v);
@@ -1343,7 +1441,7 @@
   }
 
   function currentOccurredDate() {
-    const inp = document.getElementById("f-occurred");
+    const inp = $("f-occurred");
     if (inp && inp.value) {
       // as the page put it; typed: when it happens (twice: the one chosen, else the first)
       const k = occurredTyped(inp), d = k ? occurredChosen(inp) || k.at[0] : occurredAsPut(inp) ? new Date(inp.dataset.stored) : null;
@@ -1553,29 +1651,44 @@
   // nowhere else: not saved, and not in the outbox (a save puts it there
   // before it is sent, and an entry the database refuses stays there).
   function formUnsaved() { return !!S.inst && S.inst.edited; }
-  // Asked before anything takes the form off the screen: another subject or
-  // subject form, a correction, Clear, signing out, ... Every such way calls
-  // this first, and goes on only with an answer that is not null. With
-  // nothing unsaved in the form it asks nothing. The answer stands for the
-  // form as it is now: a caller that reads from the server before it draws
+  // The two places where a person's work is before it is saved: the entry
+  // form and the template builder. on: what is there now; edits: a value that
+  // changes with every edit of it; words: what would be lost.
+  const WORK = {
+    form: { unsaved: formUnsaved, on: () => S.inst, edits: () => S.inst.edits, stay: "Stay on the form", words: () => {
+      const { ed, ctx: c } = S.inst;
+      return `The ${ed.mode === "correct" ? `correction of ${ed.entry.session_label}` : "entry"} on ${c.subject_form.form_label} of ${c.subject.subject_id} has not been saved.`;
+    } },
+    builder: { unsaved: builderUnsaved, on: () => S.builder, edits: () => builderText(S.builder), stay: "Stay on the template",
+      words: () => `The template ${S.builder.label.trim() || S.builder.name.trim() || "being built"} has changes that are not published.` },
+  };
+  const EVERY_WORK = Object.keys(WORK);
+  // Asked before anything takes the form off the screen (another subject or
+  // subject form, a correction, Clear, ...: leaveForm), empties the builder
+  // (Close, another template: leaveBuilder) or both (signing out). Every such
+  // way calls this first, and goes on only with an answer that is not null.
+  // With nothing unsaved in WHICH it asks nothing. The answer stands for them
+  // as they are now: a caller that reads from the server before it draws
   // passes it back as BEFORE, and is asked again only when something was
-  // typed meanwhile. WHY says what would take the form away when that is not
-  // plain. Changing the tab takes nothing away: the form stays as it is.
-  async function leaveForm(before, why) {
-    const inst = S.inst;
-    if (!formUnsaved()) return { inst, edits: 0 };
-    if (before && before.inst === inst && before.edits === inst.edits) return before;
-    if ($("dialog").open) { toast("What you typed on the form has not been saved, so it was left as it is.", "warn"); return null; }
-    const edits = inst.edits, c = inst.ctx;
+  // typed meanwhile. WHY says what would take them away when that is not
+  // plain. Changing the tab takes nothing away: both stay as they are.
+  async function leave(which, before, why) {
+    const at = {};
+    for (const w of which) at[w] = { on: WORK[w].on(), edits: WORK[w].unsaved() ? WORK[w].edits() : null };
+    const open = which.filter((w) => at[w].edits !== null);
+    if (!open.length || (before && open.every((w) => before[w].on === at[w].on && before[w].edits === at[w].edits))) return at;
+    if ($("dialog").open) { toast("What you typed has not been saved, so it was left as it is.", "warn"); return null; }
     const go = await openDialog((d, done) => {
       d.appendChild(el("h2", { text: "Discard what you typed?" }));
-      d.appendChild(el("p", { text: `${why ? why + " " : ""}The ${inst.ed.mode === "correct" ? `correction of ${inst.ed.entry.session_label}` : "entry"} on ${c.subject_form.form_label} of ${c.subject.subject_id} has not been saved. What you typed or chose in it is lost if you go on.` }));
-      const stay = el("button", { type: "button", class: "primary", text: "Stay on the form", onclick: () => done(false) });
+      d.appendChild(el("p", { text: [...open.map((w) => WORK[w].words()), why, "What you typed or chose there is lost if you go on."].filter(Boolean).join(" ") }));
+      const stay = el("button", { type: "button", class: "primary", text: open.length > 1 ? "Stay" : WORK[open[0]].stay, onclick: () => done(false) });
       d.appendChild(el("div", { class: "actions" }, stay, el("button", { type: "button", class: "danger", text: "Discard it", onclick: () => done(true) }), el("span", { class: "small muted", text: "Esc stays" })));
     }); // (the dialog gives the focus to its first button: stay)
     if (go !== true) return null;
-    return S.inst === inst ? { inst, edits } : leaveForm(null, why);
+    return which.every((w) => WORK[w].on() === at[w].on) ? at : leave(which, null, why);
   }
+  const leaveForm = (before, why) => leave(["form"], before, why);
+  const leaveBuilder = (before, why) => leave(["builder"], before, why);
   // FN draws the form again, empty, if it may be left.
   async function leaveAnd(fn) { if (await leaveForm()) fn(); }
 
@@ -1631,8 +1744,21 @@
     // forward): said, and refused, never moved.
     const foldBox = el("div", { class: "msg warn", id: "f-occurred-twice" });
     const neverMsg = el("div", { class: "msg", id: "f-occurred-never" });
+    // A time the database does not take (rangeProblem, by its instant): said
+    // as a field's is, on leaving the box and at Save, also when a correction
+    // has not changed it. Returns why, or null.
+    const rangeMsg = el("div", { class: "msg", id: "f-occurred-range" });
+    inst.sayRange = () => {
+      const k = occurredTyped(occurred);
+      let why = null;
+      if (occurred.value && !(k && k.kind !== "once" && !occurredChosen(occurred))) why = rangeProblem(k || occurredAsPut(occurred) ? occurredText(occurred) : occurred.value);
+      rangeMsg.textContent = why ? "The session time " + why : "";
+      if (why) markInvalid(occurred, true);
+      return why;
+    };
     const askFold = () => {
       delete occurred.dataset.fold;
+      rangeMsg.textContent = "";
       const k = occurredTyped(occurred), never = !!k && k.kind === "never";
       askWhichOfTwo(foldBox, occurred.value, k, "f-occurred-fold", "Which one was the session at?", (w) => { occurred.dataset.fold = w; markInvalid(occurred, false); refreshHeader(); });
       neverMsg.textContent = never ? neverHappens(occurred.value) : "";
@@ -1650,10 +1776,11 @@
       markInvalid(label, !!problem);
     };
     occurred.addEventListener("input", () => { if (!labelEdited) label.value = defaultLabel(occurred.value); checkDup(); askFold(); refreshHeader(); });
+    for (const ev of ["change", "blur"]) occurred.addEventListener(ev, () => whenPressOver(inst.sayRange));
     label.addEventListener("input", () => { labelEdited = true; checkDup(); });
     checkDup();
     card.appendChild(el("div", { class: "fields form-section" },
-      fieldBox(2, el("label", { class: "flabel", for: "f-occurred", text: "Session date and time" }), occurred, el("div", { class: "help", text: ZONE ? "In your time zone, " + ZONE + "." : "In your time zone." }), foldBox, neverMsg),
+      fieldBox(2, el("label", { class: "flabel", for: "f-occurred", text: "Session date and time" }), occurred, el("div", { class: "help", text: ZONE ? "In your time zone, " + ZONE + "." : "In your time zone." }), foldBox, neverMsg, rangeMsg),
       fieldBox(2, el("label", { class: "flabel", for: "f-label", text: "Session label" }), label, el("div", { class: "help", text: "Free text; follows the date and time until you change it." }), dupMsg, labelMsg)));
 
     // the fields, one grid per section
@@ -1798,6 +1925,7 @@
     const never = !!occKind && occKind.kind === "never";
     const undecided = !!occKind && occKind.kind === "twice" && !occurred.dataset.fold;
     if (!(occKind || occurredAsPut(occurred)) || never || undecided) { markInvalid(occurred, true); firstBad = firstBad || occurred; } else markInvalid(occurred, false);
+    if (inst.sayRange()) firstBad = firstBad || occurred;
     if (undecided) toast(`${occurred.value.slice(11, 16)} happens twice on that date: choose the first or the second, under the session time.`, "error");
     if (never) toast(`${occurred.value.slice(11, 16)} does not happen on that date (the clocks go forward): change the session time.`, "error");
     const lab = label.value, labProblem = formulaProblem(lab);
@@ -1921,6 +2049,14 @@
       // This page's sign-in ended while it was sent (the server says why on
       // the sign-in screen): the entry waits for its author to sign in again.
       toast(`Not sent: this page is signed out. ${theEntry()} is kept in this browser and is sent when ${left.login} signs in again.`, "warn");
+      clearForm();
+    } else if (left.aside) {
+      // The server answered with an error of its own: the entry stepped
+      // aside, so it holds up none that is saved after it.
+      toast(`Not saved yet${what()}: ${sentence(left.aside.error)} ${theEntry()} is kept on the Unsent tab and tried again later; what you save next is sent meanwhile.`, "error");
+      clearForm();
+    } else if (behindAside(left, await obAll())) {
+      toast(`${theEntry()} is kept in this browser: it is sent after an earlier one about the same entry, which the server could not store (see the Unsent tab).`, "warn");
       clearForm();
     } else {
       // Kept for later: clear the form for the next entry (a correction is
@@ -2145,7 +2281,7 @@
   // and gets the form's own tags (a correction: the tags of its entry).
   async function buildEntryTags(box, field, formTags, entry, onChange) {
     await loadTags();
-    if (!box.isConnected) return; // the form was drawn again meanwhile
+    if (!box.isConnected && !AWAY.contains(box)) return; // the form was drawn again meanwhile
     clear(box);
     if (!T.at) {
       box.appendChild(el("div", { class: "help", text: "The tags cannot be listed while the server cannot be reached. " + (entry ? "The correction keeps the tags of the entry." : "The entry gets the form's own tags, if it has any; add others later with Tags, in the list of entries.") }));
@@ -2276,7 +2412,7 @@
     const box = el("div", null, el("div", { class: "help", text: "Loading the tags…" }));
     card.appendChild(box);
     loadTags().then(() => {
-      if (!box.isConnected) return;
+      if (S.builder !== b) return;
       const picker = tagPicker({ chosen: b.def.tags || [], allowNew: true, onChange: (tags) => { b.def.tags = tags; changed(); } });
       clear(box).appendChild(picker.node);
     });
@@ -2399,6 +2535,8 @@
     if (!left) { toast("Note saved."); if (S.view === "enter" && S.sfId) loadHistory(); return; }
     if (left.state === "attention" && left.conflict && !$("dialog").open) { await noteConflict(left); return; }
     if (left.state === "attention") toast(`The note was not changed (${itemTitle(left)}): ${sentence(left.last_error)} Your text is kept on the Unsent tab.`, "error");
+    else if (left.aside) toast(`The note was not changed yet (${itemTitle(left)}): ${sentence(left.aside.error)} The change is kept on the Unsent tab and tried again later.`, "error");
+    else if (behindAside(left, await obAll())) toast("The note change is kept in this browser: it is sent after an earlier one about the same entry, which the server could not store (see the Unsent tab).", "warn");
     else toast(S.session ? "The server could not be reached; the note change will be sent automatically." : "Not sent: this page is signed out. The note change is kept in this browser and is sent when you sign in again.", "warn");
   }
 
@@ -2997,7 +3135,12 @@
         state = el("td", { class: "small" }, el("span", { class: "chip warn", text: "imported" }),
           ` ${it.imported_at ? fmtDateTime(it.imported_at) : ""}${it.imported_from ? " from " + it.imported_from : ""}; held until ${it.login} has checked it and sends it`,
           mine ? el("div", null, el("button", { type: "button", class: "link", text: "Check and send…", onclick: () => reviewImported([it.id]) })) : null);
-      } else state = el("td", { class: "small", text: it.attempts ? "waiting (" + (it.last_error || "") + ")" : "waiting" });
+      } else if (it.aside) {
+        state = el("td", { class: "small" }, el("span", { class: "chip warn", text: "set aside" }),
+          ` the server could not store it: ${sentence(it.aside.error)} (${fmtDateTime(it.aside.at)}) It is tried again later and by Send now; the items after it are sent meanwhile.`,
+          el("div", { class: "muted", text: "What was typed: " + typedText(it) }));
+      } else if (behindAside(it, items)) state = el("td", { class: "small", text: `waiting for ${itemTitle(behindAside(it, items))}, an earlier item about the same entry, which was set aside` });
+      else state = el("td", { class: "small", text: it.attempts ? "waiting (" + (it.last_error || "") + ")" : "waiting" });
       tbody.appendChild(el("tr", null,
         el("td", { class: "small", text: fmtDateTime(it.created_at) }),
         el("td", { text: it.kind === "entry" ? (p.supersedes ? "correction" : "entry") : "note" }),
@@ -3057,7 +3200,7 @@
   }
   // What is wrong with IT as an outbox item, as a list of reasons ([] for nothing).
   function itemProblems(it) {
-    let p = keysProblems(it, "the item", ["id", "seq", "kind", "login", "created_at", "state", "attempts", "last_error", "problems", "payload", "summary"], ["imported_at", "imported_from", "conflict"]);
+    let p = keysProblems(it, "the item", ["id", "seq", "kind", "login", "created_at", "state", "attempts", "last_error", "problems", "payload", "summary"], ["imported_at", "imported_from", "conflict", "aside"]);
     if (p.length) return p;
     if (it.kind !== "entry" && it.kind !== "note") return [`its kind is ${JSON.stringify(it.kind)}, not entry or note`];
     if (!wholeFrom(it.seq, 1)) p.push("its seq is not a whole number more than 0");
@@ -3070,6 +3213,7 @@
     if ("imported_at" in it && !stampOk(it.imported_at)) p.push("imported_at is not a time written as this page writes one");
     if ("imported_from" in it && !(typeof it.imported_from === "string" && it.imported_from.length <= 255)) p.push("imported_from is not a file name");
     if ("conflict" in it && !(it.kind === "note" ? noteNowOk(it.conflict) : entryNowOk(it.conflict))) p.push("conflict is not what a refused change met: the note, or the note and tags, of its entry");
+    if ("aside" in it && !(!keysProblems(it.aside, "", ["at", "error"], []).length && stampOk(it.aside.at) && typeof it.aside.error === "string")) p.push("aside is not when, and what, the server answered");
     const pl = it.payload, sm = it.summary;
     if (it.kind === "entry") {
       p = p.concat(keysProblems(pl, "its payload", ["event_id", "subject_form_id", "occurred_at", "session_label", "values", "note", "supersedes", "entered_at"], ["tags", "form_version", "expect_note_value_id", "expect_tags"]),
@@ -3286,10 +3430,11 @@
 
   // ------------------------------------------------------------- templates
   async function loadTemplates() {
-    const p = clear($("template-list"));
+    const p = clear($("template-list")), epoch = S.epoch;
     if (S.builder) return;
     let forms;
     try { forms = (await api("GET", "api/forms")).forms; } catch (e) { p.appendChild(el("div", { class: "card", text: e instanceof NetError ? "The templates are listed, built and published while the server can be reached." : e.message })); return; }
+    if (epoch !== S.epoch) return; // read for a login that has gone
     S.templates = forms;
     const card = el("div", { class: "card" });
     card.appendChild(el("div", { class: "row between gap" }, el("h2", { text: "Form templates" }), el("button", { type: "button", class: "primary", onclick: () => openBuilder(null), text: "New template" })));
@@ -3316,7 +3461,15 @@
     try { await api("POST", "api/form/retire", { name: f.name, retired: !f.retired_at }); loadTemplates(); } catch (e) { toast(e.message, "error"); }
   }
 
+  // What a template being built holds, as it would be published: an edit
+  // taken back, or a space at an end, is no change.
+  const builderText = (b) => JSON.stringify([canonicalName(b.name), b.label.trim(), b.description, b.note.trim(), cleanDefinition(b.def)]);
+  // Whether the builder holds something that is not published (b.opened: what
+  // it held when it was opened, or was last published).
+  function builderUnsaved() { return !!S.builder && builderText(S.builder) !== S.builder.opened; }
   async function openBuilder(name, copy) {
+    const epoch = S.epoch, left = await leaveBuilder();
+    if (!left) return;
     let b = { isNew: true, name: "", label: "", description: "", note: "", def: { format: 1, header: DEFAULT_HEADER.map((h) => ({ ...h })), sections: [{ title: "", fields: [{ widget: "number", variable: "", label: "", required: false }] }] }, variables: {}, version: null };
     if (name) {
       try {
@@ -3326,17 +3479,19 @@
     }
     if (!b.def.header) b.def.header = [];
     if (!b.def.tags) b.def.tags = [];
+    if (epoch !== S.epoch || !(await leaveBuilder(left)) || epoch !== S.epoch) return;
+    b.opened = builderText(b);
     S.builder = b;
     $("template-list").hidden = true;
     renderBuilder();
   }
-  function closeBuilder() { S.builder = null; $("builder").hidden = true; $("template-list").hidden = false; loadTemplates(); }
+  async function closeBuilder() { if (!(await leaveBuilder())) return; S.builder = null; $("builder").hidden = true; $("template-list").hidden = false; loadTemplates(); }
 
   const validateLater = debounce(validateBuilder, 450);
   async function validateBuilder() {
     const b = S.builder;
     if (!b) return;
-    const box = document.getElementById("builder-problems");
+    const box = $("builder-problems");
     if (!box) return;
     let problems = localBuilderProblems(b);
     if (!problems.length) {
@@ -3346,7 +3501,7 @@
     clear(box);
     if (!problems.length) box.appendChild(el("p", { class: "ok", text: "No problems: the template can be published." }));
     else box.appendChild(el("ul", { class: "problems" }, problems.map((p) => el("li", { text: p }))));
-    const pub = document.getElementById("btn-publish");
+    const pub = $("btn-publish");
     if (pub) pub.disabled = problems.length > 0;
   }
   // lab.fn_canonical_variable's spelling: A-Z to lower case, runs of ASCII white space to one
@@ -3584,7 +3739,7 @@
   }
 
   function renderPreview() {
-    const box = document.getElementById("builder-preview");
+    const box = $("builder-preview");
     if (!box) return;
     clear(box);
     const b = S.builder, def = cleanDefinition(b.def);
@@ -3614,13 +3769,14 @@
   }
 
   async function publishTemplate() {
-    const b = S.builder;
+    const b = S.builder, text = builderText(b);
     const name = b.isNew ? canonicalName(b.name) : b.name;
     const def = cleanDefinition(b.def);
     try {
       const out = await api("POST", "api/form/publish", { name, label: b.label.trim() || null, description: b.description, definition: def, note: b.note.trim() || null });
       toast(out.is_new ? `Published ${out.name} version ${out.version}.` : `Nothing changed: ${out.name} stays at version ${out.version}.`);
-      closeBuilder();
+      b.opened = text;
+      if (S.builder === b) closeBuilder();
       if (S.subject) reloadSubject();
     } catch (e) {
       if (e.data && e.data.code === "CLB02") toast("The template has problems; see Checks.", "error");
@@ -3669,12 +3825,14 @@
     return true;
   }
   async function loadColony() {
-    const box = clear($("colony-body"));
+    const box = clear($("colony-body")), epoch = S.epoch;
     let data;
     try { data = await api("GET", "api/colony"); } catch (e) {
+      if (epoch !== S.epoch) return;
       box.appendChild(el("div", { class: "card", text: e instanceof NetError ? "The colony is read and changed while the server can be reached; nothing about it is kept in this browser." : e.message }));
       return;
     }
+    if (epoch !== S.epoch) return; // read for a login that has gone
     CO.data = data;
     paintColony();
     if (CO.addLitter !== null && !$("dialog").open) {
@@ -3863,14 +4021,13 @@
   }
   // The part of a dialog that registers pups: how many, their project and
   // species, and each one's sex and birth weight. The subject ids are
-  // assigned, not typed: SUBJ-ID- and four digits after the highest in the
-  // database (pup_id_highest); the server refuses any other. Returns
+  // assigned, not typed: the database's next ones (next_pup_ids,
+  // lab.fn_next_pup_ids); the server refuses any other. Returns
   // collect() giving what the server takes, or null when no pup is asked
   // for, and send(call), which gives the rows the ids that are free now when
   // the server says that others were taken, and passes the refusal on.
-  const MAX_PUPS = 50;
   function pupsEditor(box, optional) {
-    const d = CO.data;
+    const d = CO.data, MAX_PUPS = d.next_pup_ids.length;
     const count = el("input", { type: "text", inputmode: "numeric", autocomplete: "off" });
     const project = el("select", null, [["", "— choose —"]].concat(d.projects.map((p) => [p.project_id, p.name])).map(([v, t]) => el("option", { value: v, text: t })));
     const species = el("select", null, [["", "the parents’ species"]].concat(d.species.map((x) => [x.code, x.common_name])).map(([v, t]) => el("option", { value: v, text: t })));
@@ -3879,8 +4036,7 @@
     const details = el("div", { hidden: optional }, el("label", null, "Project of the pups", project), el("label", null, "Species", species));
     const pups = [];
     const wanted = () => { const t = count.value.trim(); return t === "" ? 0 : /^[1-9][0-9]{0,2}$/.test(t) && Number(t) <= MAX_PUPS ? Number(t) : NaN; };
-    // (an id of more than four digits is never shown: collect says why)
-    const number = () => pups.forEach((p, i) => { const k = d.pup_id_highest + i + 1; p.id.value = k > 9999 ? "" : "SUBJ-ID-" + String(k).padStart(4, "0"); });
+    const number = () => pups.forEach((p, i) => { p.id.value = d.next_pup_ids[i]; });
     const resize = () => {
       const n = wanted() || 0;
       while (pups.length > n) { pups.pop(); body.lastChild.remove(); }
@@ -3905,7 +4061,7 @@
     box.appendChild(table);
     const send = async (call) => {
       try { return await call(); } catch (e) {
-        if (e instanceof ApiError && Number.isInteger(e.data.pup_id_highest)) { d.pup_id_highest = e.data.pup_id_highest; number(); }
+        if (e instanceof ApiError && Array.isArray(e.data.next_pup_ids)) { d.next_pup_ids = e.data.next_pup_ids; number(); }
         throw e;
       }
     };
@@ -3913,7 +4069,6 @@
       const n = wanted();
       if (Number.isNaN(n)) throw new Error(`How many pups to register is a whole number from 1 to ${MAX_PUPS}.`);
       if (!n) { if (optional) return null; throw new Error("Say how many pups to register."); }
-      if (d.pup_id_highest + n > 9999) throw new Error(`Only ${9999 - d.pup_id_highest} subject id(s) of the form SUBJ-ID-0123 are left after the highest in use.`);
       if (!project.value) throw new Error("Choose the project of the pups.");
       return { project_id: project.value, species_code: species.value || null,
         pups: pups.map((p) => ({ subject_id: p.id.value, sex: p.sex.value, birth_weight_g: p.weight.value.trim() || null })) };
@@ -3988,23 +4143,65 @@
       });
     if (done) loadColony();
   }
+  // The approved numbers of a protocol, one species at a time. The fields are
+  // the chosen species' own: choosing another shows that one's number and
+  // note (blank when it has none), and what was typed for the first is kept
+  // for it, said below, and shown again when it is chosen. Save writes the
+  // species shown; while something typed for another is not saved, the dialog
+  // stays and shows it, so nothing typed is stored for another species or
+  // lost unsaid. (Cancel drops what is not saved, as in every dialog.)
   async function colonyLimit(p) {
     const d = CO.data, lims = d.limits.filter((l) => l.protocol_code === p.code);
     const sp = (lims[0] && lims[0].species_code) || (d.species[0] && d.species[0].code) || "";
     const current = (code) => lims.find((l) => l.species_code === code) || null;
+    const stored = (code) => { const c = current(code); return { approved_n: c ? c.approved_n : "", note: c && c.note != null ? c.note : "" }; };
+    const drafts = new Map(); // species -> what is typed for it, where that is not what is stored
+    let inputs = null, shown = sp, wrote = false, say = null;
+    const keep = () => {
+      const now = { approved_n: inputs.approved_n.value, note: inputs.note.value }, was = stored(shown);
+      if (now.approved_n === was.approved_n && now.note === was.note) drafts.delete(shown); else drafts.set(shown, now);
+    };
+    const show = (code) => {
+      const v = drafts.get(code) || stored(code);
+      shown = inputs.species_code.value = code;
+      inputs.approved_n.value = v.approved_n; inputs.note.value = v.note;
+      tell("");
+    };
+    const others = () => [...drafts.keys()].filter((c) => c !== shown);
+    const tell = (first) => {
+      const more = others().map((c) => `${speciesName(c)} ${drafts.get(c).approved_n || "(no number)"}`);
+      say.textContent = [first, more.length ? `Typed and not saved yet: ${more.join(", ")}.` : ""].filter(Boolean).join(" ");
+    };
     const done = await colonyForm(`Approved numbers of ${p.code}`,
       "As the approval letter states it, per species. A number is never removed: one no longer allowed is set to 0. " +
       (lims.length ? "Now: " + lims.map((l) => `${speciesName(l.species_code)} ${l.approved_n}`).join(", ") + "." : "None is recorded yet."),
       [["species_code", "Species", "select", d.species.map((x) => [x.code, x.common_name])], ["approved_n", "Approved number", "whole"], ["note", "Note", "text"]],
-      { species_code: sp, approved_n: current(sp) ? current(sp).approved_n : "", note: current(sp) ? current(sp).note : "" },
+      Object.assign({ species_code: sp }, stored(sp)),
       async (values) => {
-        const cur = current(values.species_code);
-        const out = await api("POST", "api/colony/limit", { protocol_code: p.code, species_code: values.species_code, approved_n: values.approved_n,
-          note: values.note, expect: cur ? { approved_n: cur.approved_n, note: cur.note } : null });
-        toast(out.outcome === "unchanged" ? "Nothing was changed." : `The approved number of ${speciesName(values.species_code)} on ${p.code} was ${out.outcome}.`);
-        return true;
+        const code = values.species_code, cur = current(code);
+        keep();
+        if (drafts.has(code) || !others().length) {
+          const out = await api("POST", "api/colony/limit", { protocol_code: p.code, species_code: code, approved_n: values.approved_n,
+            note: values.note, expect: cur ? { approved_n: cur.approved_n, note: cur.note } : null });
+          toast(out.outcome === "unchanged" ? "Nothing was changed." : `The approved number of ${speciesName(code)} on ${p.code} was ${out.outcome}.`);
+          wrote = true;
+          // what is stored now, as the server stored it (a blank note is none)
+          const row = { protocol_code: p.code, species_code: code, approved_n: values.approved_n, note: values.note.trim() ? values.note : null };
+          if (cur) lims[lims.indexOf(cur)] = row; else lims.push(row);
+          drafts.delete(code);
+        }
+        const next = others()[0];
+        if (next === undefined) return true;
+        show(next);
+        tell(`This was typed for ${speciesName(next)} and is not saved yet: Save writes it, Cancel drops it.`);
+        return false;
+      },
+      (box, ins) => {
+        inputs = ins;
+        say = box.appendChild(el("p", { class: "warn small", id: "limit-unsaved", role: "status" }));
+        inputs.species_code.addEventListener("change", () => { const code = inputs.species_code.value; keep(); show(code); });
       });
-    if (done) loadColony();
+    if (done || wrote) loadColony();
   }
   async function colonyAssign(subject) {
     const d = CO.data;
@@ -4040,12 +4237,17 @@
   }
 
   // ---------------------------------------------------------------- dialogs
+  // A dialog opened while another is open (the shortcut list, Ctrl+?) goes
+  // over it, in an element of its own: what is typed in the first stays, and
+  // is there again once the second is closed. A closed dialog is emptied:
+  // nothing it showed stays in the document.
   function openDialog(build) {
     return new Promise((resolve) => {
-      const d = clear($("dialog"));
-      const done = (v) => { d.close(); resolve(v); };
+      const over = $("dialog").open;
+      const d = over ? document.body.appendChild(el("dialog")) : clear($("dialog"));
+      const done = (v) => { d.close(); clear(d); if (over) d.remove(); resolve(v); };
       build(d, done);
-      d.onclose = () => resolve(null);
+      d.onclose = () => { if (d.isConnected && d.open) return; clear(d); if (over) d.remove(); resolve(null); }; // (open: another one by now)
       d.oncancel = (e) => { e.preventDefault(); done(null); };
       d.showModal();
     });
@@ -4082,12 +4284,15 @@
       setTimeout(() => ok.focus(), 0);
     });
   }
-  function showHelp() {
+  let helpOpen = false;
+  async function showHelp() {
+    if (helpOpen) return;
+    helpOpen = true;
     const rows = [["Ctrl+S", "Save the entry, or publish the template being edited"], ["Ctrl+K", "Go to the subject search"], ["Ctrl+E", "Change the note of the entry row that has focus (Tab to a row)"],
       ["Alt+P", "Go to the plot of a field over the subject's sessions"], ["← → Home End", "In the plot: read the values session by session"],
       ["Alt+1 / Alt+2 / Alt+3 / Alt+4", "Enter data / Templates / Unsent / Colony"], ["Ctrl+S", "In a colony dialog: save the record"], ["Ctrl+O", "Import entries from a file made by Download (JSON), on the Unsent tab"],
       ["↑ ↓ Enter", "Choose a subject in the search results"], ["Esc", "Close a dialog or the search results"], ["Ctrl+?", "This list"]];
-    infoDialog("Keyboard shortcuts", el("table", null, el("tbody", null, rows.map(([k, v]) => el("tr", null, el("td", null, el("kbd", { text: k })), el("td", { text: v }))))));
+    try { await infoDialog("Keyboard shortcuts", el("table", null, el("tbody", null, rows.map(([k, v]) => el("tr", null, el("td", null, el("kbd", { text: k })), el("td", { text: v })))))); } finally { helpOpen = false; }
   }
 
   // ------------------------------------------------------------- keyboard
@@ -4095,24 +4300,32 @@
     const ctrl = e.ctrlKey || e.metaKey;
     if (ctrl && (e.key === "?" || (e.shiftKey && e.key === "/"))) { e.preventDefault(); showHelp(); return; }
     if (!S.session) return;
+    const digit = /^Digit[1-9]$/.test(e.code || "") ? e.code.slice(5) : e.key;
+    const view = e.altKey && !ctrl ? Object.keys(VIEWS)[Number(digit) - 1] : undefined;
+    // e.code as well: with Alt (Option) held, a Mac keyboard gives another character for the key
+    const plot = e.altKey && !ctrl && (e.code === "KeyP" || e.key === "p" || e.key === "P");
+    // While a dialog is open the shortcuts of the page behind it do nothing
+    // (and nor does what the browser would do with the keys): a dialog has
+    // its own, and is left only by its buttons or Esc.
+    if ($("dialog").open || helpOpen) {
+      if (view || plot || (ctrl && !e.altKey && ["s", "k", "o"].includes((e.key || "").toLowerCase()))) e.preventDefault();
+      return;
+    }
     if (ctrl && (e.key === "s" || e.key === "S")) {
       e.preventDefault();
-      if ($("dialog").open) return;
       if (S.view === "templates" && S.builder && S.saveAction) S.saveAction();
       else if (S.view === "enter" && !$("entry-panel").hidden && S.inst && S.saveEntryAction) S.saveEntryAction();
       return;
     }
     if (ctrl && (e.key === "k" || e.key === "K")) { e.preventDefault(); showView("enter"); $("subject-search").focus(); $("subject-search").select(); return; }
-    if (ctrl && !e.altKey && (e.key === "o" || e.key === "O")) { e.preventDefault(); if (!$("dialog").open) chooseImport(); return; }
+    if (ctrl && !e.altKey && (e.key === "o" || e.key === "O")) { e.preventDefault(); chooseImport(); return; }
     if (ctrl && (e.key === "e" || e.key === "E")) {
       const tr = document.activeElement && document.activeElement.closest && document.activeElement.closest("tr.focusable");
       if (tr && tr._entry) { e.preventDefault(); editNote(tr._entry); }
       return;
     }
-    const digit = /^Digit[1-4]$/.test(e.code || "") ? e.code.slice(5) : e.key;
-    if (e.altKey && !ctrl && ["1", "2", "3", "4"].includes(digit)) { e.preventDefault(); if (!$("dialog").open) showView(["enter", "templates", "outbox", "colony"][+digit - 1]); return; }
-    // e.code as well: with Alt (Option) held, a Mac keyboard gives another character for the key
-    if (e.altKey && !ctrl && (e.code === "KeyP" || e.key === "p" || e.key === "P")) { e.preventDefault(); if (!$("dialog").open) goToPlot(); }
+    if (view) { e.preventDefault(); showView(view); return; }
+    if (plot) { e.preventDefault(); goToPlot(); }
   }
 
   // ------------------------------------------------------- service worker
@@ -4174,9 +4387,10 @@
       // press sent, so it is waited for and counted, never "nothing".
       let sent = 0;
       if (flushing && flushRun) { try { sent += (await flushRun).sent; } catch (e) { /* reported by that send */ } }
-      const r = await flush();
+      const r = await flush(null, true);
       sent += r && r.sent ? r.sent : 0;
-      toast(sent ? `${sent} sent.` : "Nothing could be sent now.");
+      const aside = r && r.aside ? ` The server could not store ${r.aside === 1 ? "one item" : r.aside + " items"}: see the list.` : "";
+      toast((sent ? `${sent} sent.` : "Nothing could be sent now.") + aside, aside ? "error" : null);
     });
     $("btn-download-json").addEventListener("click", () => downloadOutbox("json"));
     $("btn-download-csv").addEventListener("click", () => downloadOutbox("csv"));
@@ -4188,7 +4402,7 @@
     window.addEventListener("online", again);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) again(); });
     window.addEventListener("beforeunload", (e) => {
-      if (OB.pendingCount || formUnsaved()) { e.preventDefault(); e.returnValue = ""; }
+      if (OB.pendingCount || formUnsaved() || builderUnsaved()) { e.preventDefault(); e.returnValue = ""; }
     });
     await obInit();
     await cxInit();

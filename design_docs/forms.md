@@ -71,7 +71,8 @@ recorded under that login.
    forward is refused under the box (*02:30 does not happen on 2026-03-08:
    the clocks go forward and skip it. Change the time.*), and the entry is
    not saved until you change it: the page never moves it to a time that
-   exists.
+   exists. A time before 1990 or from 2200 on (in UTC; a year mistyped, as a
+   rule) is refused under the box too, in a correction as well.
 5. Fill in the fields. Required fields are marked `*`. A field can show
    the previous entry's value under it. Mistakes are shown when you leave
    the field: a number must be written plainly, see §5. A **date and time**
@@ -103,12 +104,22 @@ the sign-in ended. **Stay on the form** (Esc, or Enter) keeps all of it;
 **Discard it** goes on. An untouched form, a saved one, and one whose entry is
 on the *Unsent* tab are left without a question. Changing the tab asks
 nothing, since the form stays as it is; closing or reloading the page is
-asked about by the browser.
+asked about by the browser. A template being built is asked about in the
+same way (§3).
+
+**After you sign out, or once your sign-in has ended,** nothing you read is
+left on the page: no tab is shown, and what they and an open dialog held is
+taken out of it. After a sign-in that ended, the same login finds it again,
+with what was typed and not saved, in a dialog too; another login starts from
+an empty page.
 
 Under the form, **Entries on this form** lists the entries, newest first:
 the newest 500 at most. When there are more, the heading says *the newest
 500; there are more*, and a line under it says that the older ones, which
 are in the database and in the CSV, cannot be changed from this list.
+Each row shows the session time and label, the values of the form's first four
+fields only, the tags, the note and who entered it; *Correct* shows every
+field.
 Each has these actions:
 
 - **Correct** loads the entry back into the form. Saving it records a
@@ -152,7 +163,9 @@ Each has these actions:
 Keyboard: Ctrl+S save (or publish, in the builder), Ctrl+K subject search,
 Ctrl+E change the note of the focused entry, Alt+P the plot, Alt+1/2/3/4 the
 four tabs, Ctrl+O import a downloaded file of unsent entries (§7.3), Esc
-close, and Ctrl+? to list them all.
+close, and Ctrl+? to list them all. While a dialog is open the shortcuts of the
+page behind it do nothing, and the list opens over the dialog, which is there
+again, with what you typed, once the list is closed.
 
 ### 2.1 Plotting a field over sessions
 
@@ -348,7 +361,11 @@ the tab is then read again.
   *Approved numbers…* sets how many animals of a species the protocol is
   approved for (`lab.protocol_species_limit`), as the approval letter says;
   a number is never removed (members may delete nothing), and a species no
-  longer allowed is set to 0. Whether a protocol has expired is the
+  longer allowed is set to 0. The number and the note shown are the chosen
+  species' own, blank when it has none. Choosing another species keeps what you
+  typed for the first and says so (*Typed and not saved yet*). *Save* writes the
+  species shown; while something typed for another is not saved, the dialog stays
+  open and shows it next. Whether a protocol has expired is the
   database's answer (`lab.fn_protocol_expired`: in force through its expiry
   date, by the lab's calendar), and the counts per species are
   `lab.protocol_usage`'s. The page computes neither.
@@ -372,9 +389,11 @@ the tab is then read again.
   of the ids written like that of the litter entered last). Both are suggestions, in fields to be changed where the
   breeding record says otherwise, with what they follow from beside them.
   *Pups to register now* takes how many, and each pup's sex and birth weight
-  in its row. The subject ids are assigned, not typed: `SUBJ-ID-` and four
-  digits, counting on from the highest such id in the database (a gap is
-  never filled, and past `SUBJ-ID-9999` is refused). They are listed before
+  in its row. The subject ids are assigned, not typed: the database's next
+  ones (`lab.fn_next_pup_ids`), `SUBJ-ID-` and at least four digits, counting
+  on from the highest number in use, however it is written (`SUBJ-ID-597`
+  counts; a gap is never filled; `SUBJ-ID-10000` follows `SUBJ-ID-9999`). They
+  are listed before
   anything is written; when another subject took one meanwhile, nothing is
   written, the rows get the next free ids and the dialog asks to look at
   them. The litter and its pups are written together or not at all. *Add pups…* on a litter's row registers pups later, for instance at
@@ -406,7 +425,12 @@ The MATLAB app (CarasLabDB-app) shows and changes the same records.
 
 ## 3. Building a template
 
-*Templates → New template* (or *Edit*, or *Copy*).
+*Templates → New template* (or *Edit*, or *Copy*). *Close*, signing out, and
+signing in as another login after the sign-in ended ask first when the template
+has changes that are not published: **Stay on the template** (Esc) keeps them,
+**Discard it** goes on. Nothing is asked when nothing was changed, nor when you
+change the tab: the template stays as it is. Closing or reloading the page is
+asked about by the browser.
 
 - **Name**: lower-case words, such as `post-op check`. It never changes.
   **Label**: what people see. **Description**: optional.
@@ -642,6 +666,14 @@ the database:
   one entry. A send
   with no answer after three minutes is given up like one that could not
   reach the server, and sent again later.
+- **An entry the server fails on is set aside.** When the server answers one
+  entry with an error of its own (`500`), the entry stays in the outbox, marked
+  *set aside* on the Unsent tab with what the server said and when, and the
+  entries after it are sent. It is tried again after a minute or more, after
+  the others, and by *Send now*. Changes of the same entry keep their order: a
+  correction or a note of an entry set aside waits for it, and the tab says so.
+  When the server cannot be reached, or says that it is busy (`502`, `503`,
+  `504`, or no answer), everything waits, in order.
 - An entry the server refuses (a value, a tag, the template's version, a
   correction of something changed since) was not stored. It stays in the
   outbox, *refused*, with the reason and what was typed, and is never sent
@@ -663,7 +695,7 @@ the database:
   the database, the entry is recorded, and the page says so instead (withdraw
   it from the entry list if it should not stand).
 - The page warns before you close it while anything is unsent, or while the
-  form holds something not saved.
+  form, or a template being built, holds something not saved.
 - Note changes go through the outbox too. Withdrawing an entry and setting
   a baseline weight (§2.3) need the server.
 
@@ -771,6 +803,13 @@ to move unsent entries from a computer whose browser cannot reach the server.
   sign-in replaces the browser's cookie, so the session the cookie named is
   ended and its connection closed (once a request of it that is still
   running has finished). A sign-in that fails leaves it alone.
+  Before each request the server also asks the database, on the session's
+  connection, whether the login may still sign in and is still in `lab_rw`:
+  once the administrator has disabled it (`ALTER ROLE ... NOLOGIN`), let its
+  password expire or taken it out of `lab_rw`, the member's next request is
+  answered `401` (`signed_out`) with nothing done, and the session is ended. The
+  page signs out and says why; what is unsent stays in the browser, for that
+  login.
   A statement that fails on a working connection (a timeout, a deadlock)
   does not end it: the request is answered `503`, to be tried again.
   Repeated wrong passwords for one login are slowed down: after 5 failures,
@@ -879,6 +918,7 @@ to move unsent entries from a computer whose browser cannot reach the server.
 | `lab.fn_set_entry_note(event_id, note)` | changes an entry's note (not a withdrawn one's); returns `set`, `unset` or `unchanged` |
 | `lab.fn_set_entry_tags(event_id, tags)` | sets the tags an entry has besides its form's own: adds the chosen ones it lacks, removes the others (not on a withdrawn entry); returns `changed` or `unchanged` |
 | `lab.fn_retract('event', event_id, reason)` | withdraws an entry |
+| `lab.fn_next_pup_ids(p_count)` | the next `p_count` (1 to 1000) subject ids of pups, as `(ordinal, subject_id)`; it reserves nothing |
 | `lab.fn_set_variable('subject', subject_id, 'baseline weight', p_number => value, p_note => note)` | sets a subject's baseline weight (§2.3); `p_units => 'g'` only when the variable is not defined yet |
 | `lab.observation_active` | active entries with `field_values` (values as stored text), `note` and `tags` (current tags, as stored); the plot reads it too |
 | `lab.fn_subject_project_columns(subject_id, project_id)` | a subject's CSV columns for a project |
@@ -924,7 +964,9 @@ it would have had before entries carried tags):
 - Correcting an entry that was withdrawn is `CLB10` (`entry <id> has been
   withdrawn, so …`), and so is a change of its note or tags. The correction
   would be active, and the entry back. (Other events are different: one
-  retracted is restored by superseding it, `database-design.md` §4.3.) Of a
+  retracted is restored by superseding it, `database-design.md` §4.3.) The
+  rule holds for every way a correction is written: `lab.fn_supersede_event`
+  and a plain `INSERT` are refused with the same code and message. Of a
   withdrawal and a correction made at the same time, the second is refused.
 
 `lab.fn_check_integrity()` reports `observation_invalid` when a stored entry
@@ -937,12 +979,13 @@ The page uses these JSON endpoints, under the page's own path.
 | Method | Endpoints |
 |---|---|
 | `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/variables?q=`, `api/tags`, `api/tag/check?tag=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/series?subject_form=&variable=&compare=`, `api/note-history?event_id=`, `api/baseline?subject=`, `api/colony` |
-| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw`, `api/baseline`, `api/colony/save`, `api/colony/limit`, `api/colony/assign`, `api/colony/withdraw` |
+| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw`, `api/baseline`, `api/colony/save`, `api/colony/pups`, `api/colony/limit`, `api/colony/assign`, `api/colony/withdraw` |
 
 Every `POST` but `api/login` and `api/logout` names, in `X-CarasLab-Login`
 (percent-encoded), the login the page shows; when that is not the
 session's login it is answered `401` with `signed_out`, nothing done and the
-session left as it is (§8). The answers carry the database's own messages
+session left as it is (§8). A request of a session whose login may no longer sign in is
+`401` with `signed_out` too, and ends the session (§8). The answers carry the database's own messages
 for refusals: `409` for `CLB01`, `CLB03`, `CLB10` and `CLB11`, `422` for `CLB02` with its
 `problems`. A statement that fails on a working connection (a statement or
 lock timeout, a deadlock) is `503` with its SQLSTATE as `code` and without
@@ -1098,8 +1141,9 @@ or `master_log` during the transition, when every `POST` below but
 `protocols` (each with `is_expired`), `limits`, `usage`
 (`lab.protocol_usage`), `assignments` (`lab.protocol_assignment_history`,
 with the subject's `is_endpointed`), `species`, `people` and `projects`
-(the active ones) for the pickers, and `pup_id_highest`, the highest number
-of a subject id written `SUBJ-ID-0123` (0 for none). Dates, counts and ids of the editable columns are the text
+(the active ones) for the pickers, `next_pup_ids`, the ids the next pups get
+(`lab.fn_next_pup_ids`; 50, as many as may be registered at once), and
+`pup_id_highest`, the number they follow (0 for none). Dates, counts and ids of the editable columns are the text
 PostgreSQL prints. `POST api/colony/save` takes `kind` (`pair`, `litter` or
 `protocol`), `mode` (`add` or `update`), `key` (the pair code, litter id or
 protocol code), `values` (column to text, or `null` for not recorded; only
@@ -1111,10 +1155,10 @@ otherwise `outcome` (`added`, `updated` with `changed`, or `unchanged`) and
 (or `null`: the parents') and `pups`, a list of `subject_id`, `sex` and
 `birth_weight_g`, all text; litter and pups are one transaction, and the
 answer's `pups` lists each `subject_id` with its birth's `event_id`. The
-ids must be the next ones after `pup_id_highest`, in order: otherwise the
-answer is `409` with `pup_id_highest` as it now is, or, when they are pups of
+ids must be the first of `next_pup_ids`, in order: otherwise the
+answer is `409` with `pup_id_highest` and `next_pup_ids` as they now are, or, when they are pups of
 that litter already (a request sent twice), a `409` that names them and has
-no number; nothing is written either way. `POST
+neither; nothing is written either way. `POST
 api/colony/pups` takes the same with `litter_id`, for a litter already
 recorded. `POST api/colony/limit` takes `protocol_code`, `species_code`,
 `approved_n` (plain digits), `note` and `expect` (the row as shown,

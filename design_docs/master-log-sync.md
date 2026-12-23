@@ -276,15 +276,18 @@ line each, with the cell in the Sheet.
 | `note` | worth knowing, such as an experiment the *Experiments* tab does not list | nothing |
 
 Refusals you will meet: `project_name_ck` (a title that starts or ends with a
-space), `variable_value_text_ck` (a cell of blanks only), `protocol ... is not
+space), `person_name_ck` (the same of a name in the *Personnel* tab; a litter
+that person claimed, and its animals, wait until the name is corrected in both
+places), `variable_value_text_ck` (a cell of blanks only), `protocol ... is not
 registered` (the *Protocols* tab does not have it, spelled exactly so). These
-three are *found by a read*, as the line says, and are not sent: the tool looks
+four are *found by a read*, as the line says, and are not sent: the tool looks
 the protocol up, and has the database evaluate its own rule for the text. They
 carry no code.
 
 Every other refusal is found by sending the record, which is done again at every
 run until the cell is corrected. Among them: a sex other than `M`, `F` or `U`; an
-id the database does not take; a title or name a spreadsheet would run as a
+id the database does not take (`uq_subject_id_key`: it has the animal under
+another spelling, such as `SUBJ-ID-0597` for `SUBJ-ID-597`); a title or name a spreadsheet would run as a
 formula (`=...`); a date before 1990; a pair retired before it arrived or a
 protocol that expires before its approval; a litter number that is 0 or that the
 pair has twice; a variable whose definition somebody changed or retired.

@@ -198,9 +198,13 @@ VALUES ('Jane Doe', 'jdoe@example.edu', 'student', 'jdoe');
 CREATE ROLE lab_dashboard LOGIN PASSWORD 'CHANGE_ME_DASH' IN ROLE lab_ro;
 ```
 
-Offboarding is `ALTER ROLE jdoe NOLOGIN;` (never `DROP ROLE`: the name is in
-the log). Seed the reference rows (`storage_root`, `species`, ...) before real use;
-members may add them, only `lab_admin` can edit them.
+Offboarding is `ALTER ROLE jdoe NOLOGIN;` (never `DROP ROLE`: the name is in the
+log). The forms page ends the member's session at their next request, whatever
+the session had left: that request is not carried out, the page signs out and
+says why, and entries not yet sent stay in that browser. A connection another
+program has open goes on until it is closed. Seed the reference rows
+(`storage_root`, `species`, ...) before real use; members may add them, only
+`lab_admin` can edit them.
 
 ### 2.5 Auto-start on reboot
 

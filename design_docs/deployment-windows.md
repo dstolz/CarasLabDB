@@ -35,7 +35,11 @@ only where noted.
 > offboarding, the maintenance lock-out, the upgrade and the integrity
 > report) and the Python tools (`tools\backup_lab.py`, `tools\restore_lab.py`,
 > `tools\verify_artifacts.py`, `tools\pitr_lab.py`, `web\live\server.py`) were
-> run on Linux against PostgreSQL 16. Steps that only exist on Windows (the
+> run on Linux against PostgreSQL 16. CI also runs the Python tools on Windows
+> (the `windows` job: the NAS importer, the master log sync, the verifier, the
+> integrity report, backup and restore, the drift check, the forms server and
+> its page), but not `tools\pitr_lab.py`, `web\live\server.py` or the SQL
+> assertions. Steps that only exist on Windows (the
 > installer, services, Task Scheduler, Windows Firewall, file ACLs, IIS) and
 > anything MECM does are marked *(not verified in this repository's
 > testing)*. Check those on the machine, and where this guide says **confirm
@@ -277,6 +281,16 @@ in the log of every row that person wrote:
 ```sql
 ALTER ROLE jdoe NOLOGIN;
 UPDATE lab.person SET is_active = false WHERE db_login = 'jdoe';
+```
+
+It takes effect at once for a new connection. The forms page ends the member's
+session at their next request, whatever the session had left: that request is
+not carried out, the page signs out and says why, and entries not yet sent stay
+in that browser. A connection another program has open (MATLAB, Python, R,
+`psql`) goes on until it is closed; close it as `postgres` with
+
+```sql
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'jdoe';
 ```
 
 `ALTER ROLE jdoe LOGIN` re-enables it. The privileges live on `lab_rw`, so
@@ -564,8 +578,9 @@ python -m http.server 8777 --directory web
 
 ### 3.6 The forms server
 
-*(Not verified in this repository's testing on Windows; the server and its
-end-to-end check run on Linux in CI.)*
+*(CI runs the server's end-to-end check and the page in a browser on Linux and
+on Windows. IIS in front of it, and the service, are not verified in this
+repository's testing.)*
 
 `web/forms/server.py` is the browser page for entering one session of one
 subject on a form, and for building the form templates
@@ -639,7 +654,8 @@ server listens on 127.0.0.1 anyway).
   sign-in would then accept any password.
 - **The session cookie** is `Secure`, `HttpOnly` and `SameSite=Strict`. A
   member is signed out after 30 minutes without a request (`--idle-minutes`)
-  and 12 hours after sign-in (`--max-hours`). What was not yet saved stays in
+  and 12 hours after sign-in (`--max-hours`), and at the next request once
+  their login has been disabled (§1.4). What was not yet saved stays in
   the browser.
 - **Browsers keep unsent entries** (when the server cannot be reached) in the
   page's storage until they are sent. Ask IT not to clear site data for this
@@ -683,7 +699,8 @@ server listens on 127.0.0.1 anyway).
 ## 4. Scheduled jobs
 
 *(The Task Scheduler registration is not verified in this repository's
-testing; the commands each task runs were run on Linux.)*
+testing; the commands each task runs were run on Linux, and in CI those of the
+tools named at the top of this guide on Windows too.)*
 
 All of them run as `LAB\svc-caraslabdb` with the password file of §3.2,
 whether or not anyone is signed in. Nobody reads a scheduled task's console,

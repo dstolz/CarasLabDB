@@ -79,7 +79,8 @@ def texts_to_judge(log):
                                                (projects, log_module.PROJECT_VARIABLES))
             for r in records for name in names if r.get(name) is not None],
         ("project", "name"): [r.key for r in projects] + [
-            r.get("project") for r in animals if r.get("project") is not None]}
+            r.get("project") for r in animals if r.get("project") is not None],
+        ("person", "full_name"): list(log.records["person"])}
 
 
 def _when(moment):
@@ -275,6 +276,10 @@ class Engine:
                 continue
             role, cell = record.get("role"), record.ref("role")
             if name not in role_of:
+                if self._known_refusal("person", "full_name", name, "person", name, sheet=role,
+                                       cell=record.ref("id")):
+                    self.stuck["person", name] = "the database refuses it"
+                    continue
                 done, pid = self.do(ADDED, "person", name, "", lambda w: w.add_person(name, role),
                                     sheet=role, cell=record.ref("id"))
                 if done:
@@ -540,6 +545,9 @@ class Engine:
             person = None
             if claimed is not None:
                 found = self.people.get(claimed, [])
+                if not found and ("person", claimed) in self.stuck:
+                    self._waits(record, "person", claimed)
+                    continue
                 if len(found) != 1:
                     self._inconsistent(record, "claimed_by", "there %s of the name %s in the "
                                        "database" % ("is no person" if not found else

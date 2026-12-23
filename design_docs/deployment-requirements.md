@@ -231,7 +231,8 @@ known; items marked *IT decision* need input before go-live.
    no person, the database fills in the login's person, and the
    clients take the current person from the same mapping. Onboarding is a
    new login plus that mapping; offboarding disables the login (it is never
-   deleted, because its name is in the record). IT's part is the admin
+   deleted, because its name is in the record), which also ends an open session
+   of the forms page at its next request. IT's part is the admin
    login, ideally able to create the others, and, if available, campus
    directory authentication for them.
 

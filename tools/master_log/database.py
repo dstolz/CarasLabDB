@@ -64,7 +64,7 @@ INSERTS = ("person", "probe", "protocol", "project", "subject", "breeder_pair", 
 
 # Columns whose values are judged by a read before they are sent: by the CHECK
 # constraints the database has on that column alone, evaluated by the database.
-JUDGED = (("variable_value", "value_text"), ("project", "name"))
+JUDGED = (("variable_value", "value_text"), ("project", "name"), ("person", "full_name"))
 
 
 class ConnectionLost(Exception):

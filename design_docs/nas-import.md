@@ -604,7 +604,7 @@ stored as it is holds its file, and is never stored under another spelling.
 | `openephys_unrecognised_continuous` | A `.continuous` file not named `<processor>_[<name>_]<channel>[_<n>].continuous`. | Rename or move it. |
 | `openephys_nwb_not_hdf5` | A `.nwb` file without the HDF5 signature at byte 0. | Copy the recording again. |
 | **Subjects and overrides** | | |
-| `unknown_subject` | The level-1 folder is not a known subject (`TEST`, `videos`, a misspelt folder, a subject not yet in the database). | Add the subject to the database, or an override that skips the folder or names the subject (§8). |
+| `unknown_subject` | The level-1 folder is not a known subject (`TEST`, `videos`, a misspelt folder, a subject not yet in the database). A folder is compared with the ids as they are written: `SUBJ-ID-0597` is not the subject `SUBJ-ID-597`, although the database refuses the two as separate subjects. | Add the subject to the database, or an override that skips the folder or names the subject (§8). |
 | `subject_folder_case_variant` | The folder matches a subject only when case is ignored. | Rename the folder, or an override that names the subject. |
 | `subject_mismatch` | The name says one subject and the folder another. | An override that names the subject. |
 | `override_unknown_subject` | An override names a subject that does not exist. | Add the subject, or correct the override. |

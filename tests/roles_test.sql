@@ -1055,6 +1055,9 @@ SET SESSION AUTHORIZATION rt_member;
 INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, sire_subject_id) VALUES ('RT-A', 'R1', 'R2-renamed');
 INSERT INTO lab.litter (litter_id, pair_code, litter_number, n_pups) VALUES ('RT-L1', 'RT-A', 1, 4);
 INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on) VALUES ('RT-L3', 'RT-A', 3, '2025-05-01');
+SELECT pg_temp.assert(
+    (SELECT string_agg(subject_id, ',' ORDER BY ordinal) FROM lab.fn_next_pup_ids(2)) = 'SUBJ-ID-0001,SUBJ-ID-0002',
+    'a member asks for the next pup ids');
 SELECT lab.fn_add_litter_pups('RT-L3', '[{"subject_id": "RT-PUP-1"}]',
     (SELECT project_id FROM lab.subject WHERE subject_id = 'R1'), 'meriones_unguiculatus');
 SELECT pg_temp.assert(
@@ -1122,6 +1125,8 @@ SELECT pg_temp.assert(
     AND lab.fn_protocol_expired('2000-01-01')
     AND (SELECT count(*) FROM lab.fn_check_integrity() WHERE check_name = 'protocol_limit_exceeded') = 2,
     'the read-only login reads the colony, the protocols, the log and its views');
+SELECT pg_temp.assert((SELECT count(*) FROM lab.fn_next_pup_ids(3)) = 3,
+    'the read-only login asks for the next pup ids');
 SELECT pg_temp.expect_error(
     $q$INSERT INTO lab.breeder_pair (pair_code) VALUES ('RT-B')$q$, 'permission denied');
 SELECT pg_temp.expect_error(
