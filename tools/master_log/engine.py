@@ -80,7 +80,9 @@ def texts_to_judge(log):
             for r in records for name in names if r.get(name) is not None],
         ("project", "name"): [r.key for r in projects] + [
             r.get("project") for r in animals if r.get("project") is not None],
-        ("person", "full_name"): list(log.records["person"])}
+        ("person", "full_name"): list(log.records["person"]),
+        ("virus", "name"): list(log.records["virus"]),
+        ("rig", "name"): list(log.records["rig"])}
 
 
 def _when(moment):
@@ -192,6 +194,8 @@ class Engine:
             self.say(HELD, "row", "%s row %d" % (tab, row), detail=why)
         self.do_people()
         self.do_probes()
+        for kind in db_module.VOCABULARIES:
+            self.do_names(kind)
         self.do_protocols()
         self.do_projects()
         self.do_pairs()
@@ -310,6 +314,47 @@ class Engine:
                          database=self.state.probes[name], cell=record.ref("n_channels"),
                          detail="the sync adds probes and never edits one (lab.probe is the "
                                 "administrator's)")
+
+    # -- the lists of names ------------------------------------------------------------
+    def do_names(self, kind):
+        """Viruses or rigs: a name that is not there is added, as written; none is
+        ever renamed or retired."""
+        held = self.state.vocabularies[kind]
+        records = self.log.records[kind]
+        for name, record in records.items():
+            if self._unusable(record):
+                continue
+            cell = record.ref("id")
+            if record.again:
+                self.say(NOTE, kind, name, cell=cell, detail="listed more than once (row %d and "
+                         "%s): it is one name" % (record.row, ", ".join(map(str, record.again))))
+            if name in held:
+                self.same[kind] += 1
+                continue
+            renamed = self.state.renames.get((kind, name))
+            if renamed:
+                now, by = renamed
+                self.say(HELD, kind, name, database=now, cell=cell,
+                         detail="renamed in the database to %s by %s at %s: nothing is written for "
+                                "it until the Sheet has that name"
+                                % (_quoted(now), by.who, _when(by.at)))
+                continue
+            # One name whatever the case of A-Z: which spelling is meant is not guessed.
+            there = [n for n in held if log_module.fold(n) == log_module.fold(name)]
+            if there:
+                self.say(HELD, kind, name, database=there[0], sheet=name, cell=cell,
+                         detail="the database has it as %s, and a name is one whatever the case "
+                                "of A-Z: give the Sheet that spelling" % _quoted(there[0]))
+                continue
+            twins = [n for n in records if n != name and log_module.fold(n) == log_module.fold(name)]
+            if twins:
+                self.say(HELD, kind, name, sheet=name, cell=cell,
+                         detail="the tab also has %s, and a name is one whatever the case of A-Z: "
+                                "keep one spelling" % _quoted(twins[0]))
+                continue
+            if self._known_refusal(kind, "name", name, kind, name, sheet=name, cell=cell):
+                continue
+            self.do(ADDED, kind, name, "", lambda w: w.add_name(kind, name), cell=cell)
 
     # -- records edited in place ------------------------------------------------------
     def _edit(self, record, table, row, columns):
@@ -816,6 +861,16 @@ class Engine:
                          "(added by %s at %s%s): nothing is removed" % (
                              row.by.who, _when(row.by.at),
                              "; its id was %s" % ", ".join(renamed_from) if renamed_from else ""))
+        for kind in db_module.VOCABULARIES:
+            listed = {log_module.fold(name) for name in records[kind]}
+            for name, row in self.state.vocabularies[kind].items():
+                if log_module.fold(name) in listed or not row.by.mine or not row.is_active:
+                    continue
+                if any(t == kind and new == name and old in records[kind]
+                       for (t, old), (new, _by) in self.state.renames.items()):
+                    continue
+                self.say(REPORTED, kind, name, detail="no longer in the log: added from the Sheet; "
+                         "set it inactive in the database once that is right")
         titles = set(records["project"]) | {r.get("project") for r in records["animal"].values()} | {
             self.state.subjects[r.key].values["project_id"] for r in records["animal"].values()
             if r.unreadable("project") and r.key in self.state.subjects}

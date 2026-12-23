@@ -55,14 +55,17 @@ EDITED = {
                           "expires_on": "date"}),
 }
 # What a sync inserts into, and what it edits: checked before anything is written.
-INSERTS = ("person", "probe", "protocol", "project", "subject", "breeder_pair", "litter",
-           "event", "birth_event", "endpoint_event", "variable", "variable_value",
-           "protocol_assignment")
+INSERTS = ("person", "probe", "virus", "rig", "protocol", "project", "subject",
+           "breeder_pair", "litter", "event", "birth_event", "endpoint_event", "variable",
+           "variable_value", "protocol_assignment")
+# The lists that are one column of names, each a table of its own.
+VOCABULARIES = ("virus", "rig")
 
 
 # Columns whose values are judged by a read before they are sent: by the CHECK
 # constraints the database has on that column alone, evaluated by the database.
-JUDGED = (("variable_value", "value_text"), ("project", "name"), ("person", "full_name"))
+JUDGED = (("variable_value", "value_text"), ("project", "name"), ("person", "full_name"),
+          ("virus", "name"), ("rig", "name"))
 
 
 class ConnectionLost(Exception):
@@ -147,6 +150,7 @@ class State:
     definitions: set
     protocol_of: dict                # subject_id -> Assignment
     refusals: dict                   # (table, column, text) -> the CHECK it would violate
+    vocabularies: dict               # "virus" / "rig" -> {name: Row}
 
 
 # The CHECK constraints on one column alone, as PostgreSQL writes them.
@@ -195,7 +199,8 @@ SELECT DISTINCT ON (h.table_name, o.name)
        h.table_name, o.name, h.new_row ->> t.column_name, h.changed_by, h.changed_at
 FROM lab.row_history h
 JOIN (VALUES ('subject', 'subject_id'), ('breeder_pair', 'pair_code'), ('litter', 'litter_id'),
-             ('protocol', 'code'), ('project', 'name')) AS t(name, column_name)
+             ('protocol', 'code'), ('project', 'name'), ('virus', 'name'),
+             ('rig', 'name')) AS t(name, column_name)
      ON t.name = h.table_name
 CROSS JOIN LATERAL (SELECT h.old_row ->> t.column_name AS name) o
 WHERE h.operation = 'UPDATE' AND o.name IS DISTINCT FROM h.new_row ->> t.column_name
@@ -371,6 +376,12 @@ class Database:
                 "SELECT x.name, x.project_id::text, x.is_active, " + _CREATED
                 + " FROM lab.project x", p):
             projects[name] = Row({}, By(mine, who, at), uid, active)
+        vocabularies = {}
+        for table in VOCABULARIES:
+            vocabularies[table] = {
+                name: Row({}, By(mine, who, at), None, active)
+                for name, active, mine, who, at in self._rows(
+                    "SELECT x.name, x.is_active, " + _CREATED + " FROM lab.%s x" % table, p)}
         subjects = {}
         for sid, project, sex, born, notes, mine, who, at in self._rows("""
                 SELECT s.subject_id, j.name, s.sex::text, s.date_of_birth::text, s.notes,
@@ -397,7 +408,7 @@ class Database:
                          for uid, sid, who, at in self._rows(_PAST_EVENTS_SQL)},
             variables={(k, i, v): Value(vid, text, By(bool(mine), who, at))
                        for k, i, v, vid, text, mine, who, at in self._rows(_VALUES_SQL, p)},
-            refusals=refusals,
+            refusals=refusals, vocabularies=vocabularies,
             definitions={r[0] for r in self._rows("SELECT name FROM lab.variable")},
             protocol_of={sid: Assignment(aid, code, on, source, By(bool(mine), who, at))
                          for sid, aid, code, on, source, mine, who, at
@@ -437,6 +448,12 @@ class Database:
             self._insert("INSERT INTO lab.probe (description, n_channels) "
                          "VALUES (%s, (%s::text)::integer) RETURNING probe_id",
                          (description, n_channels))
+
+    def add_name(self, table, name):
+        """A name of a vocabulary (VOCABULARIES); created_by is the login's person."""
+        assert table in VOCABULARIES
+        with self._write():
+            self._insert("INSERT INTO lab.%s (name) VALUES (%%s) RETURNING name" % table, (name,))
 
     def add_protocol(self, code, v):
         with self._write():
@@ -594,7 +611,7 @@ class Database:
         return out
 
     def created_by_others(self, table, column, me):
-        """The projects another login added, and those set inactive (nobody's to explain)."""
+        """The rows another login added, and those set inactive (nobody's to explain)."""
         return {r[0] for r in self._rows(
             "SELECT x.%s FROM lab.%s x WHERE x.created_login IS DISTINCT FROM %%s "
             "OR NOT x.is_active" % (column, table), (me,))}
@@ -668,4 +685,6 @@ _READ_BACK = (
     """SELECT 'probe', b.description, jsonb_build_object('id', b.description,
               'n_channels', b.n_channels::text)
        FROM lab.probe b WHERE b.description IS NOT NULL""",
+    """SELECT 'virus', x.name, jsonb_build_object('id', x.name) FROM lab.virus x""",
+    """SELECT 'rig', x.name, jsonb_build_object('id', x.name) FROM lab.rig x""",
 )

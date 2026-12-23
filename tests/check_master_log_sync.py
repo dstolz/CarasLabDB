@@ -148,6 +148,9 @@ class Book:
         self.people = [["Ada Example", "Professor"], ["Ben Sample", "Student"],
                        ["Cleo Muster", "Technician"], ["Dan Space ", "Student"]]
         self.probes = [["Example 4x8 silicon", 32], ["Example tetrode", 4]]
+        self.viruses = [["AAV9 Example-GFP [lot #1]"], ["AAV1 example mCherry (1:10)"], [None],
+                        ["Rabies Example dG"]]                          # an empty cell is no row
+        self.rigs = [["Booth 1"], ["Booth 2"]]
         self.protocols = [["P-TEST-01", "Hearing in gerbils", "First line\nsecond line",
                            "June 26, 2022", "June 26, 2025"],
                           ["P-TEST-02", "Hearing in gerbils, renewed", None, "June 27, 2025",
@@ -256,6 +259,8 @@ class Book:
         out[log_module.PROTOCOLS] = [[t(c) for c in p] for p in self.protocols]
         out[log_module.PEOPLE] = [[t(c) for c in p] for p in self.people]
         out[log_module.PROBES] = [[t(n), number(c)] for n, c in self.probes]
+        out[log_module.VIRUSES] = [[t(n)] for n, in self.viruses]
+        out[log_module.RIGS] = [[t(n)] for n, in self.rigs]
         out[log_module.PROJECTS] = [[t(n), c] for n, c in self.projects]
         return out
 
@@ -675,7 +680,7 @@ def the_switch(book):
     # What is refused to a member is what a sync writes, each way.
     guarded = {r[0] for r in q("SELECT tgrelid::regclass::text FROM pg_trigger "
                                "WHERE tgfoid = 'lab.fn_colony_entry_guard()'::regprocedure")}
-    open_to_all = {"person", "probe", "project", "variable"}
+    open_to_all = {"person", "probe", "virus", "rig", "project", "variable"}
     check(guarded == {"lab." + t for t in (*database_module.INSERTS, *database_module.EDITED)
                       if t not in open_to_all}
           | {"lab.retraction", "lab.protocol_assignment_withdrawal"},
@@ -1387,6 +1392,74 @@ def named_as_the_sync(book):
           "verify takes a member's project for the sync's: %s" % ver.text)
 
 
+def the_lists(book):
+    """Viruses and rigs: each name as written, added once; never renamed or retired."""
+    check(q("SELECT name, created_login, is_active FROM lab.virus ORDER BY name")
+          == [(n, SYNC, True) for n in ("AAV1 example mCherry (1:10)", "AAV9 Example-GFP [lot #1]",
+                                        "Rabies Example dG")]
+          and q("SELECT name, created_login FROM lab.rig ORDER BY name")
+          == [("Booth 1", SYNC), ("Booth 2", SYNC)], "the names the first syncs added")
+    b = book.copy()
+    b.viruses += [["Canine Example #2"], ["Canine Example #2"],      # twice: once
+                  ["Lenti Example "], [" Lenti Example"],            # refused by its name rule
+                  ["HSV Example"], ["hsv example"],                  # two spellings in the tab
+                  ["aav9 example-gfp [LOT #1]"]]                     # another spelling than there
+    b.rigs.append(["Booth 3"])
+    as_member("INSERT INTO lab.rig (name) VALUES ('A member''s booth')")
+    before = contents(True)
+    dry = sync(b, "--dry-run")
+    unwritten(before, "a dry run of the lists")
+    path = saved(b)
+    ran = tool("sync", "--from-snapshot", path)
+    for r in (dry, ran):
+        check({x["key"] for x in r.of("added", "virus")} == {"Canine Example #2"}
+              and [x["key"] for x in r.of("added", "rig")] == ["Booth 3"]
+              and {x["key"] for x in r.of("refused", "virus")} == {"Lenti Example ", " Lenti Example"}
+              and all("virus_name_ck" in x["detail"] and "not sent" in x["detail"]
+                      for x in r.of("refused", "virus"))
+              and {x["key"] for x in r.of("held", "virus")}
+              == {"HSV Example", "hsv example", "aav9 example-gfp [LOT #1]"}
+              and one(r.of("note", "virus"), "the name twice")["key"] == "Canine Example #2"
+              and not r.of("reported", "virus") and not r.of("reported", "rig"),
+              "the lists: %s\n%s" % (r.count(), r.text))
+    check(q1("SELECT count(*) FROM lab.virus") == 4 and q1("SELECT count(*) FROM lab.rig") == 4,
+          "what the lists wrote")
+    ver = tool("verify", "--from-snapshot", path, "--sync-report", ran.csv)
+    check(ver.code in (0, 1) and ver.rows, "verify of the lists did not run: %s" % ver.out)
+    bad = {(r["kind"], r["key"]) for r in ver.rows if r["fails"] == "yes"}
+    check(not {("virus", n) for n in ("Canine Example #2", "Lenti Example ", "HSV Example")} & bad
+          and ("rig", "Booth 3") not in bad and ("rig", "A member's booth") not in bad,
+          "verify of the lists: %s\n%s" % (bad, ver.text))
+    bare = tool("verify", "--from-snapshot", saved(b))
+    check({("virus", "Lenti Example "), ("virus", "HSV Example")}
+          <= {(r["kind"], r["key"]) for r in bare.rows if r["fails"] == "yes"},
+          "verify without the report passes names that are not there")
+    # A name the sync added leaves the tab: said, not removed. A member's is not the log's.
+    b = book.copy()
+    b.rigs = [["Booth 2"]]
+    before = contents(True)
+    ran = sync(b)
+    said = {(r["kind"], r["key"]) for r in ran.of("reported") if r["kind"] in ("virus", "rig")}
+    check(said == {("rig", "Booth 1"), ("rig", "Booth 3"), ("virus", "Canine Example #2")}
+          and all("no longer in the log" in r["detail"] for r in ran.of("reported", "rig")),
+          "names that left the tabs: %s\n%s" % (said, ran.text))
+    ver = tool("verify", "--from-snapshot", saved(b))
+    bad = {(r["kind"], r["key"]) for r in ver.rows if r["fails"] == "yes"}
+    check({("rig", "Booth 1"), ("rig", "Booth 3")} <= bad and ("rig", "A member's booth") not in bad,
+          "verify of names that left the tab: %s" % bad)
+    unwritten(before, "a sync after names left the tabs")
+    # Retired by the owner: still the same name; nothing is added or made active again.
+    q("UPDATE lab.rig SET is_active = false WHERE name = 'Booth 1' RETURNING 1")
+    q("UPDATE lab.rig SET name = 'Booth two' WHERE name = 'Booth 2' RETURNING 1")
+    before = contents(True)
+    ran = sync(book)
+    check(not ran.of("added", "rig") and not ran.of("reported", "rig", "Booth 1")
+          and one(ran.of("held", "rig"), "a rig renamed in the database")["database"] == "Booth two"
+          and not ran.of("reported", "rig", "Booth two"),
+          "retired and renamed: %s\n%s" % (ran.count(), ran.text))
+    unwritten(before, "a sync over a retired and a renamed rig")
+
+
 def never_destroys():
     """No statement of the tool deletes, retracts, withdraws or unsets."""
     sent = open(os.path.join(TOOLS, "master_log", "database.py"), encoding="utf-8").read()
@@ -1430,6 +1503,7 @@ try:
     unreadable_dates(the_book)
     interrupted(the_book)
     named_as_the_sync(the_book)
+    the_lists(the_book)
     never_destroys()
 finally:
     server.shutdown()
