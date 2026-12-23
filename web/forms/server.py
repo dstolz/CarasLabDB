@@ -667,7 +667,9 @@ SELECT pg_advisory_xact_lock(hashtextextended(
 # append-only log written through lab.fn_assign_protocol and
 # lab.fn_withdraw_protocol_assignment. Every editable column travels as the
 # text PostgreSQL prints for it, so the page sends back exactly what it read
-# (the "expect" of a change, compared under the row's lock).
+# (the "expect" of a change, compared under the row's lock). While
+# lab.colony_entry says 'master_log' (the transition, master-log-sync.md) the
+# database refuses every one of these writes but the approved numbers.
 # --------------------------------------------------------------------------
 # kind -> (table, key column, [(column, kind)]): the identifiers of the
 # statements below, never a name a request gives.
@@ -733,6 +735,8 @@ LEFT JOIN lab.person p ON p.person_id = h.assigned_by
 LEFT JOIN lab.subject_current sc ON sc.subject_id = h.subject_id
 ORDER BY h.assignment_id
 """
+SQL_COLONY_ENTRY = "SELECT entered_in FROM lab.colony_entry"
+SQL_COLONY_REQUIRE = "SELECT lab.fn_require_colony_entry('nothing was written')"
 SQL_COLONY_SPECIES = "SELECT code, common_name FROM lab.species ORDER BY common_name, code"
 SQL_COLONY_PROJECTS = """
 SELECT project_id::text AS project_id, name FROM lab.project WHERE is_active
@@ -2060,7 +2064,9 @@ def make_handler(app):
     @with_conn
     def r_colony(h, s, body, extra):
         c = s.conn
-        return {"pairs": app.rows(c, SQL_COLONY_PAIRS), "litters": app.rows(c, SQL_COLONY_LITTERS),
+        return {"entered_in": app.one(c, SQL_COLONY_ENTRY)["entered_in"],
+                "pairs": app.rows(c, SQL_COLONY_PAIRS),
+                "litters": app.rows(c, SQL_COLONY_LITTERS),
                 "protocols": app.rows(c, SQL_COLONY_PROTOCOLS),
                 "limits": app.rows(c, SQL_COLONY_LIMITS), "usage": app.rows(c, SQL_COLONY_USAGE),
                 "assignments": app.rows(c, SQL_COLONY_ASSIGNMENTS),
@@ -2068,6 +2074,17 @@ def make_handler(app):
                 "people": app.rows(c, SQL_COLONY_PEOPLE),
                 "projects": app.rows(c, SQL_COLONY_PROJECTS),
                 "pup_id_highest": app.one(c, SQL_PUP_ID_HIGHEST)["highest"]}
+
+    def colony_writes(fn):
+        """A write of what the master log holds during the transition. A page
+        loaded before it began is given the database's refusal (CLB11) first,
+        and not that a record or the next subject id has changed since, which
+        the sync makes likely. The database's triggers decide; this is only
+        the order of the answers."""
+        def asked(h, s, body, extra):
+            s.conn.execute(SQL_COLONY_REQUIRE)
+            return fn(h, s, body, extra)
+        return writes(asked)
 
     def colony_pups(s, litter_id, spec):
         """Register the pups of a litter (lab.fn_add_litter_pups): a subject
@@ -2111,12 +2128,12 @@ def make_handler(app):
                                 "lab.fn_add_litter_pups(%s, %s::jsonb, %s::uuid, %s, %s::uuid)",
                         [litter_id, json.dumps(out), project, species, s.person_id])
 
-    @writes
+    @colony_writes
     def r_colony_pups(h, s, body, extra):
         """Register pups of a litter that is recorded already."""
         return {"pups": colony_pups(s, need(body, "litter_id"), body)}
 
-    @writes
+    @colony_writes
     def r_colony_save(h, s, body, extra):
         """Add a pair, a litter or a protocol, or change one. A change names
         the row as the page read it (expect: every editable column as text,
@@ -2211,7 +2228,7 @@ def make_handler(app):
                            [n, note, code, species])
         return {"outcome": "updated"}
 
-    @writes
+    @colony_writes
     def r_colony_assign(h, s, body, extra):
         """Put a subject on a protocol (lab.fn_assign_protocol). assigned_on
         null is "not recorded"; the database refuses the protocol the subject
@@ -2224,7 +2241,7 @@ def make_handler(app):
                               "%s::uuid) AS id", [sid, code, on, note, s.person_id])["id"]
         return {"assignment_id": aid}
 
-    @writes
+    @colony_writes
     def r_colony_withdraw(h, s, body, extra):
         """Withdraw an assignment entered in error, with the reason."""
         aid = colony_value(body, "assignment_id", "int")
@@ -2289,7 +2306,7 @@ def db_error(exc):
         except ValueError:
             pass
         return 422, {"error": message, "problems": problems, "code": state}
-    if state in ("CLB01", "CLB03", "CLB10"):
+    if state in ("CLB01", "CLB03", "CLB10", "CLB11"):
         return 409, {"error": message, "hint": hint, "code": state}
     if state == "42501":
         return 403, {"error": "Your login may not do that (%s)." % message, "code": state}

@@ -1845,7 +1845,7 @@ check(ok("POST", "/api/entry/submit", correction)["outcome"] == "existing",
 # row as the page read it.
 # --------------------------------------------------------------------------
 col = ok("GET", "/api/colony")
-check(set(col) == {"pairs", "litters", "protocols", "limits", "usage", "assignments", "species",
+check(col["entered_in"] == "database" and set(col) == {"entered_in", "pairs", "litters", "protocols", "limits", "usage", "assignments", "species",
                    "people", "projects", "pup_id_highest"}, "api/colony answered %r" % sorted(col))
 pc, lc, rc = "FCP-" + tag, "FCL-" + tag, "FCR-" + tag
 
@@ -1995,6 +1995,46 @@ check(a["is_withdrawn"] and not a["is_current"] and a["withdrawal_reason"] == "w
 use = [r for r in ok("GET", "/api/colony")["usage"] if r["protocol_code"] == rc]
 check([(u["approved_n"], u["n_ever_assigned"]) for u in use] == [(15, 0)],
       "a withdrawn assignment is counted: %r" % use)
+
+# During the transition from the master log the page is told so, and a write of
+# a page that does not know it yet is answered with the database's reason,
+# whatever else has changed meanwhile, with nothing written. The approved
+# numbers are not the log's.
+aid = ok("POST", "/api/colony/assign", {"subject_id": subject, "protocol_code": rc,
+                                        "assigned_on": None, "note": None})["assignment_id"]
+pair = [r for r in ok("GET", "/api/colony")["pairs"] if r["pair_code"] == pc][0]
+expect = {k: pair[k] for k in ("dam_subject_id", "sire_subject_id", "arrived_on", "retired_on", "notes")}
+CLOSED = [
+    ("/api/colony/save", {"kind": "protocol", "mode": "add", "key": rc + "-n", "values": {}}),
+    ("/api/colony/save", {"kind": "pair", "mode": "update", "key": pc, "values": {"notes": "x"},
+                          "expect": expect}),
+    ("/api/colony/save", {"kind": "pair", "mode": "update", "key": pc, "values": {"notes": "x"},
+                          "expect": dict(expect, notes="as it was")}),
+    ("/api/colony/save", dict(add2, key=lc2 + "-n")),
+    ("/api/colony/pups", later),
+    ("/api/colony/assign", {"subject_id": subject, "protocol_code": rc}),
+    ("/api/colony/withdraw", {"assignment_id": str(aid), "reason": "x"})]
+COUNTS = ("SELECT (SELECT count(*) FROM lab.protocol), (SELECT count(*) FROM lab.breeder_pair), "
+          "(SELECT count(*) FROM lab.litter), (SELECT count(*) FROM lab.subject), "
+          "(SELECT count(*) FROM lab.event), (SELECT count(*) FROM lab.protocol_assignment), "
+          "(SELECT count(*) FROM lab.protocol_assignment_withdrawal), "
+          "(SELECT max(history_id) FROM lab.row_history WHERE table_name <> 'colony_entry')")
+before = sql(COUNTS)
+sql("UPDATE lab.colony_entry SET entered_in = 'master_log' RETURNING 1")
+try:
+    check(ok("GET", "/api/colony")["entered_in"] == "master_log", "the page is not told of the transition")
+    for path, body in CLOSED:
+        status, out, _ = call("POST", path, body)
+        check(status == 409 and out["code"] == "CLB11" and out["error"].startswith(
+            "colony records are entered in the master log until cut-over: ") and out["hint"],
+            "%s %r during the transition: %s %r" % (path, body, status, out))
+    check(sql(COUNTS) == before, "a refused colony write was stored: %r, %r" % (before, sql(COUNTS)))
+    check(ok("POST", "/api/colony/limit", dict(lim, approved_n="16", note=None,
+                                               expect={"approved_n": "15", "note": None}))["outcome"]
+          == "updated", "the approved number cannot be changed during the transition")
+finally:
+    sql("UPDATE lab.colony_entry SET entered_in = 'database' RETURNING 1")
+ok("POST", "/api/colony/withdraw", {"assignment_id": str(aid), "reason": "the check's own"})
 
 # --------------------------------------------------------------------------
 # A change of a note names the note it replaces (expect_value_id): one made

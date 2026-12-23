@@ -3639,7 +3639,10 @@
   // server writes nothing and says so, and the page reads it again. "Expired"
   // and the numbers per species are the database's (lab.fn_protocol_expired,
   // lab.protocol_usage); nothing is computed here. Every text is put on the
-  // page with textContent.
+  // page with textContent. While the database says that the colony is entered
+  // in the master log (entered_in, lab.colony_entry) the tab shows the records
+  // and offers no change of them; the approved numbers, which the log does not
+  // have, stay editable. The database refuses the rest whatever the page does.
   const COLONY_FIELDS = {
     pair: { title: "breeder pair", key: ["pair_code", "Pair code"], fields: [
       ["dam_subject_id", "Dam (subject id)", "text"], ["sire_subject_id", "Sire (subject id)", "text"],
@@ -3677,9 +3680,10 @@
     if (CO.addLitter !== null && !$("dialog").open) {
       const pair = CO.addLitter;
       CO.addLitter = null;
-      if (S.session && S.session.can_write) colonyLitter(pair);
+      if (colonyOpen()) colonyLitter(pair);
     }
   }
+  const colonyOpen = () => !!(S.session && S.session.can_write && CO.data.entered_in === "database");
   const speciesName = (code) => { const sp = CO.data && CO.data.species.find((x) => x.code === code); return code == null ? "no species recorded" : sp ? sp.common_name : code; };
   const personName = (id) => { const pp = CO.data && CO.data.people.find((x) => x.person_id === id); return id == null ? "" : pp ? pp.full_name : id; };
   function protocolChip(p) {
@@ -3706,7 +3710,7 @@
   const rowButtons = (...bs) => el("div", { class: "row row-actions" }, bs.filter(Boolean));
   function paintColony() {
     const d = CO.data, box = clear($("colony-body"));
-    const write = S.session && S.session.can_write;
+    const limits = S.session && S.session.can_write, write = colonyOpen();
     const words = CO.filter.toLowerCase().split(/\s+/).filter(Boolean);
     const hit = (...t) => { const s = t.filter((x) => x != null).join(" ").toLowerCase(); return words.every((w) => s.includes(w)); };
     const search = el("input", { type: "search", class: "grow", placeholder: "Filter by code, subject, pair, litter, note…", value: CO.filter, "aria-label": "Filter the colony" });
@@ -3714,7 +3718,8 @@
     search.id = "colony-filter";
     box.appendChild(el("div", { class: "card row gap" }, search,
       el("button", { type: "button", text: "Reload", title: "Read the colony again", onclick: loadColony })));
-    if (!write) box.appendChild(el("p", { class: "warn", text: "Your login may read the colony but not change it." }));
+    if (d.entered_in !== "database") box.appendChild(el("p", { class: "card warn", id: "colony-notice", text: "Colony records are entered in the master log until cut-over; this page shows what was copied from it. Approved numbers are entered here." }));
+    if (!limits) box.appendChild(el("p", { class: "warn", text: "Your login may read the colony but not change it." }));
 
     // protocols
     const usage = (code) => d.usage.filter((u) => u.protocol_code === code);
@@ -3725,7 +3730,7 @@
       colonyTable(["Code", "Title", "Approved", "Expires", "Status", "Use per species", ""], d.protocols.filter((p) => hit(p.code, p.title, p.description)), (p) => [
         el("strong", { text: p.code }), p.title || "", p.approved_on || "—", p.expires_on || "—", protocolChip(p),
         usage(p.code).length ? usage(p.code).map(usageLine) : el("span", { class: "muted small", text: "no approved number, no animal" }),
-        write ? rowButtons(el("button", { type: "button", text: "Edit…", onclick: () => colonyRecord("protocol", p) }),
+        limits ? rowButtons(write ? el("button", { type: "button", text: "Edit…", onclick: () => colonyRecord("protocol", p) }) : null,
           el("button", { type: "button", text: "Approved numbers…", onclick: () => colonyLimit(p) })) : ""])));
 
     // assignments
@@ -3775,6 +3780,7 @@
   // A form in the dialog: FIELDS [name, label, kind]; SAVE(values) resolves
   // to true when done, or throws (the message is shown, the dialog stays).
   // MORE(box, inputs), when given, adds to the form below the fields.
+  const colonyClosed = (e) => e instanceof ApiError && e.data.code === "CLB11";
   function colonyForm(title, intro, fields, row, save, more) {
     return openDialog((dlg, done) => {
       // the dialog element is reused by every dialog: what this one listens
@@ -3805,7 +3811,10 @@
         const values = {};
         for (const [name, , kind] of fields) if (kind !== "fixed") values[name] = inputs[name].value;
         try { if (await save(values)) done(true); }
-        catch (e) { msg.textContent = e instanceof NetError ? "The server cannot be reached; nothing was written." : e.message; msg.hidden = false; }
+        catch (e) {
+          msg.textContent = e instanceof NetError ? "The server cannot be reached; nothing was written." : e.message; msg.hidden = false;
+          if (colonyClosed(e)) loadColony();   // the tab behind says so too, and offers no more
+        }
         finally { busy = false; }
       };
       const ok = el("button", { type: "button", class: "primary", text: "Save", title: "Ctrl+S", onclick: go });
@@ -3973,7 +3982,7 @@
           toast(out.outcome === "unchanged" ? "Nothing was changed." : `${spec.title[0].toUpperCase() + spec.title.slice(1)} ${key} ${out.outcome}.`);
           return true;
         } catch (e) {
-          if (e instanceof ApiError && e.status === 409) { await loadColony(); throw new Error(e.message + " The colony has been read again: close this and open the record anew."); }
+          if (e instanceof ApiError && e.status === 409 && !colonyClosed(e)) { await loadColony(); throw new Error(e.message + " The colony has been read again: close this and open the record anew."); }
           throw e;
         }
       });
