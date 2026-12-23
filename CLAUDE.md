@@ -1197,7 +1197,15 @@ records:
   - Google is only read: scope `spreadsheets.readonly`, the token POST and GETs
     of the one spreadsheet, all tabs in one `spreadsheets.get`; the answer is
     saved before it is judged. The key, the account and the spreadsheet's id are
-    in no log, report, snapshot, status file, test or document.
+    in no log, report, snapshot, status file, test or document; the account's
+    address is added to a message on a terminal only. A failure is told apart by
+    what is answered (`google.py`), never by a guessed cause.
+  - An answer byte for byte the newest snapshot's is not saved again; the run is
+    made from that file and judged as read now. `snapshot.prune` removes only
+    what was not read for `--keep-snapshots` days (90), never the newest, the
+    run's own or one a recent report names, and never changes the exit status.
+  - `lab.virus` and `lab.rig` take the tabs' names as written: added, never
+    renamed or retired; a clash in the case of `A`-`Z` is held.
   - Nothing of the real log is in the repository; the test's log is synthetic.
   - Values as written: no trimming, folding or padding; a conversion is exact
     (`log.py`) or the record waits, a date's too: an unreadable cell holds its
