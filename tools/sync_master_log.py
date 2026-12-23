@@ -242,8 +242,8 @@ def may_sync(db):
                     % (login, ROLE))
     if db.me() is None:
         raise Usage("the login %s is mapped to no person (lab.person.db_login): without one the "
-                    "litters, pairs, protocols and projects it adds could not be told from "
-                    "anyone else's" % login)
+                    "litters, pairs, protocols and projects it adds would name nobody as their "
+                    "creator" % login)
     lacking = db.missing_privileges()
     if lacking:
         raise Usage("the login %s lacks %s (design_docs/grants.sql)" % (login, ", ".join(lacking)))

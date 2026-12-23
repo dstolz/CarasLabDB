@@ -213,6 +213,11 @@ CREATE TABLE lab.project (
     -- by commas. Who works on the project is lab.project_member, and its
     -- documents and logs are lab.project_artifact.
     protocol_ids text,
+    -- The database login that added the project, set by
+    -- trg_project_stamp_login whatever the client sends and never changed
+    -- (trg_project_created_login_guard), as for a subject: created_by names a
+    -- person, whom a client may name.
+    created_login text,
     notes       text,
     -- See "Name rules" above CREATE TABLE lab.storage_root.
     CONSTRAINT project_name_ck CHECK (
@@ -438,6 +443,9 @@ CREATE TABLE lab.breeder_pair (
     notes           text,
     created_at      timestamptz NOT NULL DEFAULT now(),
     created_by      uuid REFERENCES lab.person(person_id),
+    -- The login that added the pair (trg_breeder_pair_stamp_login); see
+    -- lab.subject.
+    created_login   text,
     -- As for a subject id: a code with a stray space is a second pair that
     -- looks the same.
     CONSTRAINT breeder_pair_code_ck CHECK (pair_code <> '' AND pair_code = btrim(pair_code)),
@@ -467,6 +475,9 @@ CREATE TABLE lab.litter (
     notes             text,
     created_at        timestamptz NOT NULL DEFAULT now(),
     created_by        uuid REFERENCES lab.person(person_id),
+    -- The login that added the litter (trg_litter_stamp_login); see
+    -- lab.subject.
+    created_login     text,
     CONSTRAINT litter_id_ck CHECK (litter_id <> '' AND litter_id = btrim(litter_id)),
     CONSTRAINT litter_number_ck CHECK (litter_number IS NULL OR litter_number > 0),
     CONSTRAINT litter_n_pups_ck CHECK (n_pups IS NULL OR n_pups >= 0),
@@ -489,6 +500,9 @@ CREATE TABLE lab.protocol (
     expires_on  date,
     created_at  timestamptz NOT NULL DEFAULT now(),
     created_by  uuid REFERENCES lab.person(person_id),
+    -- The login that added the protocol (trg_protocol_stamp_login); see
+    -- lab.subject.
+    created_login text,
     CONSTRAINT protocol_code_ck CHECK (code <> '' AND code = btrim(code)),
     CONSTRAINT protocol_dates_ck CHECK (
         expires_on IS NULL OR approved_on IS NULL OR expires_on >= approved_on),
@@ -2910,7 +2924,8 @@ CREATE TRIGGER trg_artifact_matches_event
 -- included.
 --
 -- Tables that are not person-attributed logs are stamped here too:
--- lab.subject, lab.session and lab.scan_directory, mutable tables whose INSERT
+-- lab.subject, lab.session, lab.scan_directory, lab.project, lab.breeder_pair,
+-- lab.litter and lab.protocol, mutable tables whose INSERT
 -- lab.row_history does not record (created_login, and created_by defaulted as
 -- above); lab.event_input, whose edges can be added to an event long after it
 -- was recorded (recorded_login, and recorded_at from the database's clock;
@@ -2948,7 +2963,8 @@ BEGIN
     ELSIF TG_TABLE_NAME = 'event_input' THEN
         NEW.recorded_login := session_user;
         NEW.recorded_at := now();
-    ELSIF TG_TABLE_NAME IN ('subject', 'session', 'scan_directory') THEN
+    ELSIF TG_TABLE_NAME IN ('subject', 'session', 'scan_directory', 'project',
+                            'breeder_pair', 'litter', 'protocol') THEN
         NEW.created_login := session_user;
         NEW.created_by := coalesce(NEW.created_by, lab.fn_current_person());
     ELSIF TG_TABLE_NAME = 'scan_run' THEN
@@ -3018,6 +3034,22 @@ CREATE TRIGGER trg_session_stamp_login
     BEFORE INSERT ON lab.session
     FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
 
+CREATE TRIGGER trg_project_stamp_login
+    BEFORE INSERT ON lab.project
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
+CREATE TRIGGER trg_breeder_pair_stamp_login
+    BEFORE INSERT ON lab.breeder_pair
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
+CREATE TRIGGER trg_litter_stamp_login
+    BEFORE INSERT ON lab.litter
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
+CREATE TRIGGER trg_protocol_stamp_login
+    BEFORE INSERT ON lab.protocol
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
 CREATE TRIGGER trg_scan_run_stamp_login
     BEFORE INSERT ON lab.scan_run
     FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
@@ -3030,9 +3062,9 @@ CREATE TRIGGER trg_protocol_assignment_withdrawal_stamp_login
     BEFORE INSERT ON lab.protocol_assignment_withdrawal
     FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
 
--- The login that added a subject or a session is a fact about the insert, so
--- no edit of the row changes it, whoever makes it (lab.scan_directory's is
--- held by trg_scan_directory_policy).
+-- The login that added a row is a fact about the insert, so no edit of the row
+-- changes it, whoever makes it (lab.scan_directory's is held by
+-- trg_scan_directory_policy).
 CREATE OR REPLACE FUNCTION lab.fn_created_login_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -3050,6 +3082,22 @@ CREATE TRIGGER trg_subject_created_login_guard
 
 CREATE TRIGGER trg_session_created_login_guard
     BEFORE UPDATE OF created_login ON lab.session
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_created_login_guard();
+
+CREATE TRIGGER trg_project_created_login_guard
+    BEFORE UPDATE OF created_login ON lab.project
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_created_login_guard();
+
+CREATE TRIGGER trg_breeder_pair_created_login_guard
+    BEFORE UPDATE OF created_login ON lab.breeder_pair
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_created_login_guard();
+
+CREATE TRIGGER trg_litter_created_login_guard
+    BEFORE UPDATE OF created_login ON lab.litter
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_created_login_guard();
+
+CREATE TRIGGER trg_protocol_created_login_guard
+    BEFORE UPDATE OF created_login ON lab.protocol
     FOR EACH ROW EXECUTE FUNCTION lab.fn_created_login_guard();
 
 -- subject_id is the natural key every append-only table refers to, so only a

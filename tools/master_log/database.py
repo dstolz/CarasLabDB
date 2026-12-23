@@ -12,14 +12,12 @@ are this file's own (:data:`EDITED`).
 removal of a value. An UPDATE names one column and the text it is expected to
 hold, and changes nothing when the row no longer holds it.
 
-**Whose a value is.** The database stamps the login on a subject
-(``created_login``), an event (``recorded_login``), a variable's value
-(``set_login``) and a protocol assignment (``assigned_login``), and
-``lab.row_history`` has the login of every edit in place. Breeder pairs,
-litters, protocols and projects have no ``created_login``: who inserted one is
-known by its ``created_by``, the person mapped to a login
-(``lab.person.db_login``), so the sync's own login must be mapped to a person
-and every such row is written with ``lab.fn_current_person()``.
+**Whose a value is.** The database stamps the login on a subject, breeder
+pair, litter, protocol and project (``created_login``), an event
+(``recorded_login``), a variable's value (``set_login``) and a protocol
+assignment (``assigned_login``), and ``lab.row_history`` has the login of every
+edit in place. ``created_by``, the person a row names, decides nothing: a
+client may name anyone. The sync writes it with ``lab.fn_current_person()``.
 
 **Locks.** One sync at a time: a session-level advisory lock on the
 two-integer key :data:`LOCK`, which cannot collide with the schema's
@@ -204,9 +202,9 @@ WHERE h.operation = 'UPDATE' AND o.name IS DISTINCT FROM h.new_row ->> t.column_
 ORDER BY h.table_name, o.name, h.history_id DESC
 """
 
-# Who inserted a row without a created_login: the login its person is mapped to.
-_CREATED = """(p.db_login IS NOT NULL AND p.db_login = %(me)s),
-       coalesce(p.db_login, p.full_name, 'nobody named'), x.created_at"""
+# Who inserted a row edited in place: the login the database stamped on it.
+_CREATED = """coalesce(x.created_login = %(me)s, false),
+       coalesce(x.created_login, 'an unknown login'), x.created_at"""
 
 _EVENTS_SQL = """
 SELECT e.subject_id, e.event_type, e.event_id::text,
@@ -361,8 +359,7 @@ class Database:
                    for t, old, new, who, at in self._rows(_RENAMES_SQL)}
 
         def created(table, key, columns):
-            sql = ("SELECT x.%s::text, %s, %s FROM lab.%s x LEFT JOIN lab.person p "
-                   "ON p.person_id = x.created_by ORDER BY 1"
+            sql = ("SELECT x.%s::text, %s, %s FROM lab.%s x ORDER BY 1"
                    % (key, ", ".join("x.%s::text" % c for c in columns), _CREATED, table))
             return {r[0]: Row(dict(zip(columns, r[1:-3])), By(*r[-3:]))
                     for r in self._rows(sql, p)}
@@ -372,7 +369,7 @@ class Database:
         projects = {}
         for name, uid, active, mine, who, at in self._rows(
                 "SELECT x.name, x.project_id::text, x.is_active, " + _CREATED
-                + " FROM lab.project x LEFT JOIN lab.person p ON p.person_id = x.created_by", p):
+                + " FROM lab.project x", p):
             projects[name] = Row({}, By(mine, who, at), uid, active)
         subjects = {}
         for sid, project, sex, born, notes, mine, who, at in self._rows("""
@@ -599,8 +596,8 @@ class Database:
     def created_by_others(self, table, column, me):
         """The projects another login added, and those set inactive (nobody's to explain)."""
         return {r[0] for r in self._rows(
-            "SELECT x.%s FROM lab.%s x LEFT JOIN lab.person p ON p.person_id = x.created_by "
-            "WHERE p.db_login IS DISTINCT FROM %%s OR NOT x.is_active" % (column, table), (me,))}
+            "SELECT x.%s FROM lab.%s x WHERE x.created_login IS DISTINCT FROM %%s "
+            "OR NOT x.is_active" % (column, table), (me,))}
 
 
 def _day(expr):

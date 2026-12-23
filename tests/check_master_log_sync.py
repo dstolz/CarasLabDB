@@ -1353,6 +1353,40 @@ def interrupted(book):
           "changed meanwhile: %s\n%s" % (ran.count(), ran.text))
 
 
+def named_as_the_sync(book):
+    """created_by is a person a member can name; whose a row is, the stamped login says. A
+    member's rows that name the sync's person as their creator are not the sync's own."""
+    person = q1("SELECT person_id FROM lab.person WHERE db_login = %s", (SYNC,))
+    before_it("INSERT INTO lab.protocol (code, title, created_by) VALUES "
+              "('P-TEST-77', 'A member''s title', %s)", (person,))
+    before_it("INSERT INTO lab.breeder_pair (pair_code, notes, created_by) VALUES "
+              "('D', 'a member''s note', %s)", (person,))
+    before_it("INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on, notes, "
+              "created_by) VALUES ('LITTER-ID-77', 'C', 77, '2025-12-10', 'a member''s note', %s)",
+              (person,))
+    as_member("INSERT INTO lab.project (name, created_by) VALUES ('A member''s own', %s)",
+              (person,))
+    b = book.copy()
+    b.protocols.append(["P-TEST-77", "The Sheet's title", None, None, None])
+    b.pairs.append(["D", None, None, None, None, "the Sheet's note"])
+    b.litters.append({"pair": "C", "id": "LITTER-ID-77", "number": 77, "born": "2025-12-10",
+                      "pups": None, "wean": "2026-01-09", "claimed": None,
+                      "notes": "the Sheet's note"})
+    before = contents(True)
+    ran = sync(b)
+    got = {(r["kind"], r["key"], r["column"]) for r in ran.of("reported")}
+    check(ran.code == 1 and not ran.of("changed")
+          and {("protocol", "P-TEST-77", "Protocol Title"), ("pair", "D", "Notes"),
+               ("litter", "LITTER-ID-77", "Notes"), ("litter", "LITTER-ID-77", "Date of Wean")}
+          <= got and not ran.of("reported", "project", "A member's own"),
+          "a member's rows naming the sync's person: exit %d, %s\n%s"
+          % (ran.code, ran.count(), ran.text))
+    unwritten(before, "a sync over a member's rows that name the sync's person")
+    ver = tool("verify", "--from-snapshot", saved(b))
+    check("A member's own" not in {r["key"] for r in ver.rows if r["fails"] == "yes"},
+          "verify takes a member's project for the sync's: %s" % ver.text)
+
+
 def never_destroys():
     """No statement of the tool deletes, retracts, withdraws or unsets."""
     sent = open(os.path.join(TOOLS, "master_log", "database.py"), encoding="utf-8").read()
@@ -1395,6 +1429,7 @@ try:
     cells_held(the_book)
     unreadable_dates(the_book)
     interrupted(the_book)
+    named_as_the_sync(the_book)
     never_destroys()
 finally:
     server.shutdown()
