@@ -331,6 +331,33 @@ check(one("SELECT count(*) FROM lab.event WHERE event_id = %s", (e6,)) == 0
       and one("SELECT count(*) FROM lab.observation_active WHERE subject_form_id = %s", (sf,)) == 0,
       "a correction brought a withdrawn entry back")
 
+# The same through the general correction function, whose correction meets the
+# rule in the trigger every correction passes: in either order.
+new_entry = "SELECT lab.fn_record_observation(%s, %s, now(), 'day 2', %s)"
+e7 = str(uuid.uuid4())
+s.execute(new_entry, (e7, sf, '{"cq comment": "seven"}'))
+first.execute(withdraw, (e7,))
+second = Second("SELECT lab.fn_supersede_event(%s)", (e7,))
+second.waits("a withdrawal, then a general correction of the withdrawn entry")
+first.commit()
+second.finish()
+check(second.error is not None and second.error.sqlstate == "CLB10"
+      and second.error.diag.message_primary.startswith("entry %s has been withdrawn, so " % e7),
+      "a withdrawal, then lab.fn_supersede_event: not CLB10: %r" % (second.error or second.result))
+check(one("SELECT count(*) FROM lab.event WHERE supersedes = %s", (e7,)) == 0
+      and one("SELECT count(*) FROM lab.observation_active WHERE subject_form_id = %s", (sf,)) == 0,
+      "lab.fn_supersede_event brought a withdrawn entry back")
+e8 = str(uuid.uuid4())
+s.execute(new_entry, (e8, sf, '{"cq comment": "eight"}'))
+first.execute("SELECT lab.fn_supersede_event(%s)", (e8,))
+second = Second(withdraw, (e8,))
+second.waits("a general correction, then a withdrawal of the corrected entry")
+first.commit()
+refused(second.finish(), "has been superseded by ",
+        "a general correction, then a withdrawal of the corrected entry")
+check(one("SELECT count(*) FROM lab.retraction WHERE event_id = %s", (e8,)) == 0,
+      "an entry corrected by lab.fn_supersede_event was withdrawn too")
+
 
 # ---------------------------------------------------------------------------
 # A retraction and a correction of one row happen one after the other: a

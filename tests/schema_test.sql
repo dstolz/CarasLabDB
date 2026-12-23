@@ -1067,11 +1067,13 @@ FROM (VALUES ('', 'subject_subject_id_check'), (' G2', 'subject_subject_id_check
              (E'G2\t', 'subject_subject_id_check'), (E'G2\r', 'subject_subject_id_check'),
              (E'G2\u00a0', 'subject_subject_id_check'), (E'G\u200b2', 'subject_subject_id_check'),
              (E'G\u00e92', 'subject_subject_id_check'), (E'G2\x7f', 'subject_subject_id_check'),
-             ('g2', 'uq_subject_id_nocase'), ('g1-RENAMED', 'uq_subject_id_nocase')) v(id, pattern);
+             ('g2', 'uq_subject_id_key'), ('g1-RENAMED', 'uq_subject_id_key'),
+             ('G02', 'uq_subject_id_key'), ('g0002', 'uq_subject_id_key')) v(id, pattern);
 -- A rename is held to the same, with a reason of its own; it may change
 -- nothing but the case, and the subject's rows, input edges among them, follow.
 SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('G2', 'g1-Renamed')$q$,
-    'subject G1-renamed already exists, and g1-Renamed differs from it only in upper and lower case');
+    'subject G1-renamed already exists, and g1-Renamed differs from it only in upper and lower case '
+    'or leading zeros; merging two subjects is not a rename');
 SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('G2', 'G1-renamed')$q$,
     'subject G1-renamed already exists; merging two subjects is not a rename');
 SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('G2', E'G3\n')$q$,
@@ -1094,12 +1096,84 @@ SELECT pg_temp.assert(
     'a rename may change only the case of an id');
 ROLLBACK TO SAVEPOINT rename_case;
 
--- A project's or a storage root's name: not empty, no control character, no
--- white space of any kind at either end; a root's is also one name whatever
--- the case of A-Z. Characters outside ASCII are a name's.
-SELECT pg_temp.expect_error(format('INSERT INTO lab.%s (name) VALUES (%L)', t.tbl, v.name),
+-- A run of digits is compared as its number: leading zeros make no second
+-- animal, wherever in the id they are; other digits do.
+SELECT pg_temp.assert(lab.fn_subject_id_key(v.id) = v.key, format('fn_subject_id_key(%s)', v.id))
+FROM (VALUES ('SUBJ-ID-597', 'subj-id-597'), ('SUBJ-ID-0597', 'subj-id-597'), ('BF-01', 'bf-1'),
+             ('A1B2', 'a1b2'), ('A12B', 'a12b'), ('A01B002', 'a1b2'), ('000', '0'), ('0', '0'),
+             ('X-00', 'x-0'), ('007', '7'), ('100', '100'), ('A10', 'a10'), ('R-1.05', 'r-1.5'),
+             ('0A0', '0a0')) v(id, key);
+SAVEPOINT zeros;
+INSERT INTO lab.subject (subject_id, project_id)
+SELECT v.id, '00000000-0000-0000-0000-0000000000b1'
+FROM (VALUES ('SUBJ-ID-597'), ('BF-01'), ('SUBJ-ID-10'), ('SUBJ-ID-100'), ('A1B2'), ('A12B'),
+             ('SUBJ-ID-000')) v(id);
+SELECT pg_temp.expect_error(format(
+    'INSERT INTO lab.subject (subject_id, project_id) VALUES (%L, %L)', v.id,
+    '00000000-0000-0000-0000-0000000000b1'), 'uq_subject_id_key')
+FROM (VALUES ('SUBJ-ID-0597'), ('subj-id-00597'), ('BF-1'), ('bf-001'), ('SUBJ-ID-0'), ('A01B02')) v(id);
+SELECT pg_temp.assert(
+    (SELECT string_agg(convert_from(convert_to(subject_id, 'UTF8'), 'UTF8'), ' ' ORDER BY subject_id COLLATE "C")
+     FROM lab.subject WHERE subject_id IN ('SUBJ-ID-597', 'BF-01', 'SUBJ-ID-000', 'SUBJ-ID-10', 'SUBJ-ID-100', 'A1B2', 'A12B'))
+    = 'A12B A1B2 BF-01 SUBJ-ID-000 SUBJ-ID-10 SUBJ-ID-100 SUBJ-ID-597'
+    AND NOT EXISTS (SELECT 1 FROM lab.subject WHERE subject_id IN ('SUBJ-ID-0597', 'BF-1', 'subj-id-597')),
+    'an id is stored and found as it was written, never padded, stripped or folded');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('SUBJ-ID-10', 'SUBJ-ID-0597')$q$,
+    'subject SUBJ-ID-597 already exists, and SUBJ-ID-0597 differs from it only in upper and lower case or leading zeros');
+SELECT lab.fn_rename_subject('SUBJ-ID-597', 'SUBJ-ID-0597');
+SELECT pg_temp.assert(
+    EXISTS (SELECT 1 FROM lab.subject WHERE subject_id = 'SUBJ-ID-0597')
+    AND NOT EXISTS (SELECT 1 FROM lab.subject WHERE subject_id = 'SUBJ-ID-597'),
+    'a rename may write an id''s own number with leading zeros');
+SELECT lab.fn_rename_subject('SUBJ-ID-0597', 'SUBJ-ID-597');
+ROLLBACK TO SAVEPOINT zeros;
+
+-- The next pup ids: after the highest number, never in a gap, at least four
+-- digits. (No SUBJ-ID- subject exists at this point.)
+SELECT pg_temp.assert(
+    (SELECT string_agg(ordinal || ' ' || subject_id, ',' ORDER BY ordinal) FROM lab.fn_next_pup_ids(2))
+    = '1 SUBJ-ID-0001,2 SUBJ-ID-0002', 'the first pup ids of an empty database');
+SAVEPOINT pup_ids;
+INSERT INTO lab.subject (subject_id, project_id)
+SELECT v.id, '00000000-0000-0000-0000-0000000000b1'
+FROM (VALUES ('SUBJ-ID-597'), ('SUBJ-ID-0012'), ('SUBJ-ID-9001x'), ('XSUBJ-ID-9002'), ('SUBJ-ID-'),
+             ('SUBJ-ID-9-9')) v(id);
+SELECT pg_temp.assert(
+    (SELECT string_agg(subject_id, ',' ORDER BY ordinal) FROM lab.fn_next_pup_ids(3))
+    = 'SUBJ-ID-0598,SUBJ-ID-0599,SUBJ-ID-0600', 'an id of three digits counts, and one of another form does not');
+INSERT INTO lab.subject (subject_id, project_id)
+VALUES ('subj-id-0998', '00000000-0000-0000-0000-0000000000b1');
+SELECT pg_temp.assert(
+    (SELECT string_agg(subject_id, ',' ORDER BY ordinal) FROM lab.fn_next_pup_ids(2))
+    = 'SUBJ-ID-0999,SUBJ-ID-1000', 'an id in lower case takes its number too');
+INSERT INTO lab.subject (subject_id, project_id)
+VALUES ('SUBJ-ID-9999', '00000000-0000-0000-0000-0000000000b1');
+SELECT pg_temp.assert(
+    (SELECT string_agg(subject_id, ',' ORDER BY ordinal) FROM lab.fn_next_pup_ids(2))
+    = 'SUBJ-ID-10000,SUBJ-ID-10001', 'the ids go on past four digits');
+INSERT INTO lab.subject (subject_id, project_id)
+VALUES ('SUBJ-ID-099999999999999999999999', '00000000-0000-0000-0000-0000000000b1');
+SELECT pg_temp.assert(
+    (SELECT subject_id FROM lab.fn_next_pup_ids(1)) = 'SUBJ-ID-100000000000000000000000'
+    AND (SELECT count(*) = 1000 AND count(DISTINCT subject_id) = 1000 FROM lab.fn_next_pup_ids(1000)),
+    'the numbers are compared as numbers of any length');
+SELECT pg_temp.expect_error(format('SELECT * FROM lab.fn_next_pup_ids(%s)', v.n),
+    '^the number of pup ids asked for must be from 1 to 1000 \(got ' || v.n || '\)$')
+FROM (VALUES ('0'), ('-1'), ('1001'), ('NULL')) v(n);
+SELECT pg_temp.assert(
+    (SELECT p.provolatile = 's' AND NOT p.prosecdef FROM pg_proc p
+     WHERE p.oid = 'lab.fn_next_pup_ids(integer)'::regprocedure)
+    AND (SELECT p.provolatile = 'i' AND NOT p.prosecdef FROM pg_proc p
+         WHERE p.oid = 'lab.fn_subject_id_key(text)'::regprocedure),
+    'the pup ids are read only (STABLE), and the comparison of ids is IMMUTABLE');
+ROLLBACK TO SAVEPOINT pup_ids;
+
+-- A person's, a project's or a storage root's name: not empty, no control
+-- character, no white space of any kind at either end; a root's is also one
+-- name whatever the case of A-Z. Characters outside ASCII are a name's.
+SELECT pg_temp.expect_error(format('INSERT INTO lab.%s (%s) VALUES (%L)', t.tbl, t.col, v.name),
                             t.tbl || '_name_ck')
-FROM (VALUES ('project'), ('storage_root')) t(tbl),
+FROM (VALUES ('person', 'full_name'), ('project', 'name'), ('storage_root', 'name')) t(tbl, col),
      (VALUES (''), (' '), ('P1 '), (' P1'), (E'P1\t'), (E'P1\n'), (E'P\t1'), (E'P1\x7f'), (E'P1\u0085'),
              (E'P1\u00a0'), (E'\u00a0P1'), (E'P1\u2009'), (E'P1\u200b'), (E'P1\u202f'), (E'P1\u3000'),
              (E'\ufeffP1')) v(name);
@@ -1109,9 +1183,12 @@ SELECT pg_temp.expect_error($q$INSERT INTO lab.storage_root (name) VALUES ('NAS-
     'uq_storage_root_name_nocase');
 SAVEPOINT names;
 INSERT INTO lab.project (name) VALUES ('Test-Project'), (E'H\u00f6rbahn  2 (\u03b3)');
+INSERT INTO lab.person (full_name) VALUES (E'Zo\u00eb  van der Berg');
+SELECT pg_temp.expect_error($q$UPDATE lab.person SET full_name = full_name || ' '$q$, 'person_name_ck');
 INSERT INTO lab.storage_root (name) VALUES (E'nas \u00e9t\u00e9 2');
 SELECT pg_temp.assert(
     (SELECT count(*) FROM lab.project WHERE name IN ('Test-Project', E'H\u00f6rbahn  2 (\u03b3)')) = 2
+    AND EXISTS (SELECT 1 FROM lab.person WHERE full_name = E'Zo\u00eb  van der Berg')
     AND EXISTS (SELECT 1 FROM lab.storage_root WHERE name = E'nas \u00e9t\u00e9 2'),
     'a name with spaces inside it or letters outside ASCII is stored as given');
 ROLLBACK TO SAVEPOINT names;
@@ -2889,8 +2966,10 @@ SELECT pg_temp.assert(
     AND NOT EXISTS (SELECT 1 FROM lab.fn_check_integrity() WHERE check_name = 'observation_invalid'),
     'a withdrawn entry is not active and not judged');
 -- A withdrawn entry stays withdrawn: its correction would be active, so it is
--- refused, and so are a change of its note and of its tags, all three with
--- SQLSTATE CLB10 and a beginning no other error has. Nothing is written.
+-- refused whichever way it is written (the forms' function, the general one
+-- with the columns carried or given whole, a plain INSERT), and so are a
+-- change of its note and of its tags, all with SQLSTATE CLB10 and a beginning
+-- no other error has. Nothing is written.
 DO $do$
 DECLARE
     v_call text;
@@ -2901,7 +2980,16 @@ BEGIN
                '{"probe depth": "1", "implant ok": "yes"}', p_supersedes => o.event_id)
            FROM lab.observation_event o WHERE o.event_id = '00000000-0000-0000-0000-00000000f004'$q$,
         $q$SELECT lab.fn_set_entry_note('00000000-0000-0000-0000-00000000f004', 'x')$q$,
-        $q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f004', '{}')$q$] LOOP
+        $q$SELECT lab.fn_set_entry_tags('00000000-0000-0000-0000-00000000f004', '{}')$q$,
+        $q$SELECT lab.fn_supersede_event('00000000-0000-0000-0000-00000000f004')$q$,
+        $q$SELECT lab.fn_supersede_event(o.event_id, jsonb_build_object('event_type', 'observation',
+               'subject_id', e.subject_id, 'occurred_at', '2026-09-01T10:00:00Z'),
+               to_jsonb(o) - 'event_id' - 'event_type', false)
+           FROM lab.observation_event o JOIN lab.event e USING (event_id)
+           WHERE o.event_id = '00000000-0000-0000-0000-00000000f004'$q$,
+        $q$INSERT INTO lab.event (event_type, subject_id, occurred_at, supersedes)
+           SELECT event_type, subject_id, occurred_at, event_id FROM lab.event
+           WHERE event_id = '00000000-0000-0000-0000-00000000f004'$q$] LOOP
         v_got := 'no error';
         BEGIN
             EXECUTE v_call;
@@ -2921,10 +3009,11 @@ SELECT pg_temp.assert(
     'a refused correction of a withdrawn entry wrote nothing, and the entry is not back');
 SELECT pg_temp.assert(
     (SELECT count(*) FROM pg_proc WHERE pronamespace = 'lab'::regnamespace
-        AND prosrc LIKE '%CLB10%') = 3
+        AND prosrc LIKE '%CLB10%') = 4
     AND (SELECT count(*) FROM pg_proc WHERE pronamespace = 'lab'::regnamespace
-        AND prosrc LIKE '%has been withdrawn%') = 3,
-    'only the three functions of an entry raise CLB10, or say that it has been withdrawn');
+        AND prosrc LIKE '%has been withdrawn%') = 4,
+    'only the three functions of an entry and the trigger every correction meets raise CLB10, '
+    'or say that it has been withdrawn');
 SELECT pg_temp.assert(
     EXISTS (SELECT 1 FROM lab.fn_check_integrity() WHERE check_name = 'event_missing_detail'
             AND subject = '00000000-0000-0000-0000-00000000f0ff'),
@@ -4812,6 +4901,14 @@ SELECT pg_temp.expect_error(
        {"subject_id": "subj-id-9004"}]', '00000000-0000-0000-0000-0000000000b1')$q$,
     'named more than once: (SUBJ-ID-9004 = subj-id-9004|subj-id-9004 = SUBJ-ID-9004)');
 SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[{"subject_id": "SUBJ-ID-9004"},
+       {"subject_id": "SUBJ-ID-09001"}]', '00000000-0000-0000-0000-0000000000b1')$q$,
+    'in the database already: SUBJ-ID-9001');
+SELECT pg_temp.expect_error(
+    $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[{"subject_id": "SUBJ-ID-9004"},
+       {"subject_id": "SUBJ-ID-09004"}]', '00000000-0000-0000-0000-0000000000b1')$q$,
+    'named more than once: SUBJ-ID-0');
+SELECT pg_temp.expect_error(
     $q$SELECT lab.fn_add_litter_pups('LITTER-ID-8', '[{"sex": "F"}, {"subject_id": "SUBJ-ID-9004", "sex": "f"},
        {"subject_id": "SUBJ-ID-9005", "birth_weight_g": "1e1"}, {"subject_id": "SUBJ-ID-9006", "strain": "x"}, 7,
        {"subject_id": "SUBJ-ID-9007", "birth_weight_g": 0.0}]',
@@ -5640,6 +5737,38 @@ BEGIN
         format('an exact correction was made of %s of the event types only', v_n));
 END;
 $$;
+
+-- Retracted, an event of every type but a form entry is restored by its
+-- correction; an entry is not.
+SAVEPOINT restored;
+DO $$
+DECLARE v_type text; v_id uuid; v_new uuid; v_n integer := 0;
+BEGIN
+    FOR v_type, v_id IN
+        SELECT DISTINCT ON (e.event_type) e.event_type, e.event_id FROM lab.event_active e
+        WHERE NOT EXISTS (
+            SELECT 1 FROM lab.fn_check_integrity() c WHERE c.check_name = 'event_missing_detail'
+                                                       AND c.subject = e.event_id::text)
+        ORDER BY e.event_type, e.event_id
+    LOOP
+        PERFORM lab.fn_retract('event', v_id, 'test');
+        IF v_type = 'observation' THEN
+            PERFORM pg_temp.expect_state(format('SELECT lab.fn_supersede_event(%L)', v_id), 'CLB10',
+                                         '^entry ' || v_id || ' has been withdrawn, so it cannot be corrected$');
+            PERFORM pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.event WHERE supersedes = v_id),
+                                   'a refused correction of a withdrawn entry wrote a row');
+        ELSE
+            v_new := (lab.fn_supersede_event(v_id)->>'event_id')::uuid;
+            PERFORM pg_temp.assert(EXISTS (SELECT 1 FROM lab.event_active WHERE event_id = v_new),
+                                   'the correction of a retracted ' || v_type || ' event restores it');
+        END IF;
+        v_n := v_n + 1;
+    END LOOP;
+    PERFORM pg_temp.assert(v_n = (SELECT count(*) FROM lab.event_type),
+        format('only %s of the event types were retracted and corrected', v_n));
+END;
+$$;
+ROLLBACK TO SAVEPOINT restored;
 
 -- lab.fn_record_columns knows the type of every column a correction may set,
 -- and the function every NOT NULL column with a default (else a correction

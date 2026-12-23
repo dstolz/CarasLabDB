@@ -66,11 +66,29 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_tem
 $$;
 
 -- ---------------------------------------------------------------------------
+-- When two subject ids are one id
+-- ---------------------------------------------------------------------------
+-- What subject ids are compared by: the id with A-Z in lower case and each run
+-- of digits as its number, its leading zeros dropped (a run of zeros is one
+-- zero). Two ids with one key would be one animal to a person who reads them:
+-- 'SUBJ-ID-597', 'SUBJ-ID-0597' and 'subj-id-597'. This is the one definition,
+-- used by uq_subject_id_key and by the functions that say so in words of their
+-- own. It only compares: an id is stored, and found by, the text it was
+-- written as, and nothing writes a key anywhere. Only A-Z are folded, never
+-- with lower(), which follows the collation (see lab.fn_canonical_tag).
+CREATE OR REPLACE FUNCTION lab.fn_subject_id_key(p_subject_id text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT regexp_replace(translate(p_subject_id, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                                    'abcdefghijklmnopqrstuvwxyz'),
+                          '(^|[^0-9])0+(?=[0-9])', '\1', 'g');
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Reference / lookup tables
 -- ---------------------------------------------------------------------------
 CREATE TABLE lab.person (
     person_id   uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    full_name   text NOT NULL CHECK (btrim(full_name) <> ''),
+    full_name   text NOT NULL,
     email       text,
     role        text,
     is_active   boolean NOT NULL DEFAULT true,
@@ -86,7 +104,13 @@ CREATE TABLE lab.person (
     CONSTRAINT person_db_login_ck CHECK (
         db_login IS NULL OR (db_login <> '' AND db_login = btrim(db_login))),
     CONSTRAINT person_time_range_ck CHECK (
-        lab.fn_time_in_range(created_at))
+        lab.fn_time_in_range(created_at)),
+    -- See "Name rules" above CREATE TABLE lab.storage_root.
+    CONSTRAINT person_name_ck CHECK (
+            full_name <> ''
+        AND full_name !~ '[\x01-\x1f\x7f-\x9f]'
+        AND full_name !~ '^[ \xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]'
+        AND full_name !~ '[ \xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]$')
 );
 CREATE UNIQUE INDEX uq_person_db_login
     ON lab.person (db_login) WHERE db_login IS NOT NULL;
@@ -97,7 +121,7 @@ CREATE UNIQUE INDEX uq_person_db_login
 CREATE UNIQUE INDEX uq_person_email_lower
     ON lab.person (lower(email)) WHERE email IS NOT NULL;
 
--- Name rules (applied to lab.storage_root and lab.project). A name tells rows
+-- Name rules (applied to lab.person, lab.storage_root and lab.project). A name tells rows
 -- apart to a person, so two that look the same must not both exist: it is not
 -- empty, has no control character (a tab or a line end among them), and
 -- neither starts nor ends with white space of any kind. White space is
@@ -285,10 +309,11 @@ CREATE TABLE lab.project_badge (
 CREATE TABLE lab.subject (
     -- Lab ID (natural key). Not blank, printable ASCII only (space to '~', as
     -- for a path below) and no leading or trailing space; and unique without
-    -- regard to the case of A-Z (uq_subject_id_nocase): a stray space, tab,
-    -- line end or no-break space, or 'subj-id-0042' beside 'SUBJ-ID-0042',
-    -- would be a second animal that looks the same and silently splits the
-    -- first one's event history in two. Refused, never rewritten.
+    -- regard to the case of A-Z or to leading zeros (uq_subject_id_key,
+    -- lab.fn_subject_id_key): a stray space, tab, line end or no-break space,
+    -- or 'subj-id-0042' or 'SUBJ-ID-42' beside 'SUBJ-ID-0042', would be a second
+    -- animal that looks the same and silently splits the first one's event
+    -- history in two. Refused, never rewritten: an id is stored as written.
     subject_id    text PRIMARY KEY CHECK (
                       subject_id <> '' AND subject_id = btrim(subject_id)
                       AND subject_id !~ '[^\x20-\x7e]'),
@@ -310,11 +335,8 @@ CREATE TABLE lab.subject (
     CONSTRAINT subject_time_range_ck CHECK (
         lab.fn_date_in_range(date_of_birth) AND lab.fn_time_in_range(created_at))
 );
--- Only A-Z are folded, never with lower(), which follows the collation (see
--- lab.fn_canonical_tag).
-CREATE UNIQUE INDEX uq_subject_id_nocase
-    ON lab.subject (translate(subject_id, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-                             'abcdefghijklmnopqrstuvwxyz'));
+CREATE UNIQUE INDEX uq_subject_id_key
+    ON lab.subject (lab.fn_subject_id_key(subject_id));
 
 -- Relative-path rules (applied to lab.session, lab.artifact,
 -- lab.project_artifact, lab.scan_directory and lab.scan_file). Paths are
@@ -938,7 +960,9 @@ CREATE TABLE lab.artifact_verification_repeat (
 -- other change to the log it is appended, never applied in place: one row per
 -- retracted event or artifact, with the reason, and the *_active views leave
 -- retracted rows out. A retraction is permanent; to bring a retracted row
--- back, supersede it (the successor is an ordinary active row).
+-- back, supersede it (the successor is an ordinary active row). A form entry
+-- withdrawn is not brought back: its correction is refused
+-- (lab.fn_supersede_same_type).
 CREATE TABLE lab.retraction (
     retraction_id   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     entity_kind     text NOT NULL,
@@ -2038,6 +2062,12 @@ CREATE TRIGGER trg_artifact_fill_subject
 -- a tag or an input edge be written to it (lab.fn_require_in_force). No other
 -- lock is held by an event insert at this point, except that of a birth or an
 -- endpoint: the switch's, shared (lab.fn_require_colony_entry).
+--
+-- Under that lock it also refuses a correction of a form entry that was
+-- withdrawn (SQLSTATE CLB10, as lab.fn_record_observation): an entry withdrawn
+-- does not come back, whether the correction is written by that function, by
+-- lab.fn_supersede_event or by a plain INSERT. A retracted event of any other
+-- type is restored by superseding it.
 CREATE OR REPLACE FUNCTION lab.fn_supersede_same_type() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE old_type text;
@@ -2054,6 +2084,14 @@ BEGIN
           'event % of type % cannot supersede event % of type %: a correction '
           'must preserve the event type',
           NEW.event_id, NEW.event_type, NEW.supersedes, old_type;
+    END IF;
+    IF NEW.event_type = 'observation'
+       AND EXISTS (SELECT 1 FROM lab.retraction r WHERE r.event_id = NEW.supersedes) THEN
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB10',
+            MESSAGE = format('entry %s has been withdrawn, so it cannot be corrected',
+                             NEW.supersedes),
+            HINT    = 'If the session should stand after all, enter it as a new entry.';
     END IF;
     RETURN NEW;
 END;
@@ -3546,7 +3584,8 @@ CREATE TRIGGER trg_observation_event_policy
 -- the correction happen one after the other, and the one that comes second
 -- sees what the first committed. A retraction that comes second is refused
 -- here; a correction that comes second is allowed, and its row is the
--- current, active version (superseding a retracted row restores it).
+-- current, active version (superseding a retracted row restores it), except of
+-- a form entry, whose correction is refused (lab.fn_supersede_same_type).
 CREATE OR REPLACE FUNCTION lab.fn_retraction_policy() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_next uuid;
@@ -4427,15 +4466,16 @@ BEGIN
         RAISE EXCEPTION
           'subject % already exists; merging two subjects is not a rename', p_new;
     END IF;
-    -- Another subject's id in other case (uq_subject_id_nocase). The subject's
-    -- own is no obstacle: a rename may change nothing but the case.
+    -- Another subject's id in another spelling (uq_subject_id_key). The
+    -- subject's own is no obstacle: a rename may change nothing but the case
+    -- or the leading zeros.
     SELECT s.subject_id INTO v_other FROM lab.subject s
-    WHERE translate(s.subject_id, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
-        = translate(p_new, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+    WHERE lab.fn_subject_id_key(s.subject_id) = lab.fn_subject_id_key(p_new)
       AND s.subject_id <> p_old;
     IF v_other IS NOT NULL THEN
         RAISE EXCEPTION
-          'subject % already exists, and % differs from it only in upper and lower case; '
+          'subject % already exists, and % differs from it only in upper and lower case '
+          'or leading zeros; '
           'merging two subjects is not a rename', v_other, p_new;
     END IF;
 
@@ -8056,6 +8096,10 @@ $$;
 --         describes the bytes at the new place, but its file is replaced,
 --         moved or deleted
 --   CLB09 'no detail row for event '         the event has no detail row
+-- and, from trg_event_supersede_same_type, lab.fn_record_observation's own:
+--   CLB10 'entry <uuid> has been withdrawn, so '
+--         a form entry that was withdrawn: it takes no correction (a
+--         retracted event of another type does, and is so restored)
 -- Anything else (only the version in force can be corrected:
 -- uq_event_supersedes; one active row per file; a CHECK) is the constraint's
 -- or trigger's own error.
@@ -9409,12 +9453,11 @@ BEGIN
     IF v_bad IS NOT NULL THEN
         RAISE EXCEPTION 'the pups cannot be registered: %', v_bad;
     END IF;
-    -- an id is one id whatever the case of its letters (uq_subject_id_nocase)
+    -- an id is one id whatever its case and leading zeros (uq_subject_id_key)
     SELECT string_agg(ids, ', ' ORDER BY ids) INTO v_bad
     FROM (SELECT string_agg(DISTINCT pup ->> 'subject_id', ' = ') AS ids
           FROM jsonb_array_elements(p_pups) AS a(pup)
-          GROUP BY translate(pup ->> 'subject_id', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-                             'abcdefghijklmnopqrstuvwxyz')
+          GROUP BY lab.fn_subject_id_key(pup ->> 'subject_id')
           HAVING count(*) > 1) x;
     IF v_bad IS NOT NULL THEN
         RAISE EXCEPTION 'the pups cannot be registered: named more than once: %', v_bad;
@@ -9447,9 +9490,8 @@ BEGIN
 
     SELECT string_agg(s.subject_id, ', ' ORDER BY s.subject_id) INTO v_bad
     FROM lab.subject s
-    WHERE translate(s.subject_id, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
-          IN (SELECT translate(pup ->> 'subject_id', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-                               'abcdefghijklmnopqrstuvwxyz')
+    WHERE lab.fn_subject_id_key(s.subject_id)
+          IN (SELECT lab.fn_subject_id_key(pup ->> 'subject_id')
               FROM jsonb_array_elements(p_pups) AS a(pup));
     IF v_bad IS NOT NULL THEN
         RAISE EXCEPTION 'the pups cannot be registered: in the database already: %', v_bad;
@@ -9475,6 +9517,38 @@ BEGIN
         event_id := v_event;
         RETURN NEXT;
     END LOOP;
+END;
+$$;
+
+-- The subject ids the next p_count pups get: 'SUBJ-ID-' and the numbers after
+-- the highest one in use, counting on from it and never filling a gap, each
+-- written with at least four digits:
+--
+--     SELECT * FROM lab.fn_next_pup_ids(2);     -- 1 SUBJ-ID-0502, 2 SUBJ-ID-0503
+--
+-- This is the one definition of that sequence. An id counts when it is
+-- 'SUBJ-ID-' and digits, however many and with whatever leading zeros, and in
+-- any case (lab.fn_subject_id_key: 'subj-id-0502' takes the number 502 too);
+-- the numbers are compared as numeric, so none is too long. It only reads,
+-- and reserves nothing: the ids are shown before anything is written, and of
+-- two writers given the same ids the second is refused (uq_subject_id_key).
+CREATE OR REPLACE FUNCTION lab.fn_next_pup_ids(p_count integer)
+RETURNS TABLE (ordinal integer, subject_id text)
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF p_count IS NULL OR p_count NOT BETWEEN 1 AND 1000 THEN
+        RAISE EXCEPTION 'the number of pup ids asked for must be from 1 to 1000 (got %)',
+            coalesce(p_count::text, 'NULL');
+    END IF;
+    RETURN QUERY
+    SELECT n.k, 'SUBJ-ID-' || lpad(n.id_number, greatest(4, length(n.id_number)), '0')
+    FROM (SELECT g.k, (h.highest + g.k)::text AS id_number
+          FROM (SELECT coalesce(max(substr(x.id_key, 9)::numeric), 0) AS highest
+                FROM (SELECT lab.fn_subject_id_key(s.subject_id) AS id_key
+                      FROM lab.subject s) x
+                WHERE x.id_key ~ '^subj-id-[0-9]+$') h,
+               generate_series(1, p_count) AS g(k)) n
+    ORDER BY n.k;
 END;
 $$;
 
