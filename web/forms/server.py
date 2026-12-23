@@ -25,7 +25,11 @@ carries the member's own login, as it would from a client, and the database's
 privileges -- not this server -- decide what the member may do. There is
 never a shared writing login. A session ends at sign-out, after
 --idle-minutes without a request, after --max-hours in all, or when its
-connection is lost.
+connection is lost. It also ends at the first request made after the
+administrator disabled the login (ALTER ROLE ... NOLOGIN, or a password past
+its VALID UNTIL) or took it out of lab_rw: an open connection would outlive
+that, so before each request the database is asked, on it, whether the login
+may still sign in.
 
 Requests that change something must be POSTs carrying the header
 X-CarasLab-Forms: 1 and, when the browser sends one, an Origin among
@@ -364,6 +368,14 @@ SELECT session_user::text,
        lab.fn_current_person() AS person_id,
        (SELECT full_name FROM lab.person WHERE person_id = lab.fn_current_person()) AS person_name,
        (SELECT max(version) FROM lab.schema_version) AS schema_version
+"""
+
+# Whether the connection's login may still sign in as a member, asked before
+# every request of its session. No row: the role is gone.
+SQL_STILL_MEMBER = """
+SELECT r.rolcanlogin AND (r.rolvaliduntil IS NULL OR r.rolvaliduntil > clock_timestamp())
+       AND pg_has_role(r.oid, 'lab_rw', 'MEMBER') AS ok
+FROM pg_catalog.pg_roles r WHERE r.rolname = %s
 """
 
 SQL_FORMS = """
@@ -742,13 +754,10 @@ SQL_COLONY_PROJECTS = """
 SELECT project_id::text AS project_id, name FROM lab.project WHERE is_active
 ORDER BY lower(name), project_id
 """
-# The highest number among the subject ids written SUBJ-ID-0123 (0: none). A
-# pup's id is the next one: PUP_ID and four digits, never one below it.
-PUP_ID, PUP_ID_LAST = "SUBJ-ID-%04d", 9999
-SQL_PUP_ID_HIGHEST = """
-SELECT coalesce(max(right(subject_id, 4)::integer), 0) AS highest
-FROM lab.subject WHERE subject_id ~ '^SUBJ-ID-[0-9]{4}$'
-"""
+# The next subject ids of pups: the database's sequence (lab.fn_next_pup_ids),
+# of which the page is given as many as it registers at once.
+PUP_ID_PREFIX, PUPS_MAX = "SUBJ-ID-", 50
+SQL_NEXT_PUP_IDS = "SELECT subject_id FROM lab.fn_next_pup_ids(%s) ORDER BY ordinal"
 SQL_LITTER_PUPS_NAMED = """
 SELECT DISTINCT e.subject_id FROM lab.birth_event b JOIN lab.event e USING (event_id)
 WHERE b.litter_id = %s AND e.subject_id = ANY (%s::text[]) ORDER BY 1
@@ -1524,10 +1533,42 @@ def make_handler(app):
                 "max_hours": app.sessions.max_seconds / 3600.0,
                 "expires_in": int(app.sessions.expires_in(s))}
 
+    def require_member(h, s, extra):
+        """End the session, as when its connection is lost, unless the
+        database says that its login may still sign in and is a member
+        (SQL_STILL_MEMBER). Called with s.lock held, right before the request
+        is served, so nothing is done for a login disabled before it."""
+        rows = App.rows(s.conn, SQL_STILL_MEMBER, [s.login])
+        if rows and rows[0]["ok"]:
+            return
+        _log("session of %s ended: the login may no longer sign in" % s.login)
+        app.sessions.remove(h._cookie())
+        extra.append(h._set_cookie("", clear=True))
+        raise ApiError(401, "Your login %s may no longer sign in here: the database "
+                            "administrator has disabled it or taken it out of the lab's "
+                            "members. Nothing was done; entries not yet saved are kept in "
+                            "this browser." % s.login, signed_out=True)
+
     def r_session(h, body, extra):
         s = app.sessions.get(h._cookie())
         if s is None:
             return {"signed_in": False}
+        # (a session busy with a request was asked about when that began)
+        if s.lock.acquire(blocking=False):
+            try:
+                if s.ended:
+                    return {"signed_in": False}
+                require_member(h, s, extra)
+            except ApiError:
+                return {"signed_in": False}
+            except app.psycopg.OperationalError as exc:
+                if s.conn.closed or (exc.sqlstate or "").startswith("08"):
+                    raise
+                # (not answered in time: the session stands until it is)
+            finally:
+                s.lock.release()
+                if s.ended:
+                    s.close_conn()
         out = {"signed_in": True, "login": s.login, "person_id": s.person_id,
                "person_name": s.person_name, "can_write": s.can_write,
                "csv": app.csv_root is not None}
@@ -1611,6 +1652,7 @@ def make_handler(app):
                                        signed_out=True)
                     if s.conn.closed:
                         raise app.psycopg.OperationalError("connection closed")
+                    require_member(h, s, extra)
                     return fn(h, s, body, extra)
                 finally:
                     if s.ended:
@@ -2073,7 +2115,13 @@ def make_handler(app):
                 "species": app.rows(c, SQL_COLONY_SPECIES),
                 "people": app.rows(c, SQL_COLONY_PEOPLE),
                 "projects": app.rows(c, SQL_COLONY_PROJECTS),
-                "pup_id_highest": app.one(c, SQL_PUP_ID_HIGHEST)["highest"]}
+                **pup_ids(c)}
+
+    def pup_ids(conn):
+        """The ids the next pups get, as many as may be registered at once,
+        and the highest number in use, which they follow."""
+        ids = [r["subject_id"] for r in app.rows(conn, SQL_NEXT_PUP_IDS, [PUPS_MAX])]
+        return {"next_pup_ids": ids, "pup_id_highest": int(ids[0][len(PUP_ID_PREFIX):]) - 1}
 
     def colony_writes(fn):
         """A write of what the master log holds during the transition. A page
@@ -2091,9 +2139,9 @@ def make_handler(app):
         and a birth event each, all or none. SPEC is {project_id,
         species_code, pups: [{subject_id, sex, birth_weight_g}]}, all text; a
         blank sex or weight is not given. The ids are assigned: they must be
-        the next ones after the highest SUBJ-ID-0123 in the database, as the
-        page listed them. When another subject took one meanwhile nothing is
-        written (409, with pup_id_highest as it now is); when they are pups of
+        the next ones (lab.fn_next_pup_ids), as the page listed them. When
+        another subject took one meanwhile nothing is written (409, with
+        pup_id_highest and next_pup_ids as they now are); when they are pups of
         this litter already (the request was sent before, its answer lost)
         the 409 says so and gives no number to go on from. What else a pup
         may be is the database's to say."""
@@ -2102,6 +2150,8 @@ def make_handler(app):
         pups = spec.get("pups")
         if not isinstance(pups, list) or not pups:
             raise ApiError(400, "pups must be a list of at least one pup.")
+        if len(pups) > PUPS_MAX:
+            raise ApiError(422, "At most %d pups are registered at once." % PUPS_MAX)
         out = []
         for pup in pups:
             if not isinstance(pup, dict) or set(pup) - {"subject_id", "sex", "birth_weight_g"}:
@@ -2109,11 +2159,8 @@ def make_handler(app):
             given = {k: colony_value(pup, k, "text") for k in pup}
             out.append({k: v for k, v in given.items() if v is not None})
         ids = [p.get("subject_id") for p in out]
-        highest = app.one(s.conn, SQL_PUP_ID_HIGHEST)["highest"]
-        if highest + len(out) > PUP_ID_LAST:
-            raise ApiError(422, "Only %d subject id(s) of the form SUBJ-ID-0123 are left after "
-                                "the highest in use." % (PUP_ID_LAST - highest))
-        if ids != [PUP_ID % (highest + k) for k in range(1, len(out) + 1)]:
+        free = pup_ids(s.conn)
+        if ids != free["next_pup_ids"][:len(out)]:
             there = [r["subject_id"] for r in app.rows(
                 s.conn, SQL_LITTER_PUPS_NAMED, [litter_id, [i for i in ids if i]])]
             if there:
@@ -2122,8 +2169,7 @@ def make_handler(app):
                                     "adding more." % (litter_id, ", ".join(there)))
             raise ApiError(409, "The next subject id is now %s: other subjects were registered "
                                 "since this page read them, so nothing was written. Look at the "
-                                "pups, then save again." % (PUP_ID % (highest + 1)),
-                           pup_id_highest=highest)
+                                "pups, then save again." % free["next_pup_ids"][0], **free)
         return app.rows(s.conn, "SELECT subject_id, event_id::text AS event_id FROM "
                                 "lab.fn_add_litter_pups(%s, %s::jsonb, %s::uuid, %s, %s::uuid)",
                         [litter_id, json.dumps(out), project, species, s.person_id])
