@@ -257,10 +257,19 @@ data. This repository has these parts (the clients and the app are elsewhere):
   (`expect_note_value_id`, `expect_tags`) and is refused the same way (409
   `entry_changed`, nothing written) when either is another by then; the
   comparison that decides runs after `fn_record_observation`, before the
-  commit (`entry_changed` in `server.py`). **The event id belongs to the
+  commit (`entry_changed` in `server.py`). A change of an entry's tags
+  (`api/entry/tags`, no outbox) names the tags the page showed
+  (`expect_tags`) and is refused the same way, compared under the entry's
+  lock and the one every tag write of the event takes; the dialog stays open
+  with the choice, and the person decides. **The event id belongs to the
   drawn form** (`S.inst`, `renderEntry`), never to a press of Save: every
   save of one drawing has it, a refused item (never stored) is replaced
   under it, and the form cannot be changed from the press to the answer.
+  **Whatever takes a form off the screen asks `leaveForm` first** (and
+  again, with its answer, after a read it waited for): with something typed
+  in it that is neither saved nor in the outbox (`formUnsaved`, also what
+  `beforeunload` asks) it is one question, stay or discard, Esc stays;
+  otherwise none. A change of tab leaves the form as it is and asks nothing.
   What an answer does to the screen it does only while the form it is about
   is still there (`sendEntry`); a refused item is never deleted by the page.
   An entry with no value, note or chosen tag is asked about. JSON bodies
@@ -543,7 +552,8 @@ records:
 - **Retraction** withdraws an event or artifact entered in error:
   `lab.fn_retract('event'|'artifact', id, reason)` appends a `retraction`
   row; the row stays, leaves the `*_active` views, and superseding it later
-  restores it (the successor is active). Not a substitute for a correction.
+  restores it (the successor is active; a form entry's correction is refused
+  instead, `fn_record_observation`). Not a substitute for a correction.
   `trg_retraction_policy` decides under an advisory lock per row
   (`lab.supersedes:<kind>:<id>`) that a correction's insert takes too
   (`trg_event_supersede_same_type`; `trg_artifact_acyclic`, after the
@@ -854,11 +864,15 @@ records:
   client-minted id plus `attributes.client_digest` (same id and digest is
   `existing`, checked before validation; otherwise SQLSTATE `CLB01`), value
   problems are `CLB02` with JSON in DETAIL, correcting a corrected entry
-  `CLB03`; a correction keeps the subject form and version, sets changed
+  `CLB03`, a withdrawn one `CLB10` (so do its note and tags: an entry
+  withdrawn never comes back through a form, unlike a retracted event at
+  large); a correction keeps the subject form and version, sets changed
   values, unsets cleared ones and carries tags. Values are the text typed: a
   JSON number is refused, and a number only in the form `numeric::text` gives
   back (`fn_form_number_ok`; `1.50` stays `1.50`, `1e3` is refused, never
-  rewritten). Text a spreadsheet would run as a formula is refused in a
+  rewritten). A date or date and time value is held to
+  `fn_date_in_range` / `fn_time_in_range` (`rangeProblem` in `forms.js`
+  repeats it exactly). Text a spreadsheet would run as a formula is refused in a
   value, an option, the note and the session label: `lab.fn_formula_problem`
   is the one rule (a start of `=`, `@`, tab, CR, or `+`/`-` not followed to
   the end by a plain number by `fn_form_number_ok`), never a rewrite. A
@@ -870,7 +884,8 @@ records:
   reach the forms CSV's cells, so `=x`, `@x` and `+3` are refused with the
   function's reason, `-12` is not. A
   correction locks the entry it corrects, the lock `fn_set_entry_note` /
-  `fn_set_entry_tags` take before deciding the entry is current.
+  `fn_set_entry_tags` take before deciding the entry is current, then the
+  one a retraction takes, before it looks whether the entry was withdrawn.
   `observation_active` and `fn_subject_project_columns` are the
   reads (never `entity_variables`, which turns numbers into JSON numbers).
   **Tags of an entry** are ordinary tags on its event, written through

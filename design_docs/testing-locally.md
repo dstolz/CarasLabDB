@@ -706,6 +706,11 @@ service worker) needs HTTPS or one of those, and the page says on its
       `Tags`. *Tags* on the row takes one off and adds another without a
       correction; *Correct* brings the tags back into the form. A client's tag filter
       (`hardware_issue`) finds the entry.
+- [ ] *(browser check)*
+      Type a value in a form and, without saving, choose another subject,
+      *Correct* an entry, press *Clear* and sign out: each asks *Discard what
+      you typed?*, and Esc keeps the form as it was. A saved form and a change
+      of tab ask nothing.
 - [ ] *(browser check, except a corrected value)*
       Plot: with three or more entries on a form, *Plot over sessions*
       draws the number field, one point per entry in order of session time,
