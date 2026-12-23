@@ -6,7 +6,8 @@ with the exit code the tool then exits with). Without --status-dir nothing
 is written. The file is one UTF-8 JSON object with exactly these keys:
 
     format             "caraslabdb-task-status/1"
-    task               the task's name (DEFAULT_STALE_HOURS lists them)
+    task               the task's name (DEFAULT_STALE_HOURS and
+                       OPTIONAL_STALE_HOURS list them)
     host               socket.gethostname()
     started_at         UTC, ISO 8601 with microseconds and +00:00
     finished_at        the same form
@@ -92,6 +93,14 @@ DEFAULT_STALE_HOURS = {
     "nas_search_check": 26,
     "integrity_check": 26,
 }
+# Tasks a deployment runs for a time only: known names that are not expected
+# by default, here or by the dashboard. One that runs them names them with
+# --expect, together with the others it expects.
+OPTIONAL_STALE_HOURS = {
+    # tools/sync_master_log.py, while the master log is still kept (the
+    # transition of design_docs/master-log-sync.md).
+    "master_log_sync": 26,
+}
 
 _TASK_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -143,9 +152,9 @@ def status_document(task, started_at, exit_code, summary, stale_after_hours=None
     if not _TASK_NAME.match(task or ""):
         raise ValueError("task name %r: use lower-case letters, digits and _" % task)
     if stale_after_hours is None:
-        if task not in DEFAULT_STALE_HOURS:
+        stale_after_hours = {**DEFAULT_STALE_HOURS, **OPTIONAL_STALE_HOURS}.get(task)
+        if stale_after_hours is None:
             raise ValueError("task %r has no default stale_after_hours; give one" % task)
-        stale_after_hours = DEFAULT_STALE_HOURS[task]
     if isinstance(stale_after_hours, bool) or int(stale_after_hours) != stale_after_hours \
             or stale_after_hours < 1:
         raise ValueError("stale_after_hours must be a whole number > 0")
