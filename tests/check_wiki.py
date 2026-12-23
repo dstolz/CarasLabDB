@@ -22,7 +22,12 @@ pages link to. Standard library only; no database and no network. Checked:
    page uses any more fails too, so the lists stay as long as they have to be;
 6. no line holds what must not be public: an IPv4 address, a Google document,
    a long random id, an e-mail address; and an animal's id is an example
-   (SUBJ-ID-0123).
+   (SUBJ-ID-0123);
+7. the pages' tables of help topics (HELP_TOPICS in forms.js, TOPICS in the
+   dashboard) say what help-topics.json says: the same base, page and heading;
+   each holds every topic of its own (forms.*, dashboard.*), a page uses no
+   topic its table lacks, and a topic of its own that it uses nowhere is in
+   UNUSED_TOPICS with the reason.
 
 --wiki DIR checks another copy of the folder (against this repository).
 --self-test breaks copies of the folder in a temporary directory and requires
@@ -51,6 +56,24 @@ FORMS_PY = "web/forms/server.py"
 DASH = "web/lab-dashboard.html"
 LIVE = "web/live/lab-dashboard-live.html"
 NAS_DOC = "design_docs/nas-import.md"
+
+DASH_PY = "web/live/server.py"
+BUILD_LIVE = "web/live/build_live_page.py"
+
+# The web pages' help links: (name, the file with the table, the files that use
+# topics, the topics that are all the page's own, the server's file).
+HELP_PAGES = [
+    ("forms", FORMS_JS, (FORMS_JS, FORMS_HTML), "forms", FORMS_PY),
+    ("dashboard", DASH, (DASH, BUILD_LIVE), "dashboard", DASH_PY),
+]
+# A topic of a page's own that the page links to nowhere, and why.
+UNUSED_TOPICS = {
+    "forms": "the same page as forms.enter; every view links its own topic",
+}
+TABLE = re.compile(r"// HELP-TOPICS\n(.*?)// HELP-TOPICS-END\n", re.S)
+ENTRY = re.compile(r"""^\s*["']([a-z.-]+)["']:\s*["']([^"']*)["'],?\s*$""", re.M)
+USED = re.compile(r"""(?<![\w.])["']((?:forms|dashboard|transition|admin|agent|glossary)(?:\.[a-z]+(?:-[a-z]+)*)+|dashboard)["']""")
+NOT_TOPICS = (".js", ".css", ".html", ".json")
 
 # (phrase in the wiki, file, text the file must contain). The text is longer
 # than the phrase where the phrase alone would be found anywhere.
@@ -84,7 +107,7 @@ LABELS = [
     ("Check and send…", FORMS_JS, 'text: "Check and send…"'),
     ("See what changed and decide…", FORMS_JS, '"See what changed and decide…"'),
     ("See both notes and decide…", FORMS_JS, '"See both notes and decide…"'),
-    ("Discard", FORMS_JS, '"Discard")'),
+    ("Discard", FORMS_JS, '"Discard", "forms.unsent.discard")'),
     # filling in
     ("No subject matches.", FORMS_JS, '"No subject matches."'),
     ("This subject has an endpoint event", FORMS_JS, "This subject has an endpoint event."),
@@ -522,6 +545,47 @@ class Wiki:
             raise ValueError("a key is there twice")
         return dict(pairs)
 
+    # ---------------------------------------------- the web pages' help tables
+    def check_help_tables(self):
+        try:
+            data = json.loads(read(os.path.join(self.folder, TOPICS)))
+            topics = {k: t["page"] + ("#" + t["anchor"] if t["anchor"] else "") for k, t in data["topics"].items()}
+        except (OSError, ValueError, KeyError, TypeError):
+            return                                      # check_topics says so
+        for name, table_file, files, own, server in HELP_PAGES:
+            text = self.source(table_file)
+            block = TABLE.search(text)
+            if not block:
+                self.fault(table_file, "has no table of help topics between // HELP-TOPICS and // HELP-TOPICS-END")
+                continue
+            table = dict(ENTRY.findall(block.group(1)))
+            for key, to in table.items():
+                if topics.get(key) != to:
+                    self.fault(table_file, "the help table has %s -> %s, %s says %s" % (key, to, TOPICS, topics.get(key)))
+            for key in topics:
+                if (key == own or key.startswith(own + ".")) and key not in table:
+                    self.fault(table_file, "the help table lacks %s" % key)
+            if "%s;" % json.dumps(data["base_url"]) not in text and "'%s';" % data["base_url"] not in text:
+                self.fault(table_file, "the default base of the help links is not %s" % data["base_url"])
+            if "DEFAULT_HELP_URL = %s" % json.dumps(data["base_url"]) not in self.source(server):
+                self.fault(server, "DEFAULT_HELP_URL is not %s" % data["base_url"])
+            used = set()
+            for path in files:
+                rest = TABLE.sub("", self.source(path))
+                used |= {k for k in USED.findall(rest) if not k.endswith(NOT_TOPICS)}
+                used |= set(re.findall(r'data-help="([a-z.-]+)"', rest))
+            for key in sorted(used - set(table)):
+                self.fault(name, "the page uses the help topic %s, which its table lacks" % key)
+            for key in sorted(k for k in table if k == own or k.startswith(own + ".")):
+                if key not in used and key not in UNUSED_TOPICS:
+                    self.fault(name, "no help link of the page goes to %s (link it, or say why in UNUSED_TOPICS)" % key)
+                elif key in used and key in UNUSED_TOPICS:
+                    self.fault(name, "%s is in UNUSED_TOPICS and is used" % key)
+        live = TABLE.search(self.source(LIVE))
+        dash = TABLE.search(self.source(DASH))
+        if not (live and dash and live.group(1) == dash.group(1)):
+            self.fault(LIVE, "its help table is not the offline page's: regenerate it")
+
     # --------------------------------------------------------------- labels
     def check_labels(self):
         proofs = {}
@@ -580,6 +644,7 @@ class Wiki:
         if not self.faults:
             self.check_links()
             self.check_topics()
+            self.check_help_tables()
             self.check_labels()
             self.check_forbidden()
         return self.faults
@@ -637,7 +702,28 @@ def self_test():
     w.sources[FORMS_JS] = w.source(FORMS_JS).replace('text: "Fill in"', 'text: "Complete"')
     hit = [f for f in w.check() if '"Fill in"' in f]
     print(("found  a renamed button: %s" % hit[0]) if hit else "MISSED a renamed button")
-    return missed + ([] if hit else ["a renamed button"]), len(faults) + 1
+    if not hit:
+        missed.append("a renamed button")
+    # the pages' help tables, each fault made in a source held in memory
+    spoiled = [
+        ("a table that leads elsewhere", FORMS_JS, '"Signing-In#sign-in"', '"Signing-In#sign-out"', "the help table has forms.sign-in"),
+        ("a table without a topic", DASH, "'dashboard.plot': 'Project-and-Subject-Pages#variables-over-time',\n", "", "lacks dashboard.plot"),
+        ("a topic the table lacks", FORMS_JS, 'helpLink("forms.weight"', 'helpLink("forms.wieght"', "which its table lacks"),
+        ("a topic linked nowhere", FORMS_JS, '"forms.baseline");', '"forms.enter");', "goes to forms.baseline"),
+        ("another default base", DASH, "const DEFAULT = 'https://github.com", "const DEFAULT = 'https://example.org", "default base"),
+        ("another server default", FORMS_PY, "DEFAULT_HELP_URL = \"https://github.com", "DEFAULT_HELP_URL = \"https://example.org", "DEFAULT_HELP_URL is not"),
+        ("a live page not regenerated", LIVE, "// HELP-TOPICS\n", "// HELP-TOPICS\n\n", "regenerate it"),
+    ]
+    for name, path, old, new, expect in spoiled:
+        w = Wiki(os.path.join(REPO, "wiki"))
+        if old not in w.source(path):
+            raise SystemExit("check_wiki: self-test: %s has no %r" % (path, old))
+        w.sources[path] = w.source(path).replace(old, new, 1)
+        hit = [f for f in w.check() if expect in f]
+        print(("found  %s: %s" % (name, hit[0])) if hit else "MISSED %s" % name)
+        if not hit:
+            missed.append(name)
+    return missed, len(faults) + 1 + len(spoiled)
 
 
 def main():

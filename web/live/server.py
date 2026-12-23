@@ -471,10 +471,29 @@ def link_problem(url):
     return None
 
 
+# Where the page's Help links lead: the lab's wiki, unless --help-url names
+# another copy of its pages; "" switches the links off. The page adds
+# "/<Page>#<heading>" to it.
+DEFAULT_HELP_URL = "https://github.com/dstolz/CarasLabDB/wiki"
+
+
+def help_url_problem(url):
+    """Why URL cannot be --help-url, or None: empty (no help links), an
+    https:// address or a relative path, without a query or a fragment."""
+    if not url:
+        return None
+    if link_problem(url) or "?" in url or "#" in url or " " in url:
+        return "not a plain URL without a query or a fragment"
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", url) and not re.match(r"(?i)https://[^/]", url):
+        return "only an https:// address or a relative path can be the help address"
+    return None
+
+
 # The server's configuration: main() sets it; --dump and the tests use it as
 # it is (no status folder, the default forms link).
 STATUS_DIR = None
 LINKS = tool_links()
+HELP_URL = DEFAULT_HELP_URL
 
 
 # --------------------------------------------------------------------------
@@ -623,7 +642,8 @@ def _open_object(data_json):
 def payload_tail(integrity_json, status_text, links_json):
     """What follows lab_data.sql's members in the payload."""
     return (',"integrity":' + integrity_json.strip()
-            + ',"status":' + status_text.strip() + ',"links":' + links_json.strip() + "}")
+            + ',"status":' + status_text.strip() + ',"links":' + links_json.strip()
+            + ',"help_url":' + json.dumps(HELP_URL) + "}")
 
 
 def _fetch_or(sql, unavailable, what):
@@ -991,6 +1011,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "error": "The database export is taking too long.",
                 "detail": "The database export has not finished yet. Try again in a "
                           "moment; the dashboard server's log has more.",
+                "help_url": HELP_URL,
             }).encode("utf-8")
             self._send(503, body, [("Retry-After", "30")], send_body)
             return
@@ -999,6 +1020,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "error": "Could not read the database.",
                 "detail": "Could not read the database. The dashboard server's "
                           "log has the cause.",
+                "help_url": HELP_URL,
             }).encode("utf-8")
             self._send(503, body, [("Retry-After", "5")], send_body)
             return
@@ -1034,6 +1056,13 @@ def _forms_url_arg(text):
     return text
 
 
+def _help_url_arg(text):
+    problem = help_url_problem(text)
+    if problem:
+        raise argparse.ArgumentTypeError("%r: %s" % (text, problem))
+    return text
+
+
 def _task_arg(text):
     if not TASK_NAME.match(text):
         raise argparse.ArgumentTypeError("task name %r: use lower-case letters, digits and _"
@@ -1042,7 +1071,7 @@ def _task_arg(text):
 
 
 def main():
-    global STATUS_DIR, LINKS, EXPECTED_TASKS
+    global STATUS_DIR, LINKS, EXPECTED_TASKS, HELP_URL
     ap = argparse.ArgumentParser(description="Live Caras Lab dashboard server.")
     ap.add_argument("--version", action="version",
                     version="caraslabdb dashboard " + code_version(),
@@ -1061,6 +1090,10 @@ def main():
                     help="the data-entry forms page, relative to the dashboard or an "
                          "http(s) address (default forms/, where the deployment guide's "
                          "proxy serves it); an empty value leaves the link out")
+    ap.add_argument("--help-url", type=_help_url_arg, default=DEFAULT_HELP_URL, metavar="URL",
+                    help="where the page's Help links lead: a copy of the lab's wiki, as an "
+                         "https:// address or a relative path (default: the wiki on GitHub); "
+                         "an empty value leaves every help link out")
     ap.add_argument("--link", type=_link_arg, action="append", default=[],
                     metavar="LABEL=URL",
                     help="another lab web tool to link from the Overview (repeatable)")
@@ -1072,6 +1105,7 @@ def main():
     EXPECTED_TASKS = tuple(dict.fromkeys(args.expect or STATUS_TASKS))
     _task_status.unavailable = tasks_unavailable()
     LINKS = tool_links(args.forms_url, args.link)
+    HELP_URL = args.help_url
     if args.db:
         os.environ["PGDATABASE"] = args.db
     os.environ.setdefault("PGDATABASE", "lab")

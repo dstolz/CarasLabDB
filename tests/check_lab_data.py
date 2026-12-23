@@ -183,7 +183,8 @@ def check_shape(data, source):
     def bad(msg):
         fail("[%s] %s" % (source, msg))
 
-    expected = set(ARRAYS) | {"NOW", "integrity", "status", "links", "colonyEntry"}
+    expected = set(ARRAYS) | {"NOW", "integrity", "status", "links", "colonyEntry",
+                               "help_url"}
     if set(data) != expected:
         bad("keys differ: missing %s, extra %s"
             % (sorted(expected - set(data)), sorted(set(data) - expected)))

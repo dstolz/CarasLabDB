@@ -2855,7 +2855,8 @@
         el("span", { class: "muted", text: "Compare with" }),
         box("plot-all", "caraslab-forms-plot-all", "All subjects", "Draw every other subject that uses this template behind this one"),
         box("plot-mean", "caraslab-forms-plot-mean", "Mean of subjects", "Draw the mean, per session number, of the subjects that use this template"),
-        plot.n_projects > 1 ? box("plot-projects", "caraslab-forms-plot-projects", "Other projects too", "Compare with the subjects of every project that uses this template, not only this form's project") : null),
+        plot.n_projects > 1 ? box("plot-projects", "caraslab-forms-plot-projects", "Other projects too", "Compare with the subjects of every project that uses this template, not only this form's project") : null,
+        helpLink("forms.plot.compare", null, "Help: comparing")),
       hint);
     sel.addEventListener("change", () => { lsSet("caraslab-forms-plot-var:" + formName, sel.value); syncPlotControls(); loadPlot(); });
     const values = el("details", { class: "plot-values", id: "plot-values" }, el("summary", { text: "Values" }), el("div", { class: "table-wrap", id: "plot-table" }));
@@ -4262,7 +4263,7 @@
           if (e instanceof ApiError && e.status === 409 && !colonyClosed(e)) { await loadColony(); throw Object.assign(new Error(e.message + " The colony has been read again: close this and open the record anew."), { conflict: !!row }); }
           throw e;
         }
-      }, null, "forms.colony." + { protocol: "protocols", pair: "pairs", litter: "litters" }[kind]);
+      }, null, { protocol: "forms.colony.protocols", pair: "forms.colony.pairs", litter: "forms.colony.litters" }[kind]);
     if (done) loadColony();
   }
   // The approved numbers of a protocol, one species at a time. The fields are
