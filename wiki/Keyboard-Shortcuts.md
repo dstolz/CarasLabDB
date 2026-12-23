@@ -1,0 +1,40 @@
+# Keyboard shortcuts
+
+On a Mac, use `Cmd` for `Ctrl` on the forms page.
+
+## Forms page shortcuts
+
+`Ctrl+?` lists them on the page.
+
+| Keys | Does |
+|---|---|
+| `Ctrl+S` | Save the entry, publish the template being edited, or save the record in a colony dialog |
+| `Ctrl+K` | Go to the subject search |
+| `Ctrl+E` | Change the note of the entry row that has the focus |
+| `Ctrl+O` | Import a downloaded file of unsent entries |
+| `Alt+P` | Go to the plot |
+| `←` `→` `Home` `End` | In the plot: read the values |
+| `Alt+1` `Alt+2` `Alt+3` `Alt+4` | Enter data, Templates, Unsent, Colony |
+| `↑` `↓` `Enter` | Choose in a list |
+| `Esc` | Close a dialog or the search results |
+
+## Dashboard shortcuts
+
+`?` lists them on the page. They are ignored while you type in a box.
+
+| Keys | Does |
+|---|---|
+| `1` to `8` | Switch tabs, Overview to Colony |
+| `g` | Go to a subject or project |
+| `a` | Needs attention |
+| `s` | Show or hide the summary figures |
+| `e` | Open the forms page |
+| `/` | The tab's search box |
+| `#` | The tag filter |
+| `f` | Reset the filters |
+| `r` | Read the data again |
+| `o` | In a project's or subject's dialog: open its page |
+| `p` | On a page: go to its plot |
+| `c` | Copy a link to the open record |
+| `t` | Dark or light |
+| `Esc` | Close the dialog |
