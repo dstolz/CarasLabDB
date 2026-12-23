@@ -253,6 +253,22 @@ DEF_PLOT = {"format": 1, "sections": [{"fields": [
     {"widget": "number", "variable": "fp level", "label": "Level", "units": "ml"},
     {"widget": "yesno", "variable": "fp flag", "label": "Flag"}]}]}
 
+# A template changed during a project (_versioned): version 2 has no body-weight
+# mark, stores the coat elsewhere, gives the code 2 another meaning, asks for the
+# pupil and no longer for the remark.
+FV_1 = {"format": 1, "header": [{"item": "latest_weight"}], "sections": [{"fields": [
+    {"widget": "number", "variable": "fv weight", "label": "Weight", "units": "g", "body_weight": True},
+    {"widget": "choice", "variable": "fv coat", "label": "Coat", "options": [{"value": "good"}, {"value": "poor"}]},
+    {"widget": "choice", "variable": "fv sedation", "label": "Sedation",
+     "options": [{"value": "1", "label": "light"}, {"value": "2", "label": "deep"}]},
+    {"widget": "text", "variable": "fv remark", "label": "Remark"}]}]}
+FV_2 = {"format": 1, "header": [{"item": "latest_weight"}], "sections": [{"fields": [
+    {"widget": "number", "variable": "fv weight", "label": "Weight", "units": "g"},
+    {"widget": "choice", "variable": "fv coat condition", "label": "Coat", "options": [{"value": "good"}, {"value": "bad"}]},
+    {"widget": "choice", "variable": "fv sedation", "label": "Sedation",
+     "options": [{"value": "1", "label": "light"}, {"value": "2", "label": "mild"}, {"value": "3", "label": "deep"}]},
+    {"widget": "number", "variable": "fv pupil", "label": "Pupil", "units": "mm", "max": "9"}]}]}
+
 # Pages: in the browser, before the page's own script. Records every toast
 # the page shows (one element, overwritten) and every CSP violation.
 INIT_JS = r"""
@@ -3092,6 +3108,561 @@ class Run:
         finally:
             self.close(ctx)
 
+    # ---------------------------------------------------------- a template changed during a project
+    def _versioned(self, name, keys, moved_to=1, second=True):
+        """A template of its own (FV_1, and FV_2 with SECOND) that new subjects
+        KEYS use, on version MOVED_TO; its label."""
+        label = "FV " + name
+        self.publish(name, FV_1, label)
+        for key in keys:
+            sid = self.subjects[key] = "FPV%s-%s" % (key, self.tag)
+            self.sql("INSERT INTO lab.subject (subject_id, project_id, species_code, sex) "
+                     "VALUES (%s, %s, 'meriones_unguiculatus', 'F')", (sid, self.project_id))
+            self.sf[(key, name)] = str(self.api.ok("POST", "api/subject-form/add", {
+                "subject_id": sid, "form_name": self.form(name), "form_version": 1})["subject_form_id"])
+        if second:
+            self.publish(name, FV_2)
+        for key in keys:
+            if moved_to != 1:
+                self.move(key, name, moved_to)
+        return label
+
+    def _version_of(self, key, name):
+        return self.sql("SELECT form_version FROM lab.subject_form WHERE subject_form_id = %s", (self.sf[(key, name)],))[0][0]
+
+    def _on_versions(self, key):
+        return self.sql("SELECT session_label, form_version, field_values, note FROM lab.observation_active "
+                        "WHERE subject_id = %s ORDER BY occurred_at, recorded_at", (self.subjects[key],))
+
+    def _edit(self, p, name):
+        """Open the template in the builder."""
+        p.keyboard.press("Alt+2")
+        p.locator("#template-list tr").filter(has_text=self.form(name)).get_by_role("button", name="Edit").click()
+        expect(p.locator("#builder-problems")).to_contain_text("No problems")
+        return p.locator("#builder")
+
+    def c_publish_conflict(self):
+        """A template published by someone else after it was opened here is not
+        undone: nothing is published, the draft stays, what the other one changed
+        is shown, and going on compares the draft with the newer version."""
+        ctx = self.context()
+        try:
+            self._versioned("fv pub", [], second=False)
+            p = self.page(ctx, "publish-conflict")
+            self.sign_in(p, self.A)
+            b, dlg = self._edit(p, "fv pub"), p.locator("#dialog")
+            b.get_by_role("button", name="+ Field").click()
+            b.locator(".builder-field").last.get_by_placeholder("variable name, e.g. probe depth").fill("fv ben")
+            d = json.loads(json.dumps(FV_1))
+            d["sections"][0]["fields"].append({"widget": "text", "variable": "fv ann", "label": "Ann's field"})
+            self.publish("fv pub", d)
+            expect(p.locator("#builder-changes")).to_contain_text("Field added: fv ben")
+            p.keyboard.press("Control+s")
+            expect(dlg.locator("h2")).to_have_text("The template was changed meanwhile")
+            expect(dlg).to_contain_text("published version 2")
+            expect(dlg).to_contain_text("Field added: Ann's field")
+            latest = "SELECT version, definition::text FROM lab.form_version WHERE form_name = %s ORDER BY version DESC LIMIT 1"
+            check(self.sql(latest, (self.form("fv pub"),))[0][0] == 2, "it was published over the other one's version")
+            p.keyboard.press("Escape")                              # decide later: the draft stays, and it asks again
+            check("fv ben" in [i.input_value() for i in b.get_by_placeholder("variable name, e.g. probe depth").all()], "the draft is gone")
+            p.keyboard.press("Control+s")
+            dlg.get_by_role("button", name="Go on from version 2").click()
+            expect(p.locator("#builder-problems h3")).to_have_text("Changes from v2")
+            expect(p.locator("#builder-changes")).to_contain_text("Field removed: Ann's field")
+            b.get_by_role("button", name="+ Field").click()
+            f = b.locator(".builder-field").last
+            f.locator("select").first.select_option("text")
+            f = b.locator(".builder-field").last
+            f.get_by_placeholder("variable name, e.g. probe depth").fill("fv ann")
+            f.get_by_placeholder("label (optional)").fill("Ann's field")
+            expect(p.locator("#builder-changes")).not_to_contain_text("Ann's field")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "version 3")
+            now = self.sql(latest, (self.form("fv pub"),))[0]
+            check(now[0] == 3 and "fv ben" in now[1] and "fv ann" in now[1], "version 3 is %r" % (now,))
+        finally:
+            self.close(ctx)
+
+    def c_builder_changes(self):
+        """The builder lists what the draft changes, asks before a code means
+        something else or the body weight goes, and says which variables exist."""
+        ctx = self.context()
+        try:
+            self._versioned("fv edit", [], second=False)
+            p = self.page(ctx, "builder-changes")
+            self.sign_in(p, self.A)
+            b, dlg, changes = self._edit(p, "fv edit"), p.locator("#dialog"), p.locator("#builder-changes")
+            expect(changes).to_contain_text("None: publishing stores no new version.")
+            # the label alone, with a note: said for what it is
+            b.get_by_placeholder("Daily check", exact=True).fill("FV relabelled")
+            b.get_by_placeholder("What changed (optional)").fill("a note for nothing")
+            expect(changes).to_contain_text("The template's label changes from FV fv edit to FV relabelled.")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Saved the label of %s" % self.form("fv edit"))
+            check("The version note was not kept" in self.toasts(p)[-1], "the toast: %r" % self.toasts(p)[-1])
+            b = self._edit(p, "fv edit")
+            name = "variable name, e.g. probe depth"
+            fields = b.locator(".builder-section .builder-field")
+            # a variable that exists, typed and not picked
+            coat = fields.nth(1)
+            coat.get_by_placeholder(name).fill("fv remark")
+            expect(coat.locator(".var-info")).to_contain_text("existing variable: text")
+            coat.get_by_placeholder(name).fill("fv coat condition " + self.tag)
+            expect(coat.locator(".var-info")).to_contain_text("new variable")
+            expect(changes).to_contain_text("values already recorded stay under fv coat; from this version on they go to fv coat condition")
+            # units: the remedy, and an emptied box
+            weight = fields.nth(0)
+            weight.get_by_placeholder("e.g. um, g").fill("mg")
+            expect(p.locator("#builder-problems")).to_contain_text("such as fv weight mg")
+            weight.get_by_placeholder("e.g. um, g").fill("")
+            expect(weight.locator(".var-info")).to_contain_text("the field shows the variable's units, g")
+            weight.get_by_placeholder("e.g. um, g").fill("g")
+            weight.get_by_label("Body weight (compared with the baseline)").uncheck()
+            fields.nth(2).get_by_placeholder("One option per line: value, or value | label").fill("1 | light\n2 | mild\n3 | deep")
+            expect(changes.locator("li.asks")).to_have_count(2)
+            expect(changes).to_contain_text('the value 2 meant "deep" up to version 1 and now means "mild"')
+            expect(p.locator("#btn-publish")).to_be_enabled()
+            versions = "SELECT max(version) FROM lab.form_version WHERE form_name = %s"
+            p.keyboard.press("Control+s")
+            expect(dlg.locator("h2")).to_have_text("Publish version 2 with this change?")
+            expect(dlg.locator("li")).to_have_count(2)
+            p.keyboard.press("Enter")                               # the first button goes back
+            expect(dlg).to_be_hidden()
+            check(self.sql(versions, (self.form("fv edit"),)) == [(1,)], "published without the answer")
+            p.keyboard.press("Control+s")
+            dlg.get_by_role("button", name="Publish it as it is").click()
+            self.wait_toast(p, "Published %s version 2" % self.form("fv edit"))
+            # what it changed, and the form as it was
+            p.locator("#template-list tr").filter(has_text=self.form("fv edit")).get_by_role("button", name="Versions").click()
+            t = p.locator("#versions-table tbody tr")
+            expect(t).to_have_count(2)
+            t.nth(0).get_by_role("button", name="What changed").click()
+            expect(dlg).to_contain_text("No field is the body weight any more (it was Weight).")
+            p.keyboard.press("Escape")
+            t.nth(1).get_by_role("button", name="Show").click()
+            expect(dlg).to_contain_text("deep")
+            check(dlg.locator(".preview input:not([disabled])").count() == 0, "the preview can be typed in")
+            p.keyboard.press("Escape")
+            p.get_by_role("button", name="Back to the templates").click()
+            # the list asked for twice is drawn once
+            b = self._edit(p, "fv edit")
+            slow = []
+            p.route("**/api/forms", lambda r: slow.append(r))
+            b.get_by_role("button", name="Close").click()
+            p.keyboard.press("Alt+2")
+            self.wait_until(lambda: len(slow) == 2, "the list was not asked for twice", page=p)
+            for r in slow:
+                r.continue_()
+            expect(p.locator("#template-list tr").filter(has_text=self.form("fv edit"))).to_have_count(1)
+            p.wait_for_timeout(300)
+            expect(p.locator("#template-list h2", has_text="Form templates")).to_have_count(1)
+        finally:
+            self.close(ctx)
+
+    def c_use_version_stale(self):
+        """*Use vN* from a card that is out of date moves nothing back, and an
+        earlier version can be chosen."""
+        ctx = self.context()
+        try:
+            label = self._versioned("fv use", ["a"])
+            p = self.page(ctx, "use-version")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "a")
+            self.fill_in(p, label)
+            card, dlg = p.locator("#subject-card .sf"), p.locator("#dialog")
+            expect(card.get_by_role("button", name="Use v2")).to_be_visible()
+            d = json.loads(json.dumps(FV_2))
+            d["sections"][0]["fields"].append({"widget": "text", "variable": "fv third"})
+            self.publish("fv use", d)
+            self.move("a", "fv use", 3)
+            card.get_by_role("button", name="Use v2").click()
+            expect(dlg).to_contain_text("Field removed: Remark")
+            dlg.get_by_role("button", name="Use it").click()
+            self.wait_toast(p, "Someone changed the version of this subject's form")
+            check(self._version_of("a", "fv use") == 3, "the form went back to version %d" % self._version_of("a", "fv use"))
+            expect(card).to_contain_text("v3")
+            card.get_by_role("button", name="Version…").click()
+            dlg.get_by_label("Version").select_option("1")
+            expect(dlg).to_contain_text("What changes from version 3 to version 1")
+            dlg.get_by_role("button", name="Use it").click()
+            self.wait_toast(p, "uses version 1 of")
+            check(self._version_of("a", "fv use") == 1, "the earlier version was not taken")
+            expect(p.locator("#entry-panel")).to_contain_text("version 1 ·")
+        finally:
+            self.close(ctx)
+
+    def c_versions_in_use(self):
+        """After publishing, who is on which version is shown, and the ticked
+        subjects are moved together: all, or none when one was moved meanwhile.
+        A subject added later is asked which version, like the others."""
+        ctx = self.context()
+        try:
+            self._versioned("fv many", ["b", "c", "d"], second=False)
+            p = self.page(ctx, "versions-in-use")
+            self.sign_in(p, self.A)
+            b, dlg = self._edit(p, "fv many"), p.locator("#dialog")
+            b.get_by_role("button", name="+ Field").click()
+            b.locator(".builder-field").last.get_by_placeholder("variable name, e.g. probe depth").fill("fv extra")
+            b.get_by_placeholder("What changed (optional)").fill("asks for more")
+            expect(p.locator("#builder-changes")).to_contain_text("Field added: fv extra")
+            expect(p.locator("#btn-publish")).to_be_enabled()
+            p.keyboard.press("Control+s")
+            view = p.locator("#form-versions")
+            expect(view).to_contain_text("3 subject forms still use an older version")
+            expect(view.locator("#versions-table")).to_contain_text("asks for more")
+            check([self._version_of(k, "fv many") for k in "bcd"] == [1, 1, 1], "publishing moved a subject")
+            move = p.locator("#btn-move")
+            expect(move).to_be_disabled()
+            view.get_by_label("All of project " + self.project).check()
+            expect(move).to_have_text("Move 3 forms…")
+            view.get_by_label(self.subjects["d"], exact=True).uncheck()
+            expect(move).to_have_text("Move 2 forms…")
+            self.move("c", "fv many", 2)                            # someone else, meanwhile
+            self.move("c", "fv many", 1)
+            self.move("c", "fv many", 2)
+            move.click()
+            expect(dlg).to_contain_text("Field added: fv extra")
+            dlg.get_by_role("button", name="Move", exact=True).click()
+            expect(view.locator(".alert.error")).to_contain_text("%s: version 2" % self.subjects["c"])
+            check([self._version_of(k, "fv many") for k in "bcd"] == [1, 2, 1], "a part of the move was made")
+            expect(move).to_have_text("Move 1 form…")                # the ticks stay; c is there already
+            view.get_by_label("All of project " + self.project).check()
+            move.click()
+            dlg.get_by_role("button", name="Move", exact=True).click()
+            self.wait_toast(p, "2 forms moved to version 2.")
+            check([self._version_of(k, "fv many") for k in "bcd"] == [2, 2, 2], "not all were moved")
+            # and back to the earlier one
+            view.get_by_label("Version to move to").select_option("1")
+            for k in "bc":
+                view.get_by_label(self.subjects[k], exact=True).check()
+            move.click()
+            dlg.get_by_role("button", name="Move", exact=True).click()
+            expect(view.locator("tr.project-row").first).to_contain_text("2 on v1, 1 on v2")
+            # a subject added now: the version most of the project uses
+            self.open_subject(p, "U")
+            card = p.locator("#subject-card")
+            card.get_by_label("Template").select_option(self.form("fv many"))
+            ver = card.get_by_label("Version", exact=True)
+            check(ver.input_value() == "1" and "2 subjects of this project" in ver.locator("option:checked").inner_text(),
+                  "the version offered is %r" % ver.locator("option:checked").inner_text())
+            ver.select_option("2")
+            card.get_by_role("button", name="Add", exact=True).click()
+            expect(p.locator("#entry-panel")).to_contain_text("version 2 ·")
+            card.get_by_label("Template").select_option(self.form("fv many"))
+            card.get_by_label("Version", exact=True).select_option("1")
+            card.get_by_role("button", name="Add", exact=True).click()
+            self.wait_toast(p, "has this form already, on version 2")
+        finally:
+            self.close(ctx)
+
+    def c_entry_version_choice(self):
+        """An entry refused because its form moved: on the form, go on with the
+        version in use (a new entry, filled in; the refused one stays until it is
+        saved), or save it on the version it was filled in on."""
+        ctx = self.context()
+        try:
+            label = self._versioned("fv choice", ["e", "f"])
+            p = self.page(ctx, "version-choice")
+            self.sign_in(p, self.A)
+            sent = []
+            p.on("request", lambda r: sent.append(json.loads(r.post_data)) if r.url.endswith("api/entry/submit") else None)
+            self.open_subject(p, "e")
+            self.fill_in(p, label)
+            p.fill("#f-0", "70.50")
+            p.get_by_role("radio", name="poor").check()
+            p.fill("#f-3", "calm")
+            p.fill("#f-label", "moved 1")
+            p.fill("#f-note", "typed once")
+            self.move("e", "fv choice", 2)
+            p.keyboard.press("Control+s")
+            choice = p.locator("#version-choice")
+            expect(choice).to_contain_text("this form is version 1, and the subject's form uses version 2 by now")
+            expect(choice).to_contain_text("values already recorded stay under fv coat")
+            expect(p.locator("#subject-card .sf")).to_contain_text("v2")
+            expect(p.locator("#entry-panel")).not_to_contain_text("save again")
+            check(not [t for t in self.toasts(p) if "Enter it again" in t], "the toast sends the person to type it again")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Choose above which version")
+            p.fill("#f-0", "70.60")                                  # what is on the form goes along
+            check(len(sent) == 1 and self._on_versions("e") == [], "it was sent again, or stored")
+            choice.get_by_role("button", name="Continue on version 2…").click()
+            expect(p.locator("#entry-panel")).to_contain_text("version 2 ·")
+            check(p.input_value("#f-0") == "70.60" and p.input_value("#f-label") == "moved 1"
+                  and p.input_value("#f-note") == "typed once", "the form was not filled in")
+            left = p.locator("#left-over")
+            expect(left).to_contain_text("Coat: poor (is not a field of this version)")
+            expect(left).to_contain_text("Remark: calm")
+            left.get_by_role("button", name="Add them to the note").click()
+            check(p.input_value("#f-note") == "typed once\nCoat: poor\nRemark: calm", "the note is %r" % p.input_value("#f-note"))
+            # left without saving: asked, and the refused entry is still there
+            self._find(p, "f")
+            self._asked(p, "stay")
+            check([i["id"] for i in self.outbox(p)] == [sent[0]["event_id"]], "the refused entry is gone before the new one is saved")
+            p.get_by_role("radio", name="good").check()
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Saved.")
+            check(self.outbox(p) == [] and sent[1]["event_id"] != sent[0]["event_id"], "the outbox has %r" % self.outbox(p))
+            check(self._on_versions("e") == [("moved 1", 2, {"fv weight": "70.60", "fv coat condition": "good"},
+                                              "typed once\nCoat: poor\nRemark: calm")], "stored: %r" % self._on_versions("e"))
+            # the other choice, once
+            self.open_subject(p, "f")
+            self.fill_in(p, label)
+            p.fill("#f-0", "68")
+            p.fill("#f-3", "restless")
+            p.fill("#f-label", "moved 2")
+            self.move("f", "fv choice", 2)
+            p.keyboard.press("Control+s")
+            choice.get_by_role("button", name="Save as version 1").click()
+            self.wait_until(lambda: self._on_versions("f"), "not stored", page=p)
+            check(self._on_versions("f") == [("moved 2", 1, {"fv weight": "68", "fv remark": "restless"}, None)],
+                  "stored: %r" % self._on_versions("f"))
+            check(self.outbox(p) == [] and sent[-1]["keep_form_version"] is True and "keep_form_version" not in sent[0], "sent: %r" % sent[-1])
+            expect(p.locator("#entry-panel")).to_contain_text("version 2 ·")
+        finally:
+            self.close(ctx)
+
+    def c_unsent_version_choice(self):
+        """The same two choices for an entry on the Unsent tab, whichever subject
+        is shown, and for an imported one; while the server cannot be reached
+        they are shown and wait."""
+        ctx = self.context()
+        try:
+            label = self._versioned("fv unsent", ["g", "h", "i"])
+            p = self.page(ctx, "unsent-choice")
+            self.sign_in(p, self.A)
+            down = [True]
+            p.route("**/api/**", lambda r: r.abort("connectionrefused") if down[0] else r.fallback())
+            sends = [True]
+            p.route("**/api/entry/submit", lambda r: r.fallback() if sends[0] else r.abort("connectionrefused"))
+            down[0] = False
+            for key, w in (("g", "61"), ("h", "62"), ("i", "63")):
+                self.open_subject(p, key)
+                self.fill_in(p, label)
+                p.fill("#f-0", w)
+                p.fill("#f-3", "from " + key)
+                p.fill("#f-label", "unsent " + key)
+                down[0] = True
+                p.keyboard.press("Control+s")
+                self.wait_until(lambda: len(self.outbox(p)) == "ghi".index(key) + 1, "not kept", page=p)
+                self.move(key, "fv unsent", 2)
+                down[0] = False
+                p.keyboard.press("Alt+2")                            # (a request that is answered: online again)
+                expect(p.locator("#net")).to_have_text("Server reachable")
+            p.keyboard.press("Alt+3")
+            p.click("#btn-send-now")
+            rows = p.locator("#outbox-list tbody tr")
+            expect(rows.get_by_role("button", name="Continue on version 2…")).to_have_count(3)
+            down[0] = True
+            p.click("#btn-send-now")
+            row = {k: rows.filter(has_text=self.subjects[k]) for k in "ghi"}
+            expect(row["g"].get_by_role("button", name="Save as version 1")).to_be_disabled()
+            expect(row["g"]).to_contain_text("choose when it answers again")
+            down[0] = False
+            p.click("#btn-send-now")
+            keep = row["g"].get_by_role("button", name="Save as version 1")
+            expect(keep).to_be_enabled(timeout=30000)
+            keep.click()
+            self.wait_until(lambda: len(self._on_versions("g")) == 1, "not stored", page=p)
+            check(self._on_versions("g") == [("unsent g", 1, {"fv weight": "61", "fv remark": "from g"}, None)], "stored: %r" % self._on_versions("g"))
+            with p.expect_download() as d:
+                p.get_by_role("button", name="Download (JSON)").click()
+            path = os.path.join(self.run_dir, "version-choice.json")
+            d.value.save_as(path)
+            # go on with one, for a subject that is not the one shown
+            row["h"].get_by_role("button", name="Continue on version 2…").click()
+            expect(p.locator("#subject-card h2")).to_have_text(self.subjects["h"])
+            check(p.input_value("#f-0") == "62", "the form was not filled in")
+            expect(p.locator("#left-over")).to_contain_text("Remark: from h")
+            p.keyboard.press("Alt+3")
+            expect(row["h"]).to_contain_text("It is being continued on the form")
+            p.keyboard.press("Alt+1")
+            down[0] = True
+            p.keyboard.press("Control+s")                            # the new one waits, and the refused one with it
+            self.wait_until(lambda: len(self.outbox(p)) == 3, "the outbox has %r" % self.outbox(p), page=p)
+            p.keyboard.press("Alt+3")
+            expect(rows.filter(has_text="It was continued in an entry that waits here")).to_have_count(1)
+            down[0] = False
+            p.click("#btn-send-now")
+            self.wait_until(lambda: len(self.outbox(p)) == 1, "the refused entry stays: %r" % self.outbox(p), page=p, timeout=30)
+            check(self._on_versions("h") == [("unsent h", 2, {"fv weight": "62"}, None)], "stored: %r" % self._on_versions("h"))
+            # imported: held until its author chooses
+            self._discard_from_unsent(p)
+            doc = json.load(open(path, encoding="utf-8"))
+            doc["items"] = [x for x in doc["items"] if x["summary"]["subject_id"] == self.subjects["i"]]
+            json.dump(doc, open(path, "w", encoding="utf-8"))
+            p.set_input_files("#import-file", path)
+            dlg = p.locator("#dialog")
+            dlg.get_by_role("button", name="Check and send yours (1)…").click()
+            expect(dlg).to_contain_text("Stays held until you choose")
+            expect(dlg.get_by_role("button", name="Nothing can be sent")).to_be_disabled()
+            expect(dlg.get_by_role("button", name="Continue on version 2…")).to_be_visible()
+            dlg.get_by_label("Save as version 1").check()
+            dlg.get_by_role("button", name="Send 1").click()
+            self.wait_toast(p, "1 of 1 sent.")
+            check(self._on_versions("i") == [("unsent i", 1, {"fv weight": "63", "fv remark": "from i"}, None)], "stored: %r" % self._on_versions("i"))
+            check(self.outbox(p) == [], "the outbox has %r" % self.outbox(p))
+        finally:
+            self.close(ctx)
+
+    def c_entries_over_versions(self):
+        """The list of entries has every field of the versions they were made on,
+        with units, and tells a field that was not asked from a blank; a
+        correction fills in a field added since, and the list, the form and the
+        plot say so."""
+        ctx = self.context()
+        try:
+            label = self._versioned("fv list", ["j"])
+            sf = self.sf[("j", "fv list")]
+            self.api.entry(sf, "2026-11-01T14:00:00Z", {"fv weight": "70", "fv coat": "poor", "fv sedation": "2"}, label="old one")
+            self.move("j", "fv list", 2)
+            self.api.entry(sf, "2026-11-02T14:00:00Z", {"fv weight": "71", "fv coat condition": "good", "fv sedation": "2",
+                                                        "fv pupil": "3.1"}, label="new one")
+            p = self.page(ctx, "over-versions")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "j")
+            self.fill_in(p, label)
+            hist = p.locator("#history-panel")
+            heads = hist.locator("th.field-head").all_inner_texts()
+            check(heads == ["Weight (g)", "Coat · fv coat", "Sedation", "Remark", "Coat · fv coat condition", "Pupil (mm)"], "headings: %r" % heads)
+
+            def row(n):
+                return hist.locator("tbody tr").nth(n).locator("td").all_inner_texts()[2:8]
+            check(row(0) == ["71", "not on v2", "2 mild", "not on v2", "good", "3.1"], "the new entry: %r" % row(0))
+            check(row(1) == ["70", "poor", "2 deep", "", "not on v1", "not on v1"], "the old entry: %r" % row(1))
+            # fill in the pupil size of the old one
+            hist.locator("tbody tr").nth(1).get_by_role("button", name="Correct").click()
+            later = p.locator("#later-fields")
+            expect(later.locator("summary")).to_have_text("Fields added since version 1 (2)")
+            check(later.get_attribute("open") is None, "the added fields are open though none is filled in")
+            later.locator("summary").click()
+            pupil = later.get_by_label("Pupil (mm)")
+            pupil.fill("12")
+            p.keyboard.press("Control+s")
+            expect(later).to_contain_text("12 is above the maximum, 9")
+            pupil.fill("2.90")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Correction saved")
+            want = ("old one", 1, {"fv weight": "70", "fv coat": "poor", "fv sedation": "2", "fv pupil": "2.90"}, None)
+            check(self._on_versions("j")[0] == want, "stored: %r" % (self._on_versions("j")[0],))
+            expect(hist.locator("tbody tr").nth(1).locator(".added-later")).to_have_text("added later")
+            check(row(1)[5].startswith("2.90"), "the old entry: %r" % row(1))
+            # the plot: what the code meant, and what was filled in later
+            p.locator("#plot-var").select_option("fv sedation")
+            expect(p.locator("#plot-note")).to_contain_text('The value 2 has meant "deep" in v1 and "mild" in v2')
+            p.wait_for_function("() => !document.querySelector('#plot-area.loading')")
+            p.locator("#plot-area svg").focus()
+            p.keyboard.press("Home")
+            expect(p.locator(".plot-tip")).to_contain_text("deep (2)")
+            p.keyboard.press("End")
+            expect(p.locator(".plot-tip")).to_contain_text("mild (2)")
+            p.locator("#plot-var").select_option("fv pupil")
+            p.wait_for_function("() => document.querySelector('#plot-title').textContent.startsWith('Pupil') && !document.querySelector('#plot-area.loading') && document.querySelector('#plot-area svg')")
+            p.locator("#plot-area svg").focus()
+            p.keyboard.press("Home")
+            expect(p.locator(".plot-tip")).to_contain_text("filled in later")
+            opts = p.locator("#plot-var option").all_inner_texts()
+            check(len(set(opts)) == len(opts), "two fields of the plot look the same: %r" % opts)
+            # corrected again: the added value is there, and can be cleared
+            hist.locator("tbody tr").nth(1).get_by_role("button", name="Correct").click()
+            check(later.get_attribute("open") is not None and pupil.input_value() == "2.90", "the added value is not shown")
+            pupil.fill("")
+            p.keyboard.press("Control+s")
+            self.wait_until(lambda: "fv pupil" not in self._on_versions("j")[0][2], "the added value was not cleared", page=p)
+            # thirty fields: the list scrolls in its own frame, the actions in view
+            d = json.loads(json.dumps(FV_2))
+            d["sections"][0]["fields"] += [{"widget": "number", "variable": "fv n%d" % i, "label": "Number %d" % i} for i in range(30)]
+            self.publish("fv list", d)
+            self.move("j", "fv list", 3)
+            self.api.entry(sf, "2026-11-03T14:00:00Z", {"fv n29": "1"}, label="wide")
+            self.open_subject(p, "j")
+            self.fill_in(p, label)
+            expect(hist.locator("th.field-head")).to_have_count(36)
+            size = p.evaluate("() => { const w = document.querySelector('#history-panel .table-wrap'), b = w.querySelector('tbody button'); "
+                              "return [w.scrollWidth > w.clientWidth, document.documentElement.scrollWidth <= innerWidth, "
+                              "b.getBoundingClientRect().right <= w.getBoundingClientRect().right + 1]; }")
+            check(size == [True, True, True], "scrolls in its frame, page as wide as the window, actions in view: %r" % size)
+        finally:
+            self.close(ctx)
+
+    def c_choice_made_text(self):
+        """A field that was a choice and is a text now is still plotted."""
+        ctx = self.context()
+        try:
+            label = self._versioned("fv text", ["k"], second=False)
+            sf = self.sf[("k", "fv text")]
+            self.api.entry(sf, "2026-11-01T14:00:00Z", {"fv sedation": "2"})
+            d = json.loads(json.dumps(FV_1))
+            d["sections"][0]["fields"][2] = {"widget": "text", "variable": "fv sedation", "label": "Sedation"}
+            self.publish("fv text", d)
+            self.move("k", "fv text", 2)
+            for n in range(8):
+                self.api.entry(sf, "2026-11-0%dT14:00:00Z" % (n + 2), {"fv sedation": "in words %d" % n})
+            p = self.page(ctx, "choice-text")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "k")
+            self.fill_in(p, label)
+            p.locator("#plot-var").select_option("fv sedation")
+            expect(p.locator("#plot-area circle.self")).to_have_count(9)
+            expect(p.locator("#plot-area")).to_contain_text("other text")
+            p.locator("#plot-area svg").focus()
+            p.keyboard.press("Home")
+            expect(p.locator(".plot-tip")).to_contain_text("deep (2)")
+            p.keyboard.press("End")
+            expect(p.locator(".plot-tip")).to_contain_text("in words 7")
+        finally:
+            self.close(ctx)
+
+    def c_weight_unmarked(self):
+        """The newest entry is on a version without a body-weight field: the
+        card says that a weight on it is not compared, beside the older one."""
+        ctx = self.context()
+        try:
+            label = self._versioned("fv bw", ["l"])
+            self.sql("SELECT lab.fn_set_variable('subject', %s, 'baseline weight', 80)", (self.subjects["l"],))
+            sf = self.sf[("l", "fv bw")]
+            self.api.entry(sf, "2026-11-01T14:00:00Z", {"fv weight": "78"})
+            p = self.page(ctx, "weight-unmarked")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "l")
+            self.fill_in(p, label)
+            expect(p.locator("#weight-line")).to_contain_text("97.5% of baseline")
+            expect(p.locator("#weight-unmarked")).to_have_count(0)
+            self.move("l", "fv bw", 2)
+            self.api.entry(sf, "2026-11-02T14:00:00Z", {"fv weight": "62"})
+            self.open_subject(p, "l")
+            self.fill_in(p, label)
+            expect(p.locator("#weight-unmarked")).to_contain_text("version 2 of that form has no body-weight field")
+            expect(p.locator(".header-card")).to_contain_text("has no body-weight field")
+        finally:
+            self.close(ctx)
+
+    def c_moved_on_return(self):
+        """A page shown again says that the subject's form was moved meanwhile:
+        an untouched form is drawn on the version in use, one being filled in
+        stays and says what saving it will ask."""
+        ctx = self.context(clock=True)
+        try:
+            label = self._versioned("fv back", ["m"])
+            p = self.page(ctx, "moved-on-return")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "m")
+            self.fill_in(p, label)
+            expect(p.locator("#entry-panel")).to_contain_text("version 1 ·")
+            self.move("m", "fv back", 2)
+            back = "() => { window.dispatchEvent(new Event('focus')); }"
+            p.clock.fast_forward(20000)
+            p.evaluate(back)
+            expect(p.locator("#entry-panel")).to_contain_text("version 2 ·")
+            p.fill("#f-0", "66")
+            self.move("m", "fv back", 1)
+            p.clock.fast_forward(20000)
+            p.evaluate(back)
+            expect(p.locator("#form-moved")).to_contain_text("uses version 1 by now, and this form is version 2")
+            expect(p.locator("#subject-card .sf")).to_contain_text("v1")
+            check(p.input_value("#f-0") == "66", "what was typed is gone")
+        finally:
+            self.close(ctx)
+
     # ---------------------------------------------------------- shortcuts over a dialog
     def c_shortcuts_keep_dialog(self):
         """No shortcut discards a dialog: the shortcut list opens over it and
@@ -3416,6 +3987,16 @@ class Run:
         ("leave_builder_asked", "c_leave_builder"),
         ("session_time_range", "c_session_time_range"),
         ("approved_numbers_per_species", "c_approved_numbers"),
+        ("publish_conflict", "c_publish_conflict"),
+        ("builder_changes", "c_builder_changes"),
+        ("use_version_stale", "c_use_version_stale"),
+        ("versions_in_use", "c_versions_in_use"),
+        ("entry_version_choice", "c_entry_version_choice"),
+        ("unsent_version_choice", "c_unsent_version_choice"),
+        ("entries_over_versions", "c_entries_over_versions"),
+        ("choice_made_text", "c_choice_made_text"),
+        ("weight_unmarked", "c_weight_unmarked"),
+        ("moved_on_return", "c_moved_on_return"),
         ("shortcuts_keep_dialog", "c_shortcuts_keep_dialog"),
         ("outbox_steps_aside", "c_outbox_steps_aside"),
         ("outbox_stops_when_busy", "c_outbox_stops_when_busy"),
