@@ -1162,7 +1162,51 @@ SELECT pg_temp.assert(
         WHERE c.relnamespace = 'lab'::regnamespace AND a.grantee = 'lab_log_sync'::regrole),
     'lab_log_sync is a group role in lab_rw without a privilege of its own');
 
--- It writes what the tool writes, stamped with its login, ...
+-- Where the colony is entered (lab.colony_entry) everyone reads, and only the
+-- owner says: no member, reader or sync may change, double or remove it.
+SET SESSION AUTHORIZATION rt_member;
+SELECT pg_temp.assert((SELECT entered_in FROM lab.colony_entry) = 'database', 'a member reads the switch');
+SELECT pg_temp.expect_error($q$UPDATE lab.colony_entry SET entered_in = 'master_log'$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.colony_entry (entered_in) VALUES ('master_log')$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.colony_entry$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$TRUNCATE lab.colony_entry$q$, 'permission denied');
+SET SESSION AUTHORIZATION rt_reader;
+SELECT pg_temp.assert((SELECT entered_in FROM lab.colony_entry) = 'database', 'lab_ro reads the switch');
+SELECT pg_temp.expect_error($q$UPDATE lab.colony_entry SET entered_in = 'master_log'$q$, 'permission denied');
+SET SESSION AUTHORIZATION rt_log_sync;
+SELECT pg_temp.assert((SELECT entered_in FROM lab.colony_entry) = 'database', 'the sync reads the switch');
+SELECT pg_temp.expect_error($q$UPDATE lab.colony_entry SET entered_in = 'master_log'$q$, 'permission denied');
+RESET SESSION AUTHORIZATION;
+
+-- While it says 'master_log', a member's colony entry is refused with the
+-- reason, a reader's still for want of the privilege, a delegate renames as
+-- before (the cascade changes a breeder pair), and other work goes on.
+UPDATE lab.colony_entry SET entered_in = 'master_log';
+SET SESSION AUTHORIZATION rt_member;
+SELECT pg_temp.expect_error(format(q, 'RT-HELD'), '^colony records are entered in the master log until cut-over: ')
+FROM unnest(ARRAY[
+    $q$INSERT INTO lab.litter (litter_id) VALUES (%L)$q$,
+    $q$UPDATE lab.litter SET notes = %L$q$,
+    $q$INSERT INTO lab.subject (subject_id, project_id) VALUES (%L, '00000000-0000-0000-0000-0000000000b1')$q$,
+    $q$UPDATE lab.subject SET notes = %L$q$,
+    $q$SELECT lab.fn_assign_protocol('R1', 'RT-P0', NULL, %L)$q$,
+    $q$SELECT lab.fn_set_variable('subject', 'R1', 'marking', p_text => %L)$q$,
+    $q$INSERT INTO lab.event (event_type, subject_id, occurred_at, notes) VALUES ('endpoint', 'R1', now(), %L)$q$
+    ]) AS q;
+UPDATE lab.subject SET strain = 'RT-OPEN' WHERE subject_id = 'R1';
+UPDATE lab.protocol_species_limit SET approved_n = approved_n WHERE protocol_code = 'RT-P1';
+INSERT INTO lab.event (event_type, subject_id, occurred_at) VALUES ('observation', 'R1', now());
+SET SESSION AUTHORIZATION rt_reader;
+SELECT pg_temp.expect_error($q$INSERT INTO lab.litter (litter_id) VALUES ('RT-HELD')$q$, 'permission denied');
+SET SESSION AUTHORIZATION rt_renamer;
+SELECT lab.fn_rename_subject('R3-renamed', 'R3-again');
+RESET SESSION AUTHORIZATION;
+SELECT pg_temp.assert(
+    (SELECT dam_subject_id FROM lab.breeder_pair WHERE pair_code = 'RT-FIX') = 'R3-again',
+    'a delegate''s rename cascades while the master log has the colony');
+
+-- It writes what the tool writes, stamped with its login, while members may
+-- not, ...
 UPDATE lab.person SET db_login = 'rt_log_sync'
 WHERE person_id = '00000000-0000-0000-0000-0000000000a2';
 SET SESSION AUTHORIZATION rt_log_sync;
@@ -1187,6 +1231,7 @@ INSERT INTO lab.endpoint_event (event_id) VALUES ('00000000-0000-0000-0000-00000
 SELECT lab.fn_supersede_event('00000000-0000-0000-0000-000000105c02', '{}', '{"method": "x"}') \g /dev/null
 SELECT lab.fn_define_variable('log marking', 'text', NULL, 'Marking', 'as written', ARRAY['subject']) \g /dev/null
 SELECT lab.fn_set_variable('subject', 'LOG-1', 'log marking', p_text => 'Left') \g /dev/null
+SELECT lab.fn_set_variable('subject', 'LOG-1', 'marking', p_text => 'Left') \g /dev/null
 SELECT lab.fn_assign_protocol('LOG-1', 'RT-LOG') \g /dev/null
 UPDATE lab.subject SET notes = 'as written' WHERE subject_id = 'LOG-1';
 UPDATE lab.litter SET n_pups = 4 WHERE litter_id = 'RT-LITTER';
@@ -1196,7 +1241,7 @@ SELECT pg_temp.assert(
     (SELECT created_login FROM lab.subject WHERE subject_id = 'LOG-1') = 'rt_log_sync'
     AND (SELECT count(*) FROM lab.event WHERE subject_id = 'LOG-1'
          AND recorded_login = 'rt_log_sync') = 3
-    AND (SELECT set_login FROM lab.variable_current WHERE subject_id = 'LOG-1') = 'rt_log_sync'
+    AND (SELECT array_agg(DISTINCT set_login) FROM lab.variable_current WHERE subject_id = 'LOG-1') = ARRAY['rt_log_sync']
     AND (SELECT assigned_login FROM lab.protocol_assignment WHERE subject_id = 'LOG-1')
         = 'rt_log_sync'
     AND (SELECT count(*) FROM lab.row_history WHERE changed_by = 'rt_log_sync') = 4

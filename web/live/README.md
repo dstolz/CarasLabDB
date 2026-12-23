@@ -40,7 +40,8 @@ web/live/
    the colony comes as `breederPairs`, `litters`, `protocols` (each with
    `is_expired`, the database's `lab.fn_protocol_expired`), `protocolLimits`,
    `protocolAssignments` (the whole assignment log, from
-   `lab.protocol_assignment_history`) and `protocolUsage` (`lab.protocol_usage`)).
+   `lab.protocol_assignment_history`) and `protocolUsage` (`lab.protocol_usage`);
+   `colonyEntry` says where these records are entered (`lab.colony_entry`)).
    The server adds three more keys: `integrity`, from `lab_integrity.sql`
    (see *The integrity summary* below); `status`, for the System status panel
    (see *System status* below); and `links`, the lab's other web tools.

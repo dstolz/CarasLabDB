@@ -564,8 +564,9 @@ exit codes, the status files and the first run.
 
 **The master log sync**, during the transition only: `tools/sync_master_log.py
 sync`, daily, as `lab_master_log`, copies the colony from the lab's Google Sheet
-into the database. The login, the service account, the cron line, `--expect
-master_log_sync` and the cut-over are in [master-log-sync.md](master-log-sync.md)
+into the database, once `lab_admin` has set `lab.colony_entry` to `master_log`
+(members' colony entries are refused from then on). That, the login, the service
+account, the cron line, `--expect master_log_sync` and the cut-over are in [master-log-sync.md](master-log-sync.md)
 (it needs `pip install "psycopg[binary]" cryptography`).
 
 **Schema upgrades** (from launch on) follow [deployment-windows.md](deployment-windows.md) §6:

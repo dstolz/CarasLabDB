@@ -69,7 +69,7 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `scan_directory`, `scan_run`, `scan_run_result`, `scan_file`) and the
   colony and protocol tables (`breeder_pair`, `litter`, `protocol`,
   `protocol_species_limit`, `protocol_assignment`,
-  `protocol_assignment_withdrawal`) and `project_badge`; `design_docs/tagging.md`, `design_docs/variables.md`,
+  `protocol_assignment_withdrawal`), `colony_entry` and `project_badge`; `design_docs/tagging.md`, `design_docs/variables.md`,
   `design_docs/forms.md` and `design_docs/nas-import.md` are the user-facing
   guides.
 - **`web/lab-dashboard.html`** — a standalone HTML/JS dashboard that
@@ -184,7 +184,9 @@ data. This repository has these parts (the clients and the app are elsewhere):
   and the colony: `breederPairs`, `litters`, `protocols` (with
   `is_expired`, `lab.fn_protocol_expired` at the database's now()),
   `protocolLimits`, `protocolAssignments` (`lab.protocol_assignment_history`,
-  attributes as JSON text) and `protocolUsage` (`lab.protocol_usage`).
+  attributes as JSON text), `protocolUsage` (`lab.protocol_usage`) and
+  `colonyEntry` (`lab.colony_entry`; while it is `master_log` the pages say so
+  in place of their links to the forms page's Colony tab).
   Current tags, current variable values and "active" are derived in the
   browser, in the same way as `tag_current`, `variable_current` and the
   `*_active` views. The `integrity` summary is not in `lab_data.sql`: it comes
@@ -366,7 +368,11 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `pup_id_highest`, and the page renumbers its rows and asks to look), and one
   sent twice is told that its pups are registered, never given new ids.
   `#colony/add-litter[/<pair>]` opens the
-  dialog (the dashboard's links).
+  dialog (the dashboard's links). While `lab.colony_entry` says `master_log`
+  (`entered_in` in `api/colony`) the tab shows a notice and offers the approved
+  numbers only, and the four other POSTs (`colony_writes`) are answered `409`
+  `CLB11` before anything else is judged; the triggers decide, the page and the
+  server only say it.
   **Weight against the baseline** (`forms.md` §2.3; `latest_weight` in
   `api/subject` / `api/context`, the "weight against baseline" section of
   `forms.js`): the subject's card is orange below 85% of the current
@@ -539,7 +545,8 @@ their own login `IN ROLE lab_rw`, and the dashboard and MCP server each have a
 login inheriting `lab_ro`; the scheduled NAS search has `lab_scanner`, in
 `lab_rw` plus INSERT on the three scan logs, which `lab_rw` lacks; the master
 log sync has a login in the group role `lab_log_sync`, which is in `lab_rw`,
-holds no privilege of its own and only marks that login. Never
+holds no privilege of its own and only marks that login (`lab.colony_entry`
+goes by the mark). Never
 document or code a shared `lab_rw` login.
 
 ## Core design: events, not files
@@ -1096,8 +1103,29 @@ records:
   never an update. Expired is `lab.fn_protocol_expired` (in force through
   `expires_on`, by the date in America/New_York, never `current_date`).
   `protocol_usage` counts per protocol and species.
+- **Where the colony is entered: `lab.colony_entry`** (`database-design.md`
+  §3.11): one row, `entered_in` `database` (a fresh install) or `master_log` (the
+  transition), changed by the owner only, by a plain UPDATE in a transaction of
+  its own. **`lab.fn_require_colony_entry` is the one refusal** (SQLSTATE `CLB11`,
+  beginning `colony records are entered in the master log until cut-over: `, on
+  which clients may rely): while it is `master_log` only a login in `lab_log_sync`
+  (`session_user`) and a role with the owner's privileges (`current_user`) write
+  what `lab.fn_colony_entry_guard` holds, on the tables' `trg_*_colony_entry`
+  triggers. What is held is what `tools/master_log/` writes, `person`, `probe`
+  and `project` rows excepted, and nothing else: a column, table or variable the
+  sync starts to write is added to the guard (`check_master_log_sync.py` compares
+  the lists), and a member's other work is never held. The role is looked up in
+  `pg_roles`, never named, since `schema.sql` is applied without it. Writers take
+  the switch's lock shared, a change exclusive. The triggers' names sort first,
+  so a plain statement takes it before any other advisory lock; a function that
+  holds one already asks for it after, which is safe because a change takes
+  nothing after it.
 - **The master log sync** (`tools/master_log/`, `design_docs/master-log-sync.md`).
   Rules a change must keep:
+  - `sync` writes only while `lab.colony_entry` says `master_log`: it takes the
+    switch's lock, shared, for the whole run (`Database.hold_switch`) and reads it
+    before anything else; otherwise nothing is written, exit 1. `check`, `verify`
+    and `--dry-run` work in both states and say which.
   - Google is only read: scope `spreadsheets.readonly`, the token POST and GETs
     of the one spreadsheet, all tabs in one `spreadsheets.get`; the answer is
     saved before it is judged. The key, the account and the spreadsheet's id are
@@ -1201,6 +1229,8 @@ tables (`species`, `probe`, `pipeline`, `event_type`, `artifact_role`,
 `protocol_assignment_withdrawal`, `scan_directory`, `scan_run`,
 `scan_run_result`, `scan_file`, `schema_version` (checked at connect time),
 and `row_history`. The mutable tables' column privileges are in `grants.sql`.
+No client reads `colony_entry` yet; any may (`entered_in`), and each passes on
+the refusal `CLB11` with the database's message.
 
 ## Running things
 
@@ -1314,7 +1344,8 @@ code:
   throw-away logins; prints `check_master_log_sync: OK (...)`). The tool:
   `python tools/sync_master_log.py check|sync|verify` with `--credentials KEY
   --spreadsheet-id ID --snapshot-dir D` or `--from-snapshot FILE`, and
-  `--report-dir R`; `sync` as a login in `lab_log_sync` with a person row.
+  `--report-dir R`; `sync` as a login in `lab_log_sync` with a person row, once
+  the owner has set `lab.colony_entry` to `master_log`.
 - **Forms server**: `PGDATABASE=<db> python web/forms/server.py --csv-root
   <dir> --insecure-cookie` (the `lab-forms` launch config), then sign in on
   `http://127.0.0.1:8779/` with a login in `lab_rw`. End to end:

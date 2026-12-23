@@ -18,6 +18,7 @@ The connection comes from the PG* environment. Needs psycopg (v3). Exits
 non-zero with a message on the first failure; prints
 ``check_schema_concurrency: OK``.
 """
+import atexit
 import hashlib
 import json
 import random
@@ -857,6 +858,173 @@ for e in events:
     check(not lost, "an edge or a tag of an earlier version is not on the version in force")
 
 # ---------------------------------------------------------------------------
+# Where the colony is entered (lab.colony_entry): a change of the switch and a
+# member's colony write happen one after the other, in either order. The
+# member is a throw-away login, since the owner is never refused.
+# ---------------------------------------------------------------------------
+member = "cq_member_" + tag
+s.execute("CREATE ROLE %s LOGIN" % member)
+
+
+def drop_member():
+    c = connect(autocommit=True)
+    c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() "
+              "AND datname = current_database()")
+    c.execute("DROP OWNED BY %s" % member)
+    c.execute("DROP ROLE %s" % member)
+    c.close()
+
+
+atexit.register(drop_member)
+s.execute("GRANT USAGE ON SCHEMA lab TO " + member)
+s.execute("GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA lab TO " + member)
+s.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA lab TO " + member)
+FLIP = "UPDATE lab.colony_entry SET entered_in = %s"
+ADD_LITTER = "INSERT INTO lab.litter (litter_id) VALUES (%s)"
+
+
+def as_member(conn):
+    conn.execute("SET SESSION AUTHORIZATION " + member)
+    conn.commit()
+    return conn
+
+
+def second_member(sql, params=()):
+    w = Second(sql, params)
+    as_member(w.conn)
+    return w
+
+
+owner, colony = connect(), as_member(connect())
+owner.execute(FLIP, ("master_log",))
+second = second_member(ADD_LITTER, ("cq-1 " + tag,))
+second.waits("a change to 'master_log', then a member's litter")
+owner.commit()
+second.finish()
+check(second.error is not None and second.error.sqlstate == "CLB11"
+      and str(second.error).startswith("colony records are entered in the master log until "
+                                       "cut-over: litter cq-1 "),
+      "a change to 'master_log', then a member's litter: %r" % second.error)
+owner.execute(FLIP, ("database",))
+second = second_member(ADD_LITTER, ("cq-2 " + tag,))
+second.waits("a change to 'database', then a member's litter")
+owner.commit()
+check(second.finish().error is None, "a litter after the change to 'database': %r" % second.error)
+colony.execute(ADD_LITTER, ("cq-3 " + tag,))
+second = Second(FLIP, ("master_log",))
+second.waits("a member's litter, then a change to 'master_log'")
+check(one("SELECT entered_in FROM lab.colony_entry") == "database",
+      "the switch changed while a colony write was not committed")
+colony.commit()
+check(second.finish().error is None, "the change after a member's litter: %r" % second.error)
+check(one("SELECT string_agg(litter_id, ',' ORDER BY litter_id) FROM lab.litter WHERE litter_id LIKE %s",
+          ("cq-_ " + tag,)) == "cq-2 %s,cq-3 %s" % (tag, tag),
+      "the litters are not the two the switch let through")
+
+# Two members' writes are not held up by each other, and a circle through a
+# change that is only waiting is none: the first writer holds the switch's
+# lock, the change waits for it, the second writer holds an event's lock and
+# queues behind the change, and the first asks for the event.
+s.execute(FLIP, ("database",))
+animals = ["CQC%d-%s" % (k, tag) for k in range(4)]
+for a in animals:
+    s.execute("INSERT INTO lab.subject (subject_id, project_id) VALUES (%s, %s)", (a, project))
+s.execute("INSERT INTO lab.protocol (code) VALUES (%s), (%s)", ("cq-a " + tag, "cq-b " + tag))
+
+
+def endpoint(subject_id):
+    return one("WITH e AS (INSERT INTO lab.event (event_type, subject_id, occurred_at) "
+               "VALUES ('endpoint', %s, now()) RETURNING event_id) SELECT event_id::text FROM e",
+               (subject_id,))
+
+
+ends = [endpoint(a) for a in animals]
+for e in ends:
+    s.execute("INSERT INTO lab.endpoint_event (event_id) VALUES (%s)", (e,))
+CORRECT = "SELECT lab.fn_supersede_event(lab.fn_event_current(%s), '{\"notes\": \"x\"}', '{}')::text"
+colony.execute(ADD_LITTER, ("cq-4 " + tag,))
+flip = Second(FLIP, ("master_log",))
+flip.waits("the change of a circle")
+second = second_member(CORRECT, (ends[0],))
+second.waits("the second writer of a circle")
+first_error = None
+try:
+    colony.execute(CORRECT, (ends[0],))
+    colony.commit()
+except psycopg.Error as exc:            # the event was corrected meanwhile, by the second
+    first_error = exc
+    colony.rollback()
+second.finish()
+check([e.sqlstate for e in (first_error, second.error) if e is not None] in (["23505"], ["CLB11"]),
+      "a circle through a waiting change: the first writer got %r, the second %r"
+      % (first_error, second.error))
+check(flip.finish().error is None, "the change of a circle: %r" % flip.error)
+check(one("SELECT count(*) FROM lab.fn_event_versions(%s)", (ends[0],)) == 2,
+      "the event of a circle was not corrected once")
+
+# Many members at once while the switch goes back and forth: no circle, and
+# whatever was accepted was accepted while the database had the colony.
+deadlocks, unexpected, done = [], [], Counter()
+stop_at = time.monotonic() + 6.0
+
+
+def colony_writer(seed):
+    rng = random.Random(seed)
+    conn = as_member(connect())
+    while time.monotonic() < stop_at:
+        k = rng.randrange(len(animals))
+        a = animals[k]
+        what, sql, params = rng.choice([
+            ("litter", ADD_LITTER, ("cq-s %d %s" % (rng.randrange(10 ** 9), tag),)),
+            ("subject", "UPDATE lab.subject SET notes = %s WHERE subject_id = %s",
+             (str(rng.random()), a)),
+            ("correct", CORRECT, (ends[k],)),
+            ("assign", "SELECT lab.fn_assign_protocol(%s, %s)", (a, rng.choice(("cq-a ", "cq-b ")) + tag)),
+            ("withdraw", "SELECT lab.fn_withdraw_protocol_assignment(assignment_id, 'x') "
+                         "FROM lab.protocol_assignment_current WHERE subject_id = %s", (a,)),
+            ("marking", "SELECT lab.fn_set_variable('subject', %s, 'marking', p_text => %s)",
+             (a, str(rng.random())))])
+        try:
+            wrote = conn.execute(sql, params).rowcount > 0   # a withdrawal may find none
+            state = conn.execute("SELECT entered_in FROM lab.colony_entry").fetchone()[0]
+            conn.commit()
+            done[what] += wrote
+            if wrote and state != "database":
+                unexpected.append((what, "accepted while the switch says " + state))
+        except psycopg.errors.DeadlockDetected as exc:
+            conn.rollback()
+            deadlocks.append((what, str(exc)))
+        except psycopg.Error as exc:
+            conn.rollback()
+            if exc.sqlstate == "CLB11":
+                done["refused"] += 1
+            elif exc.sqlstate not in ("23505", "P0001"):
+                unexpected.append((what, exc.sqlstate, str(exc)))
+    conn.close()
+
+
+writers = [threading.Thread(target=colony_writer, args=(k,), daemon=True) for k in range(5)]
+for w in writers:
+    w.start()
+flips = 0
+while time.monotonic() < stop_at:
+    owner.execute(FLIP, (("database", "master_log")[flips % 2],))
+    owner.commit()
+    flips += 1
+    time.sleep(0.03)
+for w in writers:
+    w.join(WAIT_S * 6)
+    check(not w.is_alive(), "a colony writer never finished")
+check(not deadlocks, "colony writers and the switch waited in a circle: %r" % deadlocks[:2])
+check(not unexpected, "a colony writer failed: %r" % unexpected[:2])
+check(flips > 10 and all(done[w] for w in ("litter", "subject", "correct", "assign", "withdraw",
+                                           "marking", "refused")),
+      "a kind of colony write never succeeded, or none was refused: %d changes, %r" % (flips, done))
+s.execute(FLIP, ("database",))
+owner.close()
+colony.close()
+
+# ---------------------------------------------------------------------------
 # A rule decided under a lock cannot be decided on a snapshot taken before
 # the lock: a write in a REPEATABLE READ or SERIALIZABLE transaction is
 # refused, never let through unchecked. (Before this was refused, the second
@@ -877,6 +1045,7 @@ for level in (psycopg.IsolationLevel.REPEATABLE_READ, psycopg.IsolationLevel.SER
              (project, "cq order " + tag)),
             ("an input edge", edge, (weighing(), copies[0])),
             ("a retraction", retract, ("event", weighing())),
+            ("a colony record", ADD_LITTER, ("cq-r " + tag,)),
             ("a correction", correct, (weighing(),))):
         try:
             late.execute(sql, params)

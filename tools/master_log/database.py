@@ -23,7 +23,10 @@ and every such row is written with ``lab.fn_current_person()``.
 
 **Locks.** One sync at a time: a session-level advisory lock on the
 two-integer key :data:`LOCK`, which cannot collide with the schema's
-single-bigint keys. A write that replaces a value first takes the lock the
+single-bigint keys. A sync also holds the lock of ``lab.colony_entry``, the
+switch that says where the colony is entered, shared and from before it reads it
+to its end (:meth:`Database.hold_switch`), so the owner's change of the switch
+waits for it. A write that replaces a value first takes the lock the
 schema's own policy takes for it, then looks at the value again.
 """
 
@@ -309,6 +312,17 @@ class Database:
     def lock(self):
         """Take the one lock of a sync; False when another process holds it."""
         return self._rows("SELECT pg_try_advisory_lock(%s, %s)", LOCK)[0][0]
+
+    # -- where the colony is entered -----------------------------------------
+    def entered_in(self):
+        """'master_log' or 'database', as lab.colony_entry says."""
+        return self._rows("SELECT entered_in FROM lab.colony_entry")[0][0]
+
+    def hold_switch(self):
+        """entered_in(), and it stays so while this connection is open: the lock of
+        lab.fn_require_colony_entry, which a change of the switch takes exclusively."""
+        self._rows("SELECT pg_advisory_lock_shared(hashtextextended('lab.colony_entry', 0))")
+        return self.entered_in()
 
     # -- reading ------------------------------------------------------------
     def read_state(self, me, variables, texts):

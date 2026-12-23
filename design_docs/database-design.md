@@ -513,7 +513,7 @@ the project tables, `subject`, `session`, the tag vocabulary
 `tag_namespace` / `tag`, the variable definitions `variable`, the form
 tables `form` and `subject_form`, the importer's `scan_layout` and
 `scan_directory`, and the colony and protocol tables `breeder_pair`,
-`litter`, `protocol` and `protocol_species_limit`). Those
+`litter`, `protocol`, `protocol_species_limit` and `colony_entry`). Those
 tables are edited in place
 by design; this table is what keeps such an edit from erasing the old value
 and who changed it. It is written by the `SECURITY DEFINER` trigger function
@@ -926,7 +926,8 @@ The colony's records and the lab's IACUC protocols. They come first from the
 sheet is still kept, `tools/sync_master_log.py` copies it here, one way, under a
 login of its own in the group role `lab_log_sync`
 ([master-log-sync.md](master-log-sync.md)); after the cut-over they are kept here
-only.
+only. Which of the two it is, the database says (*Where the colony is entered*,
+below).
 
 | Table | Purpose |
 |---|---|
@@ -936,6 +937,7 @@ only.
 | `protocol_species_limit` | `(protocol_code, species_code)` primary key and `approved_n` (0 or more): how many animals of the species the approval letter allows, typed in by hand; `note`, `created_*`. Mutable, in `row_history`. |
 | `protocol_assignment` | **Append-only.** One row each time a subject is put on a protocol: `assignment_id`, `subject_id` (`ON UPDATE CASCADE`), `protocol_code`, `assigned_on`, `note`, `attributes`, `assigned_at`, `assigned_by`, `assigned_login`. |
 | `protocol_assignment_withdrawal` | **Append-only.** The withdrawal of an assignment entered in error: `withdrawal_id`, `assignment_id` (unique), `reason` (required), `withdrawn_at`, `withdrawn_by`, `withdrawn_login`. |
+| `colony_entry` | One row, always: `entered_in` is `database` (members enter the colony here; a fresh install) or `master_log` (the transition). Changed by the owner only, in `row_history`. |
 
 **Records and a log.** The pairs, litters, protocols and approved numbers
 say how things are. They are corrected in place, like a subject, and every
@@ -996,6 +998,34 @@ and `withdrawn_login`, and fill in the person mapped to the login when the
 client names nobody. `tests/check_schema_concurrency.py` checks the lock with
 two writers.
 
+**Where the colony is entered.** During the transition the Sheet takes
+precedence. An animal added here meanwhile would get a subject id the Sheet also
+gives, and the sync could only report it afterwards. So while
+`colony_entry.entered_in` is `master_log`, what the sync copies is written by its
+login (a member of `lab_log_sync`, by `session_user`) and by a role with the
+owner's privileges, and refused to everyone else by
+`lab.fn_require_colony_entry`, the one definition: SQLSTATE `CLB11`, message
+beginning `colony records are entered in the master log until cut-over: `. The
+triggers `trg_*_colony_entry` ask it, so a function, a client and a plain
+statement are held alike. Held are new rows and changes of `breeder_pair`,
+`litter` and `protocol`; `protocol_assignment` and its withdrawal; a new
+`subject`, and a change of its `project_id`, `sex`, `date_of_birth` or `notes`;
+`birth` and `endpoint` events with their details, corrections and retractions;
+and the five variables the sync writes (`marking`, `lab member`, `slide box`,
+`housed with which non-littermates` of a subject, `data log number` of a
+project). Not held: `protocol_species_limit`, projects, people and probes, a
+subject's other columns, the cascade of `lab.fn_rename_subject`, and every other
+event, variable, session, file, tag and form.
+A privilege could not do this: `grants.sql` would differ from the deployed
+database at every drift check, a grant cannot tell a birth from a recording, and
+`permission denied` tells nobody where to go.
+The switch is read under an advisory lock, shared by the writers and exclusive in
+a change of it, so a change never passes a colony write that is not committed,
+nor the reverse (`check_schema_concurrency.py`); as with every such rule, the
+write needs a READ COMMITTED transaction, whatever the switch says.
+`lab_log_sync` comes with `grants.sql`; in a database without that role nobody is
+in it.
+
 **Expired.** `lab.fn_protocol_expired(expires_on, at)` is the one
 definition. A protocol is in force through its expiration date, the last day
 of its approval period, and has expired when the lab's calendar date at that
@@ -1031,8 +1061,9 @@ Subjects with no species recorded are a row of their own, with
 `species_code` NULL. `lab.fn_assign_protocol(subject, code, assigned_on,
 note, attributes, by)` and `lab.fn_withdraw_protocol_assignment(id, reason,
 by)` are the write path; both run with the caller's privileges. `lab_rw`
-inserts and updates the four mutable tables and inserts into the two logs;
-no one is granted `DELETE`. `lab_ro` reads all of it.
+inserts and updates the four mutable records and inserts into the two logs;
+no one is granted `DELETE`. `colony_entry` is the owner's to change. `lab_ro`
+reads all of it.
 
 ---
 
@@ -1503,7 +1534,7 @@ createdb lab && psql -d lab -f design_docs/schema.sql
 schema; the reference/lookup tables; the `project` tables; the `subject` /
 `session` dimensions; the colony and protocol tables (`breeder_pair`,
 `litter`, `protocol`, `protocol_species_limit`, `protocol_assignment`,
-`protocol_assignment_withdrawal`); the base `event` and its nine detail tables; `artifact` /
+`protocol_assignment_withdrawal`, `colony_entry`); the base `event` and its nine detail tables; `artifact` /
 `event_input` / `artifact_verification` / `artifact_verification_repeat` /
 `retraction`; the tag tables
 (`tag_namespace`, `tag`, `tag_assignment`); the variable tables (`variable`,
@@ -1537,7 +1568,7 @@ correction, a move or a copy whole (`fn_supersede_event()`,
 `fn_subject_project_columns()`, `fn_event_original()`), the schedule functions
 (`fn_scan_status()`, `fn_scan_due()`, `fn_scan_window_open()`), the
 colony and protocol functions (`fn_add_litter_pups()`, `fn_assign_protocol()`,
-`fn_withdraw_protocol_assignment()`,
+`fn_withdraw_protocol_assignment()`, `fn_require_colony_entry()`,
 `fn_protocol_expired()`),
 `fn_current_person()`,
 `fn_retract()` and `fn_check_integrity()`;

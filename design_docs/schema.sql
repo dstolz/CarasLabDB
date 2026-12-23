@@ -555,6 +555,28 @@ CREATE TABLE lab.protocol_assignment_withdrawal (
     CONSTRAINT protocol_assignment_withdrawal_reason_ck CHECK (btrim(reason) <> '')
 );
 
+-- Where the colony's facts are entered: the switch of the transition from the
+-- lab's master log (a Google Sheet) to this database
+-- (design_docs/master-log-sync.md). One row, which always exists.
+--   entered_in   'database'    here, by any member: the state of a fresh
+--                              install and the lasting one after the cut-over.
+--                'master_log'  in the Sheet only. tools/sync_master_log.py
+--                              copies it here, and what it copies is written
+--                              by its login (a member of the group role
+--                              lab_log_sync) and by a role with the owner's
+--                              privileges; anyone else is refused by
+--                              lab.fn_require_colony_entry, which is the one
+--                              definition and lists what is held.
+-- Only the owner changes it, by a plain UPDATE in a transaction of its own:
+--     UPDATE lab.colony_entry SET entered_in = 'master_log';
+-- (design_docs/grants.sql); who did and when is in lab.row_history.
+CREATE TABLE lab.colony_entry (
+    only_row   boolean PRIMARY KEY DEFAULT true CHECK (only_row),
+    entered_in text NOT NULL DEFAULT 'database',
+    CONSTRAINT colony_entry_entered_in_ck CHECK (entered_in IN ('master_log', 'database'))
+);
+INSERT INTO lab.colony_entry (entered_in) VALUES ('database');
+
 -- ---------------------------------------------------------------------------
 -- Event base
 -- ---------------------------------------------------------------------------
@@ -1646,8 +1668,8 @@ CREATE TABLE lab.maintenance_log (
 
 -- Prior versions of rows in the *mutable* tables (the reference tables,
 -- project tables, subject, session, the tag vocabulary, the list of
--- directories to search, the breeding colony and the protocols). Those
--- tables are
+-- directories to search, the breeding colony and the protocols, and where
+-- the colony is entered). Those tables are
 -- deliberately editable in place, but an in-place edit with no record of the
 -- previous value or of who made it is the same provenance gap the event log
 -- exists to close. One row per UPDATE that changed something, or per DELETE.
@@ -2014,7 +2036,8 @@ CREATE TRIGGER trg_artifact_fill_subject
 -- that a retraction of the row cannot pass its "not superseded" check while
 -- this correction is uncommitted (see lab.fn_retraction_policy), nor a value,
 -- a tag or an input edge be written to it (lab.fn_require_in_force). No other
--- lock is held by an event insert at this point.
+-- lock is held by an event insert at this point, except that of a birth or an
+-- endpoint: the switch's, shared (lab.fn_require_colony_entry).
 CREATE OR REPLACE FUNCTION lab.fn_supersede_same_type() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE old_type text;
@@ -4067,6 +4090,224 @@ CREATE TRIGGER trg_protocol_assignment_withdrawal_policy
     BEFORE INSERT ON lab.protocol_assignment_withdrawal
     FOR EACH ROW EXECUTE FUNCTION lab.fn_protocol_assignment_withdrawal_policy();
 
+-- ---------------------------------------------------------------------------
+-- Where the colony is entered (the transition from the master log)
+-- ---------------------------------------------------------------------------
+-- While lab.colony_entry says 'master_log', the facts the lab's master log
+-- holds are entered there and nowhere else, and this refuses them here:
+--     colony records are entered in the master log until cut-over: <p_what>
+-- (SQLSTATE CLB11; clients rely on that beginning). Without it a member could
+-- give an animal the subject id the Sheet gives another one, and the sync
+-- could only report the entry afterwards. Two writers are let through: the
+-- sync's login, a member of the group role lab_log_sync by session_user (which
+-- SET ROLE does not change), and a role with the privileges of the table's
+-- owner, by current_user as in lab.fn_scan_run_policy; the cascade of
+-- lab.fn_rename_subject runs as the owner. lab_log_sync is made by grants.sql,
+-- so it is looked up and never named to a function that would fail without it:
+-- where there is no such role, nobody is in it.
+--
+-- What is held, each by a trigger on its table (trg_*_colony_entry), so that a
+-- function, a client and a plain statement are held alike -- what the sync
+-- writes, and nothing else:
+--   * lab.breeder_pair, lab.litter, lab.protocol: a new row, any change;
+--   * lab.protocol_assignment, lab.protocol_assignment_withdrawal: a new row;
+--   * lab.subject: a new row; a change of project_id, sex, date_of_birth or
+--     notes (the other columns are not in the Sheet);
+--   * events of type birth and endpoint: a new one, a correction, a
+--     retraction, and their detail rows;
+--   * the variables marking, lab member, slide box and housed with which
+--     non-littermates of a subject and data log number of a project: set or
+--     cleared (tools/master_log/log.py; tests/check_master_log_sync.py holds
+--     the two lists to each other).
+-- An UPDATE that changes none of these values is not refused. Not held: the
+-- approved numbers (lab.protocol_species_limit), projects, people and probes,
+-- every other event type and variable, and everything about sessions, files,
+-- tags and forms.
+--
+-- The switch is read under its lock (key 'lab.colony_entry'), shared here and
+-- exclusive in a change of it (trg_colony_entry_policy), held to the end of
+-- the transaction: a change waits for the colony writes that are not
+-- committed, and a write that waited for a change is decided on its new value.
+-- Order: the triggers' names sort before those of their tables' other rules,
+-- so a plain statement takes this lock before any other advisory lock. A
+-- function that takes a lock of its own first (lab.fn_supersede_event the
+-- event's, lab.fn_set_variable the variable's) asks for this one after it. That
+-- cannot end in a deadlock: writers share the lock, and a change of the switch
+-- takes nothing after it, so a circle could only run through a change that is
+-- still waiting, which PostgreSQL lets the writer pass (after
+-- deadlock_timeout). It is why the switch is changed in a transaction of its
+-- own.
+CREATE OR REPLACE FUNCTION lab.fn_require_colony_entry(p_what text) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM lab.fn_require_read_committed();
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('lab.colony_entry', 0));
+    -- Only 'database' lets everyone through: were the row ever missing, the
+    -- answer is the refusal.
+    IF EXISTS (SELECT 1 FROM lab.colony_entry c WHERE c.entered_in = 'database')
+       OR pg_has_role(current_user, (SELECT c.relowner FROM pg_class c
+                                     WHERE c.oid = 'lab.colony_entry'::regclass), 'USAGE')
+       OR EXISTS (SELECT 1 FROM pg_roles r
+                  WHERE r.rolname = 'lab_log_sync'
+                    AND pg_has_role(session_user, r.oid, 'USAGE')) THEN
+        RETURN;
+    END IF;
+    RAISE EXCEPTION USING
+        ERRCODE = 'CLB11',
+        MESSAGE = format('colony records are entered in the master log until cut-over: %s', p_what),
+        HINT    = 'Enter it in the master log; the scheduled copy brings it into the database. '
+                  'If that is wrong, ask the database administrator (lab.colony_entry, '
+                  'design_docs/master-log-sync.md).';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION lab.fn_colony_entry_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_what text;                 -- what is refused, NULL when nothing is held
+    v_done text := CASE TG_OP WHEN 'INSERT' THEN 'added' ELSE 'changed' END;
+    v_type text;
+    v_id   text;
+BEGIN
+    IF TG_OP = 'UPDATE' AND to_jsonb(NEW) = to_jsonb(OLD) THEN
+        RETURN NEW;
+    END IF;
+    IF TG_TABLE_NAME = 'breeder_pair' THEN
+        v_what := format('breeder pair %s was not %s', NEW.pair_code, v_done);
+    ELSIF TG_TABLE_NAME = 'litter' THEN
+        v_what := format('litter %s was not %s', NEW.litter_id, v_done);
+    ELSIF TG_TABLE_NAME = 'protocol' THEN
+        v_what := format('protocol %s was not %s', NEW.code, v_done);
+    ELSIF TG_TABLE_NAME = 'protocol_assignment' THEN
+        v_what := format('subject %s was not put on protocol %s', NEW.subject_id,
+                         NEW.protocol_code);
+    ELSIF TG_TABLE_NAME = 'protocol_assignment_withdrawal' THEN
+        v_what := format('protocol assignment %s was not withdrawn', NEW.assignment_id);
+    ELSIF TG_TABLE_NAME = 'subject' THEN
+        IF TG_OP = 'INSERT' THEN
+            v_what := format('subject %s was not added', NEW.subject_id);
+        ELSE
+            SELECT format('%s of subject %s was not changed', string_agg(c.name, ', '),
+                          OLD.subject_id) INTO v_what
+            FROM (VALUES
+                ('project_id',    NEW.project_id    IS DISTINCT FROM OLD.project_id),
+                ('sex',           NEW.sex           IS DISTINCT FROM OLD.sex),
+                ('date_of_birth', NEW.date_of_birth IS DISTINCT FROM OLD.date_of_birth),
+                ('notes',         NEW.notes         IS DISTINCT FROM OLD.notes)) AS c(name, differs)
+            WHERE c.differs
+            HAVING count(*) > 0;
+        END IF;
+    ELSIF TG_TABLE_NAME = 'event' THEN
+        IF NEW.event_type IN ('birth', 'endpoint') THEN
+            v_what := format('the %s of subject %s was not %s', NEW.event_type,
+                             coalesce(NEW.subject_id, '(not named)'),
+                             CASE WHEN NEW.supersedes IS NULL THEN 'added' ELSE 'corrected' END);
+        END IF;
+    ELSIF TG_TABLE_NAME IN ('birth_event', 'endpoint_event') THEN
+        v_what := format('the details of %s event %s were not added', NEW.event_type,
+                         NEW.event_id);
+    ELSIF TG_TABLE_NAME = 'retraction' THEN
+        SELECT e.event_type, e.subject_id INTO v_type, v_id
+        FROM lab.event e WHERE e.event_id = NEW.event_id;
+        IF v_type IN ('birth', 'endpoint') THEN
+            v_what := format('the %s of subject %s was not withdrawn', v_type, v_id);
+        END IF;
+    ELSIF TG_TABLE_NAME = 'variable_value' THEN
+        v_id := lab.fn_canonical_variable(NEW.variable);
+        IF (NEW.entity_kind = 'subject'
+            AND v_id IN ('marking', 'lab member', 'slide box',
+                         'housed with which non-littermates'))
+           OR (NEW.entity_kind = 'project' AND v_id = 'data log number') THEN
+            v_what := format('%s of %s %s was not %s', v_id, NEW.entity_kind,
+                             coalesce(NEW.subject_id, NEW.project_id::text),
+                             CASE NEW.op WHEN 'unset' THEN 'cleared' ELSE 'set' END);
+        END IF;
+    ELSE
+        RAISE EXCEPTION 'lab.fn_colony_entry_guard is not defined for table %.%',
+            TG_TABLE_SCHEMA, TG_TABLE_NAME;
+    END IF;
+    IF v_what IS NOT NULL THEN
+        PERFORM lab.fn_require_colony_entry(v_what);
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_breeder_pair_colony_entry
+    BEFORE INSERT OR UPDATE ON lab.breeder_pair
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_colony_entry_guard();
+
+CREATE TRIGGER trg_litter_colony_entry
+    BEFORE INSERT OR UPDATE ON lab.litter
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_colony_entry_guard();
+
+CREATE TRIGGER trg_protocol_colony_entry
+    BEFORE INSERT OR UPDATE ON lab.protocol
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_colony_entry_guard();
+
+CREATE TRIGGER trg_protocol_assignment_colony_entry
+    BEFORE INSERT ON lab.protocol_assignment
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_colony_entry_guard();
+
+CREATE TRIGGER trg_protocol_assignment_withdrawal_colony_entry
+    BEFORE INSERT ON lab.protocol_assignment_withdrawal
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_colony_entry_guard();
+
+CREATE TRIGGER trg_subject_colony_entry
+    BEFORE INSERT OR UPDATE OF project_id, sex, date_of_birth, notes ON lab.subject
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_colony_entry_guard();
+
+CREATE TRIGGER trg_event_colony_entry
+    BEFORE INSERT ON lab.event
+    FOR EACH ROW WHEN (NEW.event_type IN ('birth', 'endpoint'))
+    EXECUTE FUNCTION lab.fn_colony_entry_guard();
+
+CREATE TRIGGER trg_birth_event_colony_entry
+    BEFORE INSERT ON lab.birth_event
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_colony_entry_guard();
+
+CREATE TRIGGER trg_endpoint_event_colony_entry
+    BEFORE INSERT ON lab.endpoint_event
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_colony_entry_guard();
+
+CREATE TRIGGER trg_retraction_colony_entry
+    BEFORE INSERT ON lab.retraction
+    FOR EACH ROW WHEN (NEW.event_id IS NOT NULL)
+    EXECUTE FUNCTION lab.fn_colony_entry_guard();
+
+CREATE TRIGGER trg_variable_value_colony_entry
+    BEFORE INSERT ON lab.variable_value
+    FOR EACH ROW WHEN (NEW.entity_kind IN ('subject', 'project'))
+    EXECUTE FUNCTION lab.fn_colony_entry_guard();
+
+-- The switch itself: its one row is changed, never removed, and a change waits
+-- for the colony writes in progress and holds up those that come after it (the
+-- lock of lab.fn_require_colony_entry, exclusive). A running sync holds that
+-- lock too, from before it reads the switch to its end.
+CREATE OR REPLACE FUNCTION lab.fn_colony_entry_policy() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF TG_OP <> 'UPDATE' THEN
+        RAISE EXCEPTION USING
+            MESSAGE = format('%s on lab.colony_entry is not allowed: its one row says where the '
+                             'colony is entered.', TG_OP),
+            HINT    = 'Change it: UPDATE lab.colony_entry SET entered_in = ''database'' '
+                      '(or ''master_log'').';
+    END IF;
+    PERFORM lab.fn_require_read_committed();
+    PERFORM pg_advisory_xact_lock(hashtextextended('lab.colony_entry', 0));
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_colony_entry_policy
+    BEFORE UPDATE OR DELETE ON lab.colony_entry
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_colony_entry_policy();
+
+CREATE TRIGGER trg_colony_entry_no_truncate
+    BEFORE TRUNCATE ON lab.colony_entry
+    FOR EACH STATEMENT EXECUTE FUNCTION lab.fn_colony_entry_policy();
+
 -- Edit history for the mutable tables (see lab.row_history). SECURITY DEFINER
 -- so that clients need no INSERT privilege on row_history and cannot write
 -- forged history rows; the trigger arguments name the table's primary-key
@@ -4128,7 +4369,8 @@ BEGIN
         ('breeder_pair',       '''pair_code'''),
         ('litter',             '''litter_id'''),
         ('protocol',           '''code'''),
-        ('protocol_species_limit', '''protocol_code'', ''species_code''')
+        ('protocol_species_limit', '''protocol_code'', ''species_code'''),
+        ('colony_entry',       '''only_row''')
     ) AS v(tbl, pk_args) LOOP
         EXECUTE format(
           'DROP TRIGGER IF EXISTS trg_history_%1$s ON lab.%1$s;', r.tbl);

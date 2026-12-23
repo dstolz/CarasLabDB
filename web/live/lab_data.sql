@@ -10,7 +10,7 @@
 --   artifacts, eventInputs, eventTypeMeta, roleMeta, tagNamespaces, tags,
 --   tagAssignments, variables, variableValues, retractions, dispositions,
 --   subjectForms, bodyWeightFields, breederPairs, litters, protocols,
---   protocolLimits, protocolAssignments, protocolUsage, NOW
+--   protocolLimits, protocolAssignments, protocolUsage, colonyEntry, NOW
 --
 -- The integrity summary (`integrity`) is NOT computed here: it is
 -- lab_integrity.sql, which server.py runs on its own, longer-lived cache
@@ -96,7 +96,9 @@
 --     is_withdrawn and the withdrawal; attributes as its JSON text) and
 --     `protocolUsage` (lab.protocol_usage, the numbers as the view counts
 --     them). Dates are 'YYYY-MM-DD' text. The page derives none of these
---     counts or states itself.
+--     counts or states itself. `colonyEntry` is where these records are
+--     entered (lab.colony_entry: 'database', or 'master_log' during the
+--     transition), as text.
 --
 -- This file is a single statement. Run it standalone to produce a static
 -- export (without the integrity summary):
@@ -469,7 +471,8 @@ SELECT json_build_object(
     'protocols',        protocols.j,
     'protocolLimits',   protocol_limits.j,
     'protocolAssignments', protocol_assignments.j,
-    'protocolUsage',    protocol_usage.j
+    'protocolUsage',    protocol_usage.j,
+    'colonyEntry',      (SELECT entered_in FROM lab.colony_entry)
 ) AS lab_data
 FROM people, probes, pipelines, storage_roots, species, projects,
      project_members, project_artifacts, project_badges, subjects, sessions, events,

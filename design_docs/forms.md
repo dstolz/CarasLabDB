@@ -333,6 +333,15 @@ pairs and their litters. It needs the server: nothing about the colony is
 kept in the browser, and a change is written at once, as the member's own
 login, or not at all (no outbox).
 
+**During the transition from the master log** (`master-log-sync.md`; the database
+says so, `lab.colony_entry`) the tab shows what was copied from the Sheet, with a
+notice at its top: *Colony records are entered in the master log until cut-over*.
+It offers *Approved numbers…* and none of the other buttons below, to anyone, and
+`#colony/add-litter` opens the tab without the dialog. A page that was read
+before the transition began still shows the buttons. What it sends is refused with
+the database's reason, whatever else has changed since, and nothing is written;
+the tab is then read again.
+
 - **Protocols.** *Add protocol…* and *Edit…* write `lab.protocol` (code,
   title, description, approved and expiry dates). Once an animal is
   assigned, a protocol's code never changes, so the page never edits it.
@@ -934,7 +943,7 @@ Every `POST` but `api/login` and `api/logout` names, in `X-CarasLab-Login`
 (percent-encoded), the login the page shows; when that is not the
 session's login it is answered `401` with `signed_out`, nothing done and the
 session left as it is (§8). The answers carry the database's own messages
-for refusals: `409` for `CLB01`, `CLB03` and `CLB10`, `422` for `CLB02` with its
+for refusals: `409` for `CLB01`, `CLB03`, `CLB10` and `CLB11`, `422` for `CLB02` with its
 `problems`. A statement that fails on a working connection (a statement or
 lock timeout, a deadlock) is `503` with its SQLSTATE as `code` and without
 `signed_out`: nothing was changed, and the request may be sent again. A lost
@@ -1083,7 +1092,9 @@ function takes (the entry's, then the note's), so no change of the note
 comes between them. The page keeps a change answered `409` in the outbox,
 refused, with `note_now` (`conflict`), until its author decides (§2).
 
-`api/colony` is the colony (§2.4): `pairs`, `litters` (each with `births`),
+`api/colony` is the colony (§2.4): `entered_in` (`lab.colony_entry`: `database`,
+or `master_log` during the transition, when every `POST` below but
+`api/colony/limit` is `409` with `code` `CLB11`, nothing written), `pairs`, `litters` (each with `births`),
 `protocols` (each with `is_expired`), `limits`, `usage`
 (`lab.protocol_usage`), `assignments` (`lab.protocol_assignment_history`,
 with the subject's `is_endpointed`), `species`, `people` and `projects`

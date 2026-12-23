@@ -1312,6 +1312,59 @@ class Run:
         finally:
             self.close(ctx)
 
+    def c_colony_master_log(self):
+        """While the colony is entered in the master log (lab.colony_entry) the
+        Colony tab says so and offers only the approved numbers; the link to
+        add a litter opens the tab and no dialog; a page read before that is
+        given the database's reason, writes nothing and then shows the
+        notice."""
+        ctx = self.context()
+        try:
+            tag = self.subjects["W"]
+            code, pair = "R-TRANS-" + tag, "FPT " + tag
+            self.sql("INSERT INTO lab.protocol (code) VALUES (%s)", (code,))
+            self.sql("INSERT INTO lab.breeder_pair (pair_code) VALUES (%s)", (pair,))
+            p = self.page(ctx, "colony-master-log")
+            self.sign_in(p, self.A)
+            p.keyboard.press("Alt+4")
+            body, dlg, notice = p.locator("#colony-body"), p.locator("#dialog"), p.locator("#colony-notice")
+            add = body.get_by_role("button", name="Add pair…")
+            expect(add).to_be_visible()
+            check(notice.count() == 0, "the notice is shown while the database has the colony")
+            add.click()                             # a page that does not know it yet
+            dlg.locator("input").nth(0).fill(pair + " new")
+            self.sql("UPDATE lab.colony_entry SET entered_in = 'master_log'")
+            dlg.locator("input").nth(0).press("Control+s")
+            expect(dlg.locator(".error")).to_contain_text("colony records are entered in the master log until cut-over: ")
+            expect(notice).to_have_text(re.compile("^Colony records are entered in the master log until cut-over; "
+                                                   "this page shows what was copied from it"))
+            check(self.sql("SELECT count(*) FROM lab.breeder_pair WHERE pair_code LIKE %s", (pair + "%",)) == [(1,)],
+                  "a pair was written during the transition")
+            dlg.get_by_role("button", name="Cancel").click()
+            expect(body.locator("tr").filter(has=p.get_by_text(pair, exact=True))).to_be_visible()
+            names = set(body.get_by_role("button").all_inner_texts())
+            check(names == {"Reload", "Approved numbers…"}, "the tab offers %r" % sorted(names))
+            p.evaluate("location.hash = '#colony/add-litter/' + encodeURIComponent(%s)" % json.dumps(pair))
+            self.wait_until(lambda: p.evaluate("location.hash") == "#colony", "the address still asks for the dialog", page=p)
+            with p.expect_response(lambda r: r.url.endswith("/api/colony")):
+                body.get_by_role("button", name="Reload").click()
+            expect(notice).to_be_visible()
+            check(not p.evaluate("document.getElementById('dialog').open"), "the litter dialog opened")
+            row = body.locator("tr").filter(has=p.get_by_text(code, exact=True))
+            row.get_by_role("button", name="Approved numbers…").click()
+            dlg.get_by_label("Approved number").fill("7")
+            dlg.get_by_role("button", name="Save").click()
+            self.wait_toast(p, "The approved number of")
+            check(self.sql("SELECT approved_n FROM lab.protocol_species_limit WHERE protocol_code = %s", (code,)) == [(7,)],
+                  "the approved number was not written")
+            self.sql("UPDATE lab.colony_entry SET entered_in = 'database'")
+            body.get_by_role("button", name="Reload").click()
+            expect(add).to_be_visible()
+            check(notice.count() == 0, "the notice is still shown after the cut-over")
+        finally:
+            self.sql("UPDATE lab.colony_entry SET entered_in = 'database'")
+            self.close(ctx)
+
     def c_litter(self):
         """A litter added from the dashboard's link (#colony/add-litter/<pair>):
         the pair's next number and the next litter id are suggested and can be
@@ -2878,6 +2931,7 @@ class Run:
         ("skipped_hour", "c_skipped_hour"),
         ("baseline_stale_409", "c_baseline_409"),
         ("colony", "c_colony"),
+        ("colony_master_log", "c_colony_master_log"),
         ("litter", "c_litter"),
         ("weight_colours", "c_weight_colours"),
         ("plot", "c_plot"),

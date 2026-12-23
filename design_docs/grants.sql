@@ -31,7 +31,9 @@
 -- owner's to edit, or a member's the owner grants it to:
 --     GRANT INSERT, UPDATE ON lab.scan_directory TO jdoe;
 --
--- A third group role marks one login and carries no privilege of its own:
+-- A third group role marks one login and carries no privilege of its own. While
+-- lab.colony_entry says 'master_log', the database takes the colony's facts from
+-- that login and from the owner only (lab.fn_require_colony_entry):
 --
 --   lab_log_sync  The login that mirrors the lab's master log into the
 --           database while the lab still keeps it (tools/sync_master_log.py,
@@ -138,6 +140,12 @@ REVOKE INSERT ON lab.event_type FROM lab_rw;
 -- front of every client that shows the picture.
 REVOKE INSERT ON lab.project_badge FROM lab_rw;
 
+-- And except lab.colony_entry, the switch that says where the colony's facts
+-- are entered during the transition from the master log
+-- (design_docs/master-log-sync.md). Its one row exists and only the owner
+-- changes it; no UPDATE on it is granted below.
+REVOKE INSERT ON lab.colony_entry FROM lab_rw;
+
 -- And except everything about the unattended search for new files
 -- (design_docs/nas-import.md). The scan logs decide what the search does
 -- next: a member who could write lab.scan_run could postpone a directory's
@@ -211,7 +219,8 @@ GRANT UPDATE (form_version, notes, retired_at) ON lab.subject_form TO lab_rw;
 -- above, used through lab.fn_assign_protocol and
 -- lab.fn_withdraw_protocol_assignment, whose policy triggers hold a raw
 -- INSERT to the same rules) and changes neither. No DELETE is granted on any
--- of them, as on nothing else.
+-- of them, as on nothing else. While lab.colony_entry says 'master_log' the
+-- triggers refuse all of this to a member, the approved numbers excepted.
 GRANT UPDATE ON lab.breeder_pair, lab.litter, lab.protocol, lab.protocol_species_limit
     TO lab_rw;
 

@@ -258,7 +258,8 @@ does next, so `grants.sql` withholds them from `lab_rw`.
 
 The login of the master log sync, `lab_master_log`, is made only while the
 transition lasts, and unlike these it needs a person row
-([master-log-sync.md](master-log-sync.md) §3.2).
+([master-log-sync.md](master-log-sync.md) §3.2). `lab_admin` then also tells the
+database that the colony is entered in the Sheet (§4.9), before members sign in.
 
 The list of directories the NAS search covers (`lab.scan_directory`) is
 the owner's to edit. To let a lab member manage it, grant it to that
@@ -1317,13 +1318,18 @@ the cut-over (§8), after which the task is removed. It needs, besides `psycopg`
 `pip install cryptography`, and HTTPS to `oauth2.googleapis.com` and
 `sheets.googleapis.com`.
 
+- **It writes only while the database says that the Sheet has the colony.** As
+  `lab_admin`, before the first sync and before members enter anything:
+  `UPDATE lab.colony_entry SET entered_in = 'master_log';`. Members' colony
+  entries are refused from then on, with the reason (§1 there). `database`, the
+  value of a fresh install, is set again as the last step of the cut-over.
 - It writes `master_log_sync.json` to the status folder. The status check and
   the dashboard do not expect that task by default: add it to both `--expect`
   lists (§3.4, §4.8) with the other tasks you run, and take it out at the
   cut-over.
 - **Exit codes**: 0 nothing needs a person; 1 something was refused, held or
-  reported, or the Sheet is not as it must be and nothing was written; 2 it
-  could not run.
+  reported, or the Sheet is not as it must be or `lab.colony_entry` says
+  `database` and nothing was written; 2 it could not run.
 - The snapshot and report folders hold people's names and the log's notes. They
   stay on this machine, readable by the service account and the administrators,
   as does the key file.
