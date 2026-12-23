@@ -20,6 +20,7 @@
     <span id="net" class="net" title="Whether the forms server answers">…</span>
     <span id="who" class="who"></span>
     <button type="button" id="btn-help" class="ghost" title="Keyboard shortcuts (Ctrl+?)">?</button>
+    <a id="help-top" class="ghost help-link help-top" data-help="forms.sign-in" target="_blank" rel="noopener noreferrer" title="Help on the lab's wiki for what is on this page (F1)" hidden>Help</a>
     <button type="button" id="btn-theme" class="ghost" title="Light / dark">◐</button>
     <button type="button" id="btn-logout" class="ghost" hidden>Sign out</button>
   </div>
@@ -38,12 +39,14 @@
       <label>Password <input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
       <button type="submit" class="primary">Sign in</button>
       <p id="login-error" class="error" hidden></p>
+      <p id="login-help" class="small" hidden><a id="login-help-link" class="help-link" data-help="forms.signed-out" target="_blank" rel="noopener noreferrer">Help with this message</a></p>
     </form>
   </section>
 
   <!-- Enter data -->
   <section id="view-enter" class="view" hidden>
     <div class="card subject-bar">
+      <a class="help-link card-help" data-help="forms.enter.subject" target="_blank" rel="noopener noreferrer" hidden>Help: choosing the subject</a>
       <label class="grow">Subject
         <input id="subject-search" placeholder="Type a subject id (Ctrl+K)" autocomplete="off" spellcheck="false">
       </label>
@@ -70,6 +73,7 @@
   <!-- Outbox -->
   <section id="view-outbox" class="view" hidden>
     <div class="card">
+      <a class="help-link card-help" data-help="forms.unsent.states" target="_blank" rel="noopener noreferrer" hidden>Help: what the states mean</a>
       <h2>Unsent entries</h2>
       <p class="muted">Entries are kept in this browser until the server confirms them, and sent again automatically when it can be reached. They are sent only while their author is signed in. One that the server could not store because of an error of its own is set aside: it stays here and is tried again later, and the ones after it are sent. A download is a copy to keep, not a way to send them. A file downloaded with <em>Download (JSON)</em> can be imported here, in this browser or another: what it holds is held until its author, signed in, has checked it and sends it.</p>
       <p id="storage-note" class="warn" hidden></p>

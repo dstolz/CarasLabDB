@@ -120,6 +120,19 @@ sql("SELECT lab.fn_tag('subject', %s, 'topic:forms_check')", (subject,))
 csv_root = tempfile.mkdtemp(prefix="forms-check-")
 
 
+# What api/session says to a browser with no session: where the page's help
+# links lead is in it, so the sign-in has them.
+signed_out = {"signed_in": False, "help_url": "https://github.com/dstolz/CarasLabDB/wiki"}
+
+# --help-url: an https address, a relative path or nothing; anything else is refused.
+for good in ("", "https://help.example/wiki", "https://help.example:8443/a/wiki/", "help", "/docs/wiki", "../wiki"):
+    check(server.help_url_problem(good) is None, "--help-url %r was refused" % good)
+for bad in ("http://help.example/wiki", "javascript:alert(1)", "file:///C:/wiki", "//help.example/wiki", "https://",
+            "https:wiki", "https:///wiki", "https://help.example/w?x=1", "https://help.example/w#a", " help", "a b",
+            'https://help.example/"', "https://h\\evil"):
+    check(server.help_url_problem(bad) is not None, "--help-url %r was accepted" % bad)
+
+
 def start(secure):
     app = server.App(csv_root, [], secure, 30.0, 12.0, TZ)
     httpd = server.make_server(app, "127.0.0.1", 0)
@@ -330,7 +343,7 @@ check(status == 200 and out["signed_in"] and out["idle_minutes"] == 30.0
       "api/session does not say how the session ends: %r %s" % (out, dict(hdrs)))
 anon = urllib.request.build_opener()
 status, out, hdrs = call("GET", "/api/session", client=anon)
-check(status == 200 and out == {"signed_in": False} and SLOGIN not in hdrs and SLEFT not in hdrs,
+check(status == 200 and out == signed_out and SLOGIN not in hdrs and SLEFT not in hdrs,
       "an answer without a session states one: %r %s" % (out, dict(hdrs)))
 status, out, hdrs = call("GET", "/api/forms", client=anon)
 check(status == 401 and SLOGIN not in hdrs, "a 401 without a session states one")
@@ -432,7 +445,7 @@ try:
     check(out["signed_in"] and out["expires_in"] >= 2, "a use did not restart the idle time: %r" % out)
     time.sleep(3.5)
     status, out, hdrs = short_call("GET", "/api/session")
-    check(out == {"signed_in": False} and SLOGIN not in hdrs,
+    check(out == signed_out and SLOGIN not in hdrs,
           "an idle session lives on, or is still stated: %r %s" % (out, dict(hdrs)))
     max_app = server.App(None, [], False, 30.0, 0.005)          # at most 18 s
     short_app.sessions = max_app.sessions
@@ -2408,7 +2421,7 @@ for off, on in (("ALTER ROLE %s NOLOGIN", "ALTER ROLE %s LOGIN"),
         try:
             status, out, hdrs = call(method, path, body, client=opener3, login=member2)
             if path == "/api/session":
-                check(status == 200 and out == {"signed_in": False}, "api/session after %s: %s %r" % (off, status, out))
+                check(status == 200 and out == signed_out, "api/session after %s: %s %r" % (off, status, out))
             else:
                 check(status == 401 and out.get("signed_out") and member2 in out["error"]
                       and "disabled it" in out["error"], "%s after %s: %s %r" % (path, off, status, out))

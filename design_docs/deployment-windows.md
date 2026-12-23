@@ -498,7 +498,9 @@ archiving (`pg_stat_archiver`, which `lab_dashboard` may read) and the NAS
 search. The Overview links the forms page (§3.6) as `forms/`, relative to
 the dashboard, which is where the proxy below serves it; give
 `--forms-url URL` if it is elsewhere (`--forms-url ""` leaves the link out),
-and `--link LABEL=URL` for another page.
+and `--link LABEL=URL` for another page. Its Help links go to the lab's wiki on
+GitHub; `--help-url URL` (`https://` or a relative path) names a copy of the
+pages, and `--help-url ""` leaves them out on a network without internet access.
 
 Register it (elevated; the account needs the "Log on as a batch job" right,
 §9):
@@ -626,7 +628,9 @@ no path), which the server checks every change request against.
 offset; without it, the zone the database gives the login that writes the
 file (its `ALTER DATABASE` or `ALTER ROLE` setting, else the server's
 `timezone` in `postgresql.conf`); giving it keeps the files' zone from
-depending on those settings. Register it as a task
+depending on those settings. The page's Help links go to the lab's wiki on
+GitHub; `--help-url URL` (`https://` or a relative path) names a copy, and
+`--help-url ""` leaves them out. Register it as a task
 exactly like the dashboard (§3.3), named "CarasLabDB forms", with the
 launcher above.
 

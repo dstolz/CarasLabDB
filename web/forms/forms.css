@@ -400,3 +400,12 @@ label.row { display: flex; font-weight: 500; margin: 0; }
 #colony-body label.row { margin: 0; }
 .pup-rows input, .pup-rows select { width: 100%; margin: 0; }
 .pup-rows select { min-width: 150px; }
+
+/* help links (forms.js, "help"): new tab, the lab's wiki */
+.help-link { color: var(--accent); font-size: 13px; font-weight: 400; white-space: nowrap; }
+.top .help-top { color: var(--top-text); text-decoration: none; border-radius: 8px; padding: 5px 10px; font-size: inherit; }
+.card-help { float: right; margin-left: 10px; }
+/* a dialog's link sits in its title row, and is last in the tab order */
+.dialog-help { position: absolute; top: 14px; right: 16px; }
+dialog h2 { padding-right: 56px; }
+.beside { margin: -6px 0 10px; }

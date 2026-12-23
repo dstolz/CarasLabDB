@@ -932,9 +932,38 @@ def mean_text(values, places):
 # --------------------------------------------------------------------------
 # The application: configuration, CSV bookkeeping, request handlers.
 # --------------------------------------------------------------------------
+# Where the page's Help links lead (forms.md §2): the lab's wiki, unless
+# --help-url names another copy of its pages; "" switches the links off. The
+# page adds "/<Page>#<heading>" to it.
+DEFAULT_HELP_URL = "https://github.com/dstolz/CarasLabDB/wiki"
+
+
+def help_url_problem(url):
+    """Why URL cannot be --help-url, or None: empty (no help links), an
+    https:// address or a relative path, without a query or a fragment."""
+    if not url:
+        return None
+    if any(c in url for c in '"<>\\?#') or any(not 32 < ord(c) < 127 for c in url):
+        return "not a plain URL without a query or a fragment"
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", url):
+        if not (url.lower().startswith("https://") and urlsplit(url).netloc):
+            return "only an https:// address or a relative path can be the help address"
+    elif url.startswith("//"):
+        return "an address that starts with // is not allowed; give https://"
+    return None
+
+
+def _help_url_arg(text):
+    problem = help_url_problem(text)
+    if problem:
+        raise argparse.ArgumentTypeError("%r: %s" % (text, problem))
+    return text
+
+
 class App:
     def __init__(self, csv_root, public_origins, secure_cookie, idle_minutes, max_hours,
-                 csv_time_zone=None, service_login=True):
+                 csv_time_zone=None, service_login=True, help_url=DEFAULT_HELP_URL):
+        self.help_url = help_url
         self.psycopg = _psycopg()
         self.csv_root = os.path.abspath(csv_root) if csv_root else None
         self.public_origins = set(public_origins or ())
@@ -1716,6 +1745,10 @@ def make_handler(app):
                             "this browser." % s.login, signed_out=True)
 
     def r_session(h, body, extra):
+        # (asked before anyone signs in, so the sign-in has its Help link too)
+        return dict(_session_state(h, extra), help_url=app.help_url)
+
+    def _session_state(h, extra):
         s = app.sessions.get(h._cookie())
         if s is None:
             return {"signed_in": False}
@@ -2832,6 +2865,10 @@ def main(argv=None):
                          "the database gives the login that writes the file when it "
                          "connects -- its ALTER DATABASE or ALTER ROLE setting, else the "
                          "server's timezone setting)")
+    ap.add_argument("--help-url", type=_help_url_arg, default=DEFAULT_HELP_URL, metavar="URL",
+                    help="where the page's Help links lead: a copy of the lab's wiki, as an "
+                         "https:// address or a relative path (default: the wiki on GitHub); "
+                         "an empty value leaves every help link out")
     ap.add_argument("--public-origin", action="append", default=[],
                     help="origin the page is opened from through the proxy, e.g. "
                          "https://labserver.example.edu (repeatable)")
@@ -2863,7 +2900,8 @@ def main(argv=None):
     if not args.no_csv and not args.csv_root:
         ap.error("--csv-root is required (or --no-csv)")
     app = App(None if args.no_csv else args.csv_root, args.public_origin,
-              not args.insecure_cookie, args.idle_minutes, args.max_hours, args.csv_time_zone)
+              not args.insecure_cookie, args.idle_minutes, args.max_hours, args.csv_time_zone,
+              help_url=args.help_url)
     if app.csv_root:
         os.makedirs(app.csv_root, exist_ok=True)
 

@@ -3,6 +3,10 @@
 The dashboard shows everything in the database and changes nothing, so you
 cannot break anything here. It is at the top address of the lab's server.
 
+**Help** beside the search box (`F1`) opens the page of this wiki for the tab
+or page shown, and many headings and every quick look have a Help link of their
+own.
+
 The data are read when the page opens. **↻ Refresh** (`r`) reads them again. The
 header says *Live database* and the time of the data. (A page that says
 *Synthetic sample data* is the demo: none of its animals are real.)
