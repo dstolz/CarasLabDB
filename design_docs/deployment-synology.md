@@ -439,6 +439,11 @@ as in §2.4). Running it from the NAS's own Task Scheduler works only if the
 DSM Python 3 has `psycopg` (check over SSH); the data is then read from the
 local volume path, which is what `--root` takes.
 
+**The master log sync**, during the transition only (`tools/sync_master_log.py`,
+see [master-log-sync.md](master-log-sync.md)), has the same needs and
+`cryptography`: run it daily on that machine, as the login `lab_master_log`,
+with HTTPS to Google. It needs no mount of the data.
+
 ---
 
 ## 6. Quick verification checklist

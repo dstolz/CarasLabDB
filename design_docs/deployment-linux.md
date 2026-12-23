@@ -57,7 +57,9 @@ substitute your actual path throughout. The logins it uses are those of
 [deployment-windows.md](deployment-windows.md) §0.1: a non-superuser owner
 `lab_admin`, the group roles `lab_rw` and `lab_ro` (never logins), one login
 per lab member, and the service logins `lab_dashboard`, `lab_mcp` (both in
-`lab_ro`), `lab_verifier` and `lab_scanner` (both in `lab_rw`).
+`lab_ro`), `lab_verifier` and `lab_scanner` (both in `lab_rw`); and, while the
+lab still keeps its master log in the Google Sheet, `lab_master_log` (in
+`lab_log_sync`).
 
 ---
 
@@ -559,6 +561,12 @@ is only a warning. `scan` and `apply`, which resolve what `run` holds for a
 person, are run by hand, not from cron ([nas-import.md](nas-import.md)
 §10.3). [deployment-windows.md](deployment-windows.md) §4.4 describes the
 exit codes, the status files and the first run.
+
+**The master log sync**, during the transition only: `tools/sync_master_log.py
+sync`, daily, as `lab_master_log`, copies the colony from the lab's Google Sheet
+into the database. The login, the service account, the cron line, `--expect
+master_log_sync` and the cut-over are in [master-log-sync.md](master-log-sync.md)
+(it needs `pip install "psycopg[binary]" cryptography`).
 
 **Schema upgrades** (from launch on) follow [deployment-windows.md](deployment-windows.md) §6:
 back up, stop the clients, apply the migration as `lab_admin` with

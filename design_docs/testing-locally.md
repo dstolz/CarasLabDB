@@ -826,6 +826,9 @@ Run top to bottom against `lab_test` before you deploy to a server:
       prints OK and the forms page passes the rest of its checklist (§4.1).
 - [ ] `check_nas_import_parsing.py` and `check_import_nas_files.py` print OK
       (§1.5).
+- [ ] `check_master_log_sync.py` prints OK, on a new database of its own with the
+      schema and the grants, as a superuser (it needs `pip install cryptography`
+      too; `design_docs/master-log-sync.md` §10).
 
 ---
 

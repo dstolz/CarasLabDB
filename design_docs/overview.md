@@ -48,7 +48,7 @@ reading an analysis event rather than reverse-engineering a folder.
 | Live dashboard (`web/live/`) | The same UI backed by the real database through a small `/api/data` server |
 | Forms (`web/forms/`) | A browser page for building data-entry templates and entering one session of one subject on them, under each member's own login, with a CSV file per subject per project kept up to date ([forms.md](forms.md)) |
 | MCP server (`mcp-server/`) | Read-only Model Context Protocol server giving an LLM agent typed `get*` query tools over the schema, including tag and variable lookups |
-| Tools (`tools/`) | Backup and restore of the database and its roles (`backup_lab.py`, `restore_lab.py`), the scheduled check of the NAS files against their checksums (`verify_artifacts.py`), and the scheduled search of listed NAS directories that registers the files it has not seen (`import_nas_files.py`, [NAS import](nas-import.md)) |
+| Tools (`tools/`) | Backup and restore of the database and its roles (`backup_lab.py`, `restore_lab.py`), the scheduled check of the NAS files against their checksums (`verify_artifacts.py`), and the scheduled search of listed NAS directories that registers the files it has not seen (`import_nas_files.py`, [NAS import](nas-import.md)). For the transition only: the one-way sync of the lab's master log, a Google Sheet, into the colony's tables (`sync_master_log.py`, [the master log](master-log-sync.md)) |
 
 MATLAB target: R2024b or newer, with the Database Toolbox. The class connects
 through the toolbox's **native `postgresql()`** interface, so no ODBC DSN and no
