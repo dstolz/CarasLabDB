@@ -30,13 +30,17 @@ import json
 import os
 import re
 import shutil
+import socket
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -46,8 +50,9 @@ sys.path.insert(0, TOOLS)
 
 import psycopg  # noqa: E402
 from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric import padding, rsa  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa  # noqa: E402
 from master_log import database as database_module  # noqa: E402
+from master_log import google as google_module  # noqa: E402
 from master_log import log as log_module  # noqa: E402
 from master_log import snapshot as snapshot_module  # noqa: E402
 from master_log.engine import event_id  # noqa: E402
@@ -288,6 +293,51 @@ class Book:
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
+# What Google answers, as the real service was seen to (a made-up account and id,
+# no credentials) or, where only a real account can get the answer, as Google's
+# error format has it (marked "documented").
+def token_error(error, said):
+    return {"error": error, "error_description": said}
+
+
+def api_error(code, status, message, reason=None):
+    error = {"code": code, "message": message, "status": status}
+    if reason:
+        error["details"] = [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                             "reason": reason, "domain": "googleapis.com",
+                             "metadata": {"service": "sheets.googleapis.com"}}]
+    return {"error": error}
+
+
+TIMEFRAME = ("Invalid JWT: Token must be a short-lived token (60 minutes) and in a reasonable "
+             "timeframe. Check your iat and exp values in the JWT claim.")           # documented
+TOKEN_ANSWERS = {   # mode -> (status, body)
+    "account-unknown": (400, token_error("invalid_grant", "Invalid grant: account not found")),
+    "bad-signature": (400, token_error("invalid_grant", "Invalid JWT Signature.")),  # documented
+    "clock": (400, token_error("invalid_grant", TIMEFRAME)),                         # documented
+    "clock-unsaid": (400, token_error("invalid_grant", "Invalid JWT")),
+    "other-grant": (400, token_error("invalid_scope", "Invalid OAuth scope")),
+    "token-shape": (200, {"expires_in": 3599, "token_type": "Bearer"}),
+}
+GET_ANSWERS = {
+    "401": (401, api_error(401, "UNAUTHENTICATED", "Request had invalid authentication "
+                           "credentials. Expected OAuth 2 access token.")),
+    "not-shared": (403, api_error(403, "PERMISSION_DENIED",
+                                  "The caller does not have permission")),           # documented
+    "api-disabled": (403, api_error(403, "PERMISSION_DENIED",                        # documented
+                                    "Google Sheets API has not been used in project 000000000000 "
+                                    "before or it is disabled.", "SERVICE_DISABLED")),
+    "denied-other": (403, api_error(403, "PERMISSION_DENIED", "Permission denied on the service.",
+                                    "ACCESS_DENIED")),
+    "404": (404, api_error(404, "NOT_FOUND", "Requested entity was not found.")),    # documented
+    "400": (400, api_error(400, "INVALID_ARGUMENT", "Unable to parse range: 'Electrodes'")),
+    "429": (429, api_error(429, "RESOURCE_EXHAUSTED", "Quota exceeded.",             # documented
+                           "RATE_LIMIT_EXCEEDED")),
+    "503": (503, api_error(503, "UNAVAILABLE", "The service is currently unavailable.")),
+}
+OFF = 3600          # seconds the stand-in's Date is away in the modes of a wrong clock
+
+
 class Google(http.server.BaseHTTPRequestHandler):
     """The token endpoint and spreadsheets.get, as far as the tool uses them."""
     protocol_version = "HTTP/1.1"
@@ -300,17 +350,25 @@ class Google(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def answer(self, code, body, claimed=None):
+    def date_time_string(self, timestamp=None):
+        if Google.mode.startswith("clock"):
+            timestamp = time.time() + OFF
+        return super().date_time_string(timestamp)
+
+    def answer(self, code, body, claimed=None, headers=(),
+               kind="application/json; charset=UTF-8"):
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body) if claimed is None else claimed))
+        for name, value in headers:
+            self.send_header(name, value)
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
         self.close_connection = True
 
-    def refuse(self, code, message):
-        self.answer(code, json.dumps({"error": {"code": code, "message": message}}).encode())
+    def say(self, code, doc, headers=()):
+        self.answer(code, json.dumps(doc).encode(), headers=headers)
 
     def do_POST(self):
         sent = self.rfile.read(int(self.headers["Content-Length"]))
@@ -339,29 +397,34 @@ class Google(http.server.BaseHTTPRequestHandler):
                     Google.problems.append("the token request's %s: %s %s" % (what, head, claims))
         except Exception as exc:
             Google.problems.append("the token request cannot be verified: %r" % exc)
-        if Google.mode == "no-token":
-            self.answer(401, b'{"error": "invalid_grant", "error_description": "Invalid JWT"}')
+        if Google.mode in TOKEN_ANSWERS:
+            self.say(*TOKEN_ANSWERS[Google.mode])
+        elif Google.mode == "token-html":
+            self.answer(200, b"<html>Sign in to the network</html>", kind="text/html")
         else:
-            self.answer(200, json.dumps({"access_token": self.token, "expires_in": 3599}).encode())
+            self.say(200, {"access_token": self.token, "expires_in": 3599,
+                           "token_type": "Bearer"})
 
     def do_GET(self):
         parts = urllib.parse.urlsplit(self.path)
         Google.requests.append(("GET", parts.path, urllib.parse.parse_qsl(parts.query)))
         if self.headers.get("Authorization") != "Bearer " + self.token:
             Google.problems.append("a GET without the token")
-        if Google.mode == "403":
-            self.refuse(403, "The caller %s does not have permission on %s" % (ACCOUNT, SHEET_ID))
-        elif Google.mode == "404":
-            self.refuse(404, "Requested entity was not found.")
-        elif Google.mode == "400":
-            self.refuse(400, "Unable to parse range: 'Electrodes'")
+        if Google.mode in GET_ANSWERS:
+            self.say(*GET_ANSWERS[Google.mode])
+        elif Google.mode in ("once-503", "once-429"):
+            code, doc = GET_ANSWERS[Google.mode[5:]]
+            Google.mode = "ok"
+            self.say(code, doc, headers=[("Retry-After", "7")] if code == 429 else [])
         elif Google.mode == "cut":                  # the connection ends before the answer does
             self.answer(200, self.body[:len(self.body) // 2], claimed=len(self.body))
         elif Google.mode == "cut-json":             # a whole answer of half a document
             self.answer(200, self.body[:len(self.body) // 2])
-        elif Google.mode == "once-503":
-            Google.mode = "ok"
-            self.refuse(503, "The service is currently unavailable.")
+        elif Google.mode == "proxy-403":
+            self.answer(403, b"<html>Blocked by the network's filter</html>", kind="text/html")
+        elif Google.mode == "slow":
+            time.sleep(3)
+            self.answer(200, self.body)
         elif Google.mode == "redirect":
             self.send_response(302)
             self.send_header("Location", "http://127.0.0.1:9/elsewhere")
@@ -372,13 +435,14 @@ class Google(http.server.BaseHTTPRequestHandler):
 
     def do_PUT(self):
         Google.requests.append((self.command, self.path, []))
-        self.refuse(405, "no")
+        self.say(405, api_error(405, "UNIMPLEMENTED", "no"))
 
     do_DELETE = do_PATCH = do_HEAD = do_PUT
 
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Google)
 server.daemon_threads = True
+server.handle_error = lambda *_args: None     # a client that gave up waiting
 threading.Thread(target=server.serve_forever, daemon=True).start()
 BASE = "http://127.0.0.1:%d" % server.server_address[1]
 KEY_FILE = os.path.join(TMP, "key.json")
@@ -416,7 +480,7 @@ class Ran:
 RUNS = 0
 
 
-def tool(command, *args, login=SYNC, env=None, patch=None, reports=None):
+def tool(command, *args, login=SYNC, env=None, patch=None, reports=None, may_say=()):
     """Run the tool as LOGIN; PATCH is Python run before its main()."""
     global RUNS
     RUNS += 1
@@ -440,7 +504,7 @@ def tool(command, *args, login=SYNC, env=None, patch=None, reports=None):
     out = proc.stdout + proc.stderr
     check("Traceback" not in out, "%s ended with a traceback:\n%s" % (argv, out))
     for secret in (SHEET_ID, ACCOUNT, Google.token, "PRIVATE KEY"):
-        check(secret not in out, "%s says %s:\n%s" % (command, secret, out))
+        check(secret in may_say or secret not in out, "%s says %s:\n%s" % (command, secret, out))
     return Ran(proc.returncode, out, reports)
 
 
@@ -546,9 +610,8 @@ def reading_google(book):
 
     states = folder("status")
     log_file = os.path.join(TMP, "sync.log")
-    for mode, said in (("no-token", "HTTP 401"), ("403", "HTTP 403"), ("404", "HTTP 404"),
-                       ("400", "was a tab renamed"), ("cut", "in part only"),
-                       ("cut-json", "not complete JSON"), ("redirect", "HTTP 302")):
+    for mode, said in (("cut", "in part only"), ("cut-json", "not complete JSON"),
+                       ("redirect", "HTTP 302")):
         Google.mode = mode
         ran = tool("sync", *live, "--status-dir", states, "--log-file", log_file, patch=fast)
         check(ran.code == 2 and said in ran.out and not ran.rows,
@@ -573,7 +636,7 @@ def reading_google(book):
           "other requests were made: %s" % Google.requests)
     said = open(log_file, encoding="utf-8").read() + open(
         os.path.join(states, "master_log_sync.json"), encoding="utf-8").read()
-    check(SHEET_ID not in said and ACCOUNT not in said and said.count("\n") > 5,
+    check(SHEET_ID not in said and ACCOUNT not in said and said.count("\n") > 3,
           "the log or the status file names the Sheet: " + said)
     return live
 
@@ -718,6 +781,221 @@ def read_again(book):
     check(ran.of("changed", "animal", "SUBJ-ID-14", "Notes") and len(os.listdir(shots)) == 1
           and q1("SELECT notes FROM lab.subject WHERE subject_id = 'SUBJ-ID-14'")
           == "as read first", "the first answer, read again: %s" % ran.text)
+
+
+def key_file(name, **change):
+    """A copy of the key file with members changed (None: taken out), or TEXT as it is."""
+    path = os.path.join(TMP, name)
+    with open(KEY_FILE, encoding="utf-8") as src:
+        doc = json.load(src)
+    text = change.pop("text", None)
+    for member, value in change.items():
+        doc.pop(member, None) if value is None else doc.__setitem__(member, value)
+    with open(path, "w", encoding="utf-8") as out:
+        out.write(json.dumps(doc) if text is None else text)
+    return path
+
+
+def first_connection(book):
+    """Each failure a first run can meet: one sentence, what is wrong and what to do, told
+    apart by what is answered. Exit 2, nothing kept, nothing secret said."""
+    Google.body = book.response()
+    empty = contents(True)
+    shots = folder("first")
+    log_file = os.path.join(TMP, "first.log")
+    said_all = {}
+
+    def live(key=KEY_FILE):
+        return ("--credentials", key, "--spreadsheet-id", SHEET_ID, "--snapshot-dir", shots,
+                "--log-file", log_file)
+
+    def fails(what, said, args=None, **more):
+        ran = tool("check", *(args or live()), **more)
+        lines = [line for line in ran.out.splitlines() if ": ERROR: " in line]
+        check(ran.code == 2 and len(lines) == 1 and said in lines[0] and not ran.rows,
+              "%s: exit %d, %s" % (what, ran.code, ran.out))
+        said_all[what] = lines[0]
+        return ran
+
+    fast = "google.RETRY_AFTER = (0, 0)\ngoogle.time.sleep = lambda s: None"
+    for mode, said in (
+            ("account-unknown", "does not know the service account of the key file"),
+            ("bad-signature", "refuses the key file's signature: that key was deleted"),
+            ("clock", "the clock of this computer is off by 60 minutes, so Google refuses"),
+            ("clock-unsaid", "the clock of this computer is off by 60 minutes"),
+            ("other-grant", "(invalid_scope, Invalid OAuth scope) (HTTP 400)"),
+            ("token-shape", "without the member access_token"),
+            ("token-html", "without the member access_token"),
+            ("401", "did not accept the token it had just given"),
+            ("not-shared", "the Sheet is not shared with the service account: in the Sheet, Share, "
+                           "add the account's address (client_email in the key file) as Viewer"),
+            ("api-disabled", "the Google Sheets API is not enabled in the service account's "
+                             "project: enable it"),
+            ("denied-other", "(PERMISSION_DENIED, ACCESS_DENIED, Permission denied on the "
+                             "service.) (HTTP 403)"),
+            ("404", "there is no spreadsheet of that id"),
+            ("400", "the spreadsheet has no tab 'Electrodes': it was renamed or removed"),
+            ("429", "Google's limit of requests was reached"),
+            ("503", "Google's service failed and went on failing"),
+            ("proxy-403", "does not answer as Google does, such as a proxy or a firewall")):
+        Google.mode = mode
+        del Google.requests[:]
+        fails(mode, said, patch=fast)
+        check(len([r for r in Google.requests if r[0] == "GET"]) == (
+            0 if mode in TOKEN_ANSWERS or mode == "token-html" else
+            3 if mode in ("429", "503") else 1), "%s: %s" % (mode, Google.requests))
+    check(len({line.split(": ERROR: ")[1] for line in said_all.values()}) >= len(said_all) - 2,
+          "failures that are not told apart: %s" % said_all)
+    # The clock is named only when the answer's Date says so or the answer does.
+    Google.mode = "account-unknown"
+    check("clock" not in fails("no clock", "does not know").out, "a clock guessed")
+
+    # The account's address: to a terminal, never to the log or a file the output goes to.
+    Google.mode = "not-shared"
+    ran = fails("a terminal", "as Viewer (HTTP 403); the address is " + ACCOUNT,
+                patch="import sys\nsys.stderr.isatty = lambda: True", may_say=(ACCOUNT,))
+    check(ACCOUNT in ran.out and ACCOUNT not in open(log_file, encoding="utf-8").read(),
+          "the address in the log")
+
+    # Retry-After is waited for, never longer than the tool's own limit.
+    Google.mode = "once-429"
+    ran = tool("check", *live(), patch="google.time.sleep = lambda s: print('waited', s)")
+    check(ran.code == 1 and "waited 7\n" in ran.out, "Retry-After: %s" % ran.out)
+    Google.mode = "once-503"
+    ran = tool("check", *live(), patch="google.time.sleep = lambda s: print('waited', s)")
+    check(ran.code == 1 and "waited 2\n" in ran.out, "without Retry-After: %s" % ran.out)
+    for name in os.listdir(shots):
+        os.remove(os.path.join(shots, name))
+
+    # No answer at all.
+    Google.mode = "slow"
+    fails("timeout", "did not answer in 1 seconds: check the network",
+          patch=fast + "\ngoogle.TIMEOUT = 1")
+    Google.mode = "ok"
+    fails("nothing listens", "127.0.0.1 cannot be reached",
+          patch=fast, env={"CARASLABDB_TEST_GOOGLE_TOKEN_URL": "http://127.0.0.1:9/token"})
+    check(not os.listdir(shots), "a failed read left a snapshot")
+
+    # The key file, before anything is sent.
+    del Google.requests[:]
+    ec_key = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption()).decode("ascii")
+    for what, path, said in (
+            ("no file", os.path.join(TMP, "none.json"), "the key file cannot be read"),
+            ("not JSON", key_file("k1", text="{"), "the key file is not JSON"),
+            ("a user's", key_file("k2", type="authorized_user"), "but of type authorized_user"),
+            ("an OAuth client", key_file("k3", text='{"installed": {}}'),
+             "but of type OAuth client"),
+            ("no type", key_file("k4", type=None), "it has no type service_account"),
+            ("no private key", key_file("k5", private_key=None), "it has no private_key"),
+            ("no address", key_file("k6", client_email=""), "it has no client_email"),
+            ("a torn key", key_file("k7", private_key="-----BEGIN"), "private key in the key file "
+                                                                     "cannot be read"),
+            ("not RSA", key_file("k8", private_key=ec_key), "is not an RSA key")):
+        fails(what, said, live(path))
+    check(not Google.requests, "a bad key file was used: %s" % Google.requests)
+
+    # An answer of another shape names the member.
+    good = json.loads(book.response())
+    for what, change, said in (
+            ("no sheets", lambda d: d.pop("sheets"), "there is no member sheets"),
+            ("no title", lambda d: d["properties"].pop("title"),
+             "there is no member properties.title"),
+            ("sheets no list", lambda d: d.update(sheets={}), "the member sheets is not a list"),
+            ("a tab without a title", lambda d: d["sheets"][2]["properties"].pop("title"),
+             "there is no member sheets[2].properties.title"),
+            ("a text that is none", lambda d: d["sheets"][0]["data"][0]["rowData"][1]["values"][0]
+             .update(formattedValue=True), "formattedValue of A2 of tab Master Animal Log is no text"),
+            ("a value of two", lambda d: d["sheets"][0]["data"][0]["rowData"][1]["values"][0]
+             .update(effectiveValue={"a": 1, "b": 2}), "a value of A2 of tab")):
+        doc = copy.deepcopy(good)
+        change(doc)
+        Google.body = json.dumps(doc).encode()
+        fails(what, said)
+    for name in os.listdir(shots):
+        os.remove(os.path.join(shots, name))
+    Google.body = book.response()
+
+    # What no stand-in connection can show: the kinds of network error.
+    real = google_module.urllib.request.getproxies
+    google_module.urllib.request.getproxies = lambda: {"https": "http://user:secret@proxy:1"}
+    try:
+        for error, said in (
+                (socket.gaierror(-2, "Name or service not known"), "cannot be resolved"),
+                (ssl.SSLCertVerificationError(1, "bad certificate"), "is not trusted"),
+                (ssl.SSLError(1, "wrong version number"), "the TLS connection to"),
+                (OSError("Tunnel connection failed: 407 Proxy Authentication Required"),
+                 "the proxy did not let the connection"),
+                (TimeoutError("timed out"), "did not answer through the proxy"),
+                (ConnectionRefusedError(111, "Connection refused"), "cannot be reached through")):
+            if isinstance(error, ssl.SSLCertVerificationError):
+                error.verify_message = "unable to get local issuer certificate"
+            text = google_module._network("token", google_module.TOKEN_URL,
+                                          urllib.error.URLError(error))
+            check(said in text and "secret" not in text and "oauth2.googleapis.com" in text,
+                  "%r: %s" % (error, text))
+    finally:
+        google_module.urllib.request.getproxies = real
+    Google.mode = "ok"
+    said = open(log_file, encoding="utf-8").read()
+    check(SHEET_ID not in said and ACCOUNT not in said and Google.token not in said,
+          "the log says a secret")
+    unwritten(empty, "a first connection that failed")
+    check(not Google.problems, "Google saw: %s" % Google.problems)
+
+
+# The members of the spreadsheets.get answer the tool relies on, with their
+# types, as the Sheets API v4 publishes them (its discovery document, read
+# 2026-12-23): a name of this table is a member's own schema, [name] a list.
+MEMBERS = {
+    "Spreadsheet": {"properties": "SpreadsheetProperties", "sheets": ["Sheet"]},
+    "SpreadsheetProperties": {"title": str},
+    "Sheet": {"properties": "SheetProperties", "data": ["GridData"]},
+    "SheetProperties": {"title": str},
+    "GridData": {"startRow": int, "startColumn": int, "rowData": ["RowData"]},
+    "RowData": {"values": ["CellData"]},
+    "CellData": {"userEnteredValue": "ExtendedValue", "effectiveValue": "ExtendedValue",
+                 "formattedValue": str},
+    "ExtendedValue": {"numberValue": (int, float), "stringValue": str, "boolValue": bool,
+                      "formulaValue": str, "errorValue": "ErrorValue"},
+    "ErrorValue": {"type": str, "message": str},
+}
+
+
+def published(value, kind, where):
+    """VALUE is what the API publishes as KIND, as far as the tool relies on it."""
+    if isinstance(kind, list):
+        check(isinstance(value, list), "%s is no list" % where)
+        for i, item in enumerate(value):
+            published(item, kind[0], "%s[%d]" % (where, i))
+    elif isinstance(kind, str):
+        check(isinstance(value, dict) and set(value) <= set(MEMBERS[kind]),
+              "%s is no %s: %s" % (where, kind, value))
+        for name, member in value.items():
+            published(member, MEMBERS[kind][name], where + "." + name)
+    else:
+        check(isinstance(value, kind), "%s is %r" % (where, value))
+
+
+def as_published(book):
+    """The stand-in's log and the query the tool sends are of the published shape."""
+    published(json.loads(book.response()), "Spreadsheet", "answer")
+    # the field mask names published members only
+    mask, at, path = google_module.FIELDS, ["Spreadsheet"], []
+    for word, sep in re.findall(r"([A-Za-z.]*)([(),]|$)", mask):
+        if word:
+            kind = at[-1]
+            for name in word.split("."):
+                kind = kind[0] if isinstance(kind, list) else kind
+                check(isinstance(kind, str) and name in MEMBERS[kind],
+                      "the field mask names %s, which is not published" % name)
+                kind = MEMBERS[kind][name]
+        if sep == "(":
+            at.append(kind[0] if isinstance(kind, list) else kind)
+        elif sep == ")":
+            at.pop()
+    check(at == ["Spreadsheet"], "the field mask was not read whole")
 
 
 def preconditions(book):
@@ -1630,6 +1908,8 @@ try:
     the_book = Book()
     the_switch(the_book)
     live_args = reading_google(the_book)
+    as_published(the_book)
+    first_connection(the_book)
     kept_snapshots(the_book)
     preconditions(the_book)
     logins(the_book)

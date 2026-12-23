@@ -60,7 +60,10 @@ Where the log comes from
 
 The Sheet is read once per run, all tabs in one request, with the scope
 spreadsheets.readonly. Neither the key, the account nor the spreadsheet's id
-is written to a log, a report, a snapshot or a status file.
+is written to a log, a report, a snapshot or a status file. When the Sheet is
+not shared with the account, its address is added to the message on a
+terminal only. What a first run can meet, and what each message means:
+design_docs/master-log-sync.md, First connection.
 
 Other options
 -------------
@@ -214,7 +217,7 @@ def get_snapshot(args):
             said_of_snapshots(args, problem)
         return snapshot
     except (google.GoogleError, snapshot_module.SnapshotError) as exc:
-        raise Usage(str(exc)) from None
+        raise Usage(str(exc)) from exc
 
 
 def read_log(snapshot):
@@ -493,7 +496,12 @@ def _main(run, argv):
     except (Usage, Stopped) as failure:
         text = redact(str(failure))
         run.summary = text
-        print("%s: ERROR: %s" % (PROG, text), file=sys.stderr)
+        # The account's address is what a person shares the Sheet with: said to a
+        # terminal only. Output a task sends to a file keeps to the rule of the logs.
+        account = getattr(failure.__cause__, "account", None)
+        shown = "%s; the address is %s" % (text, account) if account and sys.stderr.isatty() \
+            else text
+        print("%s: ERROR: %s" % (PROG, shown), file=sys.stderr)
         try:
             report.log_line(args.log_file, "ERROR %s" % text)
         except OSError:

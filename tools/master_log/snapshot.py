@@ -207,6 +207,16 @@ def _value(given):
     return kind, value               # a number is its text: see load()
 
 
+def _member(holder, name, kind, where):
+    """holder[NAME], of type KIND; ValueError naming the member at WHERE."""
+    if not isinstance(holder, dict) or name not in holder:
+        raise ValueError("there is no member %s%s" % (where, name))
+    if not isinstance(holder[name], kind):
+        raise ValueError("the member %s%s is not %s" % (
+            where, name, {str: "a text", list: "a list", dict: "an object"}[kind]))
+    return holder[name]
+
+
 def load(path):
     """The Snapshot in the file at PATH."""
     try:
@@ -222,17 +232,16 @@ def load(path):
     if not isinstance(doc, dict) or doc.get("format") != FORMAT:
         raise SnapshotError("%s is not a snapshot (%s)" % (path, FORMAT))
     try:
-        read_at = datetime.datetime.fromisoformat(doc["read_at"])
+        read_at = datetime.datetime.fromisoformat(_member(doc, "read_at", str, ""))
         if read_at.tzinfo is None:
             raise ValueError("read_at has no zone")
-        response = doc["response"]
-        title = response["properties"]["title"]
-        if not isinstance(title, str):
-            raise ValueError("no title")
+        response = _member(doc, "response", dict, "")
+        title = _member(_member(response, "properties", dict, ""), "title", str, "properties.")
         tabs = {}
-        for sheet in response["sheets"]:
-            name = sheet["properties"]["title"]
-            grids = sheet.get("data", [])
+        for s, sheet in enumerate(_member(response, "sheets", list, "")):
+            at = "sheets[%d]." % s
+            name = _member(_member(sheet, "properties", dict, at), "title", str, at + "properties.")
+            grids = _member(sheet, "data", list, at) if "data" in sheet else []
             if name in tabs or len(grids) != 1 or grids[0].get("startRow") not in (None, "0") \
                     or grids[0].get("startColumn") not in (None, "0"):
                 raise ValueError("tab %s is not one whole grid" % name)
@@ -240,13 +249,20 @@ def load(path):
             for r, row in enumerate(grids[0].get("rowData", []), 1):
                 cells = []
                 for c, raw in enumerate(row.get("values", [])):
-                    kind, stored = _value(raw.get("effectiveValue"))
-                    entered, _typed = _value(raw.get("userEnteredValue"))
-                    cells.append(Cell(raw.get("formattedValue"), kind, stored, entered,
-                                      "%s%d" % (column_name(c), r)))
+                    ref = "%s%d" % (column_name(c), r)
+                    shown = raw.get("formattedValue")
+                    if shown is not None and not isinstance(shown, str):
+                        raise ValueError("formattedValue of %s of tab %s is no text" % (ref, name))
+                    try:
+                        kind, stored = _value(raw.get("effectiveValue"))
+                        entered, _typed = _value(raw.get("userEnteredValue"))
+                    except (ValueError, TypeError, AttributeError):
+                        raise ValueError("a value of %s of tab %s is no ExtendedValue"
+                                         % (ref, name)) from None
+                    cells.append(Cell(shown, kind, stored, entered, ref))
                 rows.append(cells)
             tabs[name] = rows
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
-        raise SnapshotError("%s does not have the shape of the Sheets API's answer (%s)"
+        raise SnapshotError("%s does not have the shape of the Sheets API's answer: %s"
                             % (path, exc)) from None
     return Snapshot(title, read_at, hashlib.sha256(data).hexdigest(), path, tabs)
