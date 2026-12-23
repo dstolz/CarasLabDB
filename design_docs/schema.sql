@@ -160,6 +160,55 @@ CREATE TABLE lab.probe (
     description  text
 );
 
+-- The viruses and the experimental rigs the lab uses, by name: vocabularies, as
+-- lab.probe is one, holding each name as it is written (a tag would take no
+-- space, capital, '#' or bracket). Nothing refers to them: lab.session.rig and
+-- the other rig columns are free text, so a rig named there need not be listed,
+-- and no detail table names a virus. A name is retired (is_active), never
+-- deleted. It follows the name rules below (above CREATE TABLE
+-- lab.storage_root) and, like lab.storage_root's, is unique whatever the case
+-- of A-Z. It reaches no CSV cell, so lab.fn_formula_problem does not apply.
+CREATE TABLE lab.virus (
+    virus_id      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    name          text NOT NULL,
+    notes         text,
+    is_active     boolean NOT NULL DEFAULT true,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    created_by    uuid REFERENCES lab.person(person_id),
+    -- Stamped and never changed, as lab.subject.created_login.
+    created_login text,
+    CONSTRAINT virus_name_ck CHECK (
+            name <> ''
+        AND name !~ '[\x01-\x1f\x7f-\x9f]'
+        AND name !~ '^[ \xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]'
+        AND name !~ '[ \xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]$'),
+    CONSTRAINT virus_time_range_ck CHECK (
+        lab.fn_time_in_range(created_at))
+);
+CREATE UNIQUE INDEX uq_virus_name_nocase
+    ON lab.virus (translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                           'abcdefghijklmnopqrstuvwxyz'));
+
+CREATE TABLE lab.rig (
+    rig_id        uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    name          text NOT NULL,
+    notes         text,
+    is_active     boolean NOT NULL DEFAULT true,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    created_by    uuid REFERENCES lab.person(person_id),
+    created_login text,
+    CONSTRAINT rig_name_ck CHECK (
+            name <> ''
+        AND name !~ '[\x01-\x1f\x7f-\x9f]'
+        AND name !~ '^[ \xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]'
+        AND name !~ '[ \xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]$'),
+    CONSTRAINT rig_time_range_ck CHECK (
+        lab.fn_time_in_range(created_at))
+);
+CREATE UNIQUE INDEX uq_rig_name_nocase
+    ON lab.rig (translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                          'abcdefghijklmnopqrstuvwxyz'));
+
 CREATE TABLE lab.pipeline (
     pipeline_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name        text NOT NULL UNIQUE,
@@ -2925,7 +2974,7 @@ CREATE TRIGGER trg_artifact_matches_event
 --
 -- Tables that are not person-attributed logs are stamped here too:
 -- lab.subject, lab.session, lab.scan_directory, lab.project, lab.breeder_pair,
--- lab.litter and lab.protocol, mutable tables whose INSERT
+-- lab.litter, lab.protocol, lab.virus and lab.rig, mutable tables whose INSERT
 -- lab.row_history does not record (created_login, and created_by defaulted as
 -- above); lab.event_input, whose edges can be added to an event long after it
 -- was recorded (recorded_login, and recorded_at from the database's clock;
@@ -2964,7 +3013,7 @@ BEGIN
         NEW.recorded_login := session_user;
         NEW.recorded_at := now();
     ELSIF TG_TABLE_NAME IN ('subject', 'session', 'scan_directory', 'project',
-                            'breeder_pair', 'litter', 'protocol') THEN
+                            'breeder_pair', 'litter', 'protocol', 'virus', 'rig') THEN
         NEW.created_login := session_user;
         NEW.created_by := coalesce(NEW.created_by, lab.fn_current_person());
     ELSIF TG_TABLE_NAME = 'scan_run' THEN
@@ -3050,6 +3099,14 @@ CREATE TRIGGER trg_protocol_stamp_login
     BEFORE INSERT ON lab.protocol
     FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
 
+CREATE TRIGGER trg_virus_stamp_login
+    BEFORE INSERT ON lab.virus
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
+CREATE TRIGGER trg_rig_stamp_login
+    BEFORE INSERT ON lab.rig
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
 CREATE TRIGGER trg_scan_run_stamp_login
     BEFORE INSERT ON lab.scan_run
     FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
@@ -3098,6 +3155,14 @@ CREATE TRIGGER trg_litter_created_login_guard
 
 CREATE TRIGGER trg_protocol_created_login_guard
     BEFORE UPDATE OF created_login ON lab.protocol
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_created_login_guard();
+
+CREATE TRIGGER trg_virus_created_login_guard
+    BEFORE UPDATE OF created_login ON lab.virus
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_created_login_guard();
+
+CREATE TRIGGER trg_rig_created_login_guard
+    BEFORE UPDATE OF created_login ON lab.rig
     FOR EACH ROW EXECUTE FUNCTION lab.fn_created_login_guard();
 
 -- subject_id is the natural key every append-only table refers to, so only a
@@ -4436,6 +4501,8 @@ BEGIN
         ('storage_root',       '''root_id'''),
         ('species',            '''code'''),
         ('probe',              '''probe_id'''),
+        ('virus',              '''virus_id'''),
+        ('rig',                '''rig_id'''),
         ('pipeline',           '''pipeline_id'''),
         ('event_type',         '''code'''),
         ('artifact_role',      '''code'''),

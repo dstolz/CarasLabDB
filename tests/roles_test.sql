@@ -298,6 +298,28 @@ SELECT pg_temp.assert(
     'a member may update every column of the four but created_login');
 ROLLBACK TO SAVEPOINT stamps;
 
+-- The vocabularies of viruses and rigs follow lab.probe: a member adds to them,
+-- and only the owner edits or retires one; nobody's row is removed.
+SAVEPOINT vocabularies;
+INSERT INTO lab.probe (description) VALUES ('roles probe');
+INSERT INTO lab.virus (name, created_login) VALUES ('Roles virus', 'someone_else');
+INSERT INTO lab.rig (name) VALUES ('Roles rig');
+SELECT pg_temp.assert(
+    (SELECT created_login || '|' || created_by FROM lab.virus WHERE name = 'Roles virus')
+        = 'rt_member|00000000-0000-0000-0000-0000000000a1'
+    AND (SELECT created_login FROM lab.rig WHERE name = 'Roles rig') = 'rt_member'
+    AND NOT has_table_privilege('lab.virus', 'UPDATE, DELETE, TRUNCATE')
+    AND NOT has_any_column_privilege('lab.virus', 'UPDATE')
+    AND NOT has_table_privilege('lab.rig', 'UPDATE, DELETE, TRUNCATE')
+    AND NOT has_any_column_privilege('lab.rig', 'UPDATE')
+    AND NOT has_table_privilege('lab.probe', 'UPDATE, DELETE'),
+    'a member adds a virus and a rig under their own login, and edits neither');
+SELECT pg_temp.expect_error($q$UPDATE lab.virus SET is_active = false$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$UPDATE lab.rig SET name = 'x'$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.virus$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.rig$q$, 'permission denied');
+ROLLBACK TO SAVEPOINT vocabularies;
+
 -- May record what became of a file; the record is permanent and carries the
 -- member's login and person, whatever the member sends.
 INSERT INTO lab.artifact_disposition (artifact_id, disposition, occurred_at, recorded_login)

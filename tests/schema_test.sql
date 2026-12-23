@@ -301,6 +301,38 @@ SELECT pg_temp.expect_error($q$UPDATE lab.protocol SET created_login = 'x' WHERE
 ROLLBACK TO SAVEPOINT stamps;
 
 -- ---------------------------------------------------------------------------
+-- Viruses and rigs: names as written, one name whatever the case of A-Z
+-- ---------------------------------------------------------------------------
+SAVEPOINT vocabularies;
+INSERT INTO lab.virus (name, created_login) VALUES ('AAV9 hSyn-GFP [Lot #3] (diluted 1:10)', 'forged');
+INSERT INTO lab.rig (name, notes) VALUES ('Booth 1, "left"', 'a note');
+SELECT pg_temp.assert(
+    (SELECT name || '|' || is_active || '|' || (created_login = session_user) FROM lab.virus)
+        = 'AAV9 hSyn-GFP [Lot #3] (diluted 1:10)|true|true'
+    AND (SELECT name || '|' || notes FROM lab.rig) = 'Booth 1, "left"|a note',
+    'a virus and a rig keep their name as written and carry the database''s login');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.virus (name) VALUES ('aav9 HSYN-gfp [lot #3] (diluted 1:10)')$q$,
+    'uq_virus_name_nocase');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.rig (name) VALUES ('BOOTH 1, "LEFT"')$q$, 'uq_rig_name_nocase');
+SELECT pg_temp.expect_error(format('INSERT INTO lab.virus (name) VALUES (%L)', v), 'virus_name_ck')
+FROM (VALUES (''), (' x'), ('x '), (E'x\ty'), (E'x\n'), (E'\u00a0x'), (E'x\u3000'), (E'x\ufeff')) AS t(v);
+SELECT pg_temp.expect_error(format('INSERT INTO lab.rig (name) VALUES (%L)', v), 'rig_name_ck')
+FROM (VALUES (''), (' x'), ('x '), (E'x\ty'), (E'x\n'), (E'\u00a0x'), (E'x\u3000'), (E'x\ufeff')) AS t(v);
+SELECT pg_temp.expect_error($q$INSERT INTO lab.virus (name) VALUES (NULL)$q$, 'null value');
+-- Letters outside A-Z are not folded (never lower(), which follows the collation).
+INSERT INTO lab.rig (name) VALUES (E'\u00e9'), (E'\u00c9');
+UPDATE lab.virus SET is_active = false, notes = 'retired';
+SELECT pg_temp.assert(
+    (SELECT count(*) FROM lab.row_history WHERE table_name = 'virus') = 1
+    AND (SELECT old_row ->> 'is_active' FROM lab.row_history WHERE table_name = 'virus') = 'true',
+    'a change of a virus is in lab.row_history');
+SELECT pg_temp.expect_error($q$UPDATE lab.virus SET created_login = 'x'$q$,
+    'lab.virus: created_login is set by the database and never changes');
+SELECT pg_temp.expect_error($q$UPDATE lab.rig SET created_login = 'x'$q$,
+    'lab.rig: created_login is set by the database and never changes');
+ROLLBACK TO SAVEPOINT vocabularies;
+
+-- ---------------------------------------------------------------------------
 -- Tags: syntax, vocabulary policy, assignment log, filters
 -- ---------------------------------------------------------------------------
 -- Fixture namespaces beside the seeded ones: an open multi-valued one and a
@@ -918,6 +950,8 @@ INSERT INTO time_range (tbl, col, stmt) VALUES
         WHERE artifact_id = '00000000-0000-0000-0000-0000000000f2' RETURNING artifact_id)
         INSERT INTO lab.artifact_copy (source_artifact_id, artifact_id, recorded_at)
         SELECT '00000000-0000-0000-0000-0000000000f2', artifact_id, %L FROM a$q$),
+    ('virus', 'created_at', $q$INSERT INTO lab.virus (name, created_at) VALUES ('TR virus', %L)$q$),
+    ('rig', 'created_at', $q$INSERT INTO lab.rig (name, created_at) VALUES ('TR rig', %L)$q$),
     ('tag_namespace', 'created_at', $q$UPDATE lab.tag_namespace SET created_at = %L WHERE namespace = 'topic'$q$),
     ('tag', 'retired_at', $q$UPDATE lab.tag SET retired_at = %L WHERE tag = 'stage:raw'$q$),
     ('tag', 'created_at', $q$UPDATE lab.tag SET created_at = %L WHERE tag = 'stage:raw'$q$),
