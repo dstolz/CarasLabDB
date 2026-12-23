@@ -304,6 +304,32 @@ second.finish()
 check(second.error is not None and second.error.sqlstate == "CLB03",
       "two corrections of one entry: the second is not CLB03: %r" % second.error)
 
+# A withdrawal and a correction of one entry: whichever comes second is
+# refused (superseding a retracted event at large restores it, below; an entry
+# withdrawn is never brought back by a correction).
+withdraw = "SELECT lab.fn_retract('event', %s, 'entered in error')"
+e5, e6 = str(uuid.uuid4()), str(uuid.uuid4())
+first.execute(correct, (e5, sf, '{"cq comment": "five"}', e4))
+second = Second(withdraw, (e4,))
+second.waits("a correction, then a withdrawal of the corrected entry")
+first.commit()
+refused(second.finish(), "has been superseded by " + e5,
+        "a correction, then a withdrawal of the corrected entry")
+check(one("SELECT count(*) FROM lab.retraction WHERE event_id = %s", (e4,)) == 0
+      and one("SELECT string_agg(event_id::text, ',') FROM lab.observation_active "
+              "WHERE subject_form_id = %s", (sf,)) == e5,
+      "a withdrawal and a correction of one entry were both recorded")
+first.execute(withdraw, (e5,))
+second = Second(correct, (e6, sf, '{"cq comment": "six"}', e5))
+second.waits("a withdrawal, then a correction of the withdrawn entry")
+first.commit()
+second.finish()
+check(second.error is not None and second.error.sqlstate == "CLB10",
+      "a withdrawal, then a correction: the correction is not CLB10: %r" % (second.error or second.result))
+check(one("SELECT count(*) FROM lab.event WHERE event_id = %s", (e6,)) == 0
+      and one("SELECT count(*) FROM lab.observation_active WHERE subject_form_id = %s", (sf,)) == 0,
+      "a correction brought a withdrawn entry back")
+
 
 # ---------------------------------------------------------------------------
 # A retraction and a correction of one row happen one after the other: a

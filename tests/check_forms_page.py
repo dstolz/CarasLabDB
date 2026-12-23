@@ -48,7 +48,9 @@ after reconnection); Send now; Import (JSON); a CSV file locked as Excel
 locks it (Windows only), and a CSV folder that does not answer; Save pressed
 twice, an empty form, a refused entry saved again, and going on to the next
 animal while a save is on its way; a correction of an entry whose note or
-tags were changed meanwhile; the network dropping and coming back; and that the
+tags were changed meanwhile, or that was withdrawn; a change of tags someone
+else changed meanwhile; the range of a date field; every way of leaving a
+form with something typed in it; the network dropping and coming back; and that the
 browser's console and the server's log stay clean (no script error, no CSP
 violation, no traceback).
 
@@ -357,7 +359,8 @@ class Run:
         self.project_id = self.sql("INSERT INTO lab.project (name) VALUES (%s) RETURNING project_id::text",
                                    (self.project,))[0][0]
         for key in ("A", "B", "Q", "U", "W", "G", "P", "R", "K", "D", "H", "C", "X", "O", "Y", "N", "I", "L", "V",
-                    "T", "E", "Z", "M", "J", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"):
+                    "T", "E", "Z", "M", "J", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8",
+                    "T1", "T2", "T3", "T4", "T5"):
             sid = "FP%s-%s" % (key, self.tag)
             self.subjects[key] = sid
             self.sql("INSERT INTO lab.subject (subject_id, project_id, species_code, sex, strain, date_of_birth) "
@@ -384,7 +387,8 @@ class Run:
                           ("V", "fp all"), ("T", "fp all"), ("E", "fp all"), ("Z", "fp all"), ("M", "fp all"),
                           ("J", "fp all"), ("S1", "fp all"), ("S2", "fp all"), ("S3", "fp all"),
                           ("S4", "fp all"), ("S5", "fp all"), ("S6", "fp all"), ("S7", "fp all"),
-                          ("S8", "fp all")):
+                          ("S8", "fp all"), ("T1", "fp all"), ("T2", "fp all"), ("T3", "fp all"),
+                          ("T3", "fp second"), ("T4", "fp all"), ("T5", "fp all")):
             out = api.ok("POST", "api/subject-form/add", {"subject_id": S[key], "form_name": self.form(form),
                                                           "project_id": None})
             self.sf[(key, form)] = str(out["subject_form_id"])
@@ -1932,8 +1936,11 @@ class Run:
                 "SELECT count(*) FROM lab.event WHERE event_id = %s", (kept["id"],))[0][0] == 1, "a resend made a second event")
             passed()
             # --- sign out, server down, reload: not signed in, nothing kept
+            # (the entry refused after the stated end is still on the form: asked about)
             p.keyboard.press("Alt+1")
+            check(p.input_value("#f-0") == "8", "the form did not keep the refused entry through the sign-in")
             p.click("#btn-logout")
+            self._asked(p, "discard")
             p.locator("#login-form").wait_for(state="visible")
             keys = p.evaluate(CONTEXT_STORE_JS)
             check(keys == [], "after signing out the context store holds %r" % keys)
@@ -2332,13 +2339,369 @@ class Run:
             expect(p.locator("#entry-panel h2")).to_contain_text("FP all types")
             expect(p.locator("#history-panel tbody tr").first).to_contain_text("2.5")
             correct("2.6")
-            bob.ok("POST", "api/entry/tags", {"event_id": newest()["event_id"], "tags": [self.k_tag]})
+            bob.ok("POST", "api/entry/tags", {"event_id": newest()["event_id"], "tags": [self.k_tag],
+                                              "expect_tags": newest()["tags"]})
             p.keyboard.press("Control+s")
             expect(dlg.locator("#corr-tags-now")).to_contain_text(self.k_tag)
             check("tag:" + self.k_tag in self.entries_of(sid)[0][4], "the tag was taken off unasked")
             dlg.get_by_role("button", name="Save with my tags").click()
             self.wait_until(lambda: self.entries_of(sid)[0][2] == {"fp volume": "2.6"}, "the correction was not stored", page=p)
             check(self.entries_of(sid)[0][4] == ["tag:fp_formtag"], "the author's tags: %r" % self.entries_of(sid)[0][4])
+        finally:
+            self.close(ctx)
+
+    def c_tags_conflict(self):
+        """A change of an entry's tags names the tags the page showed: when
+        someone changed them since, nothing is written, the dialog shows them
+        as they are now, and the person decides (also a second time)."""
+        sf, sid = self.sf[("T1", "fp all")], self.subjects["T1"]
+        eid = self.api.entry(sf, "2026-11-09T14:00:00Z", {"fp volume": "2"}, label="T1", tags=[])
+        mine, theirs = "fp_mine_" + self.tag, "fp_theirs_" + self.tag
+        for t in (mine, theirs):
+            self.api.ok("POST", "api/tag/register", {"tag": t})
+        bob = Api(self.B, self.PW)
+        bob.sign_in()
+        form_tag = "tag:fp_formtag"
+
+        def tags():
+            return self.entries_of(sid)[0][4]
+
+        def bob_sets(*chosen):
+            bob.ok("POST", "api/entry/tags", {"event_id": eid, "tags": list(chosen), "expect_tags": tags()})
+
+        def log():
+            return self.sql("SELECT count(*) FROM lab.tag_assignment WHERE event_id = %s", (eid,))[0][0]
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "tags-conflict")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "T1")
+            self.fill_in(p, "FP all types")
+            dlg = p.locator("#dialog")
+            sent = []
+            p.on("request", lambda r: sent.append(json.loads(r.post_data)) if r.url.endswith("/api/entry/tags") else None)
+
+            def choose():
+                p.locator("#history-panel tbody tr").first.get_by_role("button", name="Tags", exact=True).click()
+                p.fill("#dlg-tags", mine)
+                dlg.locator(".tag-picker .results li").first.wait_for()
+                p.keyboard.press("Enter")
+                expect(dlg.locator(".tag-picker")).to_contain_text(mine)
+            choose()
+            bob_sets(theirs)
+            n = log()
+            dlg.get_by_role("button", name="Save", exact=True).click()
+            expect(dlg.locator("#tags-now")).to_contain_text(theirs)
+            check(tags() == [form_tag, "tag:" + theirs] and log() == n, "someone's tag was taken off unasked: %r" % tags())
+            check(sent[-1].get("expect_tags") == [form_tag], "the change does not name the tags shown: %r" % sent[-1])
+            expect(dlg.locator(".tag-picker")).to_contain_text(mine)          # what was chosen is still there
+            # Esc, or the button that has the focus, keeps theirs
+            p.wait_for_function("() => document.activeElement.textContent === 'Keep the tags as they are now'")
+            p.keyboard.press("Escape")
+            self.wait_toast(p, "The tags stay as they are now")
+            check(log() == n, "keeping the tags wrote something")
+            expect(p.locator("#history-panel tbody tr").first).to_contain_text(theirs)
+            # replaced, after a second change that is asked about again
+            choose()
+            bob_sets()
+            dlg.get_by_role("button", name="Save", exact=True).click()
+            expect(dlg.locator("#tags-now .note-text")).to_have_text("fp_formtag")
+            bob_sets(theirs, self.k_tag)
+            dlg.get_by_role("button", name="Replace them with mine").click()
+            expect(dlg.locator("#tags-now")).to_contain_text(self.k_tag)
+            check(tags() == sorted([form_tag, "tag:" + theirs, "tag:" + self.k_tag]), "a third change was written over: %r" % tags())
+            dlg.get_by_role("button", name="Replace them with mine").click()
+            self.wait_toast(p, "Tags saved.")
+            check(tags() == [form_tag, "tag:" + mine, "tag:" + theirs], "replaced with mine: %r" % tags())
+        finally:
+            self.close(ctx)
+
+    def c_withdrawn_meanwhile(self):
+        """A correction of an entry withdrawn meanwhile is refused: the entry
+        does not come back, and what was typed stays for its author, with the
+        reason, whether it was queued or is still on the form."""
+        sf, sid = self.sf[("T2", "fp all")], self.subjects["T2"]
+        e1, e2 = (self.api.entry(sf, "2026-11-%02dT14:00:00Z" % d, {"fp volume": "1"}, label=lab)
+                  for d, lab in ((9, "W1"), (10, "W2")))
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "withdrawn-meanwhile")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "T2")
+            self.fill_in(p, "FP all types")
+
+            def correct(label, value):
+                p.locator("#history-panel tbody tr").filter(has_text=label).get_by_role("button", name="Correct").click()
+                expect(p.locator("#entry-panel h2")).to_contain_text("Correct the entry of " + label)
+                expect(p.locator("#f-tags")).to_be_visible()
+                p.fill("#f-0", value)
+            # queued while the server cannot be reached; the entry is withdrawn, its note changed before that
+            p.route("**/api/entry/submit", lambda r: r.abort("connectionrefused"))
+            correct("W1", "11.5")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "will be sent automatically")
+            self.sql("SELECT lab.fn_set_entry_note(%s, 'wrong animal')", (e1,))
+            self.sql("SELECT lab.fn_retract('event', %s, 'wrong animal')", (e1,))
+            p.unroute("**/api/entry/submit")
+            p.keyboard.press("Alt+3")
+            with p.expect_response(lambda r: r.url.endswith("/api/entry/submit")) as ri:
+                p.get_by_role("button", name="Send now").click()
+            check(ri.value.status == 409 and ri.value.json().get("code") == "CLB10",
+                  "a correction of a withdrawn entry was answered %s %r" % (ri.value.status, ri.value.json()))
+            row = p.locator("#outbox-list tbody tr")
+            for text in ("refused", "has been withdrawn", "11.5"):
+                expect(row).to_contain_text(text)
+            check(row.get_by_role("button", name="decide").count() == 0, "a choice is offered that cannot be taken")
+            check([r[0] for r in self.entries_of(sid)] == [e2], "the withdrawn entry is back: %r" % self.entries_of(sid))
+            # still on the form, which was opened before the withdrawal
+            p.keyboard.press("Alt+1")
+            correct("W2", "22.5")
+            self.sql("SELECT lab.fn_retract('event', %s, 'wrong animal')", (e2,))
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "so it cannot be corrected")
+            expect(p.locator(".entry-actions")).to_contain_text("the entry it corrects is no longer in use")
+            check(p.input_value("#f-0") == "22.5", "the form lost what was typed")
+            expect(p.locator("#history-panel")).to_contain_text("None yet.")      # it is offered no more
+            check(self.entries_of(sid) == [], "the withdrawn entry is back: %r" % self.entries_of(sid))
+            items = self.outbox(p)
+            check(sorted((i["state"], i["payload"]["values"]["fp volume"]) for i in items)
+                  == [("attention", "11.5"), ("attention", "22.5")], "the outbox has %r" % items)
+        finally:
+            self.close(ctx)
+
+    # What is typed on a form and saved nowhere is never dropped unasked.
+    def _asked(self, p, answer):
+        """The question is there; answer it from the keyboard."""
+        dlg = p.locator("#dialog")
+        expect(dlg.locator("h2")).to_have_text("Discard what you typed?")
+        p.wait_for_function("() => document.activeElement.textContent === 'Stay on the form'")
+        if answer == "stay":
+            p.keyboard.press("Escape")
+        else:
+            p.keyboard.press("Tab")
+            p.keyboard.press("Enter")
+        expect(dlg).to_be_hidden()
+
+    def _find(self, p, key):
+        """Choose a subject in the search with the keyboard."""
+        sid = self.subjects[key]
+        p.keyboard.press("Control+k")
+        p.fill("#subject-search", sid)
+        p.locator("#subject-results li.active").filter(has=p.get_by_text(sid, exact=True)).wait_for()
+        p.keyboard.press("Enter")
+        return sid
+
+    def c_leave_form(self):
+        """Every way of leaving a form with something typed in it asks, once;
+        staying keeps all of it, and a form with nothing unsaved is left
+        without a question."""
+        self.api.entry(self.sf[("T3", "fp all")], "2026-11-09T14:00:00Z", {"fp volume": "1", "fp ok": "yes"}, label="L1")
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "leave-form")
+            self.sign_in(p, self.A)
+            dlg = p.locator("#dialog")
+            sid = self.open_subject(p, "T3")
+            self.fill_in(p, "FP all types")
+            bodies = self.submits(p)
+            row = p.locator("#history-panel tbody tr").first
+            card = p.locator("#subject-card .sf")
+
+            def typed(value="6.25"):
+                p.fill("#f-0", value)
+                p.fill("#f-note", "not saved yet")
+
+            def kept(what, value="6.25"):
+                expect(p.locator("#subject-card h2")).to_have_text(sid)
+                got = (p.input_value("#f-0"), p.input_value("#f-note"))
+                check(got == (value, "not saved yet"), "%s: the form now holds %r" % (what, got))
+            ways = [
+                ("another subject", lambda: self._find(p, "T4")),
+                ("the same subject again", lambda: self._find(p, "T3")),
+                ("another subject form", lambda: card.filter(has_text="FP second").get_by_role("button", name="Fill in").click()),
+                ("the same form again", lambda: card.filter(has_text="FP all types").get_by_role("button", name="Fill in").click()),
+                ("Retire", lambda: card.filter(has_text="FP all types").get_by_role("button", name="Retire").click()),
+                ("Correct", lambda: row.get_by_role("button", name="Correct").click()),
+                ("Clear", lambda: p.locator(".entry-actions").get_by_role("button", name="Clear").click()),
+                ("Sign out", lambda: p.click("#btn-logout")),
+            ]
+            typed()
+            for what, go in ways:
+                go()
+                try:
+                    self._asked(p, "stay")
+                except AssertionError as e:
+                    raise AssertionError("%s did not ask: %s" % (what, e))
+                kept(what)
+            check(p.input_value("#subject-search") == sid, "the search names another subject than the form")
+            check(self.sql("SELECT retired_at FROM lab.subject_form WHERE subject_form_id = %s",
+                           (self.sf[("T3", "fp all")],))[0][0] is None, "the form was retired")
+            # the tabs take nothing away, and ask nothing
+            for key in ("Alt+2", "Alt+3", "Alt+4", "Alt+1"):
+                p.keyboard.press(key)
+                check(not dlg.evaluate("(d) => d.open"), "%s asked" % key)
+            kept("the tabs")
+            # and the form that was kept is saved, as the one entry it is; then it is left unasked
+            p.fill("#f-label", "L2")
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "Saved.")
+            check(len(bodies) == 1 and bodies[0]["values"]["fp volume"] == "6.25", "sent: %r" % bodies)
+            expect(p.locator("#f-0")).to_have_value("")
+            self._find(p, "T4")
+            expect(p.locator("#subject-card h2")).to_have_text(self.subjects["T4"])
+            check(not dlg.evaluate("(d) => d.open"), "a saved form asked")
+            self.fill_in(p, "FP all types")       # (drawing the form moves the focus to it)
+            self._find(p, "T3")
+            expect(p.locator("#subject-card h2")).to_have_text(sid)
+            self.fill_in(p, "FP all types")
+            # discarding goes on: a correction, whose chosen answer is only taken off
+            row = p.locator("#history-panel tbody tr").filter(has_text="L1")
+            typed()
+            row.get_by_role("button", name="Correct").click()
+            self._asked(p, "discard")
+            expect(p.locator("#entry-panel h2")).to_contain_text("Correct the entry of L1")
+            p.locator("#f-5 input[value=yes]").click()
+            check(p.locator("#f-5 input:checked").count() == 0, "a second click did not clear the choice")
+            cancel = p.get_by_role("button", name="Cancel correction")
+            cancel.click()
+            self._asked(p, "stay")
+            check(p.locator("#f-5 input:checked").count() == 0, "the correction was drawn again")
+            # withdrawing the entry it corrects
+            row.get_by_role("button", name="Withdraw").click()
+            dlg.locator("input").fill("twice")
+            p.keyboard.press("Enter")
+            self._asked(p, "stay")
+            check(self.sql("SELECT count(*) FROM lab.retraction r JOIN lab.event e USING (event_id) "
+                           "WHERE e.subject_id = %s", (sid,))[0][0] == 0, "the entry was withdrawn all the same")
+            cancel.click()
+            self._asked(p, "discard")
+            expect(p.locator("#entry-panel h2")).to_have_text("FP all types")
+            typed()
+            self._find(p, "T4")
+            self._asked(p, "discard")
+            expect(p.locator("#subject-card h2")).to_have_text(self.subjects["T4"])
+            self.fill_in(p, "FP all types")
+            check(p.input_value("#f-0") == "" and len(bodies) == 1, "what was discarded was sent or kept")
+            p.click("#btn-logout")                                   # nothing typed: at once
+            p.locator("#login-form").wait_for(state="visible")
+        finally:
+            self.close(ctx)
+
+    def c_leave_form_slow(self):
+        """What is typed after another subject or form was chosen, while the
+        server has not answered yet, is asked about when the answer is here."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "leave-form-slow")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "T3")
+            self.fill_in(p, "FP all types")
+            held = []
+            for path, go in (("**/api/subject?*", lambda: self._find(p, "T4")),
+                             ("**/api/context?*", lambda: p.locator("#subject-card .sf").filter(has_text="FP second")
+                              .get_by_role("button", name="Fill in").click())):
+                p.route(path, lambda r: held.append(r))
+                go()
+                self.wait_until(lambda: held, "nothing was asked for", page=p)
+                p.fill("#f-0", "7.5")
+                held.pop(0).continue_()
+                p.unroute(path)
+                self._asked(p, "stay")
+                expect(p.locator("#subject-card h2")).to_have_text(sid)
+                expect(p.locator("#entry-panel h2")).to_have_text("FP all types")
+                expect(p.locator("#subject-card .sf.selected")).to_contain_text("FP all types")
+                check(p.input_value("#f-0") == "7.5", "the form lost what was typed")
+                p.get_by_role("button", name="Clear").click()
+                self._asked(p, "discard")
+                expect(p.locator("#f-0")).to_have_value("")
+        finally:
+            self.close(ctx)
+
+    def c_leave_form_other_login(self):
+        """A form left on the page when its sign-in ended is not dropped by a
+        sign-in as another login without a question; closing the page with
+        something typed warns, with nothing typed it does not."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "leave-form-login")
+            warned = []
+            p.on("dialog", lambda d: warned.append(d.type))         # (accepted by page())
+            self.sign_in(p, self.A)
+            self.open_subject(p, "T5")
+            self.fill_in(p, "FP all types")
+            p.click("#f-0")
+            p.reload()
+            self.fill_in(p, "FP all types")
+            check(warned == [], "closing an untouched form warned")
+            p.fill("#f-0", "9.75")
+            ctx.clear_cookies()      # the browser's sign-in is gone; the page hears of it at its next request
+            p.keyboard.press("Control+k")
+            p.fill("#subject-search", "FP")
+            p.locator("#login-form").wait_for(state="visible")
+            for login in (self.B, self.A):
+                p.fill("#login-name", login)
+                p.fill("#login-pass", self.PW)
+                p.click("#login-form button[type=submit]")
+                if login == self.B:
+                    self._asked(p, "stay")
+                    expect(p.locator("#login-error")).to_contain_text("is still here")
+                    check(p.evaluate(GET_JS, "api/session")["data"].get("signed_in") is False, "signed in all the same")
+            p.locator("#tabs").wait_for(state="visible")
+            check(p.input_value("#f-0") == "9.75", "the form lost what was typed")
+            p.reload()
+            check(warned == ["beforeunload"], "closing a form with something typed: %r" % warned)
+        finally:
+            self.close(ctx)
+
+    def c_field_date_range(self):
+        """A date and a date-and-time field take 1990 up to, not including,
+        2200 (a date and time by its instant, in UTC), refused beside the
+        field before anything is sent; the page and the database agree."""
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "date-range")
+            self.sign_in(p, self.A)
+            sid = self.open_subject(p, "T4")
+            self.fill_in(p, "FP all types")
+            bodies = self.submits(p)
+            save = self.saver(p, sid, bodies)
+            n = len(self.entries_of(sid))
+            check(n == 0, "setup: %d entries" % n)
+            form = self.sql("SELECT form_name, form_version FROM lab.subject_form WHERE subject_form_id = %s",
+                            (self.sf[("T4", "fp all")],))[0]
+            # (what is typed, what is sent, whether it is taken); New York is UTC-05:00 in winter
+            cases = {"#f-6": ("fp day", [("0026-03-01", None, False), ("1989-12-31", None, False), ("1990-01-01", None, True),
+                                         ("2199-12-31", None, True), ("2200-01-01", None, False), ("2201-06-01", None, False),
+                                         ("9999-12-31", None, False)]),
+                     "#f-8": ("fp moment", [("0026-03-01T09:30", "0026-03-01T09:30-05:00", False),
+                                            ("1989-12-31T18:59", "1989-12-31T18:59-05:00", False),
+                                            ("1989-12-31T19:00", "1989-12-31T19:00-05:00", True),
+                                            ("2199-12-31T18:59", "2199-12-31T18:59-05:00", True),
+                                            ("2199-12-31T19:00", "2199-12-31T19:00-05:00", False),
+                                            ("2201-06-01T09:30", "2201-06-01T09:30-04:00", False),
+                                            ("9999-12-31T09:30", "9999-12-31T09:30-05:00", False)])}
+            sent = 0
+            for box, (var, rows) in cases.items():
+                msg = p.locator(".field", has=p.locator(box)).locator(".msg:not(.warn)")
+                for typed, value, ok in rows:
+                    value = value or typed
+                    p.fill(box, typed)
+                    p.locator(box).press("Shift+Tab")
+                    db = self.api.ok("POST", "api/entry/check", {"form_name": form[0], "form_version": form[1],
+                                                                 "values": {var: value}})["problems"]
+                    check(bool(db) != ok, "the database says %r of %s" % (db, value))
+                    if ok:
+                        sent += 1
+                        expect(msg).to_have_text("")
+                        got = save("%s %d" % (var, sent), sent)["values"]
+                        check(got == {"fp volume": "1", var: value}, "%s was sent as %r" % (typed, got))
+                    else:
+                        expect(msg).to_contain_text("must lie from 1990-01-01 up to, not including, 2200-01-01")
+                        p.keyboard.press("Control+s")
+                        expect(p.locator(".entry-actions")).to_contain_text("Fix the marked fields.")
+                        check(p.input_value(box) == typed and len(bodies) == sent, "%s was sent, or rewritten" % typed)
+                        p.fill(box, "")
+            check(len(self.entries_of(sid)) == sent == 4, "stored: %r" % self.entries_of(sid))
         finally:
             self.close(ctx)
 
@@ -2538,6 +2901,12 @@ class Run:
         ("moved_on_saved", "c_moved_on_saved"),
         ("moved_on_refused", "c_moved_on_refused"),
         ("correction_changed_meanwhile", "c_correction_conflict"),
+        ("tags_changed_meanwhile", "c_tags_conflict"),
+        ("withdrawn_meanwhile", "c_withdrawn_meanwhile"),
+        ("field_date_range", "c_field_date_range"),
+        ("leave_form_asked", "c_leave_form"),
+        ("leave_form_slow_answer", "c_leave_form_slow"),
+        ("leave_form_other_login", "c_leave_form_other_login"),
         ("withdraw_keeps_form", "c_withdraw_keeps_form"),
         ("csv_folder_stalled", "c_csv_folder_stalled"),
         ("csv_locked", "c_csv_locked"),

@@ -276,7 +276,8 @@ by one `<table>_time_range_ck` per table on `lab.fn_time_in_range` /
 `lab.fn_date_in_range`: PostgreSQL alone would take `infinity` and the year
 26, and one value a client's date type cannot hold makes every read that
 returns it fail. `lab.fn_record_event` and `lab.fn_record_observation` report
-such a time as a value problem (`CLB02`). The columns only the database sets
+such a time as a value problem (`CLB02`), the latter also as the value of a
+date or a date and time field of a form (`lab.fn_form_value_problem`). The columns only the database sets
 have no such check.
 
 ### 3.4 Events (class-table inheritance)
@@ -792,7 +793,11 @@ corrected is `CLB03`. A correction holds the lock on the entry it corrects
 that `lab.fn_set_entry_note` and `lab.fn_set_entry_tags` take before they
 decide whether the entry is current, so a note or tags never land on an
 entry whose correction has already carried the old ones, and a second
-correction made at the same time is `CLB03`. A value the correction leaves
+correction made at the same time is `CLB03`. An entry that was withdrawn
+takes no correction, note or tags (`CLB10`): a correction would be active, and
+an entry taken out as made in error would be back. A correction takes the
+lock a retraction takes (§4.3) before it looks, so of the two at once the
+second is refused. A value the correction leaves
 unchanged is carried, so a variable retired since does not refuse it.
 
 **Write and read functions.** `lab.fn_publish_form` (defines the fields'
@@ -1310,7 +1315,8 @@ correction of one row happen one after the other: a retraction that comes
 second is refused as superseded, never recorded on a row a correction
 replaced meanwhile, and a correction that comes second is allowed (below). A retraction is permanent; to bring a
 retracted row back, **supersede** it: the successor is an ordinary active
-row. Retracting an event does not retract the files it produced or the
+row. (The entries of forms are the exception: `lab.fn_record_observation`
+refuses to correct a withdrawn one, §3.9.) Retracting an event does not retract the files it produced or the
 events that consumed them; `fn_check_integrity()` reports those as
 `artifact_producer_retracted` and `input_retracted` until they are dealt
 with. `retracted_by` and `retracted_login` are filled like the other

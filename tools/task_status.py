@@ -51,8 +51,8 @@ folder, since a server that is down reports nothing):
     python tools/task_status.py check --status-dir DIR [--expect TASK ...]
         [--mail-to ADDR --smtp HOST[:PORT] [--mail-from ADDR] [--starttls]]
 
-One line per task expected (--expect; without it every task of
-DEFAULT_STALE_HOURS): ok, failed (with its exit code and summary), stale (no
+One line per task expected (--expect, naming the tasks this deployment runs;
+without it every task of DEFAULT_STALE_HOURS): ok, failed (with its exit code and summary), stale (no
 new file for stale_after_hours), missing, or unreadable. With --mail-to the
 report is sent by plain SMTP, without authentication, only when something is
 wrong. Exit status 0: every expected task is ok; 1: one is not (or the report
@@ -86,6 +86,11 @@ DEFAULT_STALE_HOURS = {
     "wal_check": 26,
     "forms_csv_rebuild": 26,
     "schema_drift": 26,
+    # The NAS search wakes every 15 minutes, but a first search of a large tree
+    # runs for hours and writes its file only when it ends.
+    "nas_search": 26,
+    "nas_search_check": 26,
+    "integrity_check": 26,
 }
 
 _TASK_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -105,8 +110,11 @@ def iso_utc(moment):
 
 def one_line(text):
     """TEXT as one line of plain text of at most SUMMARY_MAX characters:
-    control characters and runs of white space become one space."""
-    text = re.sub(r"[\x00-\x1f\x7f-\x9f\s]+", " ", str(text)).strip()
+    control characters and runs of white space become one space, and a
+    character UTF-8 cannot hold (a file name that is not UTF-8) is written as
+    its \\udcxx escape, so that the file can always be written."""
+    text = str(text).encode("utf-8", "backslashreplace").decode("utf-8")
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f\s]+", " ", text).strip()
     if len(text) > SUMMARY_MAX:
         text = text[:SUMMARY_MAX - 3].rstrip() + "..."
     return text

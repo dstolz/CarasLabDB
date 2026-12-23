@@ -10,7 +10,8 @@ can create, exercise end-to-end, then
 drop — repeatedly — without touching production data. The schema, the
 privileges, the Python tools and the MCP server have
 automated tests (`tests/schema_test.sql`, `tests/roles_test.sql`,
-`tests/check_verify_artifacts.py`, `tests/check_backup_restore.py`,
+`tests/check_verify_artifacts.py`, `tests/check_integrity_tool.py`,
+`tests/check_backup_restore.py`,
 `tests/check_lab_data.py`, `tests/check_nas_import_parsing.py`,
 `tests/check_import_nas_files.py`, `mcp-server/tests/`), which CI (`.github/workflows/tests.yml`) runs on
 PostgreSQL 14, 15, 16 and 17; its `windows` job also runs the tools' checks
@@ -444,6 +445,19 @@ verifier's check also reads the status file each run writes with
 `--status-dir`.
 `check_lab_data.py` rolls its fixture back, so `lab_test` is left as it was.
 
+`tests/check_integrity_tool.py` runs `tools/check_integrity.py` against a new
+database of its own with `schema.sql` and `grants.sql` (it commits integrity
+errors), as a throw-away `lab_ro` login over TCP:
+
+```powershell
+createdb -U postgres lab_integrity
+psql -U postgres -d lab_integrity -X -q -f design_docs/schema.sql -f design_docs/grants.sql
+$env:PGUSER = "postgres"; $env:PGHOST = "localhost"; $env:PGDATABASE = "lab_integrity"; python tests\check_integrity_tool.py
+dropdb -U postgres lab_integrity
+```
+
+**Pass:** `check_integrity_tool: OK`.
+
 The forms server ([forms.md](forms.md)) has its own end-to-end check. It
 creates two throw-away logins, so run it as a superuser, on a database of
 its own with the schema and the grants:
@@ -706,6 +720,11 @@ service worker) needs HTTPS or one of those, and the page says on its
       `Tags`. *Tags* on the row takes one off and adds another without a
       correction; *Correct* brings the tags back into the form. A client's tag filter
       (`hardware_issue`) finds the entry.
+- [ ] *(browser check)*
+      Type a value in a form and, without saving, choose another subject,
+      *Correct* an entry, press *Clear* and sign out: each asks *Discard what
+      you typed?*, and Esc keeps the form as it was. A saved form and a change
+      of tab ask nothing.
 - [ ] *(browser check, except a corrected value)*
       Plot: with three or more entries on a form, *Plot over sessions*
       draws the number field, one point per entry in order of session time,

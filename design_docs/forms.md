@@ -94,6 +94,17 @@ recorded under that login.
    entry the database refuses stays in the form, if it is still open, and on
    the *Unsent* tab, with the reason.
 
+**Leaving a form.** While a form holds something you typed or chose that is
+not saved, whatever would take it off the screen asks first: another subject
+or the same one again, another subject form, *Retire* or *Use vN* of its
+form, *Correct* on an entry, *Clear*, *Cancel correction*, *Withdraw* of the
+entry being corrected, signing out, and signing in as another login after
+the sign-in ended. **Stay on the form** (Esc, or Enter) keeps all of it;
+**Discard it** goes on. An untouched form, a saved one, and one whose entry is
+on the *Unsent* tab are left without a question. Changing the tab asks
+nothing, since the form stays as it is; closing or reloading the page is
+asked about by the browser.
+
 Under the form, **Entries on this form** lists the entries, newest first:
 the newest 500 at most. When there are more, the heading says *the newest
 500; there are more*, and a line under it says that the older ones, which
@@ -116,7 +127,11 @@ Each has these actions:
   correction on the Unsent tab, marked refused, with *See what changed and
   decide…*. While a correction is being saved, a change of the same entry's
   note or tags waits for it, and is then refused: the entry has been
-  corrected, so the change belongs on the correction.
+  corrected, so the change belongs on the correction. An entry that someone
+  has withdrawn since you were shown it takes no correction, or it would be
+  back: nothing is written, and the correction stays on the *Unsent* tab,
+  marked refused, with that reason and what was typed. If the session should
+  stand after all, enter it as a new entry.
 - **Note** (or Ctrl+E on a row that has focus) changes the note without a
   correction. **history** lists every earlier note, who wrote it and when.
   A change replaces the note you were shown, and only that one: when
@@ -217,6 +232,11 @@ them from MATLAB, the dashboards and SQL, and in the CSV.
   offers the spelling with `_` for you to choose.
 - **Afterwards.** *Tags* on an entry's row changes its tags without a
   correction; every add and remove is kept in the tag log with who made it.
+  The change replaces the tags you were shown, and only those: when someone
+  has changed them since, nothing is written, and the dialog shows *The tags
+  now* above your choice. **Replace them with mine** saves your choice (change
+  it first if you like), **Keep the tags as they are now** (or Esc) saves
+  nothing.
   *Correct* loads the entry's tags back into the form: the correction gets
   the tags it is saved with, and the form's own. A tag that has been
   retired since stays on the entries that have it, is not put on new ones,
@@ -502,6 +522,11 @@ Trailing zeros are kept: `1350.50` is stored, shown and exported as
 - A whole number has no decimal point.
 - A number must lie within the field's min and max.
 - A date or time must exist, and a date and time carries its UTC offset.
+  Both lie from 1990 up to, not including, 2200, like every date in the
+  database: a date as written, a date and time by its instant in UTC
+  (`1989-12-31T19:00-05:00` is 1990 in UTC and is taken,
+  `2199-12-31T19:00-05:00` is 2200 and is not). A year typed as `0026` is
+  refused, never completed.
   A date and time typed in the hour the clocks leave out when they go
   forward does not exist, in your time zone, and is refused, never moved.
 - One-line text has no line breaks.
@@ -628,7 +653,8 @@ the database:
   for that send. If the send failed, the item is discarded; if it reached
   the database, the entry is recorded, and the page says so instead (withdraw
   it from the entry list if it should not stand).
-- The page warns before you close it while anything is unsent.
+- The page warns before you close it while anything is unsent, or while the
+  form holds something not saved.
 - Note changes go through the outbox too. Withdrawing an entry and setting
   a baseline weight (§2.3) need the server.
 
@@ -841,8 +867,8 @@ to move unsent entries from a computer whose browser cannot reach the server.
 | `lab.fn_publish_form(name, definition, p_label, p_description, p_note)` | defines the fields' variables, registers the template's tags, creates the template on first use, appends a version unless the definition is unchanged; returns `(version_number, is_new)` |
 | `lab.fn_add_subject_form(subject_id, form_name, project_id, form_version)` | returns the subject form for (subject, project, template), creating it if needed |
 | `lab.fn_record_observation(event_id, subject_form_id, occurred_at, session_label, values, note, p_supersedes, p_session_id, p_attributes, p_recorded_by, p_tags)` | records an entry or its correction in one transaction, with the form's tags and the chosen ones (`p_tags`, existing tags only); returns `inserted` or `existing` |
-| `lab.fn_set_entry_note(event_id, note)` | changes an entry's note; returns `set`, `unset` or `unchanged` |
-| `lab.fn_set_entry_tags(event_id, tags)` | sets the tags an entry has besides its form's own: adds the chosen ones it lacks, removes the others; returns `changed` or `unchanged` |
+| `lab.fn_set_entry_note(event_id, note)` | changes an entry's note (not a withdrawn one's); returns `set`, `unset` or `unchanged` |
+| `lab.fn_set_entry_tags(event_id, tags)` | sets the tags an entry has besides its form's own: adds the chosen ones it lacks, removes the others (not on a withdrawn entry); returns `changed` or `unchanged` |
 | `lab.fn_retract('event', event_id, reason)` | withdraws an entry |
 | `lab.fn_set_variable('subject', subject_id, 'baseline weight', p_number => value, p_note => note)` | sets a subject's baseline weight (§2.3); `p_units => 'g'` only when the variable is not defined yet |
 | `lab.observation_active` | active entries with `field_values` (values as stored text), `note` and `tags` (current tags, as stored); the plot reads it too |
@@ -865,7 +891,8 @@ replacing the other. A correction carries its entry's current tags; with
 (`lab.fn_set_entry_tags`), without it they stay as carried.
 `lab.fn_set_entry_tags` never removes a tag of the entry's form, refuses
 to remove a tag of an immutable namespace, and takes the current version
-of an entry only. Every refusal is `CLB02` with field `tags`.
+of an entry only. A tag that cannot be put on or taken off is `CLB02` with
+field `tags`.
 
 `lab.fn_record_observation` stores a SHA-256 digest of the entry in
 `event.attributes.client_digest`, computed over the subject form, time,
@@ -880,7 +907,16 @@ it would have had before entries carried tags):
 - Value problems are `CLB02`, with `[{field, problem}]` as JSON in `DETAIL`.
   A session time that is not finite, or not from 1990 up to 2200, is one too
   (field `occurred_at`, reported alone).
+  So is a value of a date or a date and time field outside the same range
+  (field: its variable; §5). A correction holds every value of its entry, so
+  it is refused as well while it leaves such a value, stored another way than
+  through a form, as it was.
 - Correcting an entry that was already corrected is `CLB03`.
+- Correcting an entry that was withdrawn is `CLB10` (`entry <id> has been
+  withdrawn, so …`), and so is a change of its note or tags. The correction
+  would be active, and the entry back. (Other events are different: one
+  retracted is restored by superseding it, `database-design.md` §4.3.) Of a
+  withdrawal and a correction made at the same time, the second is refused.
 
 `lab.fn_check_integrity()` reports `observation_invalid` when a stored entry
 breaks its version's rules, for example after a value is unset from MATLAB.
@@ -898,7 +934,7 @@ Every `POST` but `api/login` and `api/logout` names, in `X-CarasLab-Login`
 (percent-encoded), the login the page shows; when that is not the
 session's login it is answered `401` with `signed_out`, nothing done and the
 session left as it is (§8). The answers carry the database's own messages
-for refusals: `409` for `CLB01` and `CLB03`, `422` for `CLB02` with its
+for refusals: `409` for `CLB01`, `CLB03` and `CLB10`, `422` for `CLB02` with its
 `problems`. A statement that fails on a working connection (a statement or
 lock timeout, a deadlock) is `503` with its SQLSTATE as `code` and without
 `signed_out`: nothing was changed, and the request may be sent again. A lost
@@ -945,8 +981,8 @@ others by then, the answer is `409` with `code` `entry_changed`, `changed`
 correction's transaction, after `lab.fn_record_observation` has read what it
 carries, so no change that the correction would undo goes unseen. A
 correction the database has already is `existing` whatever changed since, and
-one of an entry corrected since is `CLB03`. The page keeps the refused
-correction in the outbox with both (`conflict`) until its author decides (§2).
+one of an entry corrected since is `CLB03`, of one withdrawn since `CLB10`.
+The page keeps the refused correction in the outbox with both (`conflict`) until its author decides (§2).
 
 `csv`, in the answers of `api/entry/submit`, `api/entry/note`,
 `api/entry/tags` and `api/entry/withdraw`, is `status` and `message`:
@@ -968,8 +1004,17 @@ the namespaces. `api/tag/check` gives a text's canonical `tag`, its
 it writes nothing. `api/tag/register` makes a new tag
 (`lab.fn_register_tag`) and is what the tag list on the Templates tab
 calls. `api/entry/submit` takes `tags`, a list of texts, optionally;
-`api/entry/tags` takes `event_id` and `tags` and answers `outcome` and
-`csv`. Neither makes a tag.
+`api/entry/tags` takes `event_id`, `tags` and `expect_tags`, the entry's
+`tags` as `api/entries` gave them (a list, always present), and answers
+`outcome` and `csv`. When the entry has other tags by then, it answers `409`
+with `code` `entry_changed`, `changed` (`["tags"]`) and `tags_now`, and writes
+nothing, with two exceptions, as for a note: the entry has the tags sent
+already (`outcome` `unchanged`), and it has been corrected or withdrawn
+since, which is refused with the database's reason. The comparison and
+`lab.fn_set_entry_tags` run in one transaction under the entry's lock, which
+that function takes, and the lock every write of a tag of the event takes,
+from whichever client, so no change of the tags comes between them. Neither
+makes a tag.
 
 `api/series` is the plot's read (§2.1), and writes nothing. `compare` is
 `none` (the default: the subject form's own entries), `project` (every

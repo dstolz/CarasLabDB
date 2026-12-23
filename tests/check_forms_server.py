@@ -1394,20 +1394,58 @@ check(len(ok("GET", "/api/entries?subject_form=" + sft)["entries"]) == 1,
       "a refused entry was stored")
 
 # An entry's tags are changed without a correction; the template's stay.
-out = ok("POST", "/api/entry/tags", {"event_id": g1, "tags": [t_other]})
+g1_shown = entry_tags(sft, g1)
+out = ok("POST", "/api/entry/tags", {"event_id": g1, "tags": [t_other], "expect_tags": g1_shown})
 check(out["outcome"] == "changed" and out["csv"]["status"] == "queued", "entry/tags: %r" % out)
 check(entry_tags(sft, g1) == ["tag:" + t_always, "tag:" + t_design, "tag:" + t_other],
       "the entry's tags were not changed: %r" % entry_tags(sft, g1))
 rel1, got = check_csv(p1, "after a change of tags")
-check(ok("POST", "/api/entry/tags", {"event_id": g1, "tags": [t_other]})["outcome"] == "unchanged",
-      "the same tags again changed something")
-status, out, _ = call("POST", "/api/entry/tags", {"event_id": g1, "tags": [t_never]})
+check(ok("POST", "/api/entry/tags", {"event_id": g1, "tags": [t_other],
+                                     "expect_tags": g1_shown})["outcome"] == "unchanged",
+      "the same change sent again (its answer was lost) is not 'unchanged'")
+status, out, _ = call("POST", "/api/entry/tags", {"event_id": g1, "tags": [t_never],
+                                                  "expect_tags": entry_tags(sft, g1)})
 check(status == 422 and out["problems"][0]["field"] == "tags" and not registered(t_never),
       "entry/tags took a tag that does not exist: %s %r" % (status, out))
 status, out, _ = call("POST", "/api/entry/tags", {"event_id": g1})
 check(status == 400, "entry/tags without tags is accepted: %s %r" % (status, out))
-status, out, _ = call("POST", "/api/entry/tags", {"event_id": str(uuid.uuid4()), "tags": []})
+for shown in ({}, {"expect_tags": None}, {"expect_tags": "qc:pass"}, {"expect_tags": [1]}):
+    status, out, _ = call("POST", "/api/entry/tags", dict(shown, event_id=g1, tags=[]))
+    check(status == 400 and "expect_tags" in out["error"],
+          "entry/tags with %r for the tags shown is accepted: %s %r" % (shown, status, out))
+status, out, _ = call("POST", "/api/entry/tags", {"event_id": str(uuid.uuid4()), "tags": [],
+                                                  "expect_tags": []})
 check(status == 404, "entry/tags for no entry is not 404: %s %r" % (status, out))
+
+
+# A change names the tags the page showed: changed by someone since, it is 409
+# with the tags as they are, and nothing is written, also when that someone
+# used another client (lab.fn_tag) and had not committed yet when the change
+# arrived.
+def tag_log(event_id):
+    return sql("SELECT count(*) FROM lab.tag_assignment WHERE event_id = %s", (event_id,))[0][0]
+
+
+g1_shown = entry_tags(sft, g1)
+sql("SELECT lab.fn_tag('event', %s, %s)", (g1, "tag:" + t_flag))
+g1_log = tag_log(g1)
+status, out, _ = call("POST", "/api/entry/tags", {"event_id": g1, "tags": [], "expect_tags": g1_shown})
+check(status == 409 and out["code"] == "entry_changed" and out["changed"] == ["tags"]
+      and out["tags_now"] == entry_tags(sft, g1) and "tag:" + t_flag in out["tags_now"]
+      and tag_log(g1) == g1_log, "tags changed over someone's: %s %r" % (status, out))
+g1_shown = out["tags_now"]
+answers = []
+with psycopg.connect() as meanwhile:
+    meanwhile.execute("SELECT lab.fn_tag('event', %s, %s, 'remove')", (g1, "tag:" + t_flag))
+    late = threading.Thread(target=lambda: answers.append(
+        call("POST", "/api/entry/tags", {"event_id": g1, "tags": [], "expect_tags": g1_shown})))
+    late.start()
+    late.join(1.0)
+    check(not answers, "a change of tags did not wait for another client's: %r" % answers)
+    meanwhile.commit()
+late.join(20)
+check(answers and answers[0][0] == 409 and "tag:" + t_flag not in answers[0][1]["tags_now"]
+      and tag_log(g1) == g1_log + 1, "tags changed over an uncommitted change: %r" % answers)
 
 # A correction sent with tags has those and the template's; sent without,
 # it has its entry's.
@@ -1421,7 +1459,7 @@ ok("POST", "/api/entry/submit", dict(corrected, event_id=g3, supersedes=g2,
                                      expect_note_value_id=note_id(g2), values={depth: "1602"}))
 check(entry_tags(sft, g3) == ["tag:" + t_always, "tag:" + t_design, "tag:" + t_flag],
       "a correction sent without tags did not keep its entry's: %r" % entry_tags(sft, g3))
-status, out, _ = call("POST", "/api/entry/tags", {"event_id": g2, "tags": []})
+status, out, _ = call("POST", "/api/entry/tags", {"event_id": g2, "tags": [], "expect_tags": []})
 check(status == 422 and "corrected" in out["error"], "the tags of a corrected entry were changed")
 # An entry sent without tags (an older page, or one that could not list
 # them) still gets its template's.
@@ -1462,7 +1500,7 @@ check(status == 409 and out["code"] == "entry_changed" and out["changed"] == ["n
       and not stored(h2), "a correction made from an older note: %s %r" % (status, out))
 shown["expect_note_value_id"] = note_id(h1)
 mine["note"] = "implant loose, stop training"
-ok("POST", "/api/entry/tags", {"event_id": h1, "tags": [t_flag]})
+ok("POST", "/api/entry/tags", {"event_id": h1, "tags": [t_flag], "expect_tags": entry_tags(sft, h1)})
 status, out, _ = call("POST", "/api/entry/submit", correct_h1(h2, **mine, **shown))
 check(status == 409 and out["changed"] == ["tags"] and "tag:" + t_flag in out["tags_now"]
       and not stored(h2), "a correction made from older tags: %s %r" % (status, out))
@@ -1498,6 +1536,65 @@ check(ok("POST", "/api/entry/submit", final)["outcome"] == "existing",
 status, out, _ = call("POST", "/api/entry/submit", dict(final, event_id=h3))
 check(status == 409 and out["code"] == "CLB03", "correcting a corrected entry: %s %r" % (status, out))
 check_csv(p1, "after the refused corrections")
+
+# An entry withdrawn takes no correction, note or tags (409, CLB10): the
+# correction would be active, and the entry back. That is the reason given
+# also when its note was changed before it was withdrawn.
+w1, w2 = str(uuid.uuid4()), str(uuid.uuid4())
+withdrawn = dict(tagged_entry, session_label="withdrawn", occurred_at="2026-11-25T14:30:00Z")
+ok("POST", "/api/entry/submit", dict(withdrawn, event_id=w1))
+w_shown = {"expect_note_value_id": note_id(w1), "expect_tags": entry_tags(sft, w1)}
+ok("POST", "/api/entry/note", {"event_id": w1, "note": "the wrong animal", "expect_value_id": note_id(w1)})
+ok("POST", "/api/entry/withdraw", {"event_id": w1, "reason": "wrong animal"})
+w_rows = len(note_log(w1)), tag_log(w1)
+for path, body in (("submit", dict(withdrawn, event_id=w2, supersedes=w1, values={depth: "1"}, **w_shown)),
+                   ("note", {"event_id": w1, "note": "x", "expect_value_id": w_shown["expect_note_value_id"]}),
+                   ("tags", {"event_id": w1, "tags": [], "expect_tags": []})):
+    status, out, _ = call("POST", "/api/entry/" + path, body)
+    check(status == 409 and out["code"] == "CLB10" and "has been withdrawn" in out["error"],
+          "entry/%s of a withdrawn entry: %s %r" % (path, status, out))
+check(not stored(w2) and (len(note_log(w1)), tag_log(w1)) == w_rows
+      and w1 not in [e["event_id"] for e in ok("GET", "/api/entries?subject_form=" + sft)["entries"]],
+      "a withdrawn entry was changed, or is back")
+
+# A date, and a date and time, as a field's value: from 1990 up to, not
+# including, 2200, a date and time by its instant in UTC, named by its field.
+# (A value written another way than through a form, here as the superuser, is
+# text, and no read of the subject form fails on it.)
+form_d, day_var, at_var = "fc dates " + tag, "fc day " + tag, "fc at " + tag
+ok("POST", "/api/form/publish", {"name": form_d, "label": "FC dates", "definition": {
+    "format": 1, "sections": [{"fields": [{"widget": "date", "variable": day_var},
+                                          {"widget": "datetime", "variable": at_var}]}]}})
+sfd = ok("POST", "/api/subject-form/add", {"subject_id": subject, "form_name": form_d})["subject_form_id"]
+dated = {"subject_form_id": sfd, "occurred_at": "2026-11-26T14:30:00Z", "session_label": "dates"}
+for day, at in (("0026-03-01", "9999-12-31T10:00Z"), ("1989-12-31", "1989-12-31T18:59-05:00"),
+                ("2200-01-01", "2199-12-31T19:00-05:00")):
+    d1 = str(uuid.uuid4())
+    status, out, _ = call("POST", "/api/entry/submit", dict(dated, event_id=d1, values={day_var: day, at_var: at}))
+    check(status == 422 and out["code"] == "CLB02" and [p["field"] for p in out["problems"]] == [day_var, at_var]
+          and all("must lie from 1990-01-01" in p["problem"] for p in out["problems"]) and not stored(d1),
+          "an entry with %s and %s: %s %r" % (day, at, status, out))
+d1, d2, d3 = (str(uuid.uuid4()) for _ in range(3))
+ok("POST", "/api/entry/submit", dict(dated, event_id=d1, values={day_var: "1990-01-01", at_var: "1989-12-31T19:00-05:00"}))
+ok("POST", "/api/entry/submit", dict(dated, event_id=d2, session_label="dates 2",
+                                     values={day_var: "2199-12-31", at_var: "2199-12-31T18:59-05:00"}))
+sql("SELECT lab.fn_set_variable('event', %s, %s, p_text => '0026-03-01'), "
+    "lab.fn_set_variable('event', %s, %s, p_text => '9999-12-31T10:00Z')", (d2, day_var, d2, at_var))
+got = [e["field_values"] for e in ok("GET", "/api/entries?subject_form=" + sfd)["entries"] if e["event_id"] == d2]
+check(got == [{day_var: "0026-03-01", at_var: "9999-12-31T10:00Z"}], "the entries read: %r" % got)
+ok("GET", "/api/context?subject_form=" + sfd)
+ok("GET", "/api/subject?subject=" + quote(subject))
+check(sql("SELECT count(*) FROM lab.fn_check_integrity() WHERE check_name = 'observation_invalid' "
+          "AND subject = %s AND detail LIKE '%%must lie from 1990-01-01%%'", (d2,))[0][0] == 1,
+      "a date stored outside the range another way is not reported")
+# A correction holds every value of the entry, so it is refused until that one is changed.
+shown = {"supersedes": d2, "session_label": "dates 2", "expect_note_value_id": None}
+status, out, _ = call("POST", "/api/entry/submit", dict(dated, event_id=d3, **shown,
+                                                        values={day_var: "0026-03-01", at_var: "2026-03-01T10:00Z"}))
+check(status == 422 and [p["field"] for p in out["problems"]] == [day_var], "a date left as it was: %s %r" % (status, out))
+ok("POST", "/api/entry/submit", dict(dated, event_id=d3, **shown,
+                                     values={day_var: "2026-03-01", at_var: "2026-03-01T10:00Z"}))
+check_csv(p1, "after the entries with dates")
 
 # --------------------------------------------------------------------------
 # The subject's baseline weight: set through lab.fn_set_variable as the

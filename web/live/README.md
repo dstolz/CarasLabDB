@@ -282,6 +282,7 @@ same ones `psql` uses — so there is nothing app-specific to configure:
 | Option | |
 | ------ | - |
 | `--status-dir DIR` | The folder the scheduled tools write their status files to (see *System status*). Without it the panel says the folder is not configured. |
+| `--expect TASK ...` | The tasks this deployment runs; the panel lists these whether their files are there or not. Repeatable. Default: every task. |
 | `--forms-url URL` | The data-entry forms page, relative to the dashboard or an `http(s)` address. Default `forms/`, where the deployment guide's reverse proxy serves it beside the dashboard; an empty value leaves the link out. |
 | `--link LABEL=URL` | Another lab web tool to link from the Overview (repeatable). |
 
@@ -344,8 +345,9 @@ and its text as written; what is not ok is also in Needs attention.
   exactly when `exit_code` is 0), `summary` (one line, at most 500
   characters) and `stale_after_hours` (a whole number). The expected tasks
   are `backup`, `backup_check`, `verify_artifacts`, `base_backup`,
-  `wal_check`, `forms_csv_rebuild` and `schema_drift`; each is listed whether
-  its file is there or not. A task is *failed* when `exit_code` is not 0,
+  `wal_check`, `forms_csv_rebuild`, `schema_drift`, `nas_search`,
+  `nas_search_check` and `integrity_check` (or those of `--expect`); each is
+  listed whether its file is there or not. A task is *failed* when `exit_code` is not 0,
   *overdue* when it finished more than `stale_after_hours` before the files
   were read (exactly, to the microsecond), and *not reporting* when its file
   is absent, unreadable, not UTF-8 JSON, has a byte-order mark, a key too
