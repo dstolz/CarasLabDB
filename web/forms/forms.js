@@ -691,6 +691,7 @@
     let sess;
     try { sess = await api("GET", "api/session", null, null, PROBE_TIMEOUT_MS); } catch (e) { asking = false; return !(e instanceof NetError); }
     asking = false;
+    setHelpBase(sess);
     await completeLogout();
     await sessionAnswered(sess);
     return true;
@@ -752,6 +753,8 @@
       say(at ? `Using templates and subjects as of ${fmtDateTime(new Date(at))}, as read in this browser.` : "Only the subjects and forms opened in this browser while the server could be reached can be used.");
     }
     if (SW.fromCache) say(`This page is the copy kept in this browser${SW.savedAt && parseTs(SW.savedAt) ? ", saved " + fmtDateTime(parseTs(SW.savedAt)) : ""}.`);
+    box.appendChild(document.createTextNode(" "));
+    box.appendChild(helpLink("forms.unsent.offline", null, "Help: working offline"));
     box.hidden = false;
     armExpiry();
   }
@@ -768,6 +771,7 @@
     $("view-login").hidden = false;
     const e = $("login-error");
     e.hidden = !msg; e.textContent = msg || "";
+    loginHelp(msg ? "forms.signed-out" : null); paintHelp();
     $("login-name").value = lsGet("caraslab-forms-login", "");
     ($("login-name").value ? $("login-pass") : $("login-name")).focus();
     paintOffline();
@@ -834,10 +838,15 @@
     await signedIn({ signed_in: true, login: rec.login, person_id: prof.person_id || null, person_name: prof.person_name || null, can_write: prof.can_write !== false, csv: prof.csv }, true);
     return true;
   }
+  // Beside the sign-in's message: why the page signed out, or what a message means.
+  function loginHelp(topic) {
+    $("login-help").hidden = !topic;
+    if (topic) $("login-help-link").dataset.help = topic;
+  }
   async function doLogin(ev) {
     ev.preventDefault();
     const err = $("login-error");
-    err.hidden = true;
+    err.hidden = true; loginHelp(null); paintHelp();
     // another login starts from an empty page (signedIn); this one's form,
     // left when its sign-in ended, is still there
     const login = $("login-name").value.trim();
@@ -854,6 +863,7 @@
     } catch (e) {
       err.textContent = e instanceof NetError ? "The forms server cannot be reached; signing in needs it." : e.message;
       err.hidden = false;
+      loginHelp("forms.messages"); paintHelp();
     }
   }
   // An explicit sign-out ends the server's session and deletes what this
@@ -863,7 +873,7 @@
   async function doLogout() {
     if (!(await leave(EVERY_WORK, null, "Signing out discards it."))) return;
     const mine = (await obAll()).filter((i) => S.session && i.login === S.session.login);
-    if (mine.length && !(await confirmDialog("Sign out?", `${mine.length} entr${mine.length === 1 ? "y has" : "ies have"} not been sent yet. They stay in this browser and are sent the next time you sign in here.`, "Sign out"))) return;
+    if (mine.length && !(await confirmDialog("Sign out?", `${mine.length} entr${mine.length === 1 ? "y has" : "ies have"} not been sent yet. They stay in this browser and are sent the next time you sign in here.`, "Sign out", "forms.sign-out"))) return;
     lsSet("caraslab-forms-logout-pending", "1");
     await completeLogout();
     await cxClear().catch(() => { /* nothing kept to clear */ });
@@ -875,6 +885,100 @@
   async function completeLogout() {
     if (!lsGet("caraslab-forms-logout-pending", "")) return;
     try { await api("POST", "api/logout", {}, null, PROBE_TIMEOUT_MS); lsSet("caraslab-forms-logout-pending", ""); } catch (e) { /* completed when the server answers */ }
+  }
+
+  // ------------------------------------------------------------------- help
+  // Links to the lab's wiki (forms.md §2). HELP_TOPICS is the one table of
+  // them, topic -> "Page#heading"; tests/check_wiki.py holds it equal to
+  // wiki/help-topics.json. A link is a real <a href> with its topic in
+  // data-help, in a new tab, and carries nothing of what is shown. The base
+  // is the server's --help-url, stated by api/session before anyone signs in
+  // and kept for a page opened while the server is down; "" switches every
+  // link off. A new dialog or view gets a topic.
+  const HELP_DEFAULT = "https://github.com/dstolz/CarasLabDB/wiki";
+  // HELP-TOPICS
+  const HELP_TOPICS = {
+    "forms": "Entering-a-Session",
+    "forms.sign-in": "Signing-In#sign-in",
+    "forms.signed-out": "Signing-In#when-the-page-signs-you-out",
+    "forms.sign-out": "Signing-In#sign-out",
+    "forms.enter": "Entering-a-Session",
+    "forms.enter.subject": "Entering-a-Session#choose-the-subject",
+    "forms.enter.form": "Entering-a-Session#choose-or-add-a-form",
+    "forms.enter.time": "Entering-a-Session#session-time-and-label",
+    "forms.enter.fields": "Entering-a-Session#fields",
+    "forms.enter.tags": "Entering-a-Session#tags-on-an-entry",
+    "forms.enter.save": "Entering-a-Session#save-the-entry",
+    "forms.enter.leave": "Entering-a-Session#leave-a-form",
+    "forms.unsent": "Unsent-Entries",
+    "forms.unsent.states": "Unsent-Entries#what-the-states-mean",
+    "forms.unsent.offline": "Unsent-Entries#when-the-server-cannot-be-reached",
+    "forms.unsent.refused": "Unsent-Entries#refused-entries",
+    "forms.unsent.discard": "Unsent-Entries#discard-an-unsent-item",
+    "forms.unsent.import": "Unsent-Entries#import-a-downloaded-file",
+    "forms.entries": "Correcting-and-Withdrawing",
+    "forms.correct": "Correcting-and-Withdrawing#correct-an-entry",
+    "forms.note": "Correcting-and-Withdrawing#change-the-note-or-the-tags",
+    "forms.withdraw": "Correcting-and-Withdrawing#withdraw-an-entry",
+    "forms.conflict": "Correcting-and-Withdrawing#when-somebody-changed-it-too",
+    "forms.plot": "Plot-Over-Sessions",
+    "forms.plot.compare": "Plot-Over-Sessions#compare-with-other-subjects",
+    "forms.baseline": "Baseline-Weight#set-the-baseline-weight",
+    "forms.weight": "Baseline-Weight#what-the-colours-mean",
+    "forms.colony": "Colony-and-Protocols",
+    "forms.colony.protocols": "Colony-and-Protocols#protocols",
+    "forms.colony.numbers": "Colony-and-Protocols#approved-numbers",
+    "forms.colony.assignments": "Colony-and-Protocols#animals-on-protocols",
+    "forms.colony.pairs": "Colony-and-Protocols#breeder-pairs",
+    "forms.colony.litters": "Colony-and-Protocols#litters",
+    "forms.colony.pups": "Colony-and-Protocols#pups",
+    "forms.colony.conflict": "Colony-and-Protocols#when-a-record-changed-meanwhile",
+    "forms.templates": "Form-Templates",
+    "forms.templates.build": "Form-Templates#build-a-template",
+    "forms.templates.publish": "Form-Templates#publish-a-version",
+    "forms.templates.versions": "Form-Templates#versions-and-subjects",
+    "forms.templates.tags": "Form-Templates#tags-for-entries",
+    "forms.templates.retire": "Form-Templates#retire-a-template",
+    "forms.csv": "CSV-Files",
+    "forms.messages": "Messages-and-What-to-Do#on-the-forms-page",
+    "forms.shortcuts": "Keyboard-Shortcuts#forms-page-shortcuts",
+    "transition.members": "Master-Log-for-Members",
+  };
+  // HELP-TOPICS-END
+  let helpBase = lsGet("caraslab-forms-help", HELP_DEFAULT);
+  function setHelpBase(sess) {
+    if (!sess || typeof sess.help_url !== "string") return;
+    helpBase = sess.help_url;
+    lsSet("caraslab-forms-help", helpBase);
+    paintHelp();
+  }
+  function pointHelp(a) {
+    a.hidden = helpBase === "";
+    if (a.hidden) a.removeAttribute("href");
+    else a.setAttribute("href", helpBase.replace(/\/+$/, "") + "/" + HELP_TOPICS[a.dataset.help]);
+  }
+  function helpLink(topic, cls, text) {
+    const a = el("a", { class: "help-link" + (cls ? " " + cls : ""), target: "_blank", rel: "noopener noreferrer", title: "Help on the lab's wiki (opens in a new tab)", dataset: { help: topic }, text: text || "Help" });
+    pointHelp(a);
+    return a;
+  }
+  // The topic of what is on the screen.
+  function viewTopic() {
+    if (!S.session) return "forms.sign-in";
+    if (S.view === "templates") return S.builder ? "forms.templates.build" : "forms.templates";
+    return S.view === "outbox" ? "forms.unsent" : S.view === "colony" ? "forms.colony" : "forms.enter";
+  }
+  // The header's link follows the view; every link follows the base.
+  function paintHelp() {
+    $("help-top").dataset.help = viewTopic();
+    for (const a of document.querySelectorAll("a[data-help]")) pointHelp(a);
+  }
+  // F1: the help of the dialog on top, else of the view.
+  function openHelp() {
+    if (helpBase === "") return;
+    const over = [...document.querySelectorAll("dialog[open]")].pop();
+    const a = (over && over.querySelector("a.dialog-help")) || $("help-top");
+    if (a.href) window.open(a.href, "_blank", "noopener,noreferrer");
   }
 
   // ----------------------------------------------------------------- views
@@ -912,6 +1016,7 @@
     if (v === "outbox") refreshOutboxCount();
     if (v === "colony") loadColony();
     if (v === "enter" && !S.subject) $("subject-search").focus();
+    paintHelp();
   }
 
   // ------------------------------------------------------- subject search
@@ -1057,6 +1162,7 @@
       card.appendChild(el("p", { class: "muted", text: "This subject has no forms yet. Add one from a template." }));
     }
     card.appendChild(addFormRow());
+    card.appendChild(helpLink("forms.enter.form", null, "Help: choosing or adding a form"));
     p.appendChild(card);
     paintWeight();
   }
@@ -1093,7 +1199,7 @@
   }
 
   async function upgradeSubjectForm(f) {
-    if (!(await confirmDialog(`Use version ${f.latest_version}?`, `New entries on this subject's "${f.form_label}" will use version ${f.latest_version} of the template. Entries already made keep the version they were made on.`, "Use it"))) return;
+    if (!(await confirmDialog(`Use version ${f.latest_version}?`, `New entries on this subject's "${f.form_label}" will use version ${f.latest_version} of the template. Entries already made keep the version they were made on.`, "Use it", "forms.templates.versions"))) return;
     const shown = S.sfId === String(f.subject_form_id), left = shown ? await leaveForm() : null;
     if (shown && !left) return;
     try {
@@ -1213,7 +1319,7 @@
       d.appendChild(el("div", { class: "actions" }, save, el("button", { type: "button", text: "Cancel", onclick: () => done(null) })));
       d.appendChild(hist);
       setTimeout(() => value.focus(), 0);
-    });
+    }, "forms.baseline");
     if (!out) return;
     applyBaseline(out.baseline);
     toast(`Baseline weight of ${sid} set to ${withUnits(out.baseline.current.value, out.baseline.current.units)}.`);
@@ -1327,6 +1433,7 @@
     line.appendChild(el("span", { class: "small muted", text: w.what }));
     if (cmp.why) { line.appendChild(el("span", { class: "small muted", text: `· not compared: ${cmp.why}` })); return; }
     line.appendChild(el("span", { text: `${cmp.pct}% of baseline` }));
+    if (cmp.band !== "ok") line.appendChild(helpLink("forms.weight", null, "Help: the colours"));
     if (cmp.unitless) line.appendChild(el("span", { class: "small muted", text: "(the baseline has no units: taken as g)" }));
     if (cmp.band === "critical") line.appendChild(el("span", { class: "chip weight-critical", text: `${WEIGHT_CRITICAL}% of baseline or lower` }));
     else if (cmp.band === "low") line.appendChild(el("span", { class: "chip weight-low", text: `below ${WEIGHT_LOW}% of baseline` }));
@@ -1683,7 +1790,7 @@
       d.appendChild(el("p", { text: [...open.map((w) => WORK[w].words()), why, "What you typed or chose there is lost if you go on."].filter(Boolean).join(" ") }));
       const stay = el("button", { type: "button", class: "primary", text: open.length > 1 ? "Stay" : WORK[open[0]].stay, onclick: () => done(false) });
       d.appendChild(el("div", { class: "actions" }, stay, el("button", { type: "button", class: "danger", text: "Discard it", onclick: () => done(true) }), el("span", { class: "small muted", text: "Esc stays" })));
-    }); // (the dialog gives the focus to its first button: stay)
+    }, "forms.enter.leave"); // (the dialog gives the focus to its first button: stay)
     if (go !== true) return null;
     return which.every((w) => WORK[w].on() === at[w].on) ? at : leave(which, null, why);
   }
@@ -1720,6 +1827,7 @@
     const touch = () => { inst.touched = inst.edited = true; inst.edits++; };
     card.addEventListener("input", touch);
     const title = ed.mode === "correct" ? `Correct the entry of ${ed.entry.session_label}` : `${sf.form_label}`;
+    card.appendChild(helpLink(ed.mode === "correct" ? "forms.correct" : "forms.enter.fields", "card-help"));
     card.appendChild(el("div", { class: "row between gap" },
       el("h2", null, badgeImg(sf.project_badge, sf.project, "lg"), title),
       el("span", { class: "muted small", text: `${sf.form_name} · version ${bundle.version} · project ${sf.project}` })));
@@ -1727,7 +1835,7 @@
     if (c.subject.is_endpointed) card.appendChild(el("div", { class: "alert error", text: "This subject has an endpoint event. Check the animal before entering data." }));
     if (sf.form_description) card.appendChild(el("p", { class: "muted", text: sf.form_description }));
     card.appendChild(renderHeaderCard(def));
-    if (c.csv && c.csv.status) card.appendChild(el("div", { class: "alert", text: `This subject's CSV file is waiting to be rewritten (${c.csv.message || c.csv.status}).` }));
+    if (c.csv && c.csv.status) card.appendChild(el("div", { class: "alert" }, `This subject's CSV file is waiting to be rewritten (${c.csv.message || c.csv.status}). `, helpLink("forms.csv", null, "Help: the CSV files")));
 
     // session date/time and label
     const occurred = el("input", { type: "datetime-local", id: "f-occurred", required: true });
@@ -1780,7 +1888,7 @@
     label.addEventListener("input", () => { labelEdited = true; checkDup(); });
     checkDup();
     card.appendChild(el("div", { class: "fields form-section" },
-      fieldBox(2, el("label", { class: "flabel", for: "f-occurred", text: "Session date and time" }), occurred, el("div", { class: "help", text: ZONE ? "In your time zone, " + ZONE + "." : "In your time zone." }), foldBox, neverMsg, rangeMsg),
+      fieldBox(2, el("label", { class: "flabel", for: "f-occurred", text: "Session date and time" }), occurred, el("div", { class: "help" }, ZONE ? "In your time zone, " + ZONE + ". " : "In your time zone. ", helpLink("forms.enter.time")), foldBox, neverMsg, rangeMsg),
       fieldBox(2, el("label", { class: "flabel", for: "f-label", text: "Session label" }), label, el("div", { class: "help", text: "Free text; follows the date and time until you change it." }), dupMsg, labelMsg)));
 
     // the fields, one grid per section
@@ -1825,6 +1933,7 @@
     const tagBox = el("div", { class: "tag-field" }, el("div", { class: "help", text: "Loading the tags…" }));
     const tagField = { ctl: null };
     buildEntryTags(tagBox, tagField, def.tags || [], ed.mode === "correct" ? ed.entry : null, touch);
+    card.appendChild(helpLink("forms.enter.tags", null, "Help: tags on an entry"));
     const note = el("textarea", { id: "f-note", rows: 3 });
     if (ed.mode === "correct") note.value = ed.entry.note || "";
     card.appendChild(el("div", { class: "fields form-section" },
@@ -1836,7 +1945,7 @@
     saveBtn.addEventListener("click", () => saveEntry(inst, controls, occurred, label, note, status, tagField));
     card.appendChild(el("div", { class: "actions entry-actions" }, saveBtn,
       ed.mode === "correct" ? el("button", { type: "button", onclick: () => leaveAnd(newEntry), text: "Cancel correction" }) : el("button", { type: "button", onclick: () => leaveAnd(renderEntry), text: "Clear" }),
-      status));
+      status, helpLink("forms.enter.save", null, "Help: saving")));
     p.appendChild(card);
     S.saveEntryAction = () => saveBtn.click();
     // While the entry is on its way nothing in the form can be changed or
@@ -1999,7 +2108,7 @@
       const back = el("button", { type: "button", text: "Do not save", onclick: () => done(false) });
       d.appendChild(el("div", { class: "actions" }, back, el("button", { type: "button", text: "Save it empty", onclick: () => done(true) })));
       setTimeout(() => back.focus(), 0);
-    }).then((v) => v === true);
+    }, "forms.enter.save").then((v) => v === true);
   }
 
   // Send the entry ITEM, just put in the outbox, and say what became of it.
@@ -2342,7 +2451,7 @@
       });
       d.appendChild(el("div", { class: "actions" }, ok, cancel));
       setTimeout(() => picker.input.focus(), 0);
-    });
+    }, "forms.note");
     if (!saved) {
       if (changed) { toast("The tags stay as they are now; yours were not saved."); loadHistory(); }
       return;
@@ -2355,6 +2464,7 @@
   // made (lab.fn_register_tag, through api/tag/register).
   function tagListCard() {
     const card = el("div", { class: "card" });
+    card.appendChild(helpLink("forms.templates.tags", "card-help"));
     card.appendChild(el("h2", { text: "Tags" }));
     card.appendChild(el("p", { class: "muted", text: "The tags a template can put on every entry, and that people choose from when they fill in a form. A tag is lower case, without spaces: baseline_training, or in a namespace, topic:tonotopy. A new tag is added here or by a template, never while filling in a form." }));
     const input = el("input", { type: "text", placeholder: "new tag, e.g. hardware_issue", spellcheck: "false", autocomplete: "off", "aria-label": "New tag" });
@@ -2407,6 +2517,7 @@
   // The template's own tags, in the builder: given to every entry made on it.
   function tagsEditor(b, changed) {
     const card = el("div", { class: "card" });
+    card.appendChild(helpLink("forms.templates.tags", "card-help"));
     card.appendChild(el("h2", { text: "Tags on every entry" }));
     card.appendChild(el("p", { class: "small muted", text: "Every entry made on this template is given these tags, for example perceptual_learning. Choose existing tags, or type a new one: it joins the lab's tags when the template is published. The tags a person adds while filling in are chosen from the existing tags." }));
     const box = el("div", null, el("div", { class: "help", text: "Loading the tags…" }));
@@ -2447,6 +2558,7 @@
     const p = clear($("history-panel"));
     p.hidden = false;
     const card = el("div", { class: "card" });
+    card.appendChild(helpLink("forms.entries", "card-help"));
     // The server lists the newest entries only, and says when there are more.
     card.appendChild(el("h2", { text: S.entriesMore ? `Entries on this form (the newest ${S.entries.length}; there are more)` : `Entries on this form (${S.entries.length})` }));
     if (S.entriesMore) card.appendChild(el("p", { class: "alert", text: `Only the newest ${S.entries.length} entries are listed here. The older ones are in the database and in the subject's CSV file, but cannot be corrected, re-tagged, given a new note or withdrawn from this list.` }));
@@ -2510,7 +2622,7 @@
     const earlier = (await obAll()).filter((i) => i.kind === "note" && i.payload.event_id === eid && i.state === "waiting" && S.session && i.login === S.session.login);
     const shown = earlier.length ? earlier[earlier.length - 1].payload.note : entry.note;
     const expect = earlier.length ? earlier[0].payload.expect_value_id : (entry.note_value_id == null ? null : entry.note_value_id);
-    const text = await inputDialog("Note", `Entry of ${entry.session_label}. The earlier note is kept in the entry's history.` + (earlier.length ? " Your last change of this note has not been sent yet: it is shown here, and what you save takes its place." : ""), shown || "", true);
+    const text = await inputDialog("Note", `Entry of ${entry.session_label}. The earlier note is kept in the entry's history.` + (earlier.length ? " Your last change of this note has not been sent yet: it is shown here, and what you save takes its place." : ""), shown || "", true, "Save", "forms.note");
     if (text === null) return;
     const problem = formulaProblem(text);
     if (problem) { toast(`The note ${problem}.`, "error"); return; }
@@ -2572,7 +2684,7 @@
         el("button", { type: "button", text: "Keep the note as it is now", onclick: () => done("theirs") }), later));
       d.appendChild(el("p", { class: "small muted", text: "Until you decide, your change is kept on the Unsent tab and is not sent." }));
       setTimeout(() => later.focus(), 0);
-    });
+    }, "forms.conflict");
     if (choice === "theirs") {
       const gone = await outboxLocked(() => obIfStill(item, true));
       await refreshOutboxCount();
@@ -2640,7 +2752,7 @@
         el("button", { type: "button", text: `Save with my ${what}`, onclick: () => done("mine") }), later));
       d.appendChild(el("p", { class: "small muted", text: "Until you decide, your correction is kept on the Unsent tab and is not sent." }));
       setTimeout(() => later.focus(), 0);
-    });
+    }, "forms.conflict");
     if (choice !== "theirs" && choice !== "mine") { toast("Your correction is not saved: it is kept on the Unsent tab until you decide.", "warn"); return; }
     if (!S.session || S.session.login !== item.login) { toast("Not sent: this page is not signed in as " + item.login + ".", "error"); return; }
     const payload = Object.assign({}, p, { expect_note_value_id: now.note.value_id });
@@ -2660,11 +2772,11 @@
     const body = el("div", null, hist.length ? el("table", null,
       el("thead", null, el("tr", null, el("th", { text: "When" }), el("th", { text: "Note" }), el("th", { text: "By" }))),
       el("tbody", null, hist.map((h) => el("tr", null, el("td", { class: "small", text: fmtDateTime(h.set_at) }), el("td", { class: "note-cell", text: h.op === "unset" ? "(cleared)" : h.value_text }), el("td", { class: "small", text: h.set_by || h.set_login || "" }))))) : el("p", { class: "muted", text: "This entry has never had a note." }));
-    await infoDialog("Note history", body);
+    await infoDialog("Note history", body, "forms.note");
   }
 
   async function withdraw(entry) {
-    const reason = await inputDialog("Withdraw this entry?", `The entry of ${entry.session_label} leaves the form's entries and the CSV file. It stays in the database with the reason. Use this for an entry made in error (twice, or on the wrong subject), not to change a value -- use Correct for that.`, "", false, "Withdraw");
+    const reason = await inputDialog("Withdraw this entry?", `The entry of ${entry.session_label} leaves the form's entries and the CSV file. It stays in the database with the reason. Use this for an entry made in error (twice, or on the wrong subject), not to change a value -- use Correct for that.`, "", false, "Withdraw", "forms.withdraw");
     if (reason === null) return;
     if (!reason.trim()) { toast("Say why the entry is withdrawn.", "error"); return; }
     const sfId = S.sfId;
@@ -2743,7 +2855,8 @@
         el("span", { class: "muted", text: "Compare with" }),
         box("plot-all", "caraslab-forms-plot-all", "All subjects", "Draw every other subject that uses this template behind this one"),
         box("plot-mean", "caraslab-forms-plot-mean", "Mean of subjects", "Draw the mean, per session number, of the subjects that use this template"),
-        plot.n_projects > 1 ? box("plot-projects", "caraslab-forms-plot-projects", "Other projects too", "Compare with the subjects of every project that uses this template, not only this form's project") : null),
+        plot.n_projects > 1 ? box("plot-projects", "caraslab-forms-plot-projects", "Other projects too", "Compare with the subjects of every project that uses this template, not only this form's project") : null,
+        helpLink("forms.plot.compare", null, "Help: comparing")),
       hint);
     sel.addEventListener("change", () => { lsSet("caraslab-forms-plot-var:" + formName, sel.value); syncPlotControls(); loadPlot(); });
     const values = el("details", { class: "plot-values", id: "plot-values" }, el("summary", { text: "Values" }), el("div", { class: "table-wrap", id: "plot-table" }));
@@ -2754,7 +2867,8 @@
       el("div", { class: "plot-head" }, el("div", { class: "plot-title", id: "plot-title" }), el("div", { class: "plot-legend", id: "plot-legend" })),
       el("div", { class: "plot-area", id: "plot-area" }),
       el("p", { class: "plot-note small muted", id: "plot-note" }),
-      values);
+      values,
+      helpLink("forms.plot", null, "Help: plotting a field"));
     card.addEventListener("toggle", () => { lsSet("caraslab-forms-plot-open", card.open ? "1" : "0"); if (card.open) loadPlot(); });
     p.appendChild(card);
     syncPlotControls();
@@ -3127,7 +3241,7 @@
       const mine = S.session && it.login === S.session.login;
       let state;
       if (it.state === "attention") {
-        state = el("td", { class: "error small" }, "refused: " + (it.last_error || ""),
+        state = el("td", { class: "error small" }, "refused: " + (it.last_error || ""), " ", helpLink("forms.unsent.refused"),
           it.conflict && mine ? el("div", null, el("button", { type: "button", class: "link", text: it.kind === "note" ? "See both notes and decide…" : "See what changed and decide…", onclick: () => (it.kind === "note" ? noteConflict(it) : correctionConflict(it)) })) : null,
           el("div", { class: "muted", text: "What was typed: " + typedText(it) }));
       }
@@ -3147,7 +3261,7 @@
         el("td", { text: itemTitle(it) }),
         el("td", { class: "small", text: it.login + (mine ? "" : " (sent when this login signs in)") }),
         state,
-        el("td", null, el("button", { type: "button", class: "danger", onclick: async () => { if (await confirmDialog("Discard this unsent item?", "It has not reached the database. Download a copy first if you may need it.", "Discard")) await discardItem(it); }, text: "Discard" }))));
+        el("td", null, el("button", { type: "button", class: "danger", onclick: async () => { if (await confirmDialog("Discard this unsent item?", "It has not reached the database. Download a copy first if you may need it.", "Discard", "forms.unsent.discard")) await discardItem(it); }, text: "Discard" }))));
     }
     list.appendChild(el("div", { class: "table-wrap" }, el("table", null,
       el("thead", null, el("tr", null, el("th", { text: "Made" }), el("th", { text: "What" }), el("th", { text: "Subject · form · session" }), el("th", { text: "Login" }), el("th", { text: "State" }), el("th", { text: "" }))), tbody)));
@@ -3345,7 +3459,7 @@
       actions.appendChild(close);
       d.appendChild(actions);
       setTimeout(() => close.focus(), 0);
-    });
+    }, "forms.unsent.import");
   }
 
   // Check and send imported items of the signed-in login (IDS, or all of
@@ -3399,7 +3513,7 @@
       const go = el("button", { type: "button", class: "primary", text: ok.length ? `Send ${ok.length}` : "Nothing can be sent", disabled: !ok.length, onclick: () => done(true) });
       d.appendChild(el("div", { class: "actions" }, go, el("button", { type: "button", text: "Cancel", onclick: () => done(false) })));
       setTimeout(() => (ok.length ? go : d.querySelector("button:not([disabled])")).focus(), 0);
-    });
+    }, "forms.unsent.import");
     if (sent !== true) return;
     if (!S.session || S.session.login !== login) { toast("Not sent: this page is no longer signed in as " + login + ".", "error"); return; }
     // only what was checked, as it was checked
@@ -3437,8 +3551,10 @@
     if (epoch !== S.epoch) return; // read for a login that has gone
     S.templates = forms;
     const card = el("div", { class: "card" });
+    card.appendChild(helpLink("forms.templates", "card-help"));
     card.appendChild(el("div", { class: "row between gap" }, el("h2", { text: "Form templates" }), el("button", { type: "button", class: "primary", onclick: () => openBuilder(null), text: "New template" })));
-    card.appendChild(el("p", { class: "muted", text: "A template is used for any subject in any project. Editing one publishes a new version; subjects keep the version they use until you switch them." }));
+    card.appendChild(el("p", { class: "muted" }, "A template is used for any subject in any project. Editing one publishes a new version; subjects keep the version they use until you switch them. ",
+      helpLink("forms.templates.versions", null, "Help: versions"), " · ", helpLink("forms.templates.retire", null, "Help: retiring a template")));
     if (!forms.length) card.appendChild(el("p", { text: "There are no templates yet." }));
     else {
       const tbody = el("tbody");
@@ -3484,8 +3600,9 @@
     S.builder = b;
     $("template-list").hidden = true;
     renderBuilder();
+    paintHelp();
   }
-  async function closeBuilder() { if (!(await leaveBuilder())) return; S.builder = null; $("builder").hidden = true; $("template-list").hidden = false; loadTemplates(); }
+  async function closeBuilder() { if (!(await leaveBuilder())) return; S.builder = null; $("builder").hidden = true; $("template-list").hidden = false; loadTemplates(); paintHelp(); }
 
   const validateLater = debounce(validateBuilder, 450);
   async function validateBuilder() {
@@ -3573,6 +3690,7 @@
       el("label", null, "Name (never changes)", nameIn, el("span", { class: "small muted", text: "Lower case words, e.g. post-op check" })),
       el("label", null, "Label (what people see)", labelIn)));
     meta.appendChild(el("label", null, "Description", descIn));
+    meta.appendChild(helpLink("forms.templates.build", null, "Help: building a template"));
     root.appendChild(meta);
 
     const cols = el("div", { class: "two-col" });
@@ -3587,7 +3705,7 @@
     noteIn.addEventListener("input", () => { b.note = noteIn.value; });
     const pub = el("button", { type: "button", class: "primary", id: "btn-publish", text: "Publish (Ctrl+S)", disabled: true });
     pub.addEventListener("click", publishTemplate);
-    side.appendChild(el("div", { class: "card" }, el("label", null, "Version note", noteIn), el("div", { class: "actions" }, pub)));
+    side.appendChild(el("div", { class: "card" }, el("label", null, "Version note", noteIn), el("div", { class: "actions" }, pub, helpLink("forms.templates.publish", null, "Help: publishing"))));
     side.appendChild(el("div", { class: "card" }, el("h2", { text: "Preview" }), el("div", { id: "builder-preview", class: "preview" })));
     cols.appendChild(editor); cols.appendChild(side);
     root.appendChild(cols);
@@ -3877,12 +3995,13 @@
     box.appendChild(el("div", { class: "card row gap" }, search,
       el("button", { type: "button", text: "Reload", title: "Read the colony again", onclick: loadColony })));
     if (d.entered_in !== "database") box.appendChild(el("p", { class: "card warn", id: "colony-notice", text: "Colony records are entered in the master log until cut-over; this page shows what was copied from it. Approved numbers are entered here." }));
+    if (d.entered_in !== "database") box.appendChild(el("p", { class: "small beside" }, helpLink("transition.members", null, "Help: the master log during the transition")));
     if (!limits) box.appendChild(el("p", { class: "warn", text: "Your login may read the colony but not change it." }));
 
     // protocols
     const usage = (code) => d.usage.filter((u) => u.protocol_code === code);
     box.appendChild(el("div", { class: "card" },
-      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "IACUC protocols" }),
+      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "IACUC protocols" }), helpLink("forms.colony.protocols"),
         write ? el("button", { type: "button", text: "Add protocol…", onclick: () => colonyRecord("protocol", null) }) : null),
       el("p", { class: "muted small", text: "“Expired” is the database’s answer (in force through the expiry date, by the lab’s calendar); the numbers per species are lab.protocol_usage’s." }),
       colonyTable(["Code", "Title", "Approved", "Expires", "Status", "Use per species", ""], d.protocols.filter((p) => hit(p.code, p.title, p.description)), (p) => [
@@ -3896,7 +4015,7 @@
     const full = el("input", { type: "checkbox", checked: CO.full, onchange: (e) => { CO.full = e.target.checked; paintColony(); } });
     const protByCode = new Map(d.protocols.map((p) => [p.code, p]));
     box.appendChild(el("div", { class: "card" },
-      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "Animals on protocols" }),
+      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "Animals on protocols" }), helpLink("forms.colony.assignments"),
         el("label", { class: "row gap" }, full, "Full assignment log"),
         write ? el("button", { type: "button", text: "Assign a protocol…", onclick: () => colonyAssign(null) }) : null),
       el("p", { class: "muted small", text: CO.full ? "Every assignment, earlier and withdrawn ones too." : "Each subject’s protocol now: its latest assignment that is not withdrawn. Moving an animal to another protocol is a new assignment; one entered in error is withdrawn, with the reason." }),
@@ -3914,7 +4033,7 @@
     // pairs
     const litOf = (code) => d.litters.filter((l) => l.pair_code === code);
     box.appendChild(el("div", { class: "card" },
-      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "Breeder pairs" }),
+      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "Breeder pairs" }), helpLink("forms.colony.pairs"),
         write ? el("button", { type: "button", text: "Add pair…", onclick: () => colonyRecord("pair", null) }) : null),
       colonyTable(["Pair", "Dam", "Sire", "Set up", "Retired", "Litters", "Notes", ""], d.pairs.filter((p) => hit(p.pair_code, p.dam_subject_id, p.sire_subject_id, p.notes)), (p) => [
         el("strong", { text: p.pair_code }), p.dam_subject_id || "—", p.sire_subject_id || "—", p.arrived_on || "—",
@@ -3925,7 +4044,7 @@
 
     // litters
     box.appendChild(el("div", { class: "card" },
-      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "Litters" }),
+      el("div", { class: "row gap" }, el("h2", { class: "grow", text: "Litters" }), helpLink("forms.colony.litters"),
         write ? el("button", { type: "button", text: "Add litter…", onclick: () => colonyLitter("") }) : null),
       el("p", { class: "muted small", text: "Pups as the breeding record counts them; births filed are the active birth events naming the litter. The wean date is the one planned, not a wean that happened." }),
       colonyTable(["Litter", "Pair", "No.", "Born", "Pups", "Births filed", "Wean planned", "Claimed by", "Notes", ""], d.litters.filter((l) => hit(l.litter_id, l.pair_code, l.notes)), (l) => [
@@ -3939,7 +4058,7 @@
   // to true when done, or throws (the message is shown, the dialog stays).
   // MORE(box, inputs), when given, adds to the form below the fields.
   const colonyClosed = (e) => e instanceof ApiError && e.data.code === "CLB11";
-  function colonyForm(title, intro, fields, row, save, more) {
+  function colonyForm(title, intro, fields, row, save, more, topic) {
     return openDialog((dlg, done) => {
       // the dialog element is reused by every dialog: what this one listens
       // to is on a box of its own, which goes with it
@@ -3961,26 +4080,29 @@
       }
       if (more) more(d, inputs);
       const msg = el("p", { class: "error", hidden: true });
+      const changed = el("p", { class: "small", hidden: true }, helpLink("forms.colony.conflict", null, "Help: a record changed meanwhile"));
       let busy = false;
       const go = async () => {
         if (busy) return;   // a second press while the first is being written
         busy = true;
-        msg.hidden = true;
+        msg.hidden = changed.hidden = true;
         const values = {};
         for (const [name, , kind] of fields) if (kind !== "fixed") values[name] = inputs[name].value;
         try { if (await save(values)) done(true); }
         catch (e) {
           msg.textContent = e instanceof NetError ? "The server cannot be reached; nothing was written." : e.message; msg.hidden = false;
+          changed.hidden = !e.conflict;
           if (colonyClosed(e)) loadColony();   // the tab behind says so too, and offers no more
         }
         finally { busy = false; }
       };
       const ok = el("button", { type: "button", class: "primary", text: "Save", title: "Ctrl+S", onclick: go });
       d.appendChild(msg);
+      d.appendChild(changed);
       d.appendChild(el("div", { class: "actions" }, ok, el("button", { type: "button", text: "Cancel", onclick: () => done(null) }), el("span", { class: "small muted", text: "Ctrl+S saves" })));
       d.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) { e.preventDefault(); go(); } });
       setTimeout(() => { const first = Object.values(inputs).find((i) => !i.readOnly); if (first) first.focus(); }, 0);
-    });
+    }, topic);
   }
   const colonyFields = (kind) => COLONY_FIELDS[kind].fields.map(([n, l, k]) =>
     k === "pair" ? [n, l, "select", [["", "—"]].concat(CO.data.pairs.map((p) => [p.pair_code, p.pair_code + (p.retired_on ? " (retired)" : "")]))]
@@ -4056,6 +4178,7 @@
     box.appendChild(el("h3", { text: optional ? "Pups to register now (optional)" : "Pups to register" }));
     box.appendChild(el("p", { class: "muted small", text: "Each pup becomes a subject with its birth event: born on the litter’s date, of the pair’s dam and sire. " +
       (optional ? "Leave the number empty to register them later (Add pups…). " : "") + "The subject ids are assigned in sequence. The litter’s own pup count is not changed." }));
+    box.appendChild(helpLink("forms.colony.pups", null, "Help: registering pups"));
     box.appendChild(el("label", null, "How many to register", count));
     box.appendChild(details);
     box.appendChild(table);
@@ -4108,7 +4231,7 @@
         inputs.litter_number.closest("label").after(hint);
         suggest();
         pups = pupsEditor(box, true);
-      });
+      }, "forms.colony.litters");
     if (done) loadColony();
   }
   async function colonyPups(l) {
@@ -4120,7 +4243,7 @@
         const out = await pups.send(() => api("POST", "api/colony/pups", add));
         toast(`Litter ${l.litter_id}:${pupsWritten(out)}`);
         return true;
-      }, (box) => { pups = pupsEditor(box, false); setTimeout(() => box.querySelector("input").focus(), 0); });
+      }, (box) => { pups = pupsEditor(box, false); setTimeout(() => box.querySelector("input").focus(), 0); }, "forms.colony.pups");
     if (done) loadColony();
   }
   async function colonyRecord(kind, row) {
@@ -4137,10 +4260,10 @@
           toast(out.outcome === "unchanged" ? "Nothing was changed." : `${spec.title[0].toUpperCase() + spec.title.slice(1)} ${key} ${out.outcome}.`);
           return true;
         } catch (e) {
-          if (e instanceof ApiError && e.status === 409 && !colonyClosed(e)) { await loadColony(); throw new Error(e.message + " The colony has been read again: close this and open the record anew."); }
+          if (e instanceof ApiError && e.status === 409 && !colonyClosed(e)) { await loadColony(); throw Object.assign(new Error(e.message + " The colony has been read again: close this and open the record anew."), { conflict: !!row }); }
           throw e;
         }
-      });
+      }, null, { protocol: "forms.colony.protocols", pair: "forms.colony.pairs", litter: "forms.colony.litters" }[kind]);
     if (done) loadColony();
   }
   // The approved numbers of a protocol, one species at a time. The fields are
@@ -4182,7 +4305,8 @@
         keep();
         if (drafts.has(code) || !others().length) {
           const out = await api("POST", "api/colony/limit", { protocol_code: p.code, species_code: code, approved_n: values.approved_n,
-            note: values.note, expect: cur ? { approved_n: cur.approved_n, note: cur.note } : null });
+            note: values.note, expect: cur ? { approved_n: cur.approved_n, note: cur.note } : null })
+            .catch((e) => { if (e.status === 409 && !colonyClosed(e)) e.conflict = true; throw e; });
           toast(out.outcome === "unchanged" ? "Nothing was changed." : `The approved number of ${speciesName(code)} on ${p.code} was ${out.outcome}.`);
           wrote = true;
           // what is stored now, as the server stored it (a blank note is none)
@@ -4200,7 +4324,7 @@
         inputs = ins;
         say = box.appendChild(el("p", { class: "warn small", id: "limit-unsaved", role: "status" }));
         inputs.species_code.addEventListener("change", () => { const code = inputs.species_code.value; keep(); show(code); });
-      });
+      }, "forms.colony.numbers");
     if (done || wrote) loadColony();
   }
   async function colonyAssign(subject) {
@@ -4220,13 +4344,13 @@
         await api("POST", "api/colony/assign", { subject_id: sid, protocol_code: values.protocol_code, assigned_on: values.assigned_on, note: values.note });
         toast(`${sid} is on ${values.protocol_code} now.`);
         return true;
-      });
+      }, null, "forms.colony.assignments");
     if (done) loadColony();
   }
   async function colonyWithdraw(a) {
     const reason = await inputDialog(`Withdraw assignment ${a.assignment_id}?`,
       `${a.subject_id} on ${a.protocol_code}. Withdraw only an assignment entered in error (a wrong animal or protocol, one made twice); it stays in the log, marked, and the one before it is current again. To move the animal, assign it another protocol instead. Say why:`,
-      "", true, "Withdraw");
+      "", true, "Withdraw", "forms.colony.assignments");
     if (reason === null) return;
     if (!reason.trim()) { toast("Nothing was withdrawn: a reason is needed.", "error"); return; }
     try {
@@ -4241,27 +4365,28 @@
   // over it, in an element of its own: what is typed in the first stays, and
   // is there again once the second is closed. A closed dialog is emptied:
   // nothing it showed stays in the document.
-  function openDialog(build) {
+  function openDialog(build, topic) {
     return new Promise((resolve) => {
       const over = $("dialog").open;
       const d = over ? document.body.appendChild(el("dialog")) : clear($("dialog"));
       const done = (v) => { d.close(); clear(d); if (over) d.remove(); resolve(v); };
       build(d, done);
+      d.appendChild(helpLink(topic || viewTopic(), "dialog-help")); // (last: the dialog's own first button keeps the focus)
       d.onclose = () => { if (d.isConnected && d.open) return; clear(d); if (over) d.remove(); resolve(null); }; // (open: another one by now)
       d.oncancel = (e) => { e.preventDefault(); done(null); };
       d.showModal();
     });
   }
-  function confirmDialog(title, text, okText) {
+  function confirmDialog(title, text, okText, topic) {
     return openDialog((d, done) => {
       d.appendChild(el("h2", { text: title }));
       d.appendChild(el("p", { text }));
       const ok = el("button", { type: "button", class: "primary", text: okText || "OK", onclick: () => done(true) });
       d.appendChild(el("div", { class: "actions" }, ok, el("button", { type: "button", text: "Cancel", onclick: () => done(false) })));
       setTimeout(() => ok.focus(), 0);
-    }).then((v) => v === true);
+    }, topic).then((v) => v === true);
   }
-  function inputDialog(title, text, value, multiline, okText) {
+  function inputDialog(title, text, value, multiline, okText, topic) {
     return openDialog((d, done) => {
       d.appendChild(el("h2", { text: title }));
       d.appendChild(el("p", { class: "muted", text }));
@@ -4273,16 +4398,16 @@
       d.appendChild(inp);
       d.appendChild(el("div", { class: "actions" }, ok, el("button", { type: "button", text: "Cancel", onclick: () => done(null) }), multiline ? el("span", { class: "small muted", text: "Ctrl+Enter saves" }) : null));
       setTimeout(() => inp.focus(), 0);
-    });
+    }, topic);
   }
-  function infoDialog(title, body) {
+  function infoDialog(title, body, topic) {
     return openDialog((d, done) => {
       d.appendChild(el("h2", { text: title }));
       d.appendChild(body);
       const ok = el("button", { type: "button", class: "primary", text: "Close", onclick: () => done(true) });
       d.appendChild(el("div", { class: "actions" }, ok));
       setTimeout(() => ok.focus(), 0);
-    });
+    }, topic);
   }
   let helpOpen = false;
   async function showHelp() {
@@ -4292,13 +4417,15 @@
       ["Alt+P", "Go to the plot of a field over the subject's sessions"], ["← → Home End", "In the plot: read the values session by session"],
       ["Alt+1 / Alt+2 / Alt+3 / Alt+4", "Enter data / Templates / Unsent / Colony"], ["Ctrl+S", "In a colony dialog: save the record"], ["Ctrl+O", "Import entries from a file made by Download (JSON), on the Unsent tab"],
       ["↑ ↓ Enter", "Choose a subject in the search results"], ["Esc", "Close a dialog or the search results"], ["Ctrl+?", "This list"]];
-    try { await infoDialog("Keyboard shortcuts", el("table", null, el("tbody", null, rows.map(([k, v]) => el("tr", null, el("td", null, el("kbd", { text: k })), el("td", { text: v })))))); } finally { helpOpen = false; }
+    if (helpBase !== "") rows.push(["F1", "Help on the wiki for what is on the screen"]);
+    try { await infoDialog("Keyboard shortcuts", el("table", null, el("tbody", null, rows.map(([k, v]) => el("tr", null, el("td", null, el("kbd", { text: k })), el("td", { text: v }))))), "forms.shortcuts"); } finally { helpOpen = false; }
   }
 
   // ------------------------------------------------------------- keyboard
   function onKey(e) {
     const ctrl = e.ctrlKey || e.metaKey;
     if (ctrl && (e.key === "?" || (e.shiftKey && e.key === "/"))) { e.preventDefault(); showHelp(); return; }
+    if (e.key === "F1" && !ctrl && !e.altKey) { e.preventDefault(); if (!e.repeat) openHelp(); return; } // (never the browser's own help)
     if (!S.session) return;
     const digit = /^Digit[1-9]$/.test(e.code || "") ? e.code.slice(5) : e.key;
     const view = e.altKey && !ctrl ? Object.keys(VIEWS)[Number(digit) - 1] : undefined;
@@ -4411,6 +4538,8 @@
     await completeLogout();
     let sess = null;
     try { sess = await api("GET", "api/session", null, null, PROBE_TIMEOUT_MS); } catch (e) { sess = null; }
+    setHelpBase(sess);
+    paintHelp();
     if (colonyHash()) S.view = "colony";
     window.addEventListener("hashchange", () => { if (colonyHash() && S.session) showView("colony"); });
     const last = lsGet("caraslab-forms-subject", "");

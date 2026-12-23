@@ -139,9 +139,9 @@ def run_checks(admin, tail):
     first, second, ran = unchanged_loads()
     check(ran == 0, "the export ran again with nothing changed")
     check(second["NOW"] >= first["NOW"] and "integrity" in second and "status" in second
-          and "links" in second, "a reused export lost a part")
+          and "links" in second and "help_url" in second, "a reused export lost a part")
     fresh = json.loads(server.fetch_lab_data(server.SQL))
-    check({k: v for k, v in second.items() if k not in ("NOW", "integrity", "status", "links")}
+    check({k: v for k, v in second.items() if k not in ("NOW", "integrity", "status", "links", "help_url")}
           == {k: v for k, v in fresh.items() if k != "NOW"},
           "a reused export differs from a fresh one")
     stamp = second["NOW"]

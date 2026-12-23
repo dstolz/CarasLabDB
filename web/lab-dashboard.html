@@ -128,6 +128,12 @@ try{
   .sample-badge .dot{width:7px;height:7px;border-radius:50%;background:#ffbb33;box-shadow:0 0 0 3px rgba(255,187,51,.18);}
 
   .header-actions{display:flex;align-items:center;gap:10px;}
+  .help-link{color:var(--accent);font-size:12.5px;font-weight:550;white-space:nowrap;}
+  html[data-theme="dark"] .help-link{color:#8db4ff;}
+  html[data-theme] .help-top,.help-top{color:var(--text-on-dark);text-decoration:none;border:1px solid rgba(255,255,255,.16);border-radius:8px;padding:6px 11px;}
+  .card-help{float:right;margin-left:10px;}
+  html[data-theme] .filters .help-link,.filters .help-link{color:#8db4ff;align-self:center;}
+  .attn-group>h4 .help-link,.pg-kind .help-link{text-transform:none;letter-spacing:0;font-weight:550;margin-left:6px;}
   .btn-theme{
     display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;flex:none;
     border-radius:8px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);
@@ -554,6 +560,7 @@ try{
   .attn-card.warn{border-left-color:var(--warn);}
   .attn-card.good{border-left-color:var(--positive);}
   .attn-card:focus,.status-card:focus{outline:2px solid var(--accent);outline-offset:2px;}
+  .attn-head .attn-sub{margin-left:auto;}
   .attn-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap;}
   .attn-head h3{font-size:15px;}
   .attn-sub{font-size:12.5px;}
@@ -685,6 +692,7 @@ try{
                  aria-label="Go to the page of a subject or project (g)" aria-controls="goto-list" title="Go to the page of a subject or a project: type part of its ID or name (g)">
           <div class="finder-list" id="goto-list" role="listbox" hidden></div>
         </div>
+        <a id="help-top" class="help-link help-top" data-help="dashboard" target="_blank" rel="noopener noreferrer" title="Help on the lab’s wiki (opens in a new tab)" hidden>Help</a>
         <button class="btn-theme" id="theme-toggle" type="button" title="Toggle dark / light theme (t)" aria-label="Toggle dark / light theme">
           <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
           <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -721,6 +729,7 @@ try{
       </div>
       <label class="filter-toggle"><input type="checkbox" id="f-active" checked> Active only</label>
       <button class="btn-reset" id="f-clear" title="Reset filters (f)">Reset filters</button>
+      <a class="help-link" data-help="dashboard.filters" target="_blank" rel="noopener noreferrer" title="Help on the lab’s wiki (opens in a new tab)" hidden>Help: filters</a>
     </div>
   </header>
 
@@ -811,11 +820,12 @@ try{
   <!-- OVERVIEW -->
   <section class="view active" id="view-overview">
     <div class="card attn-card" id="attention-card" tabindex="-1" aria-labelledby="attention-title">
-      <div class="attn-head"><h3 id="attention-title">Needs attention</h3><span class="muted attn-sub" id="attention-sub"></span></div>
+      <div class="attn-head"><h3 id="attention-title">Needs attention</h3><a class="help-link" data-help="dashboard.needs-attention" target="_blank" rel="noopener noreferrer" title="Help on the lab’s wiki (opens in a new tab)" hidden>Help</a><span class="muted attn-sub" id="attention-sub"></span></div>
       <div id="attention-body"></div>
     </div>
     <div class="ov-grid">
       <div class="card proj-card">
+        <a class="help-link card-help" data-help="dashboard.find" target="_blank" rel="noopener noreferrer" title="Help on the lab’s wiki (opens in a new tab)" hidden>Help: finding</a>
         <h3>Projects</h3>
         <div class="card-sub">Each project has a page with all of its data; so has every subject. Find a subject with the search box at the top (g), or from its project’s page.</div>
         <div class="proj-links" id="proj-links"></div>
@@ -832,11 +842,13 @@ try{
       <div class="recent-grid" id="recent-body"></div>
     </div>
     <div class="card status-card" id="status-card" tabindex="-1" aria-labelledby="status-title">
+      <a class="help-link card-help" data-help="dashboard.system-status" target="_blank" rel="noopener noreferrer" title="Help on the lab’s wiki (opens in a new tab)" hidden>Help</a>
       <h3 id="status-title">System status</h3>
       <div class="card-sub" id="status-sub">The scheduled tasks, WAL archiving, the NAS search and the integrity check</div>
       <div id="status-body"></div>
     </div>
     <div class="card integ-card" id="integrity-card">
+      <a class="help-link card-help" data-help="dashboard.integrity" target="_blank" rel="noopener noreferrer" title="Help on the lab’s wiki (opens in a new tab)" hidden>Help</a>
       <h3>Integrity</h3>
       <div class="card-sub" id="integrity-sub">lab.fn_check_integrity() and the verification state of the present files</div>
       <div id="integrity-body"></div>
@@ -965,7 +977,7 @@ try{
   <!-- COLONY -->
   <section class="view" id="view-colony">
     <div class="section-head">
-      <div><h2>Colony</h2><div class="meta" id="colony-meta"></div></div>
+      <div><h2>Colony</h2><div class="meta" id="colony-meta"></div><a class="help-link" data-help="dashboard.colony" target="_blank" rel="noopener noreferrer" title="Help on the lab’s wiki (opens in a new tab)" hidden>Help: the Colony tab</a></div>
       <div class="toolbar">
         <label class="chk" title="Every assignment in the log: earlier ones and withdrawn ones too"><input type="checkbox" id="colony-history"> Full assignment log</label>
         <span id="colony-edit"></span>
@@ -992,12 +1004,69 @@ try{
   <div class="modal" role="dialog" aria-modal="true">
     <div class="modal-head">
       <div><h2 id="modal-title"></h2><div class="sub" id="modal-sub"></div></div>
-      <div class="modal-actions"><button class="btn-tree" id="modal-link" type="button" title="Copy a link to this record (c)">🔗 Link</button>
+      <div class="modal-actions"><a id="modal-help" class="help-link" data-help="dashboard.dialogs" target="_blank" rel="noopener noreferrer" title="Help on the lab’s wiki (opens in a new tab)" hidden>Help</a><button class="btn-tree" id="modal-link" type="button" title="Copy a link to this record (c)">🔗 Link</button>
       <button class="modal-close" id="modal-close" aria-label="Close">×</button></div>
     </div>
     <div class="modal-body" id="modal-body"></div>
   </div>
 </div>
+
+<script>
+/* ============================================================================
+   Help links to the lab's wiki. TOPICS is the one table of them, topic ->
+   "Page#heading"; tests/check_wiki.py holds it equal to wiki/help-topics.json.
+   A link is a real <a href> in a new tab that carries nothing of the data. The
+   live server states the base as help_url (--help-url; "" switches every link
+   off); without it the base is the wiki on GitHub. A new tab, page or dialog
+   gets a topic.
+   ============================================================================ */
+window.LabHelp = (function(){
+  "use strict";
+  const DEFAULT = 'https://github.com/dstolz/CarasLabDB/wiki';
+  // HELP-TOPICS
+  const TOPICS = {
+    'dashboard': 'Dashboard',
+    'dashboard.find': 'Dashboard#find-an-animal-or-a-project',
+    'dashboard.tabs': 'Dashboard#the-tabs',
+    'dashboard.filters': 'Dashboard#filters',
+    'dashboard.dialogs': 'Dashboard#the-quick-look-dialogs',
+    'dashboard.colony': 'Dashboard#the-colony-tab',
+    'dashboard.not-loading': 'Dashboard#when-the-dashboard-does-not-load',
+    'dashboard.needs-attention': 'Needs-Attention-and-System-Status#needs-attention',
+    'dashboard.needs-attention.weight': 'Needs-Attention-and-System-Status#weight',
+    'dashboard.needs-attention.protocols': 'Needs-Attention-and-System-Status#protocols',
+    'dashboard.integrity': 'Needs-Attention-and-System-Status#integrity-findings',
+    'dashboard.system-status': 'Needs-Attention-and-System-Status#system-status',
+    'dashboard.subject-page': 'Project-and-Subject-Pages#the-subject-page',
+    'dashboard.project-page': 'Project-and-Subject-Pages#the-project-page',
+    'dashboard.plot': 'Project-and-Subject-Pages#variables-over-time',
+    'dashboard.export': 'Project-and-Subject-Pages#export-a-project',
+    'dashboard.activity': 'Server-Activity',
+    'dashboard.messages': 'Messages-and-What-to-Do#on-the-dashboard',
+    'dashboard.shortcuts': 'Keyboard-Shortcuts#dashboard-shortcuts',
+    'transition.members': 'Master-Log-for-Members',
+    'admin.tasks.failed': 'Scheduled-Tasks#when-a-task-fails',
+  };
+  // HELP-TOPICS-END
+  const TITLE = 'Help on the lab’s wiki (opens in a new tab)';
+  let base = DEFAULT;
+  const href = topic => base === '' ? null : base.replace(/\/+$/, '') + '/' + TOPICS[topic];
+  function point(a, topic){
+    if(topic) a.dataset.help = topic;
+    const h = href(a.dataset.help);
+    a.hidden = !h;
+    if(h) a.setAttribute('href', h); else a.removeAttribute('href');
+  }
+  return {
+    on: () => base !== '',
+    setBase: b => { if(typeof b === 'string') base = b; },
+    point,
+    paint: () => document.querySelectorAll('a[data-help]').forEach(a => point(a)),
+    html: (topic, text, cls) => base === '' ? '' :
+      `<a class="help-link${cls ? ' ' + cls : ''}" data-help="${topic}" href="${href(topic).replace(/&/g, '&amp;')}" target="_blank" rel="noopener noreferrer" title="${TITLE}">${text || 'Help'}</a>`
+  };
+})();
+</script>
 
 <script>
 /* ============================================================================
@@ -2089,6 +2158,7 @@ try{
 (function(){
   "use strict";
   const D = window.LAB_DATA;
+  LabHelp.setBase(D.help_url);
   // The payload is built elsewhere (synthetic generator here, lab_data.sql in
   // the live variant). A single dropped key would blow up the first .map()
   // below and leave a white screen, so default every collection to empty.
@@ -3147,7 +3217,7 @@ try{
       <span class="export-label">Export all data</span>
       <button class="btn-export" data-export="csv" title="Download every project table as one CSV file">${icon}CSV</button>
       <button class="btn-export" data-export="xls" title="Download a multi-sheet Excel workbook (one sheet per table)">${icon}Excel</button>
-      <button class="btn-export" data-export="pdf" title="Open a print-ready report — use your browser's Save as PDF">${icon}PDF</button>
+      <button class="btn-export" data-export="pdf" title="Open a print-ready report — use your browser's Save as PDF">${icon}PDF</button>${LabHelp.html('dashboard.export','Help: export')}
     </div>`;
     body += kv([
       ['Name',esc(p.name)],
@@ -3935,12 +4005,13 @@ try{
   let currentRecord=null;
   const modalCharts=[];        // Chart.js instances drawn inside the dialog
   function destroyModalCharts(){ while(modalCharts.length){ try{ modalCharts.pop().destroy(); }catch(e){} } }
-  function openModal(title,sub,bodyHtml,record){
+  function openModal(title,sub,bodyHtml,record,help){
     destroyModalCharts();
     document.getElementById('modal-title').innerHTML=title;
     document.getElementById('modal-sub').innerHTML=sub||'';
     document.getElementById('modal-body').innerHTML=bodyHtml;
     document.getElementById('modal-link').style.display = record ? '' : 'none';
+    LabHelp.point(document.getElementById('modal-help'), help || (record && (record.kind==='protocol' || record.kind==='pair') ? 'dashboard.colony' : 'dashboard.dialogs'));
     overlay.classList.add('open');
     document.getElementById('modal-body').scrollTop=0; overlay.scrollTop=0;
     currentRecord=record||null;
@@ -4052,7 +4123,7 @@ try{
     const hit = text => q.every(w=>String(text).toLowerCase().includes(w));
     const history=document.getElementById('colony-history').checked;
     const edit=colonyEditLink();
-    document.getElementById('colony-edit').innerHTML=colonyInLog?'<span class="muted">Entered in the master log until cut-over; shown here as copied from it.</span>':edit;
+    document.getElementById('colony-edit').innerHTML=colonyInLog?'<span class="muted">Entered in the master log until cut-over; shown here as copied from it.</span> '+LabHelp.html('transition.members','Help: the master log'):edit;
     const nLive=[...currentAssignment.values()].filter(r=>!(subjectCurrent.get(r.subject_id)||{}).is_endpointed).length;
     document.getElementById('colony-meta').textContent =
       `${plural(D.protocols.length,'protocol','protocols')} · ${plural(nLive,'live animal','live animals')} on a protocol · ${plural(D.breederPairs.length,'breeder pair','breeder pairs')} · ${plural(D.litters.length,'litter','litters')} · lab-wide, not filtered`;
@@ -4191,6 +4262,7 @@ try{
     const kbd=k=>`<span class="mono" style="display:inline-block;min-width:20px;text-align:center;background:var(--hairline);padding:2px 8px;border-radius:5px;border:1px solid var(--border-strong);font-weight:600">${esc(k)}</span>`;
     const rows=[
       ['?','Show this shortcuts help'],
+      ...(LabHelp.on() ? [['F1','Open the wiki’s help for what is shown (the dialog, or the tab or page), in a new tab']] : []),
       ['Esc','Close the open dialog'],
       ['c','Copy a link to the open record (the URL also always holds the tab, filters and open record)'],
       ['1 – 8','Switch tabs (Overview → Colony); on a project or subject page, leave it for that tab'],
@@ -4208,12 +4280,26 @@ try{
     const body=`<div style="display:grid;grid-template-columns:auto 1fr;gap:11px 16px;align-items:center;font-size:13.5px">`+
       rows.map(([k,d])=>`<div>${kbd(k)}</div><div>${esc(d)}</div>`).join('')+
       `</div><div style="margin-top:16px;font-size:12px;color:var(--text-secondary)">Ignored while typing in a text field.</div>`;
-    openModal('Keyboard shortcuts','',body);
+    openModal('Keyboard shortcuts','',body,null,'dashboard.shortcuts');
   }
   document.getElementById('open-shortcuts').onclick=showShortcutsHelp;
 
+  /* --------------------------------------------------------------------- help */
+  // The topic of the page or tab shown (the header's link; F1).
+  function viewHelpTopic(){
+    if(currentPage) return currentPage.kind==='project' ? 'dashboard.project-page' : currentPage.kind==='activity' ? 'dashboard.activity' : 'dashboard.subject-page';
+    return currentView==='overview' ? 'dashboard' : currentView==='colony' ? 'dashboard.colony' : 'dashboard.tabs';
+  }
+  function paintHelp(){ LabHelp.point(document.getElementById('help-top'), viewHelpTopic()); }
+  // F1: the help of the open dialog, else of what is shown; never the browser's own
+  function openHelp(){
+    const a=document.getElementById(overlay.classList.contains('open') ? 'modal-help' : 'help-top');
+    if(a.href) window.open(a.href, '_blank', 'noopener,noreferrer');
+  }
+
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape'){ closeModal(); return; }
+    if(e.key==='F1' && !e.ctrlKey && !e.metaKey && !e.altKey){ e.preventDefault(); if(!e.repeat) openHelp(); return; }
     const tag=(e.target&&e.target.tagName||'').toLowerCase();
     const typing = tag==='input'||tag==='textarea'||tag==='select'||(e.target&&e.target.isContentEditable);
     if(e.key==='?'){ if(!typing){ e.preventDefault(); showShortcutsHelp(); } return; }
@@ -5114,8 +5200,10 @@ try{
 
   // ---- page building blocks ---------------------------------------------------
   const SECTIONS = [];   // [id, title] of the page being built, for its contents bar
+  const SECTION_HELP = {plot:'dashboard.plot', attention:'dashboard.needs-attention.weight', weight:'dashboard.needs-attention.weight'};
   function section(id, title, sub, body, tools){
     SECTIONS.push([id,title]);
+    if(SECTION_HELP[id]) tools = (tools||'') + LabHelp.html(SECTION_HELP[id]);
     return `<section class="card pg-sec" id="pg-sec-${id}"><div class="pg-sec-head"><div><h3>${title}</h3>${sub?`<div class="card-sub">${sub}</div>`:''}</div>${tools?`<div class="toolbar">${tools}</div>`:''}</div>${body}</section>`;
   }
   const searchBox = (name, placeholder, main) =>
@@ -5215,12 +5303,12 @@ try{
     const icon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>';
     SECTIONS.length=0;
     let h=crumbs([{view:'projects',label:'Projects'},{html:esc(p.name)}]);
-    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Project</div><h2>${projectBadge(pid,'pbadge-page')}${esc(p.name)}</h2>
+    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Project${LabHelp.html('dashboard.project-page')}</div><h2>${projectBadge(pid,'pbadge-page')}${esc(p.name)}</h2>
       <div class="pg-sub">${p.is_active?'<span class="pill active">active</span>':'<span class="pill superseded">inactive</span>'} · started ${esc(fmtDate(p.started_on))}${p.created_by?' · created by '+esc(personName(p.created_by)):''}</div></div>
       <div class="export-bar pg-export"><span class="export-label">Export all data</span>
         <button class="btn-export" data-export="csv" title="Download every table of this project as one CSV file">${icon}CSV</button>
         <button class="btn-export" data-export="xls" title="Download a multi-sheet Excel workbook (one sheet per table)">${icon}Excel</button>
-        <button class="btn-export" data-export="pdf" title="Open a print-ready report — use your browser's Save as PDF">${icon}PDF</button></div></div>
+        <button class="btn-export" data-export="pdf" title="Open a print-ready report — use your browser's Save as PDF">${icon}PDF</button>${LabHelp.html('dashboard.export','Help: export')}</div></div>
       ${p.description?`<p class="pg-desc">${esc(p.description)}</p>`:''}
       ${entityTags('project',pid).length?`<div class="pg-tags">${tagChips('project',pid)}</div>`:''}</div>`;
     h+=kpis([
@@ -5334,7 +5422,7 @@ try{
     const age=ageDays(s);
     SECTIONS.length=0;
     let h=crumbs([{view:'subjects',label:'Subjects'},{html:`<span class="mono">${esc(sid)}</span>`}]);
-    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Subject</div><h2 class="mono">${esc(sid)}</h2>
+    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Subject${LabHelp.html('dashboard.subject-page')}</div><h2 class="mono">${esc(sid)}</h2>
       <div class="pg-sub">${esc(speciesName(s.species_code))} · ${esc(s.sex)} · ${sc.is_endpointed?`<span class="pill superseded">endpointed ${esc(fmtDate(sc.endpoint_at))}</span>`:'<span class="pill active">active</span>'}${wst.live&&wst.pct&&wst.band!=='ok'?' · '+weightPill(wst):''}</div></div>
       <div class="pg-projects"><div class="pg-kind">Projects</div>${subjectProjectLinks(sid,{mark:true,sep:'<br>',badge:true})}${formsLinkHtml(' <span class="muted">·</span> ')}</div></div>
       ${weightBanner(wst)}
@@ -5565,7 +5653,7 @@ try{
     const newest = data.rows.length ? data.rows[0].at : null;
     SECTIONS.length=0;
     let h=crumbs([{html:'Server activity'}]);
-    h+=`<div class="card pg-head"><div class="pg-kind">Activity log</div><h2>Server activity</h2>
+    h+=`<div class="card pg-head"><div class="pg-kind">Activity log${LabHelp.html('dashboard.activity')}</div><h2>Server activity</h2>
       <div class="pg-sub">${plural(data.rows.length,'row','rows')}${newest?` · latest ${esc(fmtDateTime(newest))}`:''} · times in ${esc(VIEW_TZ)}</div>
       <p class="pg-desc">Every row of the database’s append-only logs in this data — events, files, tag changes, variable values, retractions and file dispositions — with the person it names and the database login that inserted it. The table follows each change of the filters and the sort at once, and the search as soon as typing pauses (or on Enter); a column heading sorts by that column. The dashboard’s filters do not apply here, and superseded and retracted rows are listed like the others.</p></div>`;
     h+=`<section class="card pg-sec" id="pg-sec-activity">
@@ -5684,6 +5772,7 @@ try{
   function renderPage(){
     const root=document.getElementById('entity-page');
     destroyPageCharts(); lastPlot=null;
+    paintHelp();
     document.body.classList.toggle('on-activity', !!currentPage && currentPage.kind==='activity');
     if(!currentPage){ document.body.classList.remove('on-page'); root.innerHTML=''; document.title=ORIG_TITLE; return; }
     document.body.classList.add('on-page');
@@ -5990,6 +6079,7 @@ try{
     let h='';
     // the scheduled tasks
     h+=`<div class="status-group"><h4>Scheduled tasks</h4>`;
+    if(M.tasks.some(t=>t.state==='failed')) h+=`<div class="small">${LabHelp.html('admin.tasks.failed','Help: when a task fails')}</div>`;
     if(M.tasksNote) h+=`<div class="lineage-empty">${esc(M.tasksNote)}</div>`;
     const rows=M.tasks.filter(t=>t.key!=='tasks-folder' || !M.tasksNote);
     if(rows.length) h+=`<div class="table-wrap status-table"><table class="data"><thead><tr><th>State</th><th>Task</th><th>Finished</th><th class="num">Exit</th><th>Summary, as written</th><th>Host</th></tr></thead><tbody>`+
@@ -6055,21 +6145,21 @@ try{
     const sys=[...M.tasks, M.archive, ...M.scans].filter(x=>x && x.attention);
     const integ=integrityAttention();
     const nErr=(D.integrity&&Array.isArray(D.integrity.checks)?D.integrity.checks:[]).filter(c=>c.severity==='error').length;
-    let h=`<div class="attn-group"><h4>Weight at or below ${WEIGHT_CRITICAL}% of baseline${crit.length?` (${fmtNum(crit.length)})`:''}</h4>`+weightAlertList(crit, low);
+    let h=`<div class="attn-group"><h4>Weight at or below ${WEIGHT_CRITICAL}% of baseline${crit.length?` (${fmtNum(crit.length)})`:''}${LabHelp.html('dashboard.needs-attention.weight')}</h4>`+weightAlertList(crit, low);
     if(notCmp.length || noWeight){
       h+=`<details class="attn-more"><summary>Not judged: ${notCmp.length?plural(notCmp.length,'live subject','live subjects')+' whose weight cannot be compared':''}${notCmp.length&&noWeight?', ':''}${noWeight?plural(noWeight,'live subject','live subjects')+' with no weight recorded':''}</summary><div>`+
         notCmp.map(x=>`<div class="attn-row"><span class="what">${subjectLink(x.sid)}</span> <span>${weightText(x.latest)} <span class="muted">on ${esc(fmtDateTime(x.latest.e.occurred_at))}</span></span> <span class="why">not compared: ${esc(x.why)}</span></div>`).join('')+
         (noWeight?`<div class="muted small">${plural(noWeight,'live subject has','live subjects have')} no active weight (husbandry, or a form’s body-weight field).</div>`:'')+`</div></details>`;
     }
     h+=`<div class="muted small" style="margin-top:4px">Live (not endpointed) subjects, lab-wide, whatever the filters: each one’s latest weight — the newest of its husbandry weights and its forms’ body-weight field — against its current baseline weight, exactly, in g only, as the forms page compares them.</div></div>`;
-    h+=`<div class="attn-group"><h4>System${sys.length?` (${fmtNum(sys.length)})`:''}</h4>`+
+    h+=`<div class="attn-group"><h4>System${sys.length?` (${fmtNum(sys.length)})`:''}${LabHelp.html('dashboard.system-status')}</h4>`+
       (sys.length ? sys.map(it=>`<div class="attn-row">${stPill(it.state)} <span class="what">${esc(it.label)}</span> ${it.time?`<span class="muted">${esc(fmtDateTime(it.time))}</span>`:''} <span class="why grow">${esc(it.summary)}${notesText(it)}</span> <button type="button" class="linkbtn" data-goto-status="${esc(it.key)}">details</button></div>`).join('')
         : `<div class="muted small">${M.present?'Every scheduled task reported ok in time, WAL archiving and the NAS search are ok.':'The system status is not part of this data.'}</div>`)+`</div>`;
     const col=colonyAttention();
-    h+=`<div class="attn-group"><h4>Protocols${col.length?` (${fmtNum(col.length)})`:''}</h4>`+
+    h+=`<div class="attn-group"><h4>Protocols${col.length?` (${fmtNum(col.length)})`:''}${LabHelp.html('dashboard.needs-attention.protocols')}</h4>`+
       (col.length ? col.map(x=>`<div class="attn-row">${x.html}</div>`).join('')
         : `<div class="muted small">${D.protocols.length?`No live animal is on a protocol that has expired or expires within ${PROTOCOL_SOON_DAYS} days, and no species is over its approved number.`:'No protocol is recorded.'}</div>`)+`</div>`;
-    h+=`<div class="attn-group"><h4>Integrity${integ.length?` (${fmtNum(integ.length)} check${integ.length!==1?'s':''})`:''}</h4>`+
+    h+=`<div class="attn-group"><h4>Integrity${integ.length?` (${fmtNum(integ.length)} check${integ.length!==1?'s':''})`:''}${LabHelp.html('dashboard.integrity')}</h4>`+
       (integ.length ? integ.join('') : `<div class="muted small">${D.integrity?'lab.fn_check_integrity() found nothing.':'The integrity report is not part of this data.'}</div>`)+`</div>`;
     body.innerHTML=h;
     const bad=crit.length || sys.some(x=>x.state==='failed' || x.state==='notrep') || nErr || col.some(x=>x.bad);
@@ -6308,6 +6398,7 @@ try{
     document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
     currentView=view;
     document.getElementById('view-'+currentView).classList.add('active');
+    paintHelp();
   }
   function showView(view){ setView(view); syncHash(); }
   // a tab (or 1-8) on a page leaves the page for that tab
@@ -6435,6 +6526,7 @@ try{
   document.getElementById('tc-colony').textContent=D.protocols.length+D.breederPairs.length+D.litters.length;
   renderVariables(); renderColony(); renderIntegrity(); renderAttention(); renderStatus(); renderTools();
   // the charts are loaded when the Summary figures are opened (drawSummaryFigures)
+  LabHelp.paint(); paintHelp();
   if(location.hash.length>1) applyHash(); else renderAll();
 })();
 </script>
