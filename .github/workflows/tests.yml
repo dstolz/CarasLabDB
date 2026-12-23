@@ -95,7 +95,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q postgresql-client
           python -m pip install --upgrade pip
-          python -m pip install -e "mcp-server[test]"
+          python -m pip install -e "mcp-server[test]" "cryptography>=42"
 
       - name: Apply schema.sql to a fresh database
         run: |
@@ -174,6 +174,16 @@ jobs:
           createdb lab_nas
           psql -X -q -v ON_ERROR_STOP=1 -d lab_nas -f design_docs/schema.sql -f design_docs/grants.sql
           PGDATABASE=lab_nas python tests/check_import_nas_files.py
+
+      # The mirror of the master log (a Google Sheet) during the transition,
+      # on a synthetic log, read from a stand-in for Google on a local port.
+      # Creates three throw-away logins, so it runs as the superuser, on a
+      # new database of its own. cryptography signs as the service account.
+      - name: Master log sync, end to end
+        run: |
+          createdb lab_mlog
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_mlog -f design_docs/schema.sql -f design_docs/grants.sql
+          PGDATABASE=lab_mlog python tests/check_master_log_sync.py
 
       # Creates two throw-away logins, so it runs as the superuser, on a
       # database of its own with the schema and the grants.
@@ -355,7 +365,7 @@ jobs:
         id: setup
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "psycopg[binary]>=3.1" "playwright==1.65.2"
+          python -m pip install "psycopg[binary]>=3.1" "cryptography>=42" "playwright==1.65.2"
           python -m playwright install chromium
 
       # From here on every check runs even when an earlier one failed, so one
@@ -370,6 +380,13 @@ jobs:
           createdb lab_nas
           psql -X -q -v ON_ERROR_STOP=1 -d lab_nas -f design_docs/schema.sql -f design_docs/grants.sql
           PGDATABASE=lab_nas python tests/check_import_nas_files.py
+
+      - name: Master log sync, end to end
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          createdb lab_mlog
+          psql -X -q -v ON_ERROR_STOP=1 -d lab_mlog -f design_docs/schema.sql -f design_docs/grants.sql
+          PGDATABASE=lab_mlog python tests/check_master_log_sync.py
 
       - name: Artifact verifier, end to end
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
