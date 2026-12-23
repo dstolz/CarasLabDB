@@ -18,9 +18,44 @@ their notes: the Sheet takes precedence, and the database follows it. Everything
 the Sheet does not hold (sessions, recordings, weights, forms, tags, files) is
 entered in the database only, as it will be afterwards.
 
-Nothing in the database enforces this yet: a member can still change a litter
-on the forms page. The tool then does not overwrite it. It reports the
-difference at every run until a person makes the two agree.
+**The database holds everyone to it**, by one value that only its owner changes:
+`lab.colony_entry`, one row, `entered_in`.
+
+| `entered_in` | Colony facts are entered | `sync` |
+|---|---|---|
+| `master_log` | in the Sheet only | writes |
+| `database` (a fresh install, and for good after the cut-over) | in the database | writes nothing and exits 1 |
+
+The owner sets `master_log` before the first sync (§3.3) and `database` as the
+last step of the cut-over (§8). `SELECT entered_in FROM lab.colony_entry;` shows
+it to anyone, and `lab.row_history` who changed it and when.
+
+**What a member meets while it is `master_log`.** Whatever the tool copies is
+refused, on the forms page, in the app, in MATLAB, Python and R and in `psql`
+alike, with the reason:
+`colony records are entered in the master log until cut-over: subject SUBJ-ID-0123 was not added`
+(SQLSTATE `CLB11`). That is:
+
+- a new animal, of any species, also as a litter's pup; and an animal's project,
+  sex, date of birth and notes;
+- births and deaths (endpoint events), their corrections and retractions;
+- breeder pairs, litters and protocols, and which protocol an animal is on;
+- the variables `marking`, `lab member`, `slide box`, `housed with which
+  non-littermates` (animals) and `data log number` (projects).
+
+Everything else goes on: recordings, behavior, weights and husbandry, surgeries,
+histology, analyses, forms, tags, files, sessions, every other variable, an
+animal's strain, genotype and source, projects, people, probes, and the approved
+numbers of a protocol. The forms page's *Colony* tab shows what was copied, says
+so at its top and offers the approved numbers only.
+
+The tool's login and the owner (`lab_admin`) are let through. An animal the Sheet
+does not hold, such as one of another species, is therefore added by the owner;
+the tool then reports it at every run as one that is in the database only.
+
+What another login did write, before the transition or as the owner, the tool
+does not overwrite. It reports the difference at every run until a person makes
+the two agree.
 
 What the tool never does: write to the Sheet; delete, retract, withdraw or
 clear anything in the database; overwrite a value that another login wrote;
@@ -124,12 +159,25 @@ claimed by that name waits.
 Do it on a copy of the database first (a backup restored into a new database,
 `tools/restore_lab.py`): what a sync writes stays.
 
+**Begin the transition**, as `lab_admin`, in that database and later in `lab`,
+before anyone enters an animal there:
+
+```sql
+UPDATE lab.colony_entry SET entered_in = 'master_log';
+```
+
+From then on members enter colony facts in the Sheet only (§1), and `sync`
+writes. Run the statement by itself, not inside a longer transaction: it waits
+for the colony writes in progress, a running sync included, and the next ones
+wait for it.
+
 ```sh
 python tools/sync_master_log.py check --credentials KEY.json --spreadsheet-id ID \
     --snapshot-dir SNAPSHOTS --report-dir REPORTS
 ```
 
-`check` writes nothing to the database, and any login that can read will do.
+`check` writes nothing to the database, and any login that can read will do. It
+works before the switch is set too, and its report says which state it found.
 Read its report (§4), correct the cells it names, then run `sync` with the same
 options as `lab_master_log`. `check` finds by reading what the database would
 refuse of three kinds: a protocol that is not registered, an experiment title it
@@ -242,7 +290,7 @@ protocol that expires before its approval; a litter number that is 0 or that the
 pair has twice; a variable whose definition somebody changed or retired.
 
 **Exit codes**: 0, nothing needs a person. 1, something above does, or the run
-stopped (§2). 2, it could not run: options, the key, Google, or the database.
+stopped (§2, or `lab.colony_entry` says `database`). 2, it could not run: options, the key, Google, or the database.
 Exit 1 repeats every day until the last item is settled; so does the dashboard's
 *failed*.
 
@@ -267,22 +315,23 @@ or projects. The gap means nothing.)
 | as before | renamed there | **held**, never added a second time. Give it the new name in the Sheet too |
 | (an older snapshot run again) | written after the snapshot was read | **reported**: an old snapshot never undoes a newer value |
 
-**Settling one.** If the Sheet is right, change the database in the app or on the
-forms page as a member would. The value is then that member's, so later changes
-of that cell in the Sheet are reported too and not applied. If the database is
-right, change the Sheet. Equal values are left alone whoever wrote them.
+**Settling one.** If the database is right, change the Sheet. If the Sheet is
+right, the owner changes the database, in the app or in `psql` as `lab_admin`: a
+member is refused (§1). The value is then the owner's, so later changes of that
+cell in the Sheet are reported too and not applied. Equal values are left alone
+whoever wrote them.
 
 **A litter's date of birth corrected in the Sheet** changes every pup's, since
 theirs is looked up. With more than three records in all that stops the run. Look
 at the list (`check --max-identity-changes 999` prints all of it), correct the
-litter, the animals and their births in the database, or accept the holds for
-once with a higher number.
+litter, the animals and their births in the database (as the owner), or accept
+the holds for once with a higher number.
 
 ## 6. What always needs a person
 
 - Everything under `refused`, `held` and `reported`.
-- A death entered by mistake: clear it in the Sheet **and** retract the endpoint
-  in the database.
+- A death entered by mistake: clear it in the Sheet **and** have the owner
+  retract the endpoint in the database.
 - An animal entered by mistake: the database keeps it. Say so in its notes; an
   id that was mistyped is renamed (`lab.fn_rename_subject`, the administrator).
 - An experiment that was renamed in the Sheet: the new title is a new project and
@@ -347,9 +396,17 @@ from and the SHA-256 of the snapshot.
    delete `master_log_sync.json`, disable the login (`ALTER ROLE lab_master_log
    NOLOGIN;`, never `DROP ROLE`: its name is in the log), delete the service
    account's key at Google and on the server.
-8. Colony entry in the database begins: new litters, animals, deaths and protocol
-   changes on the forms page's *Colony* tab or in the app. New ids count on from
-   the highest one with four digits.
+8. **Colony entry in the database begins.** As `lab_admin`:
+
+   ```sql
+   UPDATE lab.colony_entry SET entered_in = 'database';
+   ```
+
+   From that moment members enter new litters, animals, deaths and protocol
+   changes on the forms page's *Colony* tab or in the app (a page that is open
+   already: *Reload* on that tab), and a sync writes nothing any more, also one
+   that was left scheduled. New ids count on from the highest one with four
+   digits.
 
 ## 9. Open decisions of the owner's
 

@@ -222,7 +222,9 @@ it). See `design_docs/nas-import.md`.
 service account) and brings the colony in the database in line with it: it adds
 what is new, changes only values it wrote itself, by the correction paths that
 keep the old value, and reports every other difference. `verify` compares the two
-cell by cell for the cut-over. See `design_docs/master-log-sync.md`.
+cell by cell for the cut-over. It writes only while `lab.colony_entry` says
+`master_log`, during which the database refuses members' own colony entries. See
+`design_docs/master-log-sync.md`.
 
 **Query the schema from an LLM agent:** `mcp-server/` is a **read-only** MCP
 server that exposes typed `get*` tools (subjects, sessions, events, artifacts,

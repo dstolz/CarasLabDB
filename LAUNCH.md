@@ -19,8 +19,9 @@ notices if it is left out. "Nothing" means only this list does. Section numbers
       the pup ids.
 - [ ] **Colony entry during the transition.** Tell every member: animals,
       litters, pairs, deaths and protocols go into the Sheet only, until the
-      cut-over. The database does not refuse them. *Noticed by:* the sync's
-      report, for a value or a record the Sheet does not have.
+      cut-over; the database refuses them with that reason once it is told so
+      (below, *Before anything is stored*). *Noticed by:* the first member who
+      tries.
 - [ ] **What becomes of `design_docs/migrations/pre-launch/`** (archived,
       untested, applied by nothing): keep or delete. *Noticed by:* nothing.
 - [ ] **Public repositories.** Confirm that all three should stay public. What
@@ -42,6 +43,11 @@ notices if it is left out. "Nothing" means only this list does. Section numbers
 - [ ] One login per member and per service, never a shared one (§1.4), and the
       reference rows (`storage_root`, `species`, ...). *Noticed by:* nothing
       for a shared login.
+- [ ] **Begin the transition**, as `lab_admin`, before a member's first sign-in:
+      `UPDATE lab.colony_entry SET entered_in = 'master_log';`
+      ([master-log-sync.md](design_docs/master-log-sync.md) §1). A fresh install
+      says `database`: members could then give an animal an id the Sheet gives
+      too. *Noticed by:* the sync, which writes nothing and exits 1.
 - [ ] Network access and TLS (§1.5, §1.6); the dashboard and forms servers
       behind IIS (§3). Sign in to `/forms/` through IIS from another
       workstation: that path has not been tried. *Noticed by:* the first person
@@ -65,7 +71,9 @@ notices if it is left out. "Nothing" means only this list does. Section numbers
       account and its key, the login `lab_master_log` with its person row, a
       `check` and a first `sync` on a restored copy, then the daily task, and
       `master_log_sync` in both `--expect` lists. The read from Google has been
-      tested against a stand-in only. *Noticed by:* the status check.
+      tested against a stand-in only. It ends with the cut-over (§8 there),
+      whose last step is `entered_in = 'database'`. *Noticed by:* the status
+      check.
 - [ ] First backup, with `--also-copy` (§4.1), its check, and a look at the
       off-machine copy (`icacls` on one file: the right people can read it).
       *Noticed by:* the backup check.

@@ -442,7 +442,8 @@ local volume path, which is what `--root` takes.
 **The master log sync**, during the transition only (`tools/sync_master_log.py`,
 see [master-log-sync.md](master-log-sync.md)), has the same needs and
 `cryptography`: run it daily on that machine, as the login `lab_master_log`,
-with HTTPS to Google. It needs no mount of the data.
+with HTTPS to Google. It needs no mount of the data. It writes only once
+`lab_admin` has set `lab.colony_entry` to `master_log`.
 
 ---
 

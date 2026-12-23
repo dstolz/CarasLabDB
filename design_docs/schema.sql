@@ -2036,7 +2036,8 @@ CREATE TRIGGER trg_artifact_fill_subject
 -- that a retraction of the row cannot pass its "not superseded" check while
 -- this correction is uncommitted (see lab.fn_retraction_policy), nor a value,
 -- a tag or an input edge be written to it (lab.fn_require_in_force). No other
--- lock is held by an event insert at this point.
+-- lock is held by an event insert at this point, except that of a birth or an
+-- endpoint: the switch's, shared (lab.fn_require_colony_entry).
 CREATE OR REPLACE FUNCTION lab.fn_supersede_same_type() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE old_type text;

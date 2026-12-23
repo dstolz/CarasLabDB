@@ -6169,7 +6169,7 @@ CREATE ROLE ce_sync LOGIN IN ROLE ce_writers;
 CREATE ROLE ce_owner_like LOGIN;
 DO $$
 BEGIN
-    EXECUTE format('GRANT %I TO ce_owner_like', (SELECT relowner::regrole::text FROM pg_class
+    EXECUTE format('GRANT %s TO ce_owner_like', (SELECT relowner::regrole::text FROM pg_class
                                                  WHERE oid = 'lab.colony_entry'::regclass));
 END;
 $$;
