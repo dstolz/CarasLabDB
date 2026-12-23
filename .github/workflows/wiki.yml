@@ -1,0 +1,65 @@
+# Publishes wiki/ to this repository's GitHub wiki, so that the wiki is what
+# the default branch says and is changed only through a pull request.
+#
+# It needs `contents: write` (asked for below; the wiki is covered by it). If
+# a repository or organization setting limits GITHUB_TOKEN to read, allow
+# "Read and write permissions" under Settings, Actions, General. The wiki must
+# have its first page already (it has: Home), or there is nothing to clone.
+#
+# It adds and changes pages. It deletes none: a page of the wiki that wiki/
+# does not have is named in a warning, and a person removes it. An edit made
+# on the wiki itself, to a page wiki/ has, is replaced at the next run; the
+# log shows the change, and the wiki's own history keeps it.
+name: Publish the wiki
+
+on:
+  push:
+    branches: [master]
+    paths: ["wiki/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-wiki
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: wiki/ to the GitHub wiki
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The pages are sound
+        run: python3 tests/check_wiki.py
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WIKI_URL: ${{ github.server_url }}/${{ github.repository }}.wiki.git
+        run: |
+          set -euo pipefail
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::${auth##* }"
+          work="$(mktemp -d)"
+          git -c http.extraHeader="$auth" clone --quiet "$WIKI_URL" "$work"
+          cp wiki/*.md wiki/help-topics.json "$work/"
+          (cd "$work" && git ls-files) | while IFS= read -r name; do
+            [ -e "wiki/$name" ] || echo "::warning::The wiki has $name, and wiki/ does not. It was left as it is; remove it by hand if it should go."
+          done
+          cd "$work"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The wiki is as wiki/ already: nothing to publish."
+            exit 0
+          fi
+          git diff --cached --stat
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "Wiki from $GITHUB_REPOSITORY@${GITHUB_SHA:0:12}"
+          git -c http.extraHeader="$auth" push --quiet origin HEAD
+          echo "Published."

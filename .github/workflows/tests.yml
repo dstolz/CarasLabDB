@@ -50,6 +50,14 @@ jobs:
       - name: Scheduled-task status check
         run: python tests/check_task_status.py
 
+      # No database, no network: the wiki's pages (wiki/) against each other,
+      # the map of help topics, and the labels they quote against the pages'
+      # own source.
+      - name: Wiki pages, links and quoted labels
+        run: |
+          python tests/check_wiki.py
+          python tests/check_wiki.py --self-test
+
       - name: Live dashboard page is up to date with its generator
         run: |
           python web/live/build_live_page.py

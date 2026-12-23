@@ -531,6 +531,26 @@ data. This repository has these parts (the clients and the app are elsewhere):
   needs a person or a precondition stopped it / 2; see
   `design_docs/master-log-sync.md` and "The master log sync" below).
 
+- **`wiki/`** — the pages of this repository's GitHub wiki, as files (one
+  Markdown file per page, `_Sidebar.md`, `_Footer.md`), for two readers: a lab
+  member who enters and looks at data, and whoever runs the server. It is a
+  guide that links to `design_docs/` for the full rule and repeats none of it;
+  the repository's documents are the authority. `.github/workflows/wiki.yml`
+  publishes the folder to the wiki at every push to the default branch that
+  touches it (it adds and changes pages, never deletes one), so the wiki is
+  never edited on GitHub. `wiki/help-topics.json` (format
+  `caraslabdb-help-topics/1`) maps a topic key to a page and a heading; a
+  heading a topic names is plain letters, digits and spaces and unique on its
+  page, since its text is its anchor. Rules a change must keep: **a change to a
+  page, a label, a shortcut or a message is made in `wiki/` in the same
+  change** (`tests/check_wiki.py`, no database: every link, anchor and topic
+  resolves, no page is outside the sidebar, and every bold or italic phrase is
+  a label of the pages' own source, listed in its `LABELS` with the file and
+  the text that proves it, or plain emphasis listed in `PLAIN`); nothing
+  planned or future; examples are gerbils with ids like `SUBJ-ID-0123`; no
+  real person, protocol number, host, path or spreadsheet id (the wiki is
+  public).
+
 Read `design_docs/overview.md` first for the conceptual model, then
 `design_docs/database-design.md` for the table-by-table rationale — both are
 short and are the intended entry point, not just reference material.
