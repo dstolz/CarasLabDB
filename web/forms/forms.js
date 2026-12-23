@@ -158,6 +158,16 @@
     const first = v[0] === "\t" ? "a tab" : v[0] === "\r" ? "a carriage return" : `"${v[0]}"`;
     return `starts with ${first}${/^[+-]/.test(v) ? " and is not a plain number" : ""}, which a spreadsheet opening the CSV would run as a formula: start it with another character`;
   }
+  // The dates and times the database takes (lab.fn_date_in_range,
+  // lab.fn_time_in_range): from 1990 up to, not including, 2200. A date is
+  // compared as written, a date and time by its instant, in UTC, so with
+  // its offset. V has the right form already. Returns why not, or null.
+  const TIME_MIN = Date.UTC(1990, 0, 1), TIME_END = Date.UTC(2200, 0, 1);
+  function rangeProblem(v) {
+    const day = v.length === 10, t = Date.parse(v);
+    if (t >= TIME_MIN && t < TIME_END) return null;
+    return `must lie from 1990-01-01 up to, not including, 2200-01-01${day ? "" : ", in UTC"} (got ${v})`;
+  }
   function valueProblem(f, v) {
     switch (f.widget) {
       case "number":
@@ -176,11 +186,11 @@
       case "yesno":
         return v === "yes" || v === "no" ? null : `"${v}" is not yes or no`;
       case "date":
-        return /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(new Date(v + "T00:00:00")) ? null : `"${v}" is not a date written YYYY-MM-DD`;
+        return /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(new Date(v + "T00:00:00")) ? rangeProblem(v) : `"${v}" is not a date written YYYY-MM-DD`;
       case "time":
         return /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(v) ? null : `"${v}" is not a time written HH:MM`;
       case "datetime":
-        return /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,6})?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/.test(v) ? null : `"${v}" is not a date and time with its UTC offset`;
+        return /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,6})?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/.test(v) ? rangeProblem(v) : `"${v}" is not a date and time with its UTC offset`;
       default:
         return null;
     }
@@ -223,7 +233,6 @@
     offlineSince: null,  // when the server was found unreachable (ms)
     known: undefined,    // the browser's sign-in as last stated: {login, expires_at, stated_at}, or null
     statedSeq: 0,        // the request whose statement was applied last (api's counter)
-    unsavedForm: false,  // an entry typed whose save was refused offline: warn before closing
     entriesFor: null,    // the subject form whose entries are listed
   };
   // The service worker (forms-sw.js), and how it served this page.
@@ -473,6 +482,7 @@
             break; // keep the order: later items wait for this one
           }
           item.state = "attention"; item.attempts++; item.last_error = e.message;
+          results[item.id] = { refused: (e.data && e.data.code) || null };
           item.problems = (e.data && e.data.problems) || null;
           // a note changed by someone since the page read it (409): the note
           // as it now is stays with the item, which is kept until its author
@@ -716,7 +726,7 @@
   // The subject and form shown belong to the login that opened them: a
   // sign-in as another login starts from an empty page.
   function forgetShown() {
-    S.subject = null; S.ctx = null; S.sfId = null; S.edit = null; S.inst = null; S.typedWeight = null; S.entries = []; S.entriesFor = null; S.unsavedForm = false;
+    S.subject = null; S.ctx = null; S.sfId = null; S.edit = null; S.inst = null; S.typedWeight = null; S.entries = []; S.entriesFor = null;
     for (const id of ["subject-panel", "entry-panel", "plot-panel", "history-panel"]) { clear($(id)).hidden = true; }
     $("subject-search").value = "";
   }
@@ -753,9 +763,17 @@
     ev.preventDefault();
     const err = $("login-error");
     err.hidden = true;
+    // another login starts from an empty page (signedIn); this one's form,
+    // left when its sign-in ended, is still there
+    const login = $("login-name").value.trim();
+    if (S.shownLogin && login !== S.shownLogin && !(await leaveForm(null, `The form was filled in as ${S.shownLogin}, and signing in as ${login} empties it.`))) {
+      err.textContent = `Not signed in. The form filled in as ${S.shownLogin} is still here: sign in as ${S.shownLogin} to save it.`;
+      err.hidden = false;
+      return;
+    }
     await completeLogout();
     try {
-      const sess = await api("POST", "api/login", { login: $("login-name").value.trim(), password: $("login-pass").value });
+      const sess = await api("POST", "api/login", { login, password: $("login-pass").value });
       $("login-pass").value = "";
       await signedIn(sess);
     } catch (e) {
@@ -768,6 +786,7 @@
   // cannot be reached, the sign-out is completed with it later: until then
   // the page does not use the browser's sign-in (logout-pending).
   async function doLogout() {
+    if (!(await leaveForm(null, "Signing out empties the form."))) return;
     const mine = (await obAll()).filter((i) => S.session && i.login === S.session.login);
     if (mine.length && !(await confirmDialog("Sign out?", `${mine.length} entr${mine.length === 1 ? "y has" : "ies have"} not been sent yet. They stay in this browser and are sent the next time you sign in here.`, "Sign out"))) return;
     lsSet("caraslab-forms-logout-pending", "1");
@@ -847,8 +866,11 @@
   // is dropped, as is a form selection made before the latest pick's answer.
   let pickSeq = 0;
   async function pickSubject(id) {
-    const my = ++pickSeq;
     $("subject-results").hidden = true;
+    const stay = () => { $("subject-search").value = S.subject ? S.subject.subject.subject_id : ""; };
+    const left = await leaveForm();
+    if (!left) { stay(); return; }
+    const my = ++pickSeq;
     $("subject-search").value = id;
     let r;
     try {
@@ -859,10 +881,12 @@
       return;
     }
     if (my !== pickSeq) return;
+    if (!(await leaveForm(left))) { stay(); return; } // typed on while it was read
+    if (my !== pickSeq) return;
     ++sfSeq;
     S.subject = r.data; S.subjectAt = r.at; S.subjectKept = r.kept;
     lsSet("caraslab-forms-subject", id);
-    S.sfId = null; S.ctx = null; S.edit = null; S.inst = null; S.typedWeight = null; S.unsavedForm = false;
+    S.sfId = null; S.ctx = null; S.edit = null; S.inst = null; S.typedWeight = null;
     renderSubject();
     $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true;
     paintOffline();
@@ -972,16 +996,20 @@
 
   async function upgradeSubjectForm(f) {
     if (!(await confirmDialog(`Use version ${f.latest_version}?`, `New entries on this subject's "${f.form_label}" will use version ${f.latest_version} of the template. Entries already made keep the version they were made on.`, "Use it"))) return;
+    const shown = S.sfId === String(f.subject_form_id), left = shown ? await leaveForm() : null;
+    if (shown && !left) return;
     try {
       await api("POST", "api/subject-form/update", { subject_form_id: String(f.subject_form_id), form_version: f.latest_version });
       await reloadSubject();
-      if (S.sfId === String(f.subject_form_id)) selectSubjectForm(S.sfId);
+      if (S.sfId === String(f.subject_form_id)) selectSubjectForm(S.sfId, false, left);
     } catch (e) { toast(e.message, "error"); }
   }
   async function setSubjectFormRetired(f, retired) {
+    const shown = retired && S.sfId === String(f.subject_form_id), left = shown ? await leaveForm() : null;
+    if (shown && !left) return;
     try {
       await api("POST", "api/subject-form/update", { subject_form_id: String(f.subject_form_id), retired });
-      if (retired && S.sfId === String(f.subject_form_id)) { S.sfId = null; S.inst = null; S.typedWeight = null; $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true; }
+      if (retired && S.sfId === String(f.subject_form_id) && await leaveForm(left)) { S.sfId = null; S.inst = null; S.typedWeight = null; $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true; }
       await reloadSubject();
     } catch (e) { toast(e.message, "error"); }
   }
@@ -1212,18 +1240,31 @@
   let sfSeq = 0;
   // AFTERSAVE: the page draws the form again by itself, after a save: the
   // focus then stays where the person has put it since (renderEntry).
-  async function selectSubjectForm(id, afterSave) {
+  // LEFT: leaveForm's answer, when the caller has asked already.
+  async function selectSubjectForm(id, afterSave, left) {
+    left = await leaveForm(left);
+    if (!left) return;
     const my = ++sfSeq;
+    // Typed on in the form shown while this one was read, and kept.
+    const stay = () => {
+      S.sfId = String(S.inst.ctx.subject_form.subject_form_id);
+      if (S.subject) lsSet("caraslab-forms-sf:" + S.subject.subject.subject_id, S.sfId);
+      renderSubject();
+    };
     S.sfId = id;
     if (S.subject) lsSet("caraslab-forms-sf:" + S.subject.subject.subject_id, id);
     renderSubject();
     try {
       const r = await readThrough("api/context" + q({ subject_form: id }), "context:" + id);
       if (my !== sfSeq) return;
+      if (!(await leaveForm(left))) { stay(); return; }
+      if (my !== sfSeq) return;
       // a kept copy older than what is shown does not replace it
       if (!(r.kept && S.ctx && String(S.ctx.subject_form.subject_form_id) === id && S.ctxAt > r.at)) { S.ctx = r.data; S.ctxAt = r.at; S.ctxKept = r.kept; }
       if (!r.kept && S.subject && S.subject.subject.subject_id === S.ctx.subject.subject_id) S.subject.latest_weight = S.ctx.latest_weight;
     } catch (e) {
+      if (my !== sfSeq) return;
+      if (!(await leaveForm(left))) { stay(); return; }
       if (my !== sfSeq) return;
       if (!(e instanceof NetError)) toast(e.message, "error");
       if (!S.ctx || String(S.ctx.subject_form.subject_form_id) !== id) {
@@ -1479,8 +1520,11 @@
       // Why the time typed cannot be saved as it is: a sentence; "" for a
       // time that happens twice while the form is not being saved (the
       // question under the field says it); null when it is neither.
+      // A year so far off that no offset brings the time into range is said
+      // first: how a clock here stood then (localTimeKind) says nothing.
       problem = (saving) => {
-        const k = typed();
+        const k = typed(), utc = k ? Date.parse(input.value.slice(0, 16) + "Z") : NaN;
+        if (utc < TIME_MIN - 86400000 || utc > TIME_END + 86400000) return rangeProblem(input.value);
         if (k && k.kind === "never") return neverHappens(input.value);
         if (k && k.kind === "twice" && !fold) return saving ? `${input.value.slice(11, 16)} happens twice on ${input.value.slice(0, 10)}: choose the first or the second, under the field.` : "";
         return null;
@@ -1496,7 +1540,7 @@
       for (const o of opts) {
         const r = el("input", { type: "radio", name, value: o.value });
         // a second click on the chosen option clears an optional field
-        r.addEventListener("click", () => { if (r.dataset.was === "1" && !f.required) { r.checked = false; } r.dataset.was = r.checked ? "1" : "0"; [...input.querySelectorAll("input")].forEach((x) => { if (x !== r) x.dataset.was = "0"; }); });
+        r.addEventListener("click", () => { if (r.dataset.was === "1" && !f.required) { r.checked = false; r.dispatchEvent(new Event("input", { bubbles: true })); } r.dataset.was = r.checked ? "1" : "0"; [...input.querySelectorAll("input")].forEach((x) => { if (x !== r) x.dataset.was = "0"; }); });
         input.appendChild(el("label", null, r, o.label || o.value));
       }
       get = () => { const c = input.querySelector("input:checked"); return c ? c.value : ""; };
@@ -1504,6 +1548,36 @@
     }
     return { input, get, set, units, problem, below };
   }
+
+  // Whether the form on the screen holds something typed or chosen that is
+  // nowhere else: not saved, and not in the outbox (a save puts it there
+  // before it is sent, and an entry the database refuses stays there).
+  function formUnsaved() { return !!S.inst && S.inst.edited; }
+  // Asked before anything takes the form off the screen: another subject or
+  // subject form, a correction, Clear, signing out, ... Every such way calls
+  // this first, and goes on only with an answer that is not null. With
+  // nothing unsaved in the form it asks nothing. The answer stands for the
+  // form as it is now: a caller that reads from the server before it draws
+  // passes it back as BEFORE, and is asked again only when something was
+  // typed meanwhile. WHY says what would take the form away when that is not
+  // plain. Changing the tab takes nothing away: the form stays as it is.
+  async function leaveForm(before, why) {
+    const inst = S.inst;
+    if (!formUnsaved()) return { inst, edits: 0 };
+    if (before && before.inst === inst && before.edits === inst.edits) return before;
+    if ($("dialog").open) { toast("What you typed on the form has not been saved, so it was left as it is.", "warn"); return null; }
+    const edits = inst.edits, c = inst.ctx;
+    const go = await openDialog((d, done) => {
+      d.appendChild(el("h2", { text: "Discard what you typed?" }));
+      d.appendChild(el("p", { text: `${why ? why + " " : ""}The ${inst.ed.mode === "correct" ? `correction of ${inst.ed.entry.session_label}` : "entry"} on ${c.subject_form.form_label} of ${c.subject.subject_id} has not been saved. What you typed or chose in it is lost if you go on.` }));
+      const stay = el("button", { type: "button", class: "primary", text: "Stay on the form", onclick: () => done(false) });
+      d.appendChild(el("div", { class: "actions" }, stay, el("button", { type: "button", class: "danger", text: "Discard it", onclick: () => done(true) }), el("span", { class: "small muted", text: "Esc stays" })));
+    }); // (the dialog gives the focus to its first button: stay)
+    if (go !== true) return null;
+    return S.inst === inst ? { inst, edits } : leaveForm(null, why);
+  }
+  // FN draws the form again, empty, if it may be left.
+  async function leaveAnd(fn) { if (await leaveForm()) fn(); }
 
   // An empty form for a new entry on the subject form shown (S.ctx).
   function newEntry(afterSave) {
@@ -1520,16 +1594,17 @@
   //   saving        from the press of Save until the form is drawn again or
   //                 the save has failed in a way that leaves it to the person
   //   touched       something was typed or chosen in it
-  //   edited        ... since its last save was refused
+  //   edited        ... that is nowhere else: since it was drawn, or since a
+  //                 save put it in the outbox (formUnsaved, leaveForm)
+  //   edits         how often something was
   function renderEntry(afterSave) {
     const p = clear($("entry-panel"));
     p.hidden = false;
-    S.unsavedForm = false;
     const c = S.ctx, sf = c.subject_form, ed = S.edit, bundle = ed.bundle, def = bundle.definition;
     const card = el("div", { class: "card" });
-    const inst = { id: uuid(), ctx: c, ed, saving: false, touched: false, edited: false };
+    const inst = { id: uuid(), ctx: c, ed, saving: false, touched: false, edited: false, edits: 0 };
     S.inst = inst;
-    const touch = () => { inst.touched = inst.edited = true; };
+    const touch = () => { inst.touched = inst.edited = true; inst.edits++; };
     card.addEventListener("input", touch);
     const title = ed.mode === "correct" ? `Correct the entry of ${ed.entry.session_label}` : `${sf.form_label}`;
     card.appendChild(el("div", { class: "row between gap" },
@@ -1633,7 +1708,7 @@
     const status = el("span", { class: "small muted" });
     saveBtn.addEventListener("click", () => saveEntry(inst, controls, occurred, label, note, status, tagField));
     card.appendChild(el("div", { class: "actions entry-actions" }, saveBtn,
-      ed.mode === "correct" ? el("button", { type: "button", onclick: () => newEntry(), text: "Cancel correction" }) : el("button", { type: "button", onclick: () => renderEntry(), text: "Clear" }),
+      ed.mode === "correct" ? el("button", { type: "button", onclick: () => leaveAnd(newEntry), text: "Cancel correction" }) : el("button", { type: "button", onclick: () => leaveAnd(renderEntry), text: "Clear" }),
       status));
     p.appendChild(card);
     S.saveEntryAction = () => saveBtn.click();
@@ -1653,7 +1728,9 @@
       }
     };
     // The reasons the database gave, beside the fields they are about.
-    inst.showProblems = (item) => {
+    // GONE: the entry it corrects was corrected or withdrawn since, so no
+    // save from here can be taken.
+    inst.showProblems = (item, gone) => {
       inst.edited = false;
       const problems = item.problems || [];
       for (const { f, ctl, msg } of controls) {
@@ -1661,7 +1738,7 @@
         if (x) { msg.textContent = x.problem; markInvalid(ctl.input, true); }
       }
       if (tagField.ctl) tagField.ctl.say(problems.filter((x) => x.field === "tags").map((x) => x.problem).join("; "));
-      status.textContent = "Not saved. Correct it here and save again; until then it is also kept on the Unsent tab.";
+      status.textContent = gone ? "Not saved, and it cannot be: the entry it corrects is no longer in use. What you typed is kept on the Unsent tab." : "Not saved. Correct it here and save again; until then it is also kept on the Unsent tab.";
     };
 
     function refreshHeader() {
@@ -1775,7 +1852,6 @@
     } catch (e) {
       inst.busy(false);
       if (e instanceof Refused) {
-        if (inst === S.inst) S.unsavedForm = true;
         status.textContent = "Not saved: see the banner at the top. What you typed is kept in the form.";
         paintOffline();
         toast("Not saved. " + e.message, "error");
@@ -1785,6 +1861,7 @@
       toast("The entry could not be kept in this browser (" + e.message + "); it was not saved.", "error");
       return;
     }
+    inst.edited = false; // it is in the outbox now, whatever becomes of the form
     await sendEntry(item);
   }
   function askEmpty(lab) {
@@ -1833,7 +1910,11 @@
       // The database refused it: nothing was stored. The item stays in the
       // outbox, and the form, if it is still there, as filled in.
       const inst = onScreen();
-      if (inst) { inst.busy(false); inst.showProblems(left); }
+      // a correction of an entry corrected or withdrawn since (CLB03, CLB10):
+      // the list still shows that entry, so it is read again
+      const gone = !!item.payload.supersedes && ["CLB03", "CLB10"].includes((res.results[item.id] || {}).refused);
+      if (inst) { inst.busy(false); inst.showProblems(left, gone); }
+      if (gone && S.sfId === item.payload.subject_form_id) loadHistory();
       if (left.conflict && inst && S.view === "enter" && !$("dialog").open) { await correctionConflict(left); return; }
       toast(`Not saved${what()}: ${sentence(left.last_error)} It is kept on the Unsent tab.`, "error");
     } else if (!S.session) {
@@ -2077,7 +2158,11 @@
     if (sets.dropped.length) box.appendChild(el("div", { class: "help", text: `Retired, so not carried into the correction: ${sets.dropped.map(displayTag).join(", ")}.` }));
   }
 
-  // Change the tags of an entry already made, without a correction.
+  // Change the tags of an entry already made, without a correction. The
+  // change names the tags the page showed for the entry (expect_tags): when
+  // it has others by then, the server writes nothing (409, with the tags as
+  // they now are), and the dialog, still open with what was chosen, shows
+  // them and asks. It needs the server (no outbox).
   async function editTags(entry) {
     let formTags = S.ctx.form.definition.tags || [];
     if (entry.form_version !== S.ctx.form.version) {
@@ -2087,25 +2172,45 @@
     if (!T.at) { toast("The tags cannot be listed while the server cannot be reached.", "error"); return; }
     const sets = entryTagSets(formTags, entry.tags || [], false);
     const picker = tagPicker({ id: "dlg-tags", chosen: sets.chosen, fixed: sets.fixed, locked: sets.locked, allowNew: false });
+    let expect = (entry.tags || []).slice(), changed = false;
     const saved = await openDialog((d, done) => {
       d.appendChild(el("h2", { text: "Tags" }));
       d.appendChild(el("p", { class: "muted", text: `Entry of ${entry.session_label}. Choose from the existing tags; every change is kept in the entry's tag history.${sets.locked.size ? " The form's own tags stay." : ""}` }));
       d.appendChild(picker.node);
+      const changedBox = el("div", { class: "review-list", hidden: true });
+      d.insertBefore(changedBox, picker.node);
       const ok = el("button", { type: "button", class: "primary", text: "Save" });
+      const cancel = el("button", { type: "button", text: "Cancel", onclick: () => done(null) });
       ok.addEventListener("click", async () => {
         ok.disabled = true;
         try {
-          const out = await api("POST", "api/entry/tags", { event_id: String(entry.event_id), tags: picker.get() });
+          const out = await api("POST", "api/entry/tags", { event_id: String(entry.event_id), tags: picker.get(), expect_tags: expect });
           done(out);
         } catch (e) {
           ok.disabled = false;
+          if (e instanceof ApiError && e.status === 409 && e.data.code === "entry_changed" && Array.isArray(e.data.tags_now)) {
+            // what is pressed next replaces the tags shown here; others by then are asked about again
+            expect = e.data.tags_now; changed = true;
+            clear(changedBox).appendChild(el("div", { class: "review-item", id: "tags-now" },
+              el("div", { class: "title", text: "Someone changed the tags of this entry meanwhile, so yours have not been saved. The tags now:" }),
+              el("div", { class: "note-text", text: expect.map(displayTag).join(", ") || "none" }),
+              el("div", { class: "small muted", text: "Your choice is below. Replace them with it, change it first, or keep them as they are now." })));
+            changedBox.hidden = false;
+            picker.say("");
+            ok.textContent = "Replace them with mine"; cancel.textContent = "Keep the tags as they are now";
+            cancel.focus();
+            return;
+          }
           picker.say(e instanceof NetError ? "The server cannot be reached; change the tags when it answers again." : ((e.data && e.data.problems) || []).map((p) => p.problem).join("; ") || e.message);
         }
       });
-      d.appendChild(el("div", { class: "actions" }, ok, el("button", { type: "button", text: "Cancel", onclick: () => done(null) })));
+      d.appendChild(el("div", { class: "actions" }, ok, cancel));
       setTimeout(() => picker.input.focus(), 0);
     });
-    if (!saved) return;
+    if (!saved) {
+      if (changed) { toast("The tags stay as they are now; yours were not saved."); loadHistory(); }
+      return;
+    }
     toast((saved.outcome === "unchanged" ? "The tags are as they were." : "Tags saved.") + csvProblem(saved.csv), csvProblem(saved.csv) ? "warn" : null);
     loadHistory();
   }
@@ -2239,9 +2344,12 @@
     let bundle = S.ctx.form;
     const inst = S.inst;
     if (inst && inst.saving) { toast("The entry on the form is still being saved.", "warn"); return; }
+    const left = await leaveForm();
+    if (!left) return;
     if (entry.form_version !== bundle.version) {
       try { bundle = await api("GET", "api/form" + q({ name: entry.form_name, version: entry.form_version })); } catch (e) { toast(e.message, "error"); return; }
       if (S.inst !== inst || (inst && inst.saving)) return; // another form was opened, or this one saved, meanwhile
+      if (!(await leaveForm(left)) || S.inst !== inst) return;
     }
     S.edit = { mode: "correct", entry, bundle };
     renderEntry();
@@ -2422,6 +2530,10 @@
     if (reason === null) return;
     if (!reason.trim()) { toast("Say why the entry is withdrawn.", "error"); return; }
     const sfId = S.sfId;
+    // its correction, when that is what the form holds, goes with it
+    const correcting = !!S.inst && !!S.inst.ed.entry && S.inst.ed.entry.event_id === entry.event_id;
+    const left = correcting ? await leaveForm(null, "A withdrawn entry takes no correction.") : null;
+    if (correcting && !left) return;
     try {
       const out = await api("POST", "api/entry/withdraw", { event_id: String(entry.event_id), reason });
       toast("Entry withdrawn." + csvProblem(out.csv), csvProblem(out.csv) ? "warn" : null);
@@ -2429,7 +2541,7 @@
       if (sfId === S.sfId && inst && String(inst.ctx.subject_form.subject_form_id) === sfId) {
         // a form being filled in is not redrawn
         if ((inst.touched && !own) || inst.saving) { loadHistory(); P.key = null; P.data = null; loadPlot(); }
-        else await selectSubjectForm(sfId, true);
+        else await selectSubjectForm(sfId, true, left);
       }
       reloadSubject();
     } catch (e) { toast(e instanceof NetError ? "The server cannot be reached; withdraw the entry when it answers again." : e.message, "error"); }
@@ -2853,6 +2965,8 @@
     try { done = navigator.locks ? await navigator.locks.request("caraslab-forms-outbox", run) : await run(); }
     catch (e) { toast("Not discarded: " + e.message, "error"); return; }
     await refreshOutboxCount();
+    // a refused entry whose form is still there: what was typed is only there now
+    if (done && S.inst && S.inst.id === it.id) S.inst.edited = S.inst.touched;
     if (!done) toast("Not discarded: it is no longer in the outbox as shown. It was sent to the database meanwhile (it is recorded; withdraw it from the entry list if it should not stand), or another tab discarded or changed it.", "warn");
   }
 
@@ -4065,7 +4179,7 @@
     window.addEventListener("online", again);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) again(); });
     window.addEventListener("beforeunload", (e) => {
-      if (OB.pendingCount || S.unsavedForm) { e.preventDefault(); e.returnValue = ""; }
+      if (OB.pendingCount || formUnsaved()) { e.preventDefault(); e.returnValue = ""; }
     });
     await obInit();
     await cxInit();

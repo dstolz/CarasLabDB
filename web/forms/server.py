@@ -533,6 +533,24 @@ SQL_ENTRY_TAGS_NOW = """
 SELECT coalesce(array_agg(c.tag ORDER BY c.tag COLLATE "C"), '{}') AS tags
 FROM lab.tag_current c WHERE c.entity_kind = 'event' AND c.entity_id = %s
 """
+# A change of an entry's tags (api/entry/tags) says which tags the page
+# showed; see r_entry_tags. The lock is the one every write of a tag of the
+# event takes, shared, from whichever client (lab.fn_require_in_force), so
+# while it is held none is added or removed; it is taken after SQL_ENTRY_LOCK,
+# as a correction takes the two (lab.fn_record_observation).
+SQL_ENTRY_VERSION_LOCK = """
+SELECT pg_advisory_xact_lock(hashtextextended(
+    concat_ws(':', 'lab.supersedes', 'event', %s::uuid), 0))
+"""
+# What lab.fn_set_entry_tags would leave the entry with: the tags sent, and
+# those of its form that it has.
+SQL_ENTRY_TAGS_WANTED = """
+SELECT ARRAY(SELECT unnest(lab.fn_canonical_tags(%s::text[]))
+             UNION
+             SELECT f.t FROM unnest(lab.fn_form_tags(o.form_name, o.form_version)) f(t)
+             WHERE f.t = ANY (%s::text[])) AS tags
+FROM lab.observation_event o WHERE o.event_id = %s::uuid
+"""
 SQL_ENTRY_NOTE_LATEST = """
 SELECT vv.value_id, CASE WHEN vv.op = 'set' THEN vv.value_text END AS note, vv.set_at,
        vv.set_login, per.full_name AS set_by
@@ -540,10 +558,11 @@ FROM lab.variable_value vv LEFT JOIN lab.person per ON per.person_id = vv.set_by
 WHERE vv.event_id = %s::uuid AND vv.variable = 'entry note'
 ORDER BY vv.value_id DESC LIMIT 1
 """
-# Whether the entry takes a note at all: it is an entry, and neither corrected
-# nor withdrawn. One that does not is refused by lab.fn_set_entry_note with
-# its own reason, which says more than "the note has changed".
-SQL_ENTRY_TAKES_NOTE = """
+# Whether the entry takes a change at all (of its note, its tags, or a
+# correction): it is an entry, and neither corrected nor withdrawn. One that
+# does not is refused by the database's function with its own reason, which
+# says more than "the note has changed".
+SQL_ENTRY_TAKES_CHANGE = """
 SELECT EXISTS (SELECT 1 FROM lab.observation_event o WHERE o.event_id = %s::uuid)
        AND NOT EXISTS (SELECT 1 FROM lab.event e WHERE e.supersedes = %s::uuid)
        AND NOT EXISTS (SELECT 1 FROM lab.retraction r WHERE r.event_id = %s::uuid) AS takes
@@ -1849,7 +1868,9 @@ def make_handler(app):
             # so is a correction of an entry corrected meanwhile.
             fresh = app.one(s.conn, "SELECT 1 AS x FROM lab.event WHERE event_id = %s "
                                     "OR supersedes = %s::uuid", [eid, old]) is None
-            if old and fresh:
+            # (one of an entry corrected or withdrawn since is refused by the
+            # function, with that reason)
+            if old and fresh and app.one(s.conn, SQL_ENTRY_TAKES_CHANGE, [old, old, old])["takes"]:
                 entry_changed(s, old, note_id, tags_shown)
             if form_version is not None and not old and fresh:
                 # FOR SHARE: a change of the subject form's version waits
@@ -1904,7 +1925,7 @@ def make_handler(app):
                 "value_id": None, "note": None, "set_at": None, "set_login": None,
                 "set_by": None}
             if latest["value_id"] != expect and latest["note"] != wanted \
-                    and app.one(s.conn, SQL_ENTRY_TAKES_NOTE, [eid, eid, eid])["takes"]:
+                    and app.one(s.conn, SQL_ENTRY_TAKES_CHANGE, [eid, eid, eid])["takes"]:
                 raise ApiError(409, "The note of this entry has changed since this page read "
                                     "it, so yours was not saved. Look at the note as it is now "
                                     "before replacing it.", note_now=latest)
@@ -1919,12 +1940,36 @@ def make_handler(app):
 
     @writes
     def r_entry_tags(h, s, body, extra):
+        """Change the tags of an entry (forms.md §2.2), through
+        lab.fn_set_entry_tags, which sets the whole list. expect_tags are the
+        tags the page showed for the entry (tags of api/entries). When the
+        entry has others by then, someone changed them since, and nothing is
+        written: 409 (entry_changed), with the tags as they now are
+        (tags_now), for the person to decide. As with a note, two cases are
+        not a conflict: the entry has the tags sent already ("unchanged"),
+        and an entry corrected or withdrawn since, which the function refuses
+        with its own reason."""
         eid = as_uuid(need(body, "event_id"), "event_id")
         tags = tag_list(body, True)
+        shown = body.get("expect_tags")
+        if not isinstance(shown, list) or not all(isinstance(t, str) for t in shown):
+            raise ApiError(400, "expect_tags is missing: send the tags the page showed for the "
+                                "entry, an empty list when it showed none.")
         with s.conn.transaction():
             key = app.one(s.conn, SQL_ENTRY_KEY, [eid])
             if key is None:
                 raise ApiError(404, "That entry does not exist.")
+            s.conn.execute(SQL_ENTRY_LOCK, [eid])
+            s.conn.execute(SQL_ENTRY_VERSION_LOCK, [eid])
+            now = app.one(s.conn, SQL_ENTRY_TAGS_NOW, [eid])["tags"]
+            if set(now) != set(shown) \
+                    and set(app.one(s.conn, SQL_ENTRY_TAGS_WANTED, [tags, now, eid])["tags"]) \
+                    != set(now) \
+                    and app.one(s.conn, SQL_ENTRY_TAKES_CHANGE, [eid, eid, eid])["takes"]:
+                raise ApiError(409, "The tags of this entry have changed since this page read "
+                                    "them, so yours were not saved. Look at the tags as they "
+                                    "are now before replacing them.",
+                               code="entry_changed", changed=["tags"], tags_now=now)
             outcome = app.one(s.conn, "SELECT lab.fn_set_entry_tags(%s::uuid, %s::text[]) AS o",
                               [eid, tags])["o"]
         csv_status = app.queue_csv(key["subject_id"], key["project_id"]) \
@@ -2244,7 +2289,7 @@ def db_error(exc):
         except ValueError:
             pass
         return 422, {"error": message, "problems": problems, "code": state}
-    if state in ("CLB01", "CLB03"):
+    if state in ("CLB01", "CLB03", "CLB10"):
         return 409, {"error": message, "hint": hint, "code": state}
     if state == "42501":
         return 403, {"error": "Your login may not do that (%s)." % message, "code": state}
