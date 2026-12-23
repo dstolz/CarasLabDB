@@ -95,6 +95,13 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 mail = ("--mail-to", "admin@example.edu", "--smtp", "127.0.0.1:%d" % server.server_address[1])
 all_tasks = list(task_status.DEFAULT_STALE_HOURS)
 
+# The names are shared with the tools and the dashboard: add, never rename.
+if list(task_status.DEFAULT_STALE_HOURS.items()) != [
+        ("backup", 26), ("backup_check", 26), ("verify_artifacts", 192), ("base_backup", 192),
+        ("wal_check", 26), ("forms_csv_rebuild", 26), ("schema_drift", 26), ("nas_search", 26),
+        ("nas_search_check", 26), ("integrity_check", 26)]:
+    fail("the tasks and their defaults are %s" % task_status.DEFAULT_STALE_HOURS)
+
 with tempfile.TemporaryDirectory() as folder:
     # Every task written by the writer itself, all fine: exit 0, no mail.
     for task in all_tasks:
@@ -105,6 +112,15 @@ with tempfile.TemporaryDirectory() as folder:
     for task in all_tasks:
         if not line_of(out, task).startswith(task + ": ok"):
             fail("an ok task is reported as: " + line_of(out, task))
+
+    # A summary that quotes a file name that is not UTF-8 is still written.
+    if task_status.write_status(folder, "nas_search", task_status.utc_now(), 2,
+                                "no folder /x/\udcff here") is None:
+        fail("a summary with a surrogate was not written")
+    code, out, err = run("check", "--status-dir", folder, "--expect", "nas_search")
+    if code != 1 or "failed with exit code 2: no folder /x/\\udcff here" not in out:
+        fail("a summary with a surrogate reads back as: %s%s" % (out, err))
+    write(folder, "nas_search")
 
     # One of each state.
     write(folder, "backup", code=1, summary="ERROR: pg_dump of lab failed")
@@ -145,9 +161,9 @@ with tempfile.TemporaryDirectory() as folder:
         fail("--expect of an ok task gave exit %d: %s%s" % (code, out, err))
     write(folder, "wal_check", task="backup")
     code, out, err = run("check", "--status-dir", folder, "--expect", "verify_artifacts",
-                         "--expect", "wal_check", "nas_search")
+                         "--expect", "wal_check", "no_such_task")
     if code != 1 or "it is the file of task 'backup'" not in line_of(out, "wal_check") \
-            or "missing" not in line_of(out, "nas_search") or len(out.splitlines()) != 3:
+            or "missing" not in line_of(out, "no_such_task") or len(out.splitlines()) != 3:
         fail("--expect gave exit %d: %s%s" % (code, out, err))
     for change in ({"format": "caraslabdb-task-status/2"}, {"exit_code": "0"},
                    {"stale_after_hours": 0}):
