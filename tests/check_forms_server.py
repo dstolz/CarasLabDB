@@ -478,14 +478,16 @@ check(out["problems"] and "at least one section" in out["problems"][0]["problem"
 out = ok("POST", "/api/form/validate", {"definition": definition})
 check(out["problems"] == [], "the template has problems: %r" % out)
 out = ok("POST", "/api/form/publish", {"name": form1, "label": "FC daily", "definition": definition,
-                                       "note": "first"})
-check(out == {"name": form1, "version": 1, "is_new": True}, "publish answered %r" % out)
-out = ok("POST", "/api/form/publish", {"name": form1, "definition": definition})
+                                       "note": "first", "expect_version": 0})
+check(out == {"name": form1, "version": 1, "is_new": True, "label_changed": False,
+              "description_changed": False, "on_older_versions": 0}, "publish answered %r" % out)
+out = ok("POST", "/api/form/publish", {"name": form1, "definition": definition, "expect_version": 1})
 check(out["version"] == 1 and out["is_new"] is False, "a republish made a new version")
-status, out, _ = call("POST", "/api/form/publish", {"name": form1, "definition": {"format": 1}})
+status, out, _ = call("POST", "/api/form/publish", {"name": form1, "definition": {"format": 1},
+                                                    "expect_version": 1})
 check(status == 422, "an invalid template is not refused with 422: %s %r" % (status, out))
 form2 = "fc second " + tag
-ok("POST", "/api/form/publish", {"name": form2, "definition": {"format": 1, "sections": [
+ok("POST", "/api/form/publish", {"name": form2, "expect_version": 0, "definition": {"format": 1, "sections": [
     {"fields": [{"widget": "text", "variable": side.replace("side", "booth")},
                 {"widget": "number", "variable": depth, "units": "um"}]}]}})
 forms = {f["name"]: f for f in ok("GET", "/api/forms")["forms"]}
@@ -1119,14 +1121,16 @@ definition2["sections"][0]["fields"][1]["options"] = [{"value": "L", "label": "L
                                                       {"value": "B", "label": "Both"}]
 definition2["sections"][0]["fields"].append({"widget": "number", "variable": gain,
                                              "label": "Gain", "units": "dB"})
-check(ok("POST", "/api/form/publish", {"name": form1, "definition": definition2})["version"] == 2,
+check(ok("POST", "/api/form/publish", {"name": form1, "definition": definition2,
+                                       "expect_version": 1})["version"] == 2,
       "version 2 of the template was not published")
 plot = ok("GET", "/api/context?subject_form=" + sf1)["plot"]
 check([f["variable"] for f in plot["fields"]] == [depth, side, ok_var, remark, gain]
       and [o["value"] for o in plot["fields"][1]["options"]] == ["L", "B", "R"]
       and plot["fields"][4]["kind"] == "number",
       "the plot's fields do not cover every version: %r" % plot["fields"])
-ok("POST", "/api/subject-form/update", {"subject_form_id": sf1, "form_version": 2})
+ok("POST", "/api/subject-form/update", {"subject_form_id": sf1, "form_version": 2,
+                                        "expect_form_version": 1})
 
 # An entry names the version of the template its page showed. One made on
 # version 1 that arrives now (kept offline, or imported) is refused, and
@@ -1337,12 +1341,12 @@ check([p["path"] for p in out["problems"]] == ["tag 1 (two words)", "tag 2 (%s)"
       and "without spaces" in out["problems"][0]["problem"]
       and 'write the tag as "tag:%s"' % t_always in out["problems"][1]["problem"],
       "a template's tags are not checked: %r" % out)
-status, out, _ = call("POST", "/api/form/publish", {"name": form3, "definition":
+status, out, _ = call("POST", "/api/form/publish", {"name": form3, "expect_version": 0, "definition":
                                                     dict(tagged, tags=["qc:pass", "qc:fail"])})
 check(status == 422 and "allows one tag on an entry" in out["error"],
       "a template with two tags of a single-valued namespace was published: %s %r" % (status, out))
 check(not registered(t_design), "the template's new tag exists before it is published")
-check(ok("POST", "/api/form/publish", {"name": form3, "label": "FC tagged",
+check(ok("POST", "/api/form/publish", {"name": form3, "label": "FC tagged", "expect_version": 0,
                                        "definition": tagged})["version"] == 1,
       "the template with tags was not published")
 check(registered(t_design) and ok("GET", "/api/form?name=" + quote(form3))["definition"] == tagged,
@@ -1562,7 +1566,7 @@ check(not stored(w2) and (len(note_log(w1)), tag_log(w1)) == w_rows
 # (A value written another way than through a form, here as the superuser, is
 # text, and no read of the subject form fails on it.)
 form_d, day_var, at_var = "fc dates " + tag, "fc day " + tag, "fc at " + tag
-ok("POST", "/api/form/publish", {"name": form_d, "label": "FC dates", "definition": {
+ok("POST", "/api/form/publish", {"name": form_d, "expect_version": 0, "label": "FC dates", "definition": {
     "format": 1, "sections": [{"fields": [{"widget": "date", "variable": day_var},
                                           {"widget": "datetime", "variable": at_var}]}]}})
 sfd = ok("POST", "/api/subject-form/add", {"subject_id": subject, "form_name": form_d})["subject_form_id"]
@@ -1731,7 +1735,7 @@ wdef = {"format": 1, "sections": [{"fields": [
     {"widget": "number", "variable": wvar, "units": "g", "body_weight": True},
     {"widget": "number", "variable": food, "units": "g"}]}]}
 formw = "fc weighed " + tag
-ok("POST", "/api/form/publish", {"name": formw, "definition": wdef})
+ok("POST", "/api/form/publish", {"name": formw, "definition": wdef, "expect_version": 0})
 check(ok("GET", "/api/form?name=" + urllib.request.quote(formw))["definition"] == wdef,
       "the body_weight mark does not come back as published")
 sfw = ok("POST", "/api/subject-form/add", {"subject_id": wsubject, "form_name": formw})
@@ -1761,7 +1765,7 @@ check(str(latest()["event_id"]) == w1, "an entry without a weight is the latest 
 # The mark of the entry's own version decides: a template that uses the same
 # variable without the mark gives no weight.
 formu = "fc unmarked " + tag
-ok("POST", "/api/form/publish", {"name": formu, "definition": {"format": 1, "sections": [
+ok("POST", "/api/form/publish", {"name": formu, "expect_version": 0, "definition": {"format": 1, "sections": [
     {"fields": [{"widget": "number", "variable": wvar, "units": "g"}]}]}})
 sfu = ok("POST", "/api/subject-form/add", {"subject_id": wsubject, "form_name": formu})
 weigh_entry(sfu["subject_form_id"], "2026-11-16T14:30:00.000Z", {wvar: "40"}, "unmarked")
@@ -2049,6 +2053,232 @@ try:
 finally:
     sql("UPDATE lab.colony_entry SET entered_in = 'database' RETURNING 1")
 ok("POST", "/api/colony/withdraw", {"assignment_id": str(aid), "reason": "the check's own"})
+
+# --------------------------------------------------------------------------
+# A template changed while its subjects are being recorded (forms.md §3.1):
+# what a publication and a move name, the comparison of two versions, an entry
+# on the version it was filled in on, fields filled in later, the lists and the
+# plot over mixed versions, and the codebook.
+# --------------------------------------------------------------------------
+formv = "fc changing " + tag
+vw, vc, vc2, vs, vp = ("fc vw " + tag, "fc vcoat " + tag, "fc vcoat2 " + tag, "fc vsed " + tag,
+                       "fc vpupil " + tag)
+v1 = {"format": 1, "sections": [{"fields": [
+    {"widget": "number", "variable": vw, "label": "Weight", "units": "g", "body_weight": True},
+    {"widget": "choice", "variable": vc, "label": "Coat", "options": [{"value": "good"}, {"value": "poor"}]},
+    {"widget": "choice", "variable": vs, "label": "Sedation",
+     "options": [{"value": "1", "label": "light"}, {"value": "2", "label": "deep"}]}]}]}
+v2 = {"format": 1, "sections": [{"fields": [
+    {"widget": "number", "variable": vw, "label": "Weight", "units": "g"},
+    {"widget": "choice", "variable": vc2, "label": "Coat", "options": [{"value": "good"}, {"value": "poor"}]},
+    {"widget": "text", "variable": vs, "label": "Sedation"},
+    {"widget": "number", "variable": vp, "label": "Pupil", "units": "mm", "min": "0", "max": "9"}]}]}
+subs = ["FCV%d-%s" % (n, tag) for n in (1, 2, 3)]
+for x in subs:
+    sql("INSERT INTO lab.subject (subject_id, project_id) VALUES (%s, %s)", (x, p1))
+status, out, _ = call("POST", "/api/form/publish", {"name": formv, "definition": v1})
+check(status == 400 and "expect_version" in out["error"], "a publication names no version: %r" % out)
+ok("POST", "/api/form/publish", {"name": formv, "label": "FC changing", "definition": v1,
+                                 "expect_version": 0, "note": "=first"})
+status, out, _ = call("POST", "/api/form/publish", {"name": formv, "definition": v2, "expect_version": 0})
+check(status == 409 and out["code"] == "form_changed" and out["changed"] == ["version"]
+      and out["now"]["version"] == 1 and "already" in out["error"],
+      "a new template under a name that is taken was published: %s %r" % (status, out))
+sfv = [ok("POST", "/api/subject-form/add", {"subject_id": x, "form_name": formv, "form_version": 1})
+       for x in subs]
+check([(r["form_version"], r["existing"]) for r in sfv] == [(1, False)] * 3, "the forms added: %r" % sfv)
+sfv = [r["subject_form_id"] for r in sfv]
+out = ok("POST", "/api/form/publish", {"name": formv, "definition": v2, "expect_version": 1})
+check(out["version"] == 2 and out["on_older_versions"] == 3, "version 2: %r" % out)
+# made from version 1 by someone else: refused, with what version 2 changed
+mine = json.loads(json.dumps(v1))
+mine["sections"][0]["fields"].append({"widget": "text", "variable": "fc mine " + tag})
+status, out, _ = call("POST", "/api/form/publish", {"name": formv, "definition": mine, "label": "Mine",
+                                                    "expect_label": "FC changing", "expect_version": 1})
+check(status == 409 and out["code"] == "form_changed" and out["now"]["version"] == 2
+      and {c["change"] for c in out["changes"]} >= {"field_rebound", "type", "field_added", "body_weight_removed"}
+      and sql("SELECT max(version), (SELECT label FROM lab.form WHERE name = %s) FROM lab.form_version "
+              "WHERE form_name = %s", (formv, formv)) == [(2, "FC changing")],
+      "a definition made from an older version: %s %r" % (status, out))
+# the label alone: reported, and not written over one that changed meanwhile
+out = ok("POST", "/api/form/publish", {"name": formv, "definition": v2, "expect_version": 2,
+                                       "label": "FC renamed", "expect_label": "FC changing", "note": "x"})
+check(out["is_new"] is False and out["label_changed"] is True, "a changed label is not reported: %r" % out)
+status, out, _ = call("POST", "/api/form/publish", {"name": formv, "definition": v2, "expect_version": 2,
+                                                    "label": "Other", "expect_label": "FC changing"})
+check(status == 409 and out["changed"] == ["label"] and out["now"]["label"] == "FC renamed",
+      "a label changed by someone else was replaced: %s %r" % (status, out))
+out = ok("GET", "/api/form/changes?name=%s&from=1&to=2" % quote(formv))["changes"]
+check([c["change"] for c in out if c["asks"]] == ["body_weight_removed"]
+      and any(vc in c["message"] and vc2 in c["message"] for c in out), "the comparison: %r" % out)
+out = ok("POST", "/api/form/validate", {"definition": v1, "name": formv, "base_version": 2})
+check(out["problems"] == [] and out["changes"], "a draft's changes: %r" % out)
+
+# Moves: each names the version shown; all or none.
+status, out, _ = call("POST", "/api/subject-form/update", {"subject_form_id": sfv[0], "form_version": 2})
+check(status == 400, "a move names no version: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/subject-form/update", {"subject_form_id": sfv[0], "form_version": 9,
+                                                           "expect_form_version": 1})
+check(status == 422 and "has no version 9" in out["error"], "a version that is not there: %r" % out)
+ok("POST", "/api/subject-form/update", {"subject_form_id": sfv[2], "form_version": 2,
+                                        "expect_form_version": 1})
+status, out, _ = call("POST", "/api/subject-form/update", {"subject_form_id": sfv[2], "form_version": 1,
+                                                           "expect_form_version": 1})
+check(status == 409 and out["code"] == "version_changed" and out["now"][0]["form_version"] == 2,
+      "a stale page moved a form: %s %r" % (status, out))
+
+
+def on_versions():
+    return [r[0] for r in sql("SELECT form_version FROM lab.subject_form WHERE form_name = %s "
+                              "ORDER BY subject_id", (formv,))]
+
+
+def move(version, expects):
+    return call("POST", "/api/subject-form/move", {"form_name": formv, "form_version": version, "subject_forms": [
+        {"subject_form_id": i, "expect_form_version": e} for i, e in zip(sfv, expects)]})
+
+
+status, out, _ = move(2, [1, 1, 1])
+check(status == 409 and [x["subject_id"] for x in out["now"]] == [subs[2]] and on_versions() == [1, 1, 2],
+      "one of the forms was moved meanwhile, and others moved: %s %r" % (status, out))
+ev1 = str(uuid.uuid4())
+ok("POST", "/api/entry/submit", {"event_id": ev1, "subject_form_id": sfv[0], "form_version": 1,
+                                 "occurred_at": "2026-11-14T14:00:00Z", "session_label": "v1 a",
+                                 "values": {vw: "70.0", vc: "poor", vs: "2"}})
+status, out, _ = move(2, [1, 1, 2])
+check(status == 200 and out["moved"] == 3 and on_versions() == [2, 2, 2]
+      and sql("SELECT form_version FROM lab.observation_event WHERE event_id = %s", (ev1,)) == [(1,)],
+      "the move of several forms: %s %r" % (status, out))
+out = ok("GET", "/api/form/usage?name=" + quote(formv))
+check([(r["subject_id"], r["form_version"], r["n_entries"]) for r in out["subject_forms"]]
+      == [(subs[0], 2, 1), (subs[1], 2, 0), (subs[2], 2, 0)]
+      and [(v["version"], v["n_in_use"], v["n_entries"]) for v in out["versions"]] == [(1, 0, 1), (2, 3, 0)],
+      "who is on which version: %r" % out)
+out = ok("POST", "/api/subject-form/add", {"subject_id": subs[0], "form_name": formv, "form_version": 1})
+check(out["existing"] is True and out["form_version"] == 2, "a form that is there already: %r" % out)
+
+# An entry filled in on version 1: refused, then stored on it on purpose.
+ev2 = str(uuid.uuid4())
+late = {"event_id": ev2, "subject_form_id": sfv[0], "form_version": 1, "occurred_at": "2026-11-15T14:00:00Z",
+        "session_label": "v1 b", "values": {vw: "69.0", vs: "1"}}
+status, out, _ = call("POST", "/api/entry/submit", late)
+check(status == 409 and out["code"] == "form_version_changed" and not stored(ev2),
+      "an entry on another version was stored unasked: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/entry/submit", dict(late, keep_form_version=False))
+check(status == 400 and not stored(ev2), "keep_form_version false: %s %r" % (status, out))
+out = ok("POST", "/api/entry/submit", dict(late, keep_form_version=True))
+check(out["outcome"] == "inserted" and ok("POST", "/api/entry/submit", dict(late, keep_form_version=True))
+      ["outcome"] == "existing" and sql("SELECT form_version FROM lab.observation_event WHERE event_id = %s",
+                                        (ev2,)) == [(1,)], "an entry kept on its version: %r" % out)
+status, out, _ = call("POST", "/api/entry/submit", dict(late, event_id=str(uuid.uuid4()), form_version=2,
+                                                        subject_form_id=sfv[2], keep_form_version=True))
+check(status == 200, "keep_form_version on the version in use: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/entry/submit", dict(late, event_id=str(uuid.uuid4()), form_version=7,
+                                                        keep_form_version=True))
+check(status == 422 and "has never used version 7" in out["error"], "a version never used: %r" % out)
+
+# A correction fills in a field version 2 added; the entry stays on version 1.
+later = ok("GET", "/api/form?name=%s&version=1" % quote(formv))["later_fields"]
+check([(r["variable"], r["form_version"]) for r in later] == [(vc2, 2), (vp, 2)],
+      "the fields added since version 1: %r" % later)
+ev3 = str(uuid.uuid4())
+corr = {"event_id": ev3, "subject_form_id": sfv[0], "supersedes": ev1, "expect_note_value_id": None,
+        "occurred_at": "2026-11-14T14:00:00Z", "session_label": "v1 a", "values": {vw: "70.0", vc: "poor", vs: "2"}}
+status, out, _ = call("POST", "/api/entry/submit", dict(corr, added={vp: "10"}))
+check(status == 422 and out["problems"] == [{"field": vp, "problem": "10 is above the maximum, 9"}],
+      "an added value out of range: %s %r" % (status, out))
+ok("POST", "/api/entry/submit", dict(corr, added={vp: "3.10"}))
+out = ok("GET", "/api/entries?subject_form=" + sfv[0])
+check([c["title"] for c in out["columns"]] == ["Weight", "Coat", "Sedation", "Pupil"]
+      and [c["variable"] for c in out["columns"]] == [vw, vc, vs, vp]
+      and out["versions"]["1"] == {"variables": [vw, vc, vs], "labels": {vs: {"1": "light", "2": "deep"}}}
+      and [e["field_values"].get(vp) for e in out["entries"]] == [None, "3.10"],
+      "the list over one version with a value filled in later: %r" % out)
+ev4 = str(uuid.uuid4())
+ok("POST", "/api/entry/submit", {"event_id": ev4, "subject_form_id": sfv[0], "form_version": 2,
+                                 "occurred_at": "2026-11-16T14:00:00Z", "session_label": "v2 a",
+                                 "values": {vw: "55", vc2: "good", vs: "asleep", vp: "2"}})
+out = ok("GET", "/api/entries?subject_form=" + sfv[0])
+check([c["title"] for c in out["columns"]]
+      == ["Weight", "Coat · " + vc, "Sedation", "Coat · " + vc2, "Pupil"],
+      "two fields of one label in the list: %r" % out["columns"])
+# the newest entry is on a version without a body weight, the latest weight older
+for path in ("/api/subject?subject=" + subs[0], "/api/context?subject_form=" + sfv[0]):
+    out = ok("GET", path)
+    check(out["latest_weight"]["value"] == "69.0" and out["weight_unmarked"]["event_id"] == ev4
+          and out["weight_unmarked"]["form_version"] == 2, "a weight that is not compared: %r" % out)
+# the plot: a choice that became text is still drawn, each value under its version's label
+status, out, _ = series(sfv[0], vs)
+check(status == 200 and [(p["value"], p["label"], p["form_version"]) for p in out["series"][0]["points"]]
+      == [("2", "deep", 1), ("1", "light", 1), ("asleep", None, 2)], "a choice made text: %s %r" % (status, out))
+status, out, _ = series(sfv[0], vp)
+check([(p["value"], p["asked"]) for p in out["series"][0]["points"]]
+      == [("3.10", False), (None, False), ("2", True)], "what was not asked: %r" % out)
+check([f["title"] for f in ok("GET", "/api/context?subject_form=" + sfv[0])["plot"]["fields"]]
+      == ["Weight", "Coat · " + vc, "Sedation", "Coat · " + vc2, "Pupil"], "the plot's titles")
+v3 = json.loads(json.dumps(v2))
+v3["sections"][0]["fields"][2] = {"widget": "choice", "variable": vs, "label": "Sedation",
+                                  "options": [{"value": "1", "label": "light"}, {"value": "2", "label": "mild"},
+                                              {"value": "3", "label": "deep"}]}
+ok("POST", "/api/form/publish", {"name": formv, "definition": v3, "expect_version": 2, "note": "three levels"})
+opts = {o["value"]: o for o in series(sfv[0], vs)[1]["variable"]["options"]}
+check(opts["2"]["label"] == "mild" and opts["2"]["labels"]
+      == [{"label": "deep", "versions": [1]}, {"label": "mild", "versions": [3]}] and "labels" not in opts["1"],
+      "a code with two labels: %r" % opts)
+
+# The CSV's heading follows a move with no new entry, and the codebook says
+# what each version's fields and codes meant.
+folder = os.path.join(csv_root, csv_export.sanitize_component("Forms check " + tag))
+
+
+def table(name):
+    try:
+        with open(os.path.join(folder, name), encoding="utf-8-sig", newline="") as fh:
+            return list(csv.reader(fh))
+    except OSError:
+        return [[]]
+
+
+third = subs[1] + ".csv"
+extra = "fc vextra " + tag
+v4 = json.loads(json.dumps(v3))
+v4["sections"][0]["fields"].append({"widget": "number", "variable": extra, "units": "ml"})
+wait_for(lambda: table(third)[0][-1:] == [vp + " (mm)"], "the CSV of a moved form: %r" % table(third)[0])
+ok("POST", "/api/form/publish", {"name": formv, "definition": v4, "expect_version": 3})
+ok("POST", "/api/subject-form/update", {"subject_form_id": sfv[1], "form_version": 4, "expect_form_version": 2})
+wait_for(lambda: table(third)[0][-1:] == [extra + " (ml)"], "the CSV was not rewritten after a move")
+
+
+def codes(version):
+    rows = table(csv_export.CODEBOOK)
+    return [dict(zip(rows[0], r)) for r in rows[1:]
+            if r[0] == formv and r[2] == str(version)] if rows[0] else []
+
+
+wait_for(lambda: codes(4), "the codebook was not written")
+check([(r["Column"], r["Value"], r["Value label"]) for r in codes(1)]
+      == [(vw + " (g)", "", ""), (vc, "good", "good"), (vc, "poor", "poor"), (vs, "1", "light"), (vs, "2", "deep")]
+      and [r["Value label"] for r in codes(3) if r["Variable"] == vs] == ["light", "mild", "deep"]
+      and codes(1)[0]["Version note"] == "'=first" and codes(1)[0]["Body weight"] == "yes"
+      and codes(2)[0]["Body weight"] == "no" and codes(2)[-1]["Maximum"] == "9",
+      "the codebook: %r" % codes(1))
+with open(os.path.join(folder, csv_export.CODEBOOK), "a", encoding="utf-8") as fh:
+    fh.write("edited by hand\r\n")
+proc = rebuild()
+check(proc.returncode == 0 and codes(4) and codes(4)[-1]["Variable"] == extra
+      and table(csv_export.CODEBOOK)[-1] != ["edited by hand"]
+      and any(n.startswith("_codebook.edited-") for n in os.listdir(folder)),
+      "an edited codebook was written over: %s %r" % (proc.stdout, os.listdir(folder)))
+
+# A variable a form in use stores a field under is not retired.
+status, out, _ = call("POST", "/api/subject-form/add", {"subject_id": subs[0], "form_name": formv,
+                                                        "project_id": str(p2), "form_version": 9})
+check(status == 422 and out["error"] == "form %s has no version 9" % formv, "a missing version: %r" % out)
+try:
+    sql("UPDATE lab.variable SET retired_at = now() WHERE name = %s", (vp,))
+    check(False, "a variable of a form in use was retired")
+except psycopg.Error as exc:
+    check("form %s stores a field under it, and 3 subject forms use it" % formv in str(exc), str(exc))
 
 # --------------------------------------------------------------------------
 # A change of a note names the note it replaces (expect_value_id): one made

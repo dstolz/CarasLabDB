@@ -353,6 +353,19 @@ class Run:
         """The template's name in the database: a run has templates of its own."""
         return "%s %s" % (name, self.tag)
 
+    def publish(self, name, definition, label=None):
+        """A new version of the template, made from the newest; its number."""
+        now = self.sql("SELECT coalesce(max(version), 0) FROM lab.form_version WHERE form_name = %s", (self.form(name),))[0][0]
+        return self.api.ok("POST", "api/form/publish", {"name": self.form(name), "label": label, "definition": definition,
+                                                        "expect_version": now})["version"]
+
+    def move(self, key, name, version):
+        """The subject's form onto a version, as someone else at another page."""
+        sf = self.sf[(key, name)]
+        now = self.sql("SELECT form_version FROM lab.subject_form WHERE subject_form_id = %s", (sf,))[0][0]
+        self.api.ok("POST", "api/subject-form/update", {"subject_form_id": sf, "form_version": version,
+                                                        "expect_form_version": now})
+
     def setup(self):
         self.db = psycopg.connect(autocommit=True)
         self.db.execute("SET TimeZone = 'UTC'")
@@ -382,7 +395,8 @@ class Run:
                                ("fp second", "FP second", DEF_SECOND), ("fp plot", "FP plot", DEF_PLOT)):
             probs = api.ok("POST", "api/form/validate", {"definition": d})["problems"]
             check(not probs, "setup: template %s has problems: %r" % (name, probs))
-            api.ok("POST", "api/form/publish", {"name": self.form(name), "label": label, "definition": d})
+            api.ok("POST", "api/form/publish", {"name": self.form(name), "label": label, "definition": d,
+                                                  "expect_version": 0})
         self.sf = {}
         for key, form in (("A", "fp all"), ("B", "fp all"), ("Q", "fp all"), ("Q", "fp second"),
                           ("W", "fp weight"), ("G", "fp weight"), ("P", "fp plot"), ("R", "fp plot"),
@@ -1602,8 +1616,7 @@ class Run:
             expect(dlg).to_contain_text("first note")
             expect(dlg).to_contain_text("second note")
             p.keyboard.press("Escape")
-            rows = self.csv_of(sid)
-            check(any("second note" in r for r in rows[1:]), "the CSV does not have the new note: %r" % rows)
+            self.csv_wait(sid, lambda rows: any("second note" in r for r in rows[1:]), "the CSV does not have the new note")
         finally:
             self.close(ctx)
 
@@ -2325,9 +2338,8 @@ class Run:
             # meanwhile the subject's form moves to another version of the template
             d = json.loads(json.dumps(DEF_ALL))
             d["sections"][0]["fields"][0]["help"] = "another version"
-            v = self.api.ok("POST", "api/form/publish", {"name": self.form("fp all"), "label": "FP all types", "definition": d})
-            self.api.ok("POST", "api/subject-form/update", {"subject_form_id": self.sf[("S7", "fp all")],
-                                                            "form_version": v["version"]})
+            v = self.publish("fp all", d)
+            self.move("S7", "fp all", v)
             self._next_animal(p, "S6")
             held[0].continue_()
             self.wait_toast(p, "Not saved")

@@ -223,9 +223,12 @@
     edit: null,          // {mode: 'new'|'correct', entry, formBundle}
     inst: null,          // the entry form on the screen (renderEntry), or null
     entries: [],
+    entryColumns: [],    // the fields of the versions they were made on, and those versions (api/entries)
+    entryVersions: {},
     entriesMore: false,  // api/entries listed the newest only: there are more
     templates: [],
     builder: null,
+    versions: null,      // the versions of one template, while they are shown (openVersions)
     projects: null,
     typedWeight: null,   // {subject_id, read()}: the form's body-weight field, while it is open
     shownLogin: null,    // the login whose subject and form the page shows
@@ -264,6 +267,7 @@
   function setOnline(on) {
     if (S.online === on) return;
     S.online = on;
+    if (S.view === "outbox" && S.session) refreshOutboxCount(); // (some choices there need the server)
     const n = $("net");
     n.textContent = on ? "Server reachable" : "Server unreachable";
     n.className = "net " + (on ? "online" : "offline");
@@ -392,12 +396,17 @@
   // Write ITEM back (REMOVE: delete it) only if the outbox still holds it as
   // it was read: not discarded since, nor replaced by an item of the same id
   // with another place or content (one imported after a discard). Read and
-  // written in one transaction; true when done.
-  function obIfStill(item, remove) {
+  // written in one transaction; true when done. SENT: it is deleted because
+  // the database has it; the refused entries it was continued from
+  // (item.replaces, continueEntry) go with it, never before.
+  function obIfStill(item, remove, sent) {
     const same = (cur) => !!cur && cur.seq === item.seq && contentOf(cur) === contentOf(item);
+    const others = (sent && item.replaces) || [];
+    const over = (x) => !!x && x.kind === "entry" && (x.state === "attention" || x.state === "held");
     if (!OB.db) {
       if (!same(OB.mem.get(item.id))) return Promise.resolve(false);
       if (remove) OB.mem.delete(item.id); else OB.mem.set(item.id, item);
+      for (const id of others) if (over(OB.mem.get(id))) OB.mem.delete(id);
       return Promise.resolve(true);
     }
     return obTx("readwrite", (st) => new Promise((res) => {
@@ -405,6 +414,7 @@
       r.onsuccess = () => {
         if (!same(r.result)) { res(false); return; }
         if (remove) st.delete(item.id); else st.put(item);
+        for (const id of others) { const o = st.get(id); o.onsuccess = () => { if (over(o.result)) st.delete(id); }; }
         res(true);
       };
     }));
@@ -428,7 +438,8 @@
   let seqCounter = Date.now() * 1000;
   // Throws Refused, with the reason, when nothing new may go into the
   // outbox now (offlineRefusal): nothing is kept then.
-  async function enqueue(kind, payload, summary) {
+  // REPLACES: the refused entries this one was continued from.
+  async function enqueue(kind, payload, summary, replaces) {
     const refusal = await offlineRefusal();
     if (refusal) throw new Refused(refusal);
     const item = {
@@ -436,6 +447,7 @@
       seq: ++seqCounter, kind, login: S.session.login, created_at: new Date().toISOString(),
       state: "waiting", attempts: 0, last_error: null, problems: null, payload, summary,
     };
+    if (replaces && replaces.length) item.replaces = replaces;
     await obPut(item);
     await refreshOutboxCount();
     return item;
@@ -506,7 +518,7 @@
         const path = item.kind === "entry" ? "api/entry/submit" : "api/entry/note";
         try {
           const out = await api("POST", path, item.payload, item.login, SEND_TIMEOUT_MS);
-          await obIfStill(item, true);
+          await obIfStill(item, true, true);
           sent++;
           if (item.id !== quiet && item.kind === "entry" && S.subject && item.summary && item.summary.subject_id === S.subject.subject.subject_id) subjectSent = true;
           if (item.id !== quiet && item.kind === "entry" && item.payload.subject_form_id === S.sfId) formSent = true;
@@ -530,6 +542,7 @@
             break; // the server is not there, or busy: the others wait too
           }
           delete item.aside;
+          delete item.moved;
           item.state = "attention"; item.attempts++; item.last_error = e.message;
           results[item.id] = { refused: (e.data && e.data.code) || null };
           item.problems = (e.data && e.data.problems) || null;
@@ -540,6 +553,9 @@
           // so with a correction whose entry's note or tags were changed
           // since the page read them (correctionConflict)
           if (item.kind === "entry" && e.status === 409 && e.data && e.data.code === "entry_changed" && entryNowOk({ note: e.data.note_now, tags: e.data.tags_now })) item.conflict = { note: e.data.note_now, tags: e.data.tags_now };
+          // the subject's form has moved to another version since the entry was
+          // filled in: kept until its author has chosen (versionChoices)
+          if (item.kind === "entry" && e.status === 409 && e.data && e.data.code === "form_version_changed" && wholeFrom(e.data.form_version, 1)) item.moved = { form_version: e.data.form_version };
           if (await obIfStill(item, false) && item.kind === "entry" && item.id !== quiet) toast(`Not saved: ${itemTitle(item)}: ${sentence(item.last_error)} It is kept on the Unsent tab.`, "error");
         }
       }
@@ -886,7 +902,7 @@
     enter: { forget() {
       ++pickSeq; ++sfSeq; ++searchSeq; ++P.seq;
       S.subject = null; S.subjectAt = null; S.ctx = null; S.ctxAt = null; S.sfId = null; S.edit = null; S.inst = null; S.typedWeight = null;
-      S.entries = []; S.entriesMore = false; S.entriesFor = null; S.projects = null;
+      S.entries = []; S.entryColumns = []; S.entryVersions = {}; S.entriesMore = false; S.entriesFor = null; S.projects = null;
       P.key = null; P.data = null; P.error = null; P.pending = null;
       T.tags = []; T.byTag = new Map(); T.namespaces = new Map(); T.at = 0;
       for (const id of ["subject-panel", "entry-panel", "plot-panel", "history-panel", "subject-results"]) { clear($(id)).hidden = true; }
@@ -894,8 +910,9 @@
       $("subject-search").value = "";
     } },
     templates: { forget() {
-      S.templates = []; S.builder = null; S.saveAction = null;
+      S.templates = []; S.builder = null; S.versions = null; S.saveAction = null;
       clear($("template-list")).hidden = false;
+      clear($("form-versions")).hidden = true;
       clear($("builder")).hidden = true;
     } },
     outbox: { forget() { clear($("outbox-list")); } },
@@ -908,7 +925,7 @@
       const t = document.querySelector(`.tab[data-view="${name}"]`);
       if (t) t.classList.toggle("active", name === v);
     }
-    if (v === "templates") loadTemplates();
+    if (v === "templates") { if (S.versions && !S.builder) loadVersions(); else loadTemplates(); }
     if (v === "outbox") refreshOutboxCount();
     if (v === "colony") loadColony();
     if (v === "enter" && !S.subject) $("subject-search").focus();
@@ -1049,7 +1066,8 @@
           f.form_retired_at ? el("div", { class: "chip warn", text: "template retired" }) : null,
           el("div", { class: "actions" },
             !f.retired_at ? el("button", { type: "button", class: id === S.sfId ? "primary" : null, onclick: () => selectSubjectForm(id), text: "Fill in" }) : null,
-            upgrade ? el("button", { type: "button", onclick: () => upgradeSubjectForm(f), text: `Use v${f.latest_version}` }) : null,
+            upgrade ? el("button", { type: "button", onclick: () => changeVersion(f, f.latest_version), text: `Use v${f.latest_version}` }) : null,
+            f.latest_version > 1 && !f.retired_at ? el("button", { type: "button", class: "link", title: "Use another version of the template, an earlier one too", onclick: () => changeVersion(f), text: "Version…" }) : null,
             el("button", { type: "button", class: "link", onclick: () => setSubjectFormRetired(f, !f.retired_at), text: f.retired_at ? "Use again" : "Retire" }))));
       }
       card.appendChild(list);
@@ -1065,42 +1083,125 @@
     const wrap = el("div", { class: "row gap" });
     const tplSel = el("select", { "aria-label": "Template" }, el("option", { value: "", text: "Add a form from a template…" }));
     const projSel = el("select", { "aria-label": "Project" });
+    const verSel = el("select", { "aria-label": "Version", hidden: true });
     const btn = el("button", { type: "button", text: "Add", disabled: true });
+    let forms = [];
     const fill = async () => {
       try {
-        const [forms, projects] = await Promise.all([api("GET", "api/forms"), S.projects ? { projects: S.projects } : api("GET", "api/projects")]);
+        const [f, projects] = await Promise.all([api("GET", "api/forms"), S.projects ? { projects: S.projects } : api("GET", "api/projects")]);
         S.projects = projects.projects;
-        for (const f of forms.forms.filter((x) => !x.retired_at && x.latest_version)) tplSel.appendChild(el("option", { value: f.name, text: `${f.label} (${f.name})` }));
+        forms = f.forms.filter((x) => !x.retired_at && x.latest_version);
+        for (const x of forms) tplSel.appendChild(el("option", { value: x.name, text: `${x.label} (${x.name})` }));
         const home = String(S.subject.subject.project_id);
         for (const pr of S.projects) projSel.appendChild(el("option", { value: String(pr.project_id), selected: String(pr.project_id) === home, text: pr.name + (String(pr.project_id) === home ? " (the subject's project)" : "") + (pr.is_active ? "" : " (inactive)") }));
       } catch (e) { /* offline: nothing to add */ }
     };
+    // The version the subject gets: the one most of the project's subject
+    // forms on the template use (of two as many, the newer), so that a subject
+    // added during an experiment is asked what the others are; the newest when
+    // the project has none.
+    const versions = () => {
+      const f = forms.find((x) => x.name === tplSel.value);
+      clear(verSel).hidden = !f;
+      btn.disabled = !f;
+      if (!f) return;
+      const here = new Map(f.in_use.filter((u) => String(u.project_id) === projSel.value).map((u) => [u.form_version, u.n]));
+      let pick = f.latest_version, most = 0;
+      for (const [v, n] of here) if (n > most || (n === most && v > pick)) { pick = v; most = n; }
+      for (let v = f.latest_version; v >= 1; v--) {
+        const n = here.get(v), say = [v === f.latest_version ? "newest" : null, n ? `${plural(n, "subject", "subjects")} of this project` : null].filter(Boolean).join("; ");
+        verSel.appendChild(el("option", { value: String(v), selected: v === pick, text: `version ${v}${say ? ` (${say})` : ""}` }));
+      }
+    };
     fill();
-    tplSel.addEventListener("change", () => { btn.disabled = !tplSel.value; });
+    tplSel.addEventListener("change", versions);
+    projSel.addEventListener("change", versions);
     btn.addEventListener("click", async () => {
-      const sid = S.subject.subject.subject_id, at = pickSeq, sf = sfSeq;
+      const sid = S.subject.subject.subject_id, at = pickSeq, sf = sfSeq, wanted = Number(verSel.value);
       btn.disabled = true;
       try {
-        const out = await api("POST", "api/subject-form/add", { subject_id: sid, form_name: tplSel.value, project_id: projSel.value || null });
+        const out = await api("POST", "api/subject-form/add", { subject_id: sid, form_name: tplSel.value, project_id: projSel.value || null, form_version: wanted });
         await reloadSubject();
         // opened only if nothing else was picked meanwhile
-        if (at === pickSeq && sf === sfSeq) selectSubjectForm(String(out.subject_form_id));
-        else toast(`The form was added to ${sid}.`);
+        const open = at === pickSeq && sf === sfSeq;
+        if (open) selectSubjectForm(String(out.subject_form_id));
+        if (out.existing) toast(`${sid} has this form already${out.was_retired ? ": it is in use again" : ""}, on version ${out.form_version}.${out.form_version !== wanted ? ` "Version…" on its card changes that to version ${wanted}.` : ""}`, "warn");
+        else if (!open) toast(`The form was added to ${sid}, on version ${out.form_version}.`);
       } catch (e) { btn.disabled = false; toast(e.message, "error"); }
     });
-    wrap.appendChild(tplSel); wrap.appendChild(el("span", { class: "muted", text: "for project" })); wrap.appendChild(projSel); wrap.appendChild(btn);
+    for (const x of [tplSel, el("span", { class: "muted", text: "for project" }), projSel, verSel, btn]) wrap.appendChild(x);
     return el("div", { class: "actions" }, wrap);
   }
 
-  async function upgradeSubjectForm(f) {
-    if (!(await confirmDialog(`Use version ${f.latest_version}?`, `New entries on this subject's "${f.form_label}" will use version ${f.latest_version} of the template. Entries already made keep the version they were made on.`, "Use it"))) return;
-    const shown = S.sfId === String(f.subject_form_id), left = shown ? await leaveForm() : null;
+  // What differs between two versions, as the database says it
+  // (lab.fn_form_changes): the builder, the versions of a template and every
+  // move show this list. A row the database marks (asks) changes what data
+  // already there means, or takes a warning away.
+  function changesList(rows, none) {
+    if (!rows.length) return el("p", { class: "muted", text: none });
+    return el("ul", { class: "changes" }, rows.map((c) => el("li", { class: c.asks ? "asks" : null, text: c.message })));
+  }
+  async function changesBetween(name, from, to) {
+    return (await api("GET", "api/form/changes" + q({ name, from, to }))).changes;
+  }
+
+  // Have one subject form use version TARGET of its template (left out: the
+  // person chooses, an earlier one too). It names the version this page
+  // shows: when someone has moved the form since, nothing is changed, and the
+  // card is read again.
+  async function changeVersion(f, target) {
+    const box = el("div", { id: "version-changes" });
+    const sel = target ? null : el("select", { "aria-label": "Version" }, Array.from({ length: f.latest_version }, (_, i) => f.latest_version - i)
+      .map((v) => el("option", { value: String(v), text: `version ${v}${v === f.latest_version ? " (newest)" : ""}${v === f.form_version ? " (in use now)" : ""}` })));
+    if (sel) sel.value = String(f.form_version);
+    const wanted = () => target || Number(sel.value);
+    let ok = null, seq = 0;
+    const show = async () => {
+      const v = wanted(), my = ++seq;
+      ok.disabled = v === f.form_version;
+      clear(box);
+      if (v === f.form_version) return;
+      let rows;
+      try { rows = await changesBetween(f.form_name, f.form_version, v); } catch (e) { rows = null; }
+      if (my !== seq) return;
+      clear(box).appendChild(rows ? el("div", null, el("h3", { text: `What changes from version ${f.form_version} to version ${v}` }), changesList(rows, "Nothing.")) : el("p", { class: "muted", text: "What changes could not be read from the server." }));
+    };
+    const go = await openDialog((d, done) => {
+      d.appendChild(el("h2", { text: target ? `Use version ${target}?` : `Which version of ${f.form_label}?` }));
+      d.appendChild(el("p", { text: `New entries on this subject's "${f.form_label}" (${f.subject_id}, project ${f.project}) will use ${target ? `version ${target}` : "the version chosen"} of the template. Entries already made keep the version they were made on.` }));
+      if (sel) d.appendChild(el("label", null, "Version", sel));
+      d.appendChild(box);
+      ok = el("button", { type: "button", class: "primary", text: "Use it", onclick: () => done(true) });
+      d.appendChild(el("div", { class: "actions" }, ok, el("button", { type: "button", text: "Cancel", onclick: () => done(false) })));
+      if (sel) sel.addEventListener("change", show);
+      show();
+      setTimeout(() => (sel || ok).focus(), 0);
+    });
+    if (go !== true) return;
+    const version = wanted(), id = String(f.subject_form_id);
+    const shown = S.sfId === id, left = shown ? await leaveForm() : null;
     if (shown && !left) return;
     try {
-      await api("POST", "api/subject-form/update", { subject_form_id: String(f.subject_form_id), form_version: f.latest_version });
+      await api("POST", "api/subject-form/update", { subject_form_id: id, form_version: version, expect_form_version: f.form_version });
       await reloadSubject();
-      if (S.sfId === String(f.subject_form_id)) selectSubjectForm(S.sfId, false, left);
-    } catch (e) { toast(e.message, "error"); }
+      if (S.sfId === id) selectSubjectForm(S.sfId, false, left);
+      toast(`${f.subject_id} uses version ${version} of ${f.form_label} from now on.`);
+    } catch (e) {
+      toast(e.message + (e.data && e.data.code === "version_changed" ? " The card shows the version in use now." : ""), "error");
+      if (e.data && e.data.code === "version_changed") versionMoved();
+    }
+  }
+  // The version of the form on the screen may have changed (moved here, or by
+  // someone else): read the subject again. A form nothing was typed in is
+  // drawn again on the version in use; one being filled in stays as it is, and
+  // says so (inst.sayMoved).
+  async function versionMoved() {
+    await reloadSubject();
+    const inst = S.inst, f = S.subject && S.sfId ? S.subject.subject_forms.find((x) => String(x.subject_form_id) === S.sfId) : null;
+    if (!f || !inst || inst.ed.mode !== "new" || String(inst.ctx.subject_form.subject_form_id) !== S.sfId) return;
+    if (f.form_version === inst.ed.bundle.version) { inst.sayMoved(null); return; }
+    if (inst.touched || inst.saving || inst.ed.from) inst.sayMoved(f.form_version);
+    else selectSubjectForm(S.sfId, true);
   }
   async function setSubjectFormRetired(f, retired) {
     const shown = retired && S.sfId === String(f.subject_form_id), left = shown ? await leaveForm() : null;
@@ -1109,6 +1210,7 @@
       await api("POST", "api/subject-form/update", { subject_form_id: String(f.subject_form_id), retired });
       if (retired && S.sfId === String(f.subject_form_id) && await leaveForm(left)) { S.sfId = null; S.inst = null; S.typedWeight = null; $("entry-panel").hidden = true; $("plot-panel").hidden = true; $("history-panel").hidden = true; }
       await reloadSubject();
+      if (!retired) toast(`In use again, on version ${f.form_version} of ${f.form_label}${f.latest_version > f.form_version ? ` (the newest is version ${f.latest_version})` : ""}.`);
     } catch (e) { toast(e.message, "error"); }
   }
 
@@ -1321,6 +1423,9 @@
     card.classList.toggle("weight-low", !!cmp && cmp.band === "low");
     card.classList.toggle("weight-critical", !!cmp && cmp.band === "critical");
     clear(line);
+    const u = S.subject.weight_unmarked, old = $("weight-unmarked");
+    if (old) old.remove();
+    if (u && (!w || Date.parse(u.occurred_at) > w.at)) line.after(el("div", { class: "alert", id: "weight-unmarked", text: `The entry of ${fmtDateTime(u.occurred_at)} on ${u.form_label} is later${w ? " than this weight" : ""}, and version ${u.form_version} of that form has no body-weight field: a weight entered on it is not compared with the baseline.` }));
     if (!w) { line.appendChild(el("span", { class: "muted", text: "Latest weight" })); line.appendChild(el("span", { text: "none recorded" })); return; }
     line.appendChild(el("span", { class: "muted", text: { record: "Latest weight", unsent: "Latest weight (not sent yet)", typed: "Weight being entered (not saved)" }[w.state] }));
     line.appendChild(el("strong", { text: withUnits(w.value, w.units) }));
@@ -1424,7 +1529,7 @@
         if (!w) return ["Latest weight", "none recorded"];
         const b = c.subject_variables[BASELINE];
         const cmp = weightAgainst(w.value, w.units, b);
-        return ["Latest weight", withUnits(w.value, w.units) + (cmp.pct ? ` · ${cmp.pct}% of baseline ${cmp.unitless ? b.value + " (no units: taken as g)" : withUnits(b.value, b.units)}` : ""), `${fmtDateTime(w.occurred_at)}, ${weightSource(w)}`];
+        return ["Latest weight", withUnits(w.value, w.units) + (cmp.pct ? ` · ${cmp.pct}% of baseline ${cmp.unitless ? b.value + " (no units: taken as g)" : withUnits(b.value, b.units)}` : ""), `${fmtDateTime(w.occurred_at)}, ${weightSource(w)}` + (c.weight_unmarked && Date.parse(c.weight_unmarked.occurred_at) > Date.parse(w.occurred_at) ? `. The entry of ${fmtDateTime(c.weight_unmarked.occurred_at)} is later; its version of ${c.weight_unmarked.form_label} (${c.weight_unmarked.form_version}) has no body-weight field.` : "")];
       }
       case "endpoint": return ["Endpoint", s.is_endpointed ? "endpointed " + fmtDateTime(s.endpoint_at) : "none"];
       case "last_surgery": {
@@ -1657,7 +1762,7 @@
   const WORK = {
     form: { unsaved: formUnsaved, on: () => S.inst, edits: () => S.inst.edits, stay: "Stay on the form", words: () => {
       const { ed, ctx: c } = S.inst;
-      return `The ${ed.mode === "correct" ? `correction of ${ed.entry.session_label}` : "entry"} on ${c.subject_form.form_label} of ${c.subject.subject_id} has not been saved.`;
+      return `The ${ed.mode === "correct" ? `correction of ${ed.entry.session_label}` : "entry"} on ${c.subject_form.form_label} of ${c.subject.subject_id} has not been saved.${ed.from ? " The refused entry it goes on from stays on the Unsent tab." : ""}`;
     } },
     builder: { unsaved: builderUnsaved, on: () => S.builder, edits: () => builderText(S.builder), stay: "Stay on the template",
       words: () => `The template ${S.builder.label.trim() || S.builder.name.trim() || "being built"} has changes that are not published.` },
@@ -1719,11 +1824,20 @@
     S.inst = inst;
     const touch = () => { inst.touched = inst.edited = true; inst.edits++; };
     card.addEventListener("input", touch);
+    // going on from a refused entry (continueEntry): what it holds is filled in
+    const from = ed.from || null, given = from ? from.payload : null, leftOver = [];
+    if (from) { inst.touched = inst.edited = true; inst.edits = 1; }
     const title = ed.mode === "correct" ? `Correct the entry of ${ed.entry.session_label}` : `${sf.form_label}`;
     card.appendChild(el("div", { class: "row between gap" },
       el("h2", null, badgeImg(sf.project_badge, sf.project, "lg"), title),
       el("span", { class: "muted small", text: `${sf.form_name} · version ${bundle.version} · project ${sf.project}` })));
-    if (S.ctxKept) card.appendChild(el("div", { class: "alert", text: `Offline: this form is as read in this browser at ${fmtDateTime(new Date(S.ctxAt))}. Its version of the template, the top of the form and the previous entry are as they were then. The database checks the entry again when it is sent, and refuses it if the subject's form has moved to another version of the template since.` }));
+    // The subject's form has been moved to version V while this form was open
+    // (versionMoved); null: it has not, or not any more.
+    const movedMsg = el("div", { class: "alert", id: "form-moved", hidden: true });
+    card.appendChild(movedMsg);
+    inst.sayMoved = (v) => { movedMsg.hidden = !v; movedMsg.textContent = v ? `The subject's form uses version ${v} by now, and this form is version ${bundle.version}. You can go on: when you save, you choose whether the entry goes on as version ${v} or is saved as version ${bundle.version}.` : ""; };
+    const fromBox = card.appendChild(el("div", { id: "continued", hidden: !from }));
+    if (S.ctxKept) card.appendChild(el("div", { class: "alert", text: `Offline: this form is as read in this browser at ${fmtDateTime(new Date(S.ctxAt))}. Its version of the template, the top of the form and the previous entry are as they were then. The database checks the entry again when it is sent; if the subject's form has moved to another version of the template since, it is not stored until you have chosen which version to save it on.` }));
     if (c.subject.is_endpointed) card.appendChild(el("div", { class: "alert error", text: "This subject has an endpoint event. Check the animal before entering data." }));
     if (sf.form_description) card.appendChild(el("p", { class: "muted", text: sf.form_description }));
     card.appendChild(renderHeaderCard(def));
@@ -1733,12 +1847,12 @@
     const occurred = el("input", { type: "datetime-local", id: "f-occurred", required: true });
     const label = el("input", { type: "text", id: "f-label", required: true, autocomplete: "off" });
     let labelEdited = false;
-    const now = ed.mode === "correct" ? new Date(ed.entry.occurred_at) : new Date();
+    const now = ed.mode === "correct" ? new Date(ed.entry.occurred_at) : given ? new Date(given.occurred_at) : new Date();
     occurred.value = localInputValue(now);
     // Unless the time is changed here, a correction sends the entry's time as
     // the server gave it, and a new entry the minute it was opened at, as
     // the instant it is (occurredText).
-    if (!isNaN(now)) { occurred.dataset.stored = ed.mode === "correct" ? ed.entry.occurred_at : new Date(Math.floor(now.getTime() / 60000) * 60000).toISOString(); occurred.dataset.shown = occurred.value; }
+    if (!isNaN(now)) { occurred.dataset.stored = ed.mode === "correct" ? ed.entry.occurred_at : given ? given.occurred_at : new Date(Math.floor(now.getTime() / 60000) * 60000).toISOString(); occurred.dataset.shown = occurred.value; }
     // A time typed here that happens twice on its date (the clocks go back):
     // said, and asked, never guessed. One that never happens (the clocks go
     // forward): said, and refused, never moved.
@@ -1764,8 +1878,8 @@
       neverMsg.textContent = never ? neverHappens(occurred.value) : "";
       markInvalid(occurred, never);
     };
-    label.value = ed.mode === "correct" ? ed.entry.session_label : defaultLabel(occurred.value);
-    labelEdited = ed.mode === "correct";
+    label.value = ed.mode === "correct" ? ed.entry.session_label : given ? given.session_label : defaultLabel(occurred.value);
+    labelEdited = ed.mode === "correct" || !!given;
     const dupMsg = el("div", { class: "msg warn" }), labelMsg = el("div", { class: "msg" });
     const checkDup = () => {
       const v = label.value.trim();
@@ -1787,58 +1901,128 @@
     const controls = [];
     const prev = c.previous_entry && c.previous_entry.form_name === sf.form_name ? c.previous_entry : null;
     let n = 0;
+    // One field in GRID. LATER: the version that added it, for a field that a
+    // correction can fill in though its entry's version does not have it.
+    const addField = (f, grid, later) => {
+      const id = "f-" + (n++);
+      const ctl = fieldControl(f, id, bundle.variables);
+      const vdef = bundle.variables[f.variable] || {};
+      const msg = el("div", { class: "msg" });
+      const text = (f.label || vdef.label || f.variable) + (ctl.units ? ` (${ctl.units})` : "");
+      const group = ctl.input.tagName === "DIV", required = f.required && !later;
+      if (group) ctl.input.setAttribute("aria-labelledby", id + "-l");
+      const wrap = fieldBox(fieldSpan(f, text),
+        el(group ? "span" : "label", { class: "flabel", for: group ? null : id, id: group ? id + "-l" : null },
+          text, required ? el("span", { class: "req", text: "*", title: "required" }) : null),
+        ctl.input,
+        f.help ? el("div", { class: "help", text: f.help }) : null,
+        f.show_previous && prev && prev.field_values[f.variable] != null ? el("div", { class: "prev", text: `Previous: ${prev.field_values[f.variable]}${ctl.units ? " " + ctl.units : ""} (${prev.session_label})` }) : null,
+        ctl.below, msg);
+      if (ed.mode === "correct") ctl.set(ed.entry.field_values[f.variable]);
+      const check = () => {
+        const v = ctl.get(), own = ctl.problem ? ctl.problem(false) : null;
+        msg.textContent = own !== null ? own : v && v.trim() ? (valueProblem(f, v) || "") : "";
+        markInvalid(ctl.input, !!msg.textContent);
+      };
+      const onChange = () => whenPressOver(check);
+      ctl.input.addEventListener("change", onChange);
+      ctl.input.addEventListener("blur", onChange, true);
+      controls.push({ f, ctl, msg, later });
+      grid.appendChild(wrap);
+    };
     for (const sec of def.sections || []) {
       const grid = el("div", { class: "fields" });
       card.appendChild(el("section", { class: "form-section" }, sec.title ? el("h3", { text: sec.title }) : null, grid));
       for (const f of sec.fields || []) {
         if (f.widget === "heading") { grid.appendChild(el("h4", { class: "fields-heading span-full", text: f.text })); continue; }
         if (f.widget === "instruction") { grid.appendChild(el("div", { class: "instruction span-full", text: f.text })); continue; }
-        const id = "f-" + (n++);
-        const ctl = fieldControl(f, id, bundle.variables);
-        const vdef = bundle.variables[f.variable] || {};
-        const msg = el("div", { class: "msg" });
-        const text = (f.label || vdef.label || f.variable) + (ctl.units ? ` (${ctl.units})` : "");
-        const group = ctl.input.tagName === "DIV";
-        if (group) ctl.input.setAttribute("aria-labelledby", id + "-l");
-        const wrap = fieldBox(fieldSpan(f, text),
-          el(group ? "span" : "label", { class: "flabel", for: group ? null : id, id: group ? id + "-l" : null },
-            text, f.required ? el("span", { class: "req", text: "*", title: "required" }) : null),
-          ctl.input,
-          f.help ? el("div", { class: "help", text: f.help }) : null,
-          f.show_previous && prev && prev.field_values[f.variable] != null ? el("div", { class: "prev", text: `Previous: ${prev.field_values[f.variable]}${ctl.units ? " " + ctl.units : ""} (${prev.session_label})` }) : null,
-          ctl.below, msg);
-        if (ed.mode === "correct") ctl.set(ed.entry.field_values[f.variable]);
-        const check = () => {
-          const v = ctl.get(), own = ctl.problem ? ctl.problem(false) : null;
-          msg.textContent = own !== null ? own : v && v.trim() ? (valueProblem(f, v) || "") : "";
-          markInvalid(ctl.input, !!msg.textContent);
-        };
-        const onChange = () => whenPressOver(check);
-        ctl.input.addEventListener("change", onChange);
-        ctl.input.addEventListener("blur", onChange, true);
-        controls.push({ f, ctl, msg });
-        grid.appendChild(wrap);
+        addField(f, grid);
+      }
+    }
+    // Fields that a later version of the template added: an old entry was never
+    // asked for them. A correction may fill them in; the entry keeps its version.
+    const laterFields = ed.mode === "correct" ? bundle.later_fields || [] : [];
+    if (laterFields.length) {
+      const grid = el("div", { class: "fields" });
+      const filled = laterFields.some((r) => ed.entry.field_values[r.variable] != null);
+      card.appendChild(el("details", { class: "form-section", id: "later-fields", open: filled },
+        el("summary", null, el("h3", { text: `Fields added since version ${bundle.version} (${laterFields.length})` })),
+        el("p", { class: "help", text: `This entry was made on version ${bundle.version}, which did not ask for these. Fill in what you know of this session, or leave them empty. The entry stays on version ${bundle.version}, and a value filled in here is marked as added later.` }), grid));
+      for (const r of laterFields) addField(r.field, grid, r.form_version);
+    }
+    // The refused entry's values: each whose variable is still a field here, and
+    // that is still a value of it, is filled in; the others are listed, and can
+    // be put into the note.
+    if (given) {
+      for (const [name, v] of Object.entries(given.values)) {
+        const c2 = controls.find((x) => x.f.variable === name);
+        const why = !c2 ? "is not a field of this version" : valueProblem(c2.f, v);
+        if (!why) { c2.ctl.set(v); if (c2.ctl.get() === v) continue; c2.ctl.set(""); }
+        const old = (from.labels || {})[name] || name;
+        leftOver.push({ text: `${old}: ${v}`, why: why || "cannot be shown in this field" });
       }
     }
 
     // tags (the form's own, and those chosen from the existing ones) and the note
     const tagBox = el("div", { class: "tag-field" }, el("div", { class: "help", text: "Loading the tags…" }));
     const tagField = { ctl: null };
-    buildEntryTags(tagBox, tagField, def.tags || [], ed.mode === "correct" ? ed.entry : null, touch);
+    buildEntryTags(tagBox, tagField, def.tags || [], ed.mode === "correct" ? ed.entry : null, touch, given ? given.tags : null);
     const note = el("textarea", { id: "f-note", rows: 3 });
     if (ed.mode === "correct") note.value = ed.entry.note || "";
+    if (given) note.value = given.note || "";
+    if (from) {
+      const was = given.form_version || from.summary.version;
+      fromBox.appendChild(el("div", { class: "alert", text: `This goes on from the entry filled in on version ${was}: what version ${bundle.version} still has is filled in below. Check it, fill in what is new, and save. The refused entry stays on the Unsent tab until this one is saved.` }));
+      if (leftOver.length) {
+        const put = el("button", { type: "button", text: "Add them to the note", onclick: () => { note.value = (note.value.trim() ? note.value.replace(/\s+$/, "") + "\n" : "") + leftOver.map((x) => x.text).join("\n"); put.disabled = true; touch(); } });
+        fromBox.appendChild(el("div", { class: "alert", id: "left-over" }, el("div", { text: `Not taken over, because version ${bundle.version} has no place for ${leftOver.length === 1 ? "it" : "them"}:` }),
+          el("ul", { class: "changes" }, leftOver.map((x) => el("li", { text: `${x.text} (${x.why})` }))), put));
+      }
+    }
     card.appendChild(el("div", { class: "fields form-section" },
       fieldBox("full", el("label", { class: "flabel", for: "f-tags", text: "Tags" }), tagBox, el("div", { class: "help", text: "Optional: choose from the existing tags, for example to mark a session with a hardware issue. They can be changed later without correcting the entry." })),
       fieldBox("full", el("label", { class: "flabel", for: "f-note", text: "Note" }), note, el("div", { class: "help", text: "Anything else about this session. It can be changed later without correcting the entry." }))));
 
     const saveBtn = el("button", { type: "button", class: "primary", text: ed.mode === "correct" ? "Save correction (Ctrl+S)" : "Save (Ctrl+S)" });
     const status = el("span", { class: "small muted" });
-    saveBtn.addEventListener("click", () => saveEntry(inst, controls, occurred, label, note, status, tagField));
+    const save = () => saveEntry(inst, controls, occurred, label, note, status, tagField);
+    saveBtn.addEventListener("click", save);
+    const choice = card.appendChild(el("div", { id: "version-choice", hidden: true }));
     card.appendChild(el("div", { class: "actions entry-actions" }, saveBtn,
-      ed.mode === "correct" ? el("button", { type: "button", onclick: () => leaveAnd(newEntry), text: "Cancel correction" }) : el("button", { type: "button", onclick: () => leaveAnd(renderEntry), text: "Clear" }),
+      ed.mode === "correct" ? el("button", { type: "button", onclick: () => leaveAnd(newEntry), text: "Cancel correction" }) : el("button", { type: "button", onclick: () => leaveAnd(from ? newEntry : renderEntry), text: "Clear" }),
       status));
     p.appendChild(card);
-    S.saveEntryAction = () => saveBtn.click();
+    S.saveEntryAction = () => { if (inst.choosing) { choice.scrollIntoView({ block: "center" }); toast("Choose above which version to save this entry on.", "warn"); } else saveBtn.click(); };
+    // The database refused the entry because the subject's form uses another
+    // version by now. Saving again as it is would be refused again: the person
+    // chooses, with what is on the form now.
+    inst.chooseVersion = async (item) => {
+      const mine = bundle.version, now = item.moved.form_version;
+      inst.choosing = true;
+      saveBtn.disabled = true;
+      movedMsg.hidden = true;
+      status.textContent = "Not saved yet: choose which version to save it on.";
+      const list = el("div");
+      clear(choice).appendChild(el("div", { class: "alert" }, el("div", { text: `Not saved: this form is version ${mine}, and the subject's form uses version ${now} by now. What you typed is here, and on the Unsent tab.` }), list,
+        el("div", { class: "actions" },
+          el("button", { type: "button", class: "primary", text: `Continue on version ${now}…`, onclick: () => {
+            // as it is on the form now, which may have been changed since it was refused
+            const values = {};
+            for (const { f, ctl } of controls) { const v = ctl.get(); if (v && v.trim()) values[f.variable] = v; }
+            const k = occurredTyped(occurred), good = occurred.value && (occurredAsPut(occurred) || (k && (k.kind === "once" || (k.kind === "twice" && occurredChosen(occurred)))));
+            continueEntry(Object.assign({}, item, { payload: Object.assign({}, item.payload, { values, note: note.value.trim() ? note.value : null, session_label: label.value, occurred_at: good ? occurredText(occurred) : item.payload.occurred_at }, tagField.ctl ? { tags: tagField.ctl.get() } : {}) }), inst);
+          } }),
+          el("button", { type: "button", text: `Save as version ${mine}`, onclick: () => {
+            inst.keepVersion = true; inst.choosing = false;
+            saveBtn.disabled = false; saveBtn.textContent = `Save as version ${mine} (Ctrl+S)`;
+            choice.hidden = true;
+            save();
+          } })),
+        el("div", { class: "small", text: `Continue: the form of version ${now}, filled in with what it still has. Save as version ${mine}: the entry is stored as you filled it in, on version ${mine}.` })));
+      choice.hidden = false;
+      choice.scrollIntoView({ block: "center" });
+      try { const rows = await changesBetween(sf.form_name, mine, now); list.appendChild(el("div", { text: `Version ${now} differs from version ${mine}:` })); list.appendChild(changesList(rows, "In nothing.")); } catch (e) { /* the choice stands without it */ }
+    };
     // While the entry is on its way nothing in the form can be changed or
     // pressed: what would be typed then would be in no entry.
     let held = [], focused = null;
@@ -1865,6 +2049,7 @@
         if (x) { msg.textContent = x.problem; markInvalid(ctl.input, true); }
       }
       if (tagField.ctl) tagField.ctl.say(problems.filter((x) => x.field === "tags").map((x) => x.problem).join("; "));
+      if (item.moved) { inst.chooseVersion(item); return; }
       status.textContent = gone ? "Not saved, and it cannot be: the entry it corrects is no longer in use. What you typed is kept on the Unsent tab." : "Not saved. Correct it here and save again; until then it is also kept on the Unsent tab.";
     };
 
@@ -1904,15 +2089,17 @@
     runAfterPress();
     const ed = inst.ed, bundle = ed.bundle;
     let firstBad = null;
-    const values = {};
-    for (const { f, ctl, msg } of controls) {
+    const values = {}, added = {}; // (added: of fields the entry's version has not)
+    for (const { f, ctl, msg, later } of controls) {
       const v = ctl.get();
       // a date and time typed that never happens on its date, or happens
       // twice with no choice of which yet (fieldControl)
       let problem = ctl.problem ? ctl.problem(true) : null;
       if (problem) { /* said beside the field */ }
-      else if (!v || !v.trim()) { if (f.required) problem = "is required"; }
-      else { problem = valueProblem(f, v); values[f.variable] = v; }
+      else if (!v || !v.trim()) {
+        if (later) { if (ed.entry.field_values[f.variable] != null) added[f.variable] = null; } // cleared
+        else if (f.required) problem = "is required";
+      } else { problem = valueProblem(f, v); (later ? added : values)[f.variable] = v; }
       msg.textContent = problem || "";
       markInvalid(ctl.input, !!problem);
       if (problem && !firstBad) firstBad = ctl.input;
@@ -1956,6 +2143,9 @@
     // after the subject's form has moved to another version is refused, not
     // stored on a version nobody filled in (a correction keeps its entry's).
     if (ed.mode !== "correct") payload.form_version = bundle.version;
+    // ... unless the person has been told so, and chose to have it on that one
+    if (inst.keepVersion) payload.keep_form_version = true;
+    if (Object.keys(added).length) payload.added = added;
     // The tags chosen, when the picker was there to choose from. Without
     // the list the entry gets its form's own tags (a correction: its entry's).
     if (tagField.ctl) { tagField.ctl.say(""); payload.tags = chosen; }
@@ -1976,7 +2166,8 @@
       const weight = bwc && values[bwc.f.variable] != null ? { value: values[bwc.f.variable], units: bwc.ctl.units || null } : null;
       // under this form's id: it takes the place of an earlier save of the
       // form that was refused, which the database never stored
-      item = await enqueue("entry", payload, { subject_id: inst.ctx.subject.subject_id, form: sf.form_label, project: sf.project, session_label: lab, version: bundle.version, weight });
+      item = await enqueue("entry", payload, { subject_id: inst.ctx.subject.subject_id, form: sf.form_label, project: sf.project, session_label: lab, version: bundle.version, weight },
+        ed.from ? [ed.from.id, ...(ed.from.replaces || [])] : null);
     } catch (e) {
       inst.busy(false);
       if (e instanceof Refused) {
@@ -2044,6 +2235,12 @@
       if (inst) { inst.busy(false); inst.showProblems(left, gone); }
       if (gone && S.sfId === item.payload.subject_form_id) loadHistory();
       if (left.conflict && inst && S.view === "enter" && !$("dialog").open) { await correctionConflict(left); return; }
+      if (left.moved) {
+        // the card, too, says which version is in use now
+        if (S.subject && S.subject.subject.subject_id === left.summary.subject_id) reloadSubject();
+        toast(`Not saved${what()}: it was filled in on version ${left.summary.version}, and the subject's form uses version ${left.moved.form_version} by now. ${inst ? "Choose on the form" : "Choose on the Unsent tab"} which one to save it on.`, "error");
+        return;
+      }
       toast(`Not saved${what()}: ${sentence(left.last_error)} It is kept on the Unsent tab.`, "error");
     } else if (!S.session) {
       // This page's sign-in ended while it was sent (the server says why on
@@ -2279,7 +2476,8 @@
   // The Tags field of the entry form. FIELD.ctl is the picker once the
   // vocabulary is here; without it the entry is sent without a tag list,
   // and gets the form's own tags (a correction: the tags of its entry).
-  async function buildEntryTags(box, field, formTags, entry, onChange) {
+  // GIVEN: the tags chosen on the refused entry a new one goes on from.
+  async function buildEntryTags(box, field, formTags, entry, onChange, given) {
     await loadTags();
     if (!box.isConnected && !AWAY.contains(box)) return; // the form was drawn again meanwhile
     clear(box);
@@ -2288,10 +2486,11 @@
       return;
     }
     const sets = entryTagSets(formTags, entry ? entry.tags || [] : null, !!entry);
+    for (const t of given || []) { if (formTags.includes(t)) continue; if (tagRetired(t)) sets.dropped.push(t); else sets.chosen.push(t); }
     field.ctl = tagPicker({ id: "f-tags", chosen: sets.chosen, fixed: sets.fixed, locked: sets.locked, allowNew: false, onChange });
     box.appendChild(field.ctl.node);
     if (sets.skipped.length) box.appendChild(el("div", { class: "help", text: `Retired, so no longer put on new entries by the form: ${sets.skipped.map(displayTag).join(", ")}.` }));
-    if (sets.dropped.length) box.appendChild(el("div", { class: "help", text: `Retired, so not carried into the correction: ${sets.dropped.map(displayTag).join(", ")}.` }));
+    if (sets.dropped.length) box.appendChild(el("div", { class: "help", text: `Retired, so not carried ${entry ? "into the correction" : "over"}: ${sets.dropped.map(displayTag).join(", ")}.` }));
   }
 
   // Change the tags of an entry already made, without a correction. The
@@ -2430,6 +2629,7 @@
       // another form picked since, or this one not drawn yet (its own drawing lists its entries)
       if (sfId !== S.sfId || !S.ctx || String(S.ctx.subject_form.subject_form_id) !== sfId) return;
       S.entries = out.entries;
+      S.entryColumns = out.columns; S.entryVersions = out.versions;
       S.entriesMore = !!out.more;
       S.entriesFor = sfId;
     } catch (e) {
@@ -2451,20 +2651,31 @@
     card.appendChild(el("h2", { text: S.entriesMore ? `Entries on this form (the newest ${S.entries.length}; there are more)` : `Entries on this form (${S.entries.length})` }));
     if (S.entriesMore) card.appendChild(el("p", { class: "alert", text: `Only the newest ${S.entries.length} entries are listed here. The older ones are in the database and in the subject's CSV file, but cannot be corrected, re-tagged, given a new note or withdrawn from this list.` }));
     if (!S.entries.length) { card.appendChild(el("p", { class: "muted", text: "None yet." })); p.appendChild(card); return; }
-    const fields = fieldsOf(S.ctx.form.definition).slice(0, 4);
-    const thead = el("tr", null, el("th", { text: "Session" }), el("th", { text: "Label" }), ...fields.map((f) => el("th", { text: f.label || (S.ctx.form.variables[f.variable] || {}).label || f.variable })), el("th", { text: "Tags" }), el("th", { text: "Note" }), el("th", { text: "Entered by" }), el("th", { text: "" }));
+    // Every field of the versions the entries were made on, in the CSV's order.
+    const fields = S.entryColumns;
+    const thead = el("tr", null, el("th", { class: "stick-left", text: "Session" }), el("th", { text: "Label" }), ...fields.map((f) => el("th", { class: "field-head", title: "Stored under " + f.variable, text: fieldTitle(f) })), el("th", { text: "Tags" }), el("th", { text: "Note" }), el("th", { text: "Entered by" }), el("th", { class: "stick-right", text: "" }));
+    // A value as stored, with the label its version gives it; where the version
+    // of the entry does not have the field, that is said: it is not a blank.
+    const cell = (e, f) => {
+      const own = S.entryVersions[String(e.form_version)] || { variables: [], labels: {} }, asked = own.variables.includes(f.variable);
+      const v = e.field_values[f.variable];
+      if (v == null) return el("td", null, asked ? null : el("span", { class: "not-asked", text: `not on v${e.form_version}` }));
+      const label = ((asked ? own.labels[f.variable] : f.labels) || {})[v];
+      return el("td", null, v, label ? el("span", { class: "small muted", text: ` ${label}` }) : null,
+        asked ? null : el("span", { class: "chip added-later", title: `Version ${e.form_version} of the form, which this entry was made on, does not have this field: the value was filled in afterwards.`, text: "added later" }));
+    };
     const ownTags = S.ctx.form.definition.tags || [];
     const tbody = el("tbody");
     for (const e of S.entries) {
       const tr = el("tr", { class: "focusable", tabindex: 0 });
       tr._entry = e;
-      tr.appendChild(el("td", { text: fmtDateTime(e.occurred_at) }));
+      tr.appendChild(el("td", { class: "stick-left", text: fmtDateTime(e.occurred_at) }));
       tr.appendChild(el("td", { text: e.session_label }, e.supersedes ? el("span", { class: "chip", title: "corrected", text: "corrected" }) : null, e.form_version !== S.ctx.subject_form.form_version ? el("span", { class: "chip", text: "v" + e.form_version }) : null));
-      for (const f of fields) tr.appendChild(el("td", { text: e.field_values[f.variable] != null ? e.field_values[f.variable] : "" }));
+      for (const f of fields) tr.appendChild(cell(e, f));
       tr.appendChild(el("td", { class: "tag-cell" }, (e.tags || []).map((t) => (ownTags.includes(t) ? tagChip(t, "locked", "put on every entry by the form") : tagChip(t)))));
       tr.appendChild(el("td", { class: "note-cell", text: e.note || "" }));
       tr.appendChild(el("td", { class: "small", text: e.entered_by || e.recorded_login || "" }));
-      tr.appendChild(el("td", null, el("div", { class: "row gap row-actions" },
+      tr.appendChild(el("td", { class: "stick-right" }, el("div", { class: "row gap row-actions" },
         el("button", { type: "button", onclick: () => startCorrection(e), text: "Correct" }),
         el("button", { type: "button", onclick: () => editNote(e), text: "Note", title: "Change the note (Ctrl+E)" }),
         el("button", { type: "button", onclick: () => editTags(e), text: "Tags", title: "Change the tags" }),
@@ -2592,6 +2803,7 @@
   async function waitAgain(item, payload) {
     const again = Object.assign({}, item, { state: "waiting", last_error: null, problems: null, payload });
     delete again.conflict;
+    delete again.moved;
     const put = await outboxLocked(async () => {
       const cur = (await obAll()).find((i) => i.id === item.id);
       if (!cur || cur.seq !== item.seq || contentOf(cur) !== contentOf(item)) return false;
@@ -2708,7 +2920,8 @@
   }
   const P = { seq: 0, key: null, pending: null, data: null, error: null, observer: null, width: 0, drawn: null };
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-  const fieldTitle = (f) => f.label + (f.units ? ` (${f.units})` : "");
+  // (title: the label, with the variable's name where two fields have that label)
+  const fieldTitle = (f) => f.title + (f.units ? ` (${f.units})` : "");
 
   function plotField() {
     const sel = $("plot-var");
@@ -2820,16 +3033,22 @@
     drawPlot();
   }
 
+  const OTHER_TEXT = Symbol("other text");
+  // [1, 2, 4] as "v1, v2, v4".
+  const versionsText = (vs) => vs.map((v) => "v" + v).join(", ");
   // What is drawn, from the server's answer and the boxes ticked.
   function plotModel() {
     const d = P.data, f = plotField(), c = plotChoices();
     if (!d || !f || d.variable.variable !== f.variable) return null;
     const numeric = d.variable.kind === "number";
     // the options of a choice, then any stored value that is not one of them
+    // (each on a line of its own while they are few; the texts of a choice that
+    // became a text field are not, and share one line)
     const cats = numeric ? [] : d.variable.options.map((o) => o.value);
-    if (!numeric) for (const s of d.series) for (const pt of s.points) if (pt.value != null && !cats.includes(pt.value)) cats.push(pt.value);
+    const more = numeric ? [] : [...new Set(d.series.flatMap((s) => s.points.map((pt) => pt.value)).filter((v) => v != null && !cats.includes(v)))];
+    if (more.length > 6) cats.push(OTHER_TEXT); else cats.push(...more);
     // a number's stored text is a plain, finite decimal; a choice's is one of cats
-    const position = numeric ? (text) => Number(text) : (text) => cats.indexOf(text);
+    const position = numeric ? (text) => Number(text) : (text) => (cats.includes(text) ? cats.indexOf(text) : cats.indexOf(OTHER_TEXT));
     const build = (s) => {
       const pts = s.points.map((pt) => ({ n: pt.session_no, y: pt.value == null ? null : position(pt.value), pt }));
       return { s, name: d.all_projects && !s.is_self ? `${s.subject_id} · ${s.project}` : s.subject_id, pts, byN: new Map(pts.map((x) => [x.n, x])) };
@@ -2847,12 +3066,11 @@
       meanByN: new Map(mean.map((m) => [m.n, m])),
       maxN: drawn.reduce((a, x) => Math.max(a, x.n), 0),
       units: d.variable.units,
-      catLabel: (v) => { const o = option(v); return o && o.label ? o.label : v; },
-      shown: (text) => {
-        if (numeric) return text + (d.variable.units ? " " + d.variable.units : "");
-        const o = option(text);
-        return o && o.label && o.label !== text ? `${o.label} (${text})` : text;
-      },
+      // a value that has had two labels stands on one line under both
+      catLabel: (v) => { if (v === OTHER_TEXT) return "other text"; const o = option(v); return o && o.labels ? o.labels.map((x) => `${x.label} (${versionsText(x.versions)})`).join(" / ") : o && o.label ? o.label : v; },
+      twice: numeric ? [] : d.variable.options.filter((o) => o.labels),
+      // a value with its unit; a choice's under the label its entry's version gave it
+      shown: (text, label) => (numeric ? text + (d.variable.units ? " " + d.variable.units : "") : label && label !== text ? `${label} (${text})` : text),
     };
   }
 
@@ -2919,13 +3137,14 @@
     // ---- what is said under the plot
     const notes = [];
     if (!self) notes.push("This subject has no entry on this form yet.");
-    else if (!selfValues) notes.push(`None of this subject's ${plural(self.pts.length, "entry has", "entries have")} a value for ${f.label}.`);
+    else if (!selfValues) notes.push(`None of this subject's ${plural(self.pts.length, "entry has", "entries have")} a value for ${f.title}.`);
     notes.push("A session's number is its place among the subject's entries on this form, by session time. Corrected entries are drawn with their current values; withdrawn entries are not counted." + (numeric ? " A session without a value is a gap in the line." : ""));
+    if (M.twice.length) notes.push(`${M.twice.map((o) => `The value ${o.value} has meant ${o.labels.map((x) => `"${x.label}" in ${versionsText(x.versions)}`).join(" and ")}`).join(". ")}: point at a dot to read what it meant for that entry.`);
     if (mean.length) notes.push(`The mean at a session number is over the subjects that have a value there (n, under the axis), rounded to ${plural(d.mean_places, "decimal", "decimals")}.`);
     if (d.compare && M.c.mean && !mean.length) notes.push("No subject has a value to take a mean of.");
-    if (d.compare && M.c.all && !others.length) notes.push(`No other subject ${scope} has a value for ${f.label}.`);
+    if (d.compare && M.c.all && !others.length) notes.push(`No other subject ${scope} has a value for ${f.title}.`);
     note.textContent = notes.join(" ");
-    if (!M.ys.length) { message(self ? `No value of ${f.label} to plot.` : "Nothing to plot yet."); drawPlotTable(); return; }
+    if (!M.ys.length) { message(self ? `No value of ${f.title} to plot.` : "Nothing to plot yet."); drawPlotTable(); return; }
 
     // ---- geometry
     const top = 12, bottom = mean.length ? 58 : 42, right = 14, inset = 12;
@@ -2933,7 +3152,7 @@
     const H = numeric ? (W < 560 ? 250 : 320) : top + bottom + Math.max(2, M.cats.length) * 44;
     P.width = Math.floor(area.clientWidth);
     const scale = numeric ? niceTicks(Math.min(...M.ys), Math.max(...M.ys), H < 300 ? 4 : 5) : null;
-    const clip = (t) => (t.length > 20 ? t.slice(0, 19) + "…" : t);
+    const most = M.twice.length ? 44 : 20, clip = (t) => (t.length > most ? t.slice(0, most - 1) + "…" : t);
     const yLabels = numeric ? scale.ticks : M.cats.map((v) => clip(M.catLabel(v)));
     const left = Math.min(Math.round(Math.max(...yLabels.map((t) => t.length)) * 6.6 + 18), Math.round(W * 0.4));
     const x0 = left + inset, x1 = W - right - inset, y0 = top, y1 = H - bottom;
@@ -3025,7 +3244,8 @@
         if (!x) row("self", self.name, null, `has ${plural(self.pts.length, "session", "sessions")}`);
         else {
           const when = fmtDateTime(x.pt.occurred_at);
-          row("self", self.name, x.pt.value == null ? null : M.shown(x.pt.value), x.pt.session_label === when ? when : `${when} · ${x.pt.session_label}`);
+          const own = `v${x.pt.form_version}`, asked = x.pt.asked ? "" : x.pt.value == null ? ` · the field is not on ${own}, which the entry was made on` : ` · filled in later: the field is not on ${own}`;
+          row("self", self.name, x.pt.value == null ? null : M.shown(x.pt.value, x.pt.label), (x.pt.session_label === when ? when : `${when} · ${x.pt.session_label}`) + asked);
         }
       }
       const m = M.meanByN.get(n);
@@ -3083,7 +3303,7 @@
     const tbody = el("tbody");
     for (let n = 1; n <= M.maxN; n++) {
       const x = self ? self.byN.get(n) : null, m = M.meanByN.get(n);
-      const tr = el("tr", null, el("td", { text: String(n) }), el("td", { text: x ? fmtDateTime(x.pt.occurred_at) : "" }), el("td", { text: x ? x.pt.session_label : "" }), el("td", { text: x && x.pt.value != null ? x.pt.value : "" }));
+      const tr = el("tr", null, el("td", { text: String(n) }), el("td", { text: x ? fmtDateTime(x.pt.occurred_at) : "" }), el("td", { text: x ? x.pt.session_label : "" }), el("td", null, !x ? "" : x.pt.value != null ? x.pt.value + (!M.numeric && x.pt.label && x.pt.label.toLowerCase() !== x.pt.value.toLowerCase() ? ` (${x.pt.label})` : "") : x.pt.asked ? "" : el("span", { class: "not-asked", text: `not on v${x.pt.form_version}` })));
       if (mean.length) { tr.appendChild(el("td", { text: m ? m.m.mean : "" })); tr.appendChild(el("td", { text: m ? String(m.m.n) : "" })); }
       for (const o of others) { const y = o.byN.get(n); tr.appendChild(el("td", { text: y && y.pt.value != null ? y.pt.value : "" })); }
       tbody.appendChild(tr);
@@ -3111,8 +3331,66 @@
   // What a refused item holds, to be read (and typed again) from the list.
   function typedText(it) {
     const p = it.payload;
-    return [...Object.entries(p.values || {}).map(([k, v]) => `${k}: ${v}`), p.note ? `note: ${p.note}` : it.kind === "note" ? "clears the note" : null,
+    return [...Object.entries(p.values || {}).map(([k, v]) => `${k}: ${v}`), ...Object.entries(p.added || {}).map(([k, v]) => (v === null ? `clears ${k}` : `${k}: ${v}`)), p.note ? `note: ${p.note}` : it.kind === "note" ? "clears the note" : null,
       p.tags && p.tags.length ? `tags: ${p.tags.map(displayTag).join(", ")}` : null].filter(Boolean).join("; ") || "nothing";
+  }
+  // The entry IT goes on in another one (continueEntry): on the form that is
+  // open, or in an item that waits. Then nothing else is done with it here.
+  const goesOnIn = (it, items) => (S.inst && S.inst.ed.from && [S.inst.ed.from.id, ...(S.inst.ed.from.replaces || [])].includes(it.id) && S.inst.edited ? "form" : items.some((x) => (x.replaces || []).includes(it.id)) ? "item" : null);
+  // Under an entry of one's own that was filled in on a version the subject's
+  // form no longer uses (NOW: the one it uses): the two ways to save it. Both
+  // need the server; until it answers they are shown, and wait.
+  function versionChoices(it, now, items) {
+    const where = goesOnIn(it, items), was = it.payload.form_version;
+    if (where) return el("div", { class: "small", text: where === "form" ? "It is being continued on the form (Enter data); it leaves this list once that is saved." : "It was continued in an entry that waits here; it leaves this list once that one is saved." });
+    const off = S.online === false;
+    return el("div", { class: "version-choices" }, el("div", { class: "row gap" },
+      el("button", { type: "button", class: "primary", disabled: off, text: `Continue on version ${now}…`, title: "Open the form of the version in use, filled in with what it still has", onclick: () => continueEntry(it) }),
+      el("button", { type: "button", disabled: off, text: `Save as version ${was}`, title: "Store the entry as it was filled in, on the version it was filled in on", onclick: () => saveAsFilledIn(it) })),
+      off ? el("div", { class: "muted", text: "Both need the server: choose when it answers again." }) : null);
+  }
+  // Store the refused entry IT on the version it was filled in on: chosen on
+  // purpose, and said so in what is sent (keep_form_version).
+  async function saveAsFilledIn(it) {
+    const inst = S.inst && S.inst.id === it.id ? S.inst : null;
+    if (inst && inst.edited) { toast("The entry has been changed on its form since: choose there (Enter data).", "warn"); return; }
+    if (!S.session || S.session.login !== it.login) { toast("Not sent: this page is not signed in as " + it.login + ".", "error"); return; }
+    const again = await waitAgain(it, Object.assign({}, it.payload, { keep_form_version: true }));
+    if (again) await sendEntry(again);
+  }
+  // Go on with the entry IT (refused, or imported) on the version its subject
+  // form uses now: a new form, a new entry, filled in with what that version
+  // still has (renderEntry). IT stays in the outbox until the new entry is in
+  // the database. OPEN: the form it is on, which hands over what it shows.
+  async function continueEntry(it, open) {
+    if (S.online === false) { toast("Going on with the entry needs the server: choose when it answers again.", "warn"); return; }
+    if (open && (open !== S.inst || open.saving)) return;
+    const left = open ? null : await leaveForm();
+    if (!open && !left) return;
+    const id = it.payload.subject_form_id;
+    let ctx, subject, was = null;
+    try {
+      ctx = await fetchAndKeep("api/context" + q({ subject_form: id }), "context:" + id);
+      subject = await fetchAndKeep("api/subject" + q({ subject: ctx.data.subject.subject_id }), "subject:" + ctx.data.subject.subject_id);
+      if (it.payload.form_version) was = await api("GET", "api/form" + q({ name: ctx.data.subject_form.form_name, version: it.payload.form_version }));
+    } catch (e) { toast(e instanceof NetError ? "The server cannot be reached: choose when it answers again." : e.message, "error"); return; }
+    if (open ? S.inst !== open : !(await leaveForm(left))) return;
+    if (!open && goesOnIn(it, await obAll()) === "item") return;
+    ++pickSeq; ++sfSeq;
+    const sid = ctx.data.subject.subject_id;
+    S.subject = subject.data; S.subjectAt = subject.at; S.subjectKept = false;
+    S.ctx = ctx.data; S.ctxAt = ctx.at; S.ctxKept = false; S.sfId = id;
+    $("subject-search").value = sid;
+    lsSet("caraslab-forms-subject", sid); lsSet("caraslab-forms-sf:" + sid, id);
+    showView("enter");
+    renderSubject();
+    const labels = was ? Object.fromEntries(fieldsOf(was.definition).map((f) => [f.variable, f.label || (was.variables[f.variable] || {}).label || f.variable])) : {};
+    S.edit = { mode: "new", entry: null, bundle: S.ctx.form, from: Object.assign({}, it, { labels }) };
+    renderEntry();
+    renderPlotPanel();
+    $("entry-panel").scrollIntoView({ block: "start" });
+    refreshOutboxCount();
+    await loadHistory();
   }
   function renderOutbox(items) {
     const list = clear($("outbox-list"));
@@ -3129,12 +3407,13 @@
       if (it.state === "attention") {
         state = el("td", { class: "error small" }, "refused: " + (it.last_error || ""),
           it.conflict && mine ? el("div", null, el("button", { type: "button", class: "link", text: it.kind === "note" ? "See both notes and decide…" : "See what changed and decide…", onclick: () => (it.kind === "note" ? noteConflict(it) : correctionConflict(it)) })) : null,
+          it.moved && mine ? versionChoices(it, it.moved.form_version, items) : null,
           el("div", { class: "muted", text: "What was typed: " + typedText(it) }));
       }
       else if (it.state === "held") {
         state = el("td", { class: "small" }, el("span", { class: "chip warn", text: "imported" }),
           ` ${it.imported_at ? fmtDateTime(it.imported_at) : ""}${it.imported_from ? " from " + it.imported_from : ""}; held until ${it.login} has checked it and sends it`,
-          mine ? el("div", null, el("button", { type: "button", class: "link", text: "Check and send…", onclick: () => reviewImported([it.id]) })) : null);
+          mine && goesOnIn(it, items) ? versionChoices(it, null, items) : mine ? el("div", null, el("button", { type: "button", class: "link", text: "Check and send…", onclick: () => reviewImported([it.id]) })) : null);
       } else if (it.aside) {
         state = el("td", { class: "small" }, el("span", { class: "chip warn", text: "set aside" }),
           ` the server could not store it: ${sentence(it.aside.error)} (${fmtDateTime(it.aside.at)}) It is tried again later and by Send now; the items after it are sent meanwhile.`,
@@ -3161,7 +3440,7 @@
     for (const it of items) {
       const p = it.payload;
       lines.push([it.created_at, it.login, it.state, it.kind, it.summary.subject_id, it.summary.form, it.summary.session_label, p.occurred_at || "", p.note || "", (p.tags || []).map(displayTag).join("; "),
-        p.values ? Object.entries(p.values).map(([k, v]) => `${k}=${v}`).join("; ") : "", p.event_id, p.supersedes || ""].map(cell).join(","));
+        p.values ? Object.entries(Object.assign({}, p.values, p.added)).map(([k, v]) => `${k}=${v === null ? "" : v}`).join("; ") : "", p.event_id, p.supersedes || ""].map(cell).join(","));
     }
     download(`unsent-entries-${stamp}.csv`, "text/csv", "﻿" + lines.join("\r\n") + "\r\n");
   }
@@ -3200,7 +3479,7 @@
   }
   // What is wrong with IT as an outbox item, as a list of reasons ([] for nothing).
   function itemProblems(it) {
-    let p = keysProblems(it, "the item", ["id", "seq", "kind", "login", "created_at", "state", "attempts", "last_error", "problems", "payload", "summary"], ["imported_at", "imported_from", "conflict", "aside"]);
+    let p = keysProblems(it, "the item", ["id", "seq", "kind", "login", "created_at", "state", "attempts", "last_error", "problems", "payload", "summary"], ["imported_at", "imported_from", "conflict", "aside", "moved", "replaces"]);
     if (p.length) return p;
     if (it.kind !== "entry" && it.kind !== "note") return [`its kind is ${JSON.stringify(it.kind)}, not entry or note`];
     if (!wholeFrom(it.seq, 1)) p.push("its seq is not a whole number more than 0");
@@ -3214,9 +3493,11 @@
     if ("imported_from" in it && !(typeof it.imported_from === "string" && it.imported_from.length <= 255)) p.push("imported_from is not a file name");
     if ("conflict" in it && !(it.kind === "note" ? noteNowOk(it.conflict) : entryNowOk(it.conflict))) p.push("conflict is not what a refused change met: the note, or the note and tags, of its entry");
     if ("aside" in it && !(!keysProblems(it.aside, "", ["at", "error"], []).length && stampOk(it.aside.at) && typeof it.aside.error === "string")) p.push("aside is not when, and what, the server answered");
+    if ("moved" in it && !(it.kind === "entry" && !keysProblems(it.moved, "", ["form_version"], []).length && wholeFrom(it.moved.form_version, 1))) p.push("moved is not the version a refused entry met");
+    if ("replaces" in it && !(it.kind === "entry" && Array.isArray(it.replaces) && it.replaces.length && it.replaces.every((x) => uuidOk(x) && x !== it.id))) p.push("replaces is not the entries it was continued from");
     const pl = it.payload, sm = it.summary;
     if (it.kind === "entry") {
-      p = p.concat(keysProblems(pl, "its payload", ["event_id", "subject_form_id", "occurred_at", "session_label", "values", "note", "supersedes", "entered_at"], ["tags", "form_version", "expect_note_value_id", "expect_tags"]),
+      p = p.concat(keysProblems(pl, "its payload", ["event_id", "subject_form_id", "occurred_at", "session_label", "values", "note", "supersedes", "entered_at"], ["tags", "form_version", "keep_form_version", "added", "expect_note_value_id", "expect_tags"]),
         keysProblems(sm, "its summary", ["subject_id", "form", "project", "session_label", "version", "weight"], []));
       if (p.length) return p;
       if (!uuidOk(pl.event_id)) p.push("event_id is not an id");
@@ -3238,6 +3519,8 @@
       if (("expect_tags" in pl) !== (pl.supersedes !== null && "tags" in pl)) p.push("a correction with tags, and only that, has expect_tags");
       else if ("expect_tags" in pl && !(Array.isArray(pl.expect_tags) && pl.expect_tags.every((t) => typeof t === "string" && t))) p.push("expect_tags is not a list of tags");
       if ("form_version" in pl && !wholeFrom(pl.form_version, 1)) p.push("form_version is not a version number");
+      if ("keep_form_version" in pl && !(pl.keep_form_version === true && pl.supersedes === null && "form_version" in pl)) p.push("keep_form_version is not the choice of a new entry with its form_version");
+      if ("added" in pl && !(pl.supersedes !== null && isPlain(pl.added) && Object.entries(pl.added).every(([k, v]) => k && textOrNull(v)))) p.push("added is not a correction's values of later fields, each as text or null");
       for (const k of ["subject_id", "form", "project", "session_label"]) if (typeof sm[k] !== "string") p.push(`the summary's ${k} is not text`);
       if (!wholeFrom(sm.version, 1)) p.push("the summary's version is not a version number");
       else if ("form_version" in pl && pl.form_version !== sm.version) p.push("the summary's version is not the payload's form_version");
@@ -3303,6 +3586,7 @@
         if (problems.length) { report.refused.push({ n: i + 1, id, why: problems.join("; ") }); return; }
         const item = { id: it.id, seq: 0, kind: it.kind, login: it.login, created_at: it.created_at, state: "held", attempts: 0, last_error: null, problems: null,
           payload: it.payload, summary: it.summary, imported_at: now, imported_from: (file.name || "").slice(0, 255) };
+        if (it.replaces) item.replaces = it.replaces;
         cands.push({ n: i + 1, fileSeq: it.seq, item, content: contentOf(item) });
       });
       // in the order they were made, after everything in the outbox now
@@ -3365,20 +3649,23 @@
         if (e instanceof ApiError && e.status === 404) forms.set(sf, null); else { toast(e.message, "error"); return; }
       }
     }
+    const all = await obAll();
     const rows = items.map((it) => {
       const holds = [], shown = [];
+      let moved = null; // the version in use, when the entry was filled in on another one and its author has not chosen
       if (it.kind === "entry") {
         const c = forms.get(it.payload.subject_form_id), p = it.payload, sm = it.summary;
         if (!c) holds.push("its subject form does not exist in the database");
         else {
           const sf = c.subject_form;
           if (sm.subject_id !== sf.subject_id) holds.push(`the file says subject ${sm.subject_id}; the database says this subject form is ${sf.subject_id}'s`);
-          if ("form_version" in p && p.form_version !== sf.form_version) holds.push(`it was made on version ${p.form_version} of the template, and the subject's form now uses version ${sf.form_version}`);
+          if (goesOnIn(it, all)) holds.push("it was continued in another entry, and leaves the list once that one is saved");
+          else if ("form_version" in p && p.form_version !== sf.form_version) { if (p.keep_form_version) shown.push(`To be saved as version ${p.form_version}, as chosen; the subject's form uses version ${sf.form_version}.`); else moved = sf.form_version; }
           shown.push(`Subject ${sf.subject_id} · ${sf.form_label} (${sf.form_name}) · project ${sf.project}` + (sm.form !== sf.form_label || sm.project !== sf.project ? ` (the file says: ${sm.form} · project ${sm.project})` : ""));
         }
         const labels = c && (!("form_version" in p) || p.form_version === c.form.version) ? Object.fromEntries(fieldsOf(c.form.definition).map((f) => [f.variable, f.label || (c.form.variables[f.variable] || {}).label || f.variable])) : {};
         shown.push(`${p.supersedes ? "Correction of entry " + p.supersedes : "New entry"} · session ${fmtDateTime(p.occurred_at)} (${p.occurred_at}) · label ${p.session_label}`);
-        const vals = Object.entries(p.values);
+        const vals = Object.entries(Object.assign({}, p.values, p.added)).map(([k, v]) => [k, v === null ? "(cleared)" : v]);
         shown.push(vals.length ? vals.map(([k, v]) => `${labels[k] || k}: ${v}`).join("; ") : "no values");
         if (p.note) shown.push("Note: " + p.note);
         if (p.tags) shown.push("Tags: " + (p.tags.map(displayTag).join(", ") || "none chosen"));
@@ -3387,28 +3674,36 @@
         shown.push(it.payload.note ? "New note: " + it.payload.note : "Clears the note");
       }
       shown.push(`Made ${fmtDateTime(it.created_at)}, as ${it.login}; imported ${it.imported_at ? fmtDateTime(it.imported_at) : ""}${it.imported_from ? " from " + it.imported_from : ""}`);
-      return { it, holds, shown };
+      return { it, holds, shown, moved: holds.length ? null : moved, keep: false };
     });
-    const ok = rows.filter((r) => !r.holds.length);
+    const sendable = () => rows.filter((r) => !r.holds.length && (!r.moved || r.keep));
     const sent = await openDialog((d, done) => {
       d.appendChild(el("h2", { text: "Check and send imported entries" }));
       d.appendChild(el("p", { class: "muted", text: `These came from a file, and are sent as ${login} only when you send them here. Check each one: the subject form is as the database describes it now. Anything that does not match stays held; discard it on the Unsent tab, or enter it again by hand.` }));
       d.appendChild(el("div", { class: "review-list" }, rows.map((r) => el("div", { class: "review-item" + (r.holds.length ? " held" : "") },
         r.shown.map((t, i) => el("div", { class: i === 0 ? "title" : "small", text: t })),
-        r.holds.map((h) => el("div", { class: "alert error", text: "Stays held: " + h + "." }))))));
-      const go = el("button", { type: "button", class: "primary", text: ok.length ? `Send ${ok.length}` : "Nothing can be sent", disabled: !ok.length, onclick: () => done(true) });
+        r.holds.map((h) => el("div", { class: "alert error", text: "Stays held: " + h + "." })),
+        // filled in on a version the subject's form no longer uses: its author chooses
+        r.moved ? el("div", { class: "alert" }, el("div", { text: `It was filled in on version ${r.it.payload.form_version} of the template, and the subject's form now uses version ${r.moved}. Stays held until you choose:` }),
+          el("div", { class: "row gap" }, el("button", { type: "button", text: `Continue on version ${r.moved}…`, onclick: () => done(r) }),
+            el("label", { class: "row gap" }, el("input", { type: "checkbox", onchange: (e) => { r.keep = e.target.checked; count(); } }), `Save as version ${r.it.payload.form_version}`))) : null))));
+      const go = el("button", { type: "button", class: "primary", onclick: () => done(true) });
+      const count = () => { const n = sendable().length; go.disabled = !n; go.textContent = n ? `Send ${n}` : "Nothing can be sent"; };
+      count();
       d.appendChild(el("div", { class: "actions" }, go, el("button", { type: "button", text: "Cancel", onclick: () => done(false) })));
-      setTimeout(() => (ok.length ? go : d.querySelector("button:not([disabled])")).focus(), 0);
+      setTimeout(() => (sendable().length ? go : d.querySelector("button:not([disabled])")).focus(), 0);
     });
+    if (sent && sent.it) { await continueEntry(sent.it); return; }
     if (sent !== true) return;
     if (!S.session || S.session.login !== login) { toast("Not sent: this page is no longer signed in as " + login + ".", "error"); return; }
     // only what was checked, as it was checked
     const now = new Map((await obAll()).map((i) => [i.id, i]));
     const released = new Set();
-    for (const r of ok) {
+    for (const r of sendable()) {
       const cur = now.get(r.it.id);
       if (!cur || cur.state !== "held" || cur.login !== login || contentOf(cur) !== contentOf(r.it)) continue;
       cur.state = "waiting";
+      if (r.keep) cur.payload.keep_form_version = true;
       await obPut(cur);
       released.add(cur.id);
     }
@@ -3429,16 +3724,19 @@
   }
 
   // ------------------------------------------------------------- templates
+  let templatesSeq = 0;
   async function loadTemplates() {
-    const p = clear($("template-list")), epoch = S.epoch;
-    if (S.builder) return;
+    const p = $("template-list"), epoch = S.epoch, my = ++templatesSeq;
+    if (S.builder) { clear(p); return; }
     let forms;
-    try { forms = (await api("GET", "api/forms")).forms; } catch (e) { p.appendChild(el("div", { class: "card", text: e instanceof NetError ? "The templates are listed, built and published while the server can be reached." : e.message })); return; }
-    if (epoch !== S.epoch) return; // read for a login that has gone
+    try { forms = (await api("GET", "api/forms")).forms; } catch (e) { if (my === templatesSeq) clear(p).appendChild(el("div", { class: "card", text: e instanceof NetError ? "The templates are listed, built and published while the server can be reached." : e.message })); return; }
+    // read for a login that has gone, or asked for again since: the later answer draws the list
+    if (epoch !== S.epoch || my !== templatesSeq) return;
+    clear(p);
     S.templates = forms;
     const card = el("div", { class: "card" });
     card.appendChild(el("div", { class: "row between gap" }, el("h2", { text: "Form templates" }), el("button", { type: "button", class: "primary", onclick: () => openBuilder(null), text: "New template" })));
-    card.appendChild(el("p", { class: "muted", text: "A template is used for any subject in any project. Editing one publishes a new version; subjects keep the version they use until you switch them." }));
+    card.appendChild(el("p", { class: "muted", text: "A template is used for any subject in any project. Editing one publishes a new version; subjects keep the version they use until you move them (Versions)." }));
     if (!forms.length) card.appendChild(el("p", { text: "There are no templates yet." }));
     else {
       const tbody = el("tbody");
@@ -3450,6 +3748,7 @@
         el("td", null, el("div", { class: "row gap" },
           !f.retired_at ? el("button", { type: "button", onclick: () => openBuilder(f.name), text: "Edit" }) : null,
           el("button", { type: "button", onclick: () => openBuilder(f.name, true), text: "Copy" }),
+          f.latest_version ? el("button", { type: "button", title: "The template's versions, and which subject is on which", onclick: () => openVersions(f.name), text: "Versions" }) : null,
           el("button", { type: "button", class: "link", onclick: () => retireTemplate(f), text: f.retired_at ? "Use again" : "Retire" })))));
       card.appendChild(el("div", { class: "table-wrap" }, el("table", null, el("thead", null, el("tr", null, el("th", { text: "Template" }), el("th", { text: "Version" }), el("th", { text: "Subjects" }), el("th", { text: "Entries" }), el("th", { text: "" }), el("th", { text: "" }))), tbody)));
     }
@@ -3474,7 +3773,7 @@
     if (name) {
       try {
         const bundle = await api("GET", "api/form" + q({ name }));
-        b = { isNew: !!copy, name: copy ? "" : bundle.form.name, label: copy ? bundle.form.label + " (copy)" : bundle.form.label, description: bundle.form.description || "", note: "", def: JSON.parse(JSON.stringify(bundle.definition)), variables: bundle.variables, version: copy ? null : bundle.version };
+        b = { isNew: !!copy, name: copy ? "" : bundle.form.name, label: copy ? bundle.form.label + " (copy)" : bundle.form.label, description: bundle.form.description || "", note: "", def: JSON.parse(JSON.stringify(bundle.definition)), variables: bundle.variables, version: copy ? null : bundle.version, was: copy ? null : { label: bundle.form.label, description: bundle.form.description || "" } };
       } catch (e) { toast(e.message, "error"); return; }
     }
     if (!b.def.header) b.def.header = [];
@@ -3482,25 +3781,43 @@
     if (epoch !== S.epoch || !(await leaveBuilder(left)) || epoch !== S.epoch) return;
     b.opened = builderText(b);
     S.builder = b;
+    S.versions = null;
+    clear($("form-versions")).hidden = true;
     $("template-list").hidden = true;
     renderBuilder();
   }
   async function closeBuilder() { if (!(await leaveBuilder())) return; S.builder = null; $("builder").hidden = true; $("template-list").hidden = false; loadTemplates(); }
 
   const validateLater = debounce(validateBuilder, 450);
+  // What the draft B changes of the template itself, not of its version.
+  function labelChanges(b) {
+    if (!b.was) return [];
+    return [b.label.trim() && b.label.trim() !== b.was.label ? `The template's label changes from ${b.was.label} to ${b.label.trim()}.` : null,
+      b.description !== b.was.description ? "The template's description changes." : null].filter(Boolean).map((message) => ({ message }));
+  }
+  // The problems of the draft B and what it changes of the version it was
+  // opened at, as the server says: {problems: [text], changes, checked}.
+  async function checkBuilder(b) {
+    const local = localBuilderProblems(b);
+    try {
+      const out = await api("POST", "api/form/validate", Object.assign({ definition: cleanDefinition(b.def) }, b.isNew ? {} : { name: b.name, base_version: b.version }));
+      return { problems: local.concat(out.problems.map((p) => `${p.path}: ${p.problem}`)), changes: out.changes, checked: true };
+    } catch (e) { return { problems: local.concat(e instanceof NetError ? "(the server cannot be reached to check the template)" : e.message), changes: null, checked: false }; }
+  }
+  let validateSeq = 0;
   async function validateBuilder() {
-    const b = S.builder;
-    if (!b) return;
+    const b = S.builder, my = ++validateSeq;
+    if (!b || !$("builder-problems")) return;
+    const { problems, changes } = await checkBuilder(b);
     const box = $("builder-problems");
-    if (!box) return;
-    let problems = localBuilderProblems(b);
-    if (!problems.length) {
-      try { problems = (await api("POST", "api/form/validate", { definition: cleanDefinition(b.def) })).problems.map((p) => `${p.path}: ${p.problem}`); }
-      catch (e) { if (e instanceof NetError) problems = ["(the server cannot be reached to check the template)"]; else problems = [e.message]; }
-    }
+    if (my !== validateSeq || S.builder !== b || !box) return;
     clear(box);
     if (!problems.length) box.appendChild(el("p", { class: "ok", text: "No problems: the template can be published." }));
     else box.appendChild(el("ul", { class: "problems" }, problems.map((p) => el("li", { text: p }))));
+    if (!b.isNew && changes) {
+      box.appendChild(el("h3", { text: `Changes from v${b.version}` }));
+      box.appendChild(el("div", { id: "builder-changes" }, changesList(changes.concat(labelChanges(b)), "None: publishing stores no new version.")));
+    }
     const pub = $("btn-publish");
     if (pub) pub.disabled = problems.length > 0;
   }
@@ -3565,10 +3882,10 @@
     const nameIn = el("input", { value: b.name, disabled: !b.isNew, placeholder: "daily check", spellcheck: "false" });
     nameIn.addEventListener("input", () => { b.name = nameIn.value; changed(); });
     const labelIn = el("input", { value: b.label, placeholder: "Daily check" });
-    labelIn.addEventListener("input", () => { b.label = labelIn.value; renderPreview(); });
+    labelIn.addEventListener("input", () => { b.label = labelIn.value; changed(); });
     const descIn = el("textarea", { rows: 2 });
     descIn.value = b.description;
-    descIn.addEventListener("input", () => { b.description = descIn.value; });
+    descIn.addEventListener("input", () => { b.description = descIn.value; validateLater(); });
     meta.appendChild(el("div", { class: "two-col" },
       el("label", null, "Name (never changes)", nameIn, el("span", { class: "small muted", text: "Lower case words, e.g. post-op check" })),
       el("label", null, "Label (what people see)", labelIn)));
@@ -3662,17 +3979,20 @@
     const grid = el("div", { class: "grid" });
     const info = el("div", { class: "var-info" });
     const showInfo = () => {
-      const v = b.variables[canonicalName(f.variable)];
-      info.textContent = !f.variable ? "" : v ? `existing variable: ${v.value_type}${v.units ? ", " + v.units : ""}${v.retired_at ? " (retired)" : ""}` : "new variable: defined when the template is published";
+      const v = b.variables[canonicalName(f.variable)], numeric = f.widget === "number" || f.widget === "integer";
+      info.textContent = !f.variable ? "" : v ? `existing variable: ${v.value_type}${v.units ? ", " + v.units : ""}${v.retired_at ? " (retired)" : ""}`
+        + (numeric && v.units && !(f.units || "").trim() ? `. The units box is empty, so the field shows the variable's units, ${v.units}` : "") : "new variable: defined when the template is published";
     };
-    grid.appendChild(el("label", null, "Variable (stored under)", variableInput(f, b, () => { showInfo(); changed(); }, f)));
+    // (SHOWINFO again once the database has said which variables there are: a
+    // name typed, not picked, may be one of them)
+    grid.appendChild(el("label", null, "Variable (stored under)", variableInput(f, b, () => { showInfo(); changed(); }, f, showInfo)));
     const lab = el("input", { value: f.label || "", placeholder: "label (optional)" });
     lab.addEventListener("input", () => { f.label = lab.value; changed(); });
     grid.appendChild(el("label", null, "Label", lab));
     if (f.widget === "number" || f.widget === "integer") {
       for (const [key, ph] of [["units", "e.g. um, g"], ["min", "minimum"], ["max", "maximum"]]) {
         const inp = el("input", { value: f[key] || "", placeholder: ph, spellcheck: "false" });
-        inp.addEventListener("input", () => { f[key] = inp.value; changed(); });
+        inp.addEventListener("input", () => { f[key] = inp.value; showInfo(); changed(); });
         grid.appendChild(el("label", null, key === "units" ? "Units" : key === "min" ? "Min" : "Max", inp));
       }
     }
@@ -3710,7 +4030,7 @@
   }
 
   // A variable name input with suggestions from the database.
-  function variableInput(target, b, changed, field) {
+  function variableInput(target, b, changed, field, known) {
     const wrap = el("div", { class: "suggest grow" });
     const inp = el("input", { value: target.variable || "", placeholder: "variable name, e.g. probe depth", spellcheck: "false", autocomplete: "off" });
     const list = el("ul", { class: "results", hidden: true });
@@ -3721,6 +4041,7 @@
       try { rows = (await api("GET", "api/variables" + q({ q: inp.value.trim() }))).variables; } catch (e) { return; }
       if (my !== seq) return;
       for (const r of rows) b.variables[r.name] = r;
+      if (known) known();
       clear(list);
       for (const r of rows.slice(0, 12)) list.appendChild(el("li", { onmousedown: (e) => {
         e.preventDefault(); inp.value = r.name; target.variable = r.name;
@@ -3740,10 +4061,12 @@
 
   function renderPreview() {
     const box = $("builder-preview");
-    if (!box) return;
+    if (box) previewInto(box, cleanDefinition(S.builder.def), S.builder.label, S.builder.variables);
+  }
+  // Draw the form of the definition DEF in BOX as it is filled in, for reading only.
+  function previewInto(box, def, title, variables) {
     clear(box);
-    const b = S.builder, def = cleanDefinition(b.def);
-    box.appendChild(el("h3", { text: b.label || "(no label)" }));
+    box.appendChild(el("h3", { text: title || "(no label)" }));
     if (def.header) box.appendChild(el("div", { class: "header-card" }, def.header.map((h) => el("div", { class: "header-item" },
       el("div", { class: "k", text: h.item ? INFO_ITEMS[h.item] || h.item : (h.label || h.variable || "(variable)") + (h.source === "previous_entry" ? " (previous entry)" : h.source === "project" ? " (project)" : "") }),
       el("div", { class: "v muted", text: "…" })))));
@@ -3757,8 +4080,8 @@
       for (const f of sec.fields) {
         if (f.widget === "heading") { grid.appendChild(el("h4", { class: "fields-heading span-full", text: f.text })); continue; }
         if (f.widget === "instruction") { grid.appendChild(el("div", { class: "instruction span-full", text: f.text })); continue; }
-        const ctl = fieldControl(f, "pv-" + (n++), b.variables);
-        const v = b.variables[f.variable] || {};
+        const ctl = fieldControl(f, "pv-" + (n++), variables);
+        const v = variables[f.variable] || {};
         const text = (f.label || v.label || f.variable || "(field)") + (ctl.units ? ` (${ctl.units})` : "");
         grid.appendChild(fieldBox(fieldSpan(f, text), el("span", { class: "flabel" }, text, f.required ? el("span", { class: "req", text: "*" }) : null), ctl.input, f.help ? el("div", { class: "help", text: f.help }) : null));
       }
@@ -3768,21 +4091,232 @@
       fieldBox("full", el("span", { class: "flabel", text: "Note" }), el("textarea", { rows: 2 }))));
   }
 
+  // Publish the draft. What the database marks among its changes is asked
+  // about first. The publication names the version the draft was opened at:
+  // when someone has published another since, nothing is written and the
+  // person decides (templateConflict).
   async function publishTemplate() {
-    const b = S.builder, text = builderText(b);
-    const name = b.isNew ? canonicalName(b.name) : b.name;
-    const def = cleanDefinition(b.def);
+    const b = S.builder;
+    if (!b || b.publishing || $("dialog").open) return;
+    b.publishing = true;
     try {
-      const out = await api("POST", "api/form/publish", { name, label: b.label.trim() || null, description: b.description, definition: def, note: b.note.trim() || null });
-      toast(out.is_new ? `Published ${out.name} version ${out.version}.` : `Nothing changed: ${out.name} stays at version ${out.version}.`);
+      const { problems, changes, checked } = await checkBuilder(b);
+      if (S.builder !== b) return;
+      if (problems.length) { toast(checked ? "The template has problems; see Checks." : problems[problems.length - 1], "error"); validateBuilder(); return; }
+      const asks = changes.filter((c) => c.asks);
+      if (asks.length) {
+        const go = await openDialog((d, done) => {
+          d.appendChild(el("h2", { text: `Publish version ${b.version + 1} with this change?` }));
+          d.appendChild(changesList(asks, ""));
+          const back = el("button", { type: "button", class: "primary", text: "Go back to the template", onclick: () => done(false) });
+          d.appendChild(el("div", { class: "actions" }, back, el("button", { type: "button", text: "Publish it as it is", onclick: () => done(true) })));
+          setTimeout(() => back.focus(), 0);
+        });
+        if (go !== true || S.builder !== b) return;
+      }
+      const text = builderText(b), note = b.note.trim();
+      const body = { name: b.isNew ? canonicalName(b.name) : b.name, definition: cleanDefinition(b.def), note: note || null, expect_version: b.isNew ? 0 : b.version };
+      // the label and the description are the template's, not the version's:
+      // sent when they were changed here, so that one changed elsewhere stays
+      if (!b.was || (b.label.trim() && b.label.trim() !== b.was.label)) { body.label = b.label.trim() || null; if (b.was) body.expect_label = b.was.label; }
+      if (!b.was || b.description !== b.was.description) { body.description = b.description; if (b.was) body.expect_description = b.was.description; }
+      const out = await api("POST", "api/form/publish", body);
+      const other = [out.label_changed ? "label" : null, out.description_changed ? "description" : null].filter(Boolean).join(" and ");
+      if (out.is_new) toast(`Published ${out.name} version ${out.version}.`);
+      else toast((other ? `Saved the ${other} of ${out.name}. The fields are unchanged, so it stays at version ${out.version}.` : `Nothing changed: ${out.name} stays at version ${out.version}.`)
+        + (note ? " The version note was not kept: a note is kept with a new version only." : ""), note ? "warn" : null);
       b.opened = text;
-      if (S.builder === b) closeBuilder();
+      if (S.builder === b) {
+        S.builder = null;
+        clear($("builder")).hidden = true;
+        // the subjects stay on their versions: who is on which, and the move, are shown at once
+        if (out.is_new && out.on_older_versions) openVersions(out.name, out.version);
+        else { $("template-list").hidden = false; loadTemplates(); }
+      }
       if (S.subject) reloadSubject();
     } catch (e) {
-      if (e.data && e.data.code === "CLB02") toast("The template has problems; see Checks.", "error");
+      if (e.data && e.data.code === "form_changed" && S.builder === b) {
+        if (b.isNew) {
+          toast(e.message + " Choose another name, or edit that one.", "error");
+          try { S.templates = (await api("GET", "api/forms")).forms; } catch (e2) { /* the message says it */ }
+        } else { await templateConflict(b, e.data); return; }
+      } else if (e.data && e.data.code === "CLB02") toast("The template has problems; see Checks.", "error");
       else toast(e instanceof NetError ? "The server cannot be reached; publish when it answers again." : e.message, "error");
       validateBuilder();
+    } finally { b.publishing = false; }
+  }
+
+  // The draft B was made from a version that is not the newest any more (or
+  // the template's label or description was changed since). Nothing was
+  // published. The draft stays; the person sees what the other one changed,
+  // and either goes on from the newer version (the draft is then compared with
+  // it, so what it would undo is in the list of changes) or opens that one.
+  async function templateConflict(b, data) {
+    const now = data.now, who = now.created_by_name || now.created_login, newer = data.changed.includes("version");
+    const other = [data.changed.includes("label") ? `the label (now ${now.label})` : null, data.changed.includes("description") ? "the description" : null].filter(Boolean).join(" and ");
+    const choice = await openDialog((d, done) => {
+      d.appendChild(el("h2", { text: "The template was changed meanwhile" }));
+      d.appendChild(el("p", { text: (newer ? `${who || "Someone"} published version ${now.version}${now.created_at ? " on " + fmtDateTime(now.created_at) : ""}, after you opened version ${b.version}${now.note ? `, with the note "${now.note}"` : ""}.` : "")
+        + (other ? ` Someone changed ${other} after you opened the template.` : "") + " Nothing was published, and your draft is still here." }));
+      if (newer) { d.appendChild(el("h3", { text: `What version ${now.version} changed` })); d.appendChild(changesList(data.changes, "Nothing in the fields.")); }
+      const go = el("button", { type: "button", class: "primary", text: newer ? `Go on from version ${now.version}` : "Go on with my draft", onclick: () => done("on") });
+      d.appendChild(el("div", { class: "actions" }, go,
+        newer ? el("button", { type: "button", text: `Open version ${now.version} instead`, onclick: () => done("open") }) : null,
+        el("button", { type: "button", text: "Decide later", onclick: () => done(null) })));
+      d.appendChild(el("p", { class: "small muted", text: newer ? `Going on keeps your draft and compares it with version ${now.version}: what it would undo of these changes is then listed under Checks. Put back by hand what should stay, then publish.` : "Going on keeps your draft; publishing it then replaces what was changed." }));
+      setTimeout(() => go.focus(), 0);
+    });
+    if (S.builder !== b) return;
+    if (choice === "open") { openBuilder(b.name); return; }
+    if (choice === "on") {
+      if (b.label.trim() === b.was.label) b.label = now.label;
+      if (b.description === b.was.description) b.description = now.description || "";
+      b.was = { label: now.label, description: now.description || "" };
+      b.version = now.version;
+      renderBuilder();
+    } else validateBuilder();
+  }
+
+  // ------------------------------------------------- versions of a template
+  // One template's versions (what each changed, its note, who published it,
+  // the form as it was), and which subject is on which: the subject forms of
+  // every project, ticked and moved together to any version. A move needs the
+  // server; it is one transaction, and each form names the version shown here,
+  // so that when someone moved one of them meanwhile none is moved. JUST is
+  // the version published a moment ago.
+  async function openVersions(name, just) {
+    S.versions = { name, just: just || null, data: null, ticked: new Set(), to: null, problem: null };
+    $("template-list").hidden = true;
+    clear($("form-versions")).hidden = false;
+    await loadVersions();
+  }
+  function closeVersions() {
+    S.versions = null;
+    clear($("form-versions")).hidden = true;
+    $("template-list").hidden = false;
+    loadTemplates();
+  }
+  async function loadVersions() {
+    const v = S.versions, box = $("form-versions");
+    if (!v) return;
+    let data;
+    try { data = await api("GET", "api/form/usage" + q({ name: v.name })); } catch (e) {
+      if (S.versions !== v) return;
+      if (v.data) { toast(e instanceof NetError ? "The server cannot be reached; what is shown is as it was read before." : e.message, "error"); return; }
+      clear(box).appendChild(el("div", { class: "card" }, el("p", { text: e instanceof NetError ? "The versions are listed, and subjects moved, while the server can be reached." : e.message }), el("button", { type: "button", onclick: closeVersions, text: "Back to the templates" })));
+      return;
     }
+    if (S.versions !== v) return;
+    v.data = data;
+    const ids = new Set(data.subject_forms.map((r) => String(r.subject_form_id)));
+    for (const id of v.ticked) if (!ids.has(id)) v.ticked.delete(id);
+    renderVersions();
+  }
+  function renderVersions() {
+    const v = S.versions, box = clear($("form-versions")), { form, versions, subject_forms: rows } = v.data;
+    const latest = versions.length ? versions[versions.length - 1].version : 0;
+    const top = el("div", { class: "card" });
+    top.appendChild(el("div", { class: "row between gap" }, el("h2", { text: `Versions of ${form.label}` }), el("button", { type: "button", onclick: closeVersions, text: "Back to the templates" })));
+    top.appendChild(el("div", { class: "table-wrap" }, el("table", { id: "versions-table" },
+      el("thead", null, el("tr", null, ["Version", "Published", "By", "Version note", "Subjects on it", "Entries", ""].map((t) => el("th", { text: t })))),
+      el("tbody", null, versions.slice().reverse().map((r) => el("tr", null,
+        el("td", null, el("strong", { text: "v" + r.version })), el("td", { class: "small", text: fmtDateTime(r.created_at) }), el("td", { class: "small", text: r.created_by_name || r.created_login || "" }),
+        el("td", { class: "note-cell", text: r.note || "" }), el("td", { text: String(r.n_in_use) }), el("td", { text: String(r.n_entries) }),
+        el("td", null, el("div", { class: "row gap row-actions" }, el("button", { type: "button", onclick: () => showVersion(r.version), text: "Show" }),
+          r.version > 1 ? el("button", { type: "button", onclick: () => showChanges(r.version - 1, r.version), text: "What changed" }) : null))))))));
+    box.appendChild(top);
+
+    const card = el("div", { class: "card" });
+    card.appendChild(el("h2", { text: "Versions in use" }));
+    const older = rows.filter((r) => !r.retired_at && r.form_version < latest);
+    if (v.just) card.appendChild(el("div", { class: "alert" + (older.length ? "" : " ok"), text: older.length ? `Version ${v.just} is published. ${older.length === 1 ? "1 subject form still uses" : older.length + " subject forms still use"} an older version, and new entries on ${older.length === 1 ? "it are" : "them are"} made on that one until you move ${older.length === 1 ? "it" : "them"}.` : `Version ${v.just} is published, and every subject form in use is on it.` }));
+    card.appendChild(el("p", { class: "muted", text: "New entries of a subject are made on the version shown here. Tick the subjects to move (a project's box ticks all of its forms in use), choose any version, an earlier one too, and press Move. Entries already made keep the version they were made on." }));
+    if (v.problem) card.appendChild(el("div", { class: "alert error", text: v.problem }));
+    if (!rows.length) { card.appendChild(el("p", { text: "No subject has this form yet." })); box.appendChild(card); return; }
+    const to = el("select", { "aria-label": "Version to move to" }, versions.slice().reverse().map((r) => el("option", { value: String(r.version), text: `version ${r.version}${r.version === latest ? " (newest)" : ""}` })));
+    to.value = String(v.to || latest);
+    to.addEventListener("change", () => { v.to = Number(to.value); sync(); });
+    const move = el("button", { type: "button", class: "primary", id: "btn-move", onclick: moveTicked });
+    card.appendChild(el("div", { class: "row gap" }, el("span", { text: "Move the ticked to" }), to, move));
+    const boxes = new Map(), projects = new Map();
+    const tbody = el("tbody");
+    for (const r of rows) {
+      const pid = String(r.project_id), id = String(r.subject_form_id);
+      if (!projects.has(pid)) {
+        const all = el("input", { type: "checkbox", "aria-label": `All of project ${r.project}` });
+        const mine = rows.filter((x) => String(x.project_id) === pid), live = mine.filter((x) => !x.retired_at);
+        const counts = new Map();
+        for (const x of live) counts.set(x.form_version, (counts.get(x.form_version) || 0) + 1);
+        all.disabled = !live.length;
+        all.addEventListener("change", () => { for (const x of live) if (all.checked) v.ticked.add(String(x.subject_form_id)); else v.ticked.delete(String(x.subject_form_id)); sync(); });
+        projects.set(pid, { all, ids: live.map((x) => String(x.subject_form_id)) });
+        tbody.appendChild(el("tr", { class: "project-row" }, el("td", null, all), el("td", { colspan: 4 }, badgeImg(r.project_badge, r.project), el("strong", { text: r.project }), " ",
+          el("span", { class: "muted small", text: [...counts].sort((a, b) => a[0] - b[0]).map(([ver, n]) => `${n} on v${ver}`).join(", ") || "none in use" }))));
+      }
+      const tick = el("input", { type: "checkbox", "aria-label": r.subject_id });
+      tick.addEventListener("change", () => { if (tick.checked) v.ticked.add(id); else v.ticked.delete(id); sync(); });
+      boxes.set(id, tick);
+      tbody.appendChild(el("tr", null, el("td", null, tick), el("td", null, r.subject_id, " ", r.retired_at ? el("span", { class: "chip", text: "retired" }) : null, r.is_endpointed ? el("span", { class: "chip warn", text: "endpoint" }) : null),
+        el("td", { text: "v" + r.form_version }), el("td", { text: String(r.n_entries) }), el("td", { class: "small", text: r.last_entry_at ? fmtDateTime(r.last_entry_at) : "" })));
+    }
+    // what a move would change: the ticked forms that are not on that version
+    const sync = () => {
+      for (const [id, t] of boxes) t.checked = v.ticked.has(id);
+      for (const { all, ids } of projects.values()) { const n = ids.filter((id) => v.ticked.has(id)).length; all.checked = n > 0 && n === ids.length; all.indeterminate = n > 0 && n < ids.length; }
+      const n = movesOf(v).length;
+      move.disabled = !n;
+      move.textContent = n ? `Move ${plural(n, "form", "forms")}…` : "Move…";
+    };
+    card.appendChild(el("div", { class: "table-wrap" }, el("table", { id: "usage-table" }, el("thead", null, el("tr", null, el("th"), el("th", { text: "Subject" }), el("th", { text: "Version" }), el("th", { text: "Entries" }), el("th", { text: "Last entry" }))), tbody)));
+    box.appendChild(card);
+    sync();
+  }
+  // The ticked subject forms of V that are not on the version chosen already.
+  function movesOf(v) {
+    const { versions, subject_forms: rows } = v.data, to = v.to || versions[versions.length - 1].version;
+    return rows.filter((r) => v.ticked.has(String(r.subject_form_id)) && r.form_version !== to);
+  }
+  async function moveTicked() {
+    const v = S.versions, rows = movesOf(v), to = v.to || v.data.versions[v.data.versions.length - 1].version;
+    if (!rows.length) return;
+    const from = [...new Set(rows.map((r) => r.form_version))].sort((a, b) => a - b);
+    let changes;
+    try { changes = await Promise.all(from.map((x) => changesBetween(v.name, x, to))); } catch (e) { toast(e instanceof NetError ? "The server cannot be reached; move the subjects when it answers again." : e.message, "error"); return; }
+    if (S.versions !== v) return;
+    const yes = await openDialog((d, done) => {
+      d.appendChild(el("h2", { text: `Move ${plural(rows.length, "form", "forms")} to version ${to}?` }));
+      d.appendChild(el("p", { text: `New entries of ${rows.slice(0, 12).map((r) => `${r.subject_id} (v${r.form_version})`).join(", ")}${rows.length > 12 ? ` and ${rows.length - 12} more` : ""} will use version ${to}. Entries already made keep the version they were made on.` }));
+      from.forEach((x, i) => { d.appendChild(el("h3", { text: `What changes from version ${x} to version ${to}` })); d.appendChild(changesList(changes[i], "Nothing.")); });
+      d.appendChild(el("p", { class: "small muted", text: "An entry on one of these forms that is still unsent in a browser was filled in on the version before: when it is sent, its author is asked which version to save it on." }));
+      const ok = el("button", { type: "button", class: "primary", text: "Move", onclick: () => done(true) });
+      d.appendChild(el("div", { class: "actions" }, ok, el("button", { type: "button", text: "Cancel", onclick: () => done(false) })));
+      setTimeout(() => ok.focus(), 0);
+    });
+    if (yes !== true || S.versions !== v) return;
+    v.problem = null;
+    try {
+      const out = await api("POST", "api/subject-form/move", { form_name: v.name, form_version: to, subject_forms: rows.map((r) => ({ subject_form_id: String(r.subject_form_id), expect_form_version: r.form_version })) });
+      v.ticked.clear(); v.just = null;
+      toast(`${plural(out.moved, "form", "forms")} moved to version ${to}.`);
+    } catch (e) {
+      toast(e instanceof NetError ? "The server cannot be reached; nothing is known to have been moved. Look at the list when it answers again." : e.message, "error");
+      if (e.data && e.data.code === "version_changed") v.problem = e.message + " The list shows the versions in use now, and your ticks: press Move again if they should still be moved.";
+    }
+    if (S.versions === v) await loadVersions();
+    if (S.subject) versionMoved();
+  }
+  async function showVersion(n) {
+    let bundle;
+    try { bundle = await api("GET", "api/form" + q({ name: S.versions.name, version: n })); } catch (e) { toast(e instanceof NetError ? "The server cannot be reached." : e.message, "error"); return; }
+    const box = el("div", { class: "preview version-preview" });
+    previewInto(box, bundle.definition, bundle.form.label, bundle.variables);
+    for (const x of box.querySelectorAll("input, select, textarea, button")) x.disabled = true;
+    await infoDialog(`${bundle.form.label}, version ${n}`, box);
+  }
+  async function showChanges(from, to) {
+    let rows;
+    try { rows = await changesBetween(S.versions.name, from, to); } catch (e) { toast(e instanceof NetError ? "The server cannot be reached." : e.message, "error"); return; }
+    await infoDialog(`What version ${to} changed of version ${from}`, changesList(rows, "Nothing."));
   }
 
   // ----------------------------------------------------------------- colony
@@ -4400,7 +4934,11 @@
     document.addEventListener("keydown", onKey);
     const again = () => { if (S.online === false) { stopProbe(); probe(); } flush(); };
     window.addEventListener("online", again);
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) again(); });
+    // shown again after a while: the form may have been moved to another version meanwhile
+    let seenAt = Date.now();
+    const look = () => { if (S.session && S.subject && S.online !== false && Date.now() - seenAt > 5000) { seenAt = Date.now(); versionMoved(); } };
+    document.addEventListener("visibilitychange", () => { if (document.hidden) { seenAt = Date.now(); return; } again(); look(); });
+    window.addEventListener("focus", look);
     window.addEventListener("beforeunload", (e) => {
       if (OB.pendingCount || formUnsaved() || builderUnsaved()) { e.preventDefault(); e.returnValue = ""; }
     });
