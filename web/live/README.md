@@ -346,7 +346,8 @@ and its text as written; what is not ok is also in Needs attention.
   characters) and `stale_after_hours` (a whole number). The expected tasks
   are `backup`, `backup_check`, `verify_artifacts`, `base_backup`,
   `wal_check`, `forms_csv_rebuild`, `schema_drift`, `nas_search`,
-  `nas_search_check` and `integrity_check` (or those of `--expect`); each is
+  `nas_search_check` and `integrity_check` (or those of `--expect`, which also
+  names `master_log_sync` while the master log is still kept); each is
   listed whether its file is there or not. A task is *failed* when `exit_code` is not 0,
   *overdue* when it finished more than `stale_after_hours` before the files
   were read (exactly, to the microsecond), and *not reporting* when its file

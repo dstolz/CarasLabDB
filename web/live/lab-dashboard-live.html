@@ -4829,7 +4829,7 @@ window.__initDashboard = function(){
   const stPill = (state, text) => { const s=STATE[state]||STATE.info; return `<span class="pill ${s[0]}">${esc(text||s[1])}</span>`; };
   const TASK_LABELS = {backup:'Database backup', backup_check:'Backup check', verify_artifacts:'File verification',
     base_backup:'Base backup (point-in-time recovery)', wal_check:'WAL archive check', forms_csv_rebuild:'Forms CSV rebuild', schema_drift:'Schema drift check',
-    nas_search:'NAS search run', nas_search_check:'NAS search monitor', integrity_check:'Integrity report'};
+    nas_search:'NAS search run', nas_search_check:'NAS search monitor', integrity_check:'Integrity report', master_log_sync:'Master log sync'};
   // a UTC ISO-8601 text ('…Z' or '…+00:00', up to microseconds) as exact
   // microseconds since the epoch, or null
   function isoMicros(s){

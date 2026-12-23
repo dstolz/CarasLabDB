@@ -101,6 +101,9 @@ if list(task_status.DEFAULT_STALE_HOURS.items()) != [
         ("wal_check", 26), ("forms_csv_rebuild", 26), ("schema_drift", 26), ("nas_search", 26),
         ("nas_search_check", 26), ("integrity_check", 26)]:
     fail("the tasks and their defaults are %s" % task_status.DEFAULT_STALE_HOURS)
+# Known, and expected only where a deployment names it.
+if task_status.OPTIONAL_STALE_HOURS != {"master_log_sync": 26}:
+    fail("the tasks run for a time only are %s" % task_status.OPTIONAL_STALE_HOURS)
 
 with tempfile.TemporaryDirectory() as folder:
     # Every task written by the writer itself, all fine: exit 0, no mail.
@@ -112,6 +115,17 @@ with tempfile.TemporaryDirectory() as folder:
     for task in all_tasks:
         if not line_of(out, task).startswith(task + ": ok"):
             fail("an ok task is reported as: " + line_of(out, task))
+
+    if "master_log_sync" in out:
+        fail("a task run for a time only is expected by default: " + out)
+    task_status.write_status(folder, "master_log_sync", task_status.utc_now(), 1, "2 held")
+    code, out, err = run("check", "--status-dir", folder)
+    if code != 0 or "master_log_sync" in out:
+        fail("the file of a task that is not expected gave exit %d: %s%s" % (code, out, err))
+    code, out, err = run("check", "--status-dir", folder, "--expect", "backup", "master_log_sync")
+    if code != 1 or "failed with exit code 1: 2 held" not in line_of(out, "master_log_sync"):
+        fail("--expect master_log_sync gave exit %d: %s%s" % (code, out, err))
+    os.remove(os.path.join(folder, "master_log_sync.json"))
 
     # A summary that quotes a file name that is not UTF-8 is still written.
     if task_status.write_status(folder, "nas_search", task_status.utc_now(), 2,

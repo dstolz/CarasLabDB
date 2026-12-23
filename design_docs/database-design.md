@@ -922,8 +922,11 @@ and a member the owner lets manage the list is granted `INSERT, UPDATE` on
 
 The colony's records and the lab's IACUC protocols. They come first from the
 "CarasLab Master Log" sheet
-([plans/master-log-migration.md](../plans/master-log-migration.md)) and are
-kept here from then on.
+([plans/master-log-migration.md](../plans/master-log-migration.md)). While that
+sheet is still kept, `tools/sync_master_log.py` copies it here, one way, under a
+login of its own in the group role `lab_log_sync`
+([master-log-sync.md](master-log-sync.md)); after the cut-over they are kept here
+only.
 
 | Table | Purpose |
 |---|---|

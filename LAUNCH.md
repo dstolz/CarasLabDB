@@ -6,14 +6,21 @@ notices if it is left out. "Nothing" means only this list does. Section numbers
 
 ## Decide first (the repository's owner)
 
-- [ ] **How the existing animals and litters get into the database.**
-      [plans/master-log-migration.md](plans/master-log-migration.md) describes
-      an importer, `tools/import_master_log.py`, that **does not exist**. Until
-      the animals are there, the NAS search holds their files
-      (`unknown_subject`: it never creates a subject), and the forms page
-      would give new pups ids from `SUBJ-ID-0001` on, which the lab's animals
-      already have. *Noticed by:* held files in the search reports; nothing for
+- [ ] **The existing animals and litters, and the transition.**
+      `tools/sync_master_log.py` copies them from the master log, and goes on
+      doing so while other members still edit the Sheet
+      ([master-log-sync.md](design_docs/master-log-sync.md)). Before the first
+      real sync: the open decisions (§9 there), and in the Sheet the frozen id
+      columns (§2) and the experiment titles that end in a space. Until the
+      animals are there, the NAS search holds their files (`unknown_subject`: it
+      never creates a subject), and the forms page would give new pups ids from
+      `SUBJ-ID-0001` on, which the lab's animals already have. *Noticed by:* a
+      sync that stops or reports; held files in the search reports; nothing for
       the pup ids.
+- [ ] **Colony entry during the transition.** Tell every member: animals,
+      litters, pairs, deaths and protocols go into the Sheet only, until the
+      cut-over. The database does not refuse them. *Noticed by:* the sync's
+      report, for a value or a record the Sheet does not have.
 - [ ] **What becomes of `design_docs/migrations/pre-launch/`** (archived,
       untested, applied by nothing): keep or delete. *Noticed by:* nothing.
 - [ ] **Public repositories.** Confirm that all three should stay public. What
@@ -53,6 +60,12 @@ notices if it is left out. "Nothing" means only this list does. Section numbers
       A lab that does not run a task (the NAS search is optional) names the
       others with `--expect` (§4.8), for the dashboard too. *Noticed by:* the status check, once it is itself running (on a
       second machine).
+- [ ] The master log sync, for the transition
+      ([master-log-sync.md](design_docs/master-log-sync.md) §3): the service
+      account and its key, the login `lab_master_log` with its person row, a
+      `check` and a first `sync` on a restored copy, then the daily task, and
+      `master_log_sync` in both `--expect` lists. The read from Google has been
+      tested against a stand-in only. *Noticed by:* the status check.
 - [ ] First backup, with `--also-copy` (§4.1), its check, and a look at the
       off-machine copy (`icacls` on one file: the right people can read it).
       *Noticed by:* the backup check.

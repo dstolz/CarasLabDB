@@ -1,5 +1,34 @@
 # Migrate the "CarasLab Master Log" Google Sheet into the `lab` database
 
+> **Status, 2026-12-23: built, as `tools/sync_master_log.py`.** Its guide is
+> [design_docs/master-log-sync.md](../design_docs/master-log-sync.md); where this
+> plan and the guide differ, the guide is right. What changed from the plan:
+>
+> - The tool is a **sync for a transition period**, not a one-time importer.
+>   Other lab members go on editing the sheet, and during that time the sheet
+>   takes precedence. At the end: one last sync, a cell-by-cell reconciliation
+>   (`verify`), and the sheet is view-only for good.
+> - It reads the **live sheet** through the Google Sheets API, as a service
+>   account with read-only access, not CSV exports. Every read is kept as a
+>   snapshot, and a run can be made from one.
+> - The sheet's `SUBJ-ID` and `LITTER-ID` formulas are **frozen** to typed values
+>   first. They count rows, so a deleted row would give every animal below it
+>   another id. Ids go in as written, not padded.
+> - **Nothing is trimmed.** The titles that end in a space are corrected in the
+>   sheet. A cell that matches no protocol code is refused and reported, never
+>   treated as blank.
+> - It **changes only values its own login wrote**. What somebody changed in the
+>   database is reported. A value removed from the sheet is reported too; it is
+>   never unset.
+> - One transaction **per record**, not one for everything, so what the database
+>   refuses waits and the rest goes in.
+> - Left out, since each would say more than the sheet does: `tissue_collected`
+>   from the slide box, project members from the lab member, an electrode's maker
+>   and model, viruses and rigs as tags, the sheet as a project document. They are
+>   open decisions (§9 of the guide).
+>
+> The rest is the plan as it was written; the profile is of 2026-11-15.
+
 ## Context
 The lab's subject records live in the Google Sheet "CarasLab Master Log". The sheet ID is `<sheet id>` (kept outside this repository). The data should move into the `lab` schema. The sheet and the database will run in parallel for a while, and then the sheet will be frozen. The importer therefore has to be safe to run again: it writes only what is new or changed and reports every conflict.
 
@@ -117,7 +146,7 @@ there now; `design_docs/database-design.md` §3.11 is the reference.
 | Master: Date of Death + Manner of Death | one `endpoint` event when the DOD is non-blank | `method` is the Manner verbatim, or NULL for the 8 rows without one. `tissue_collected` comes from the Slide Box: `Did/DId not save tissue` → false, `Box #`/`Fridge…` → true, blank → NULL. The rule is reported. |
 | Marking | subject variable `marking` | |
 | Slide Box | subject variable `slide box` (verbatim, case preserved) | |
-| Housed with which non-littermates? | subject variable `housed with non-littermates` (verbatim) | It is not parsed: ranges like `208-211` are ambiguous. |
+| Housed with which non-littermates? | subject variable `housed with which non-littermates` (verbatim) | It is not parsed: ranges like `208-211` are ambiguous. |
 | Electrodes (5) | `lab.probe` (manufacturer = first word(s), `model`, `n_channels`) | The full verbatim string goes in `description`. |
 | Viruses, Rigs | tag namespaces `virus` and `rig` (closed vocabulary) | Each tag's `description` holds the verbatim sheet string. |
 | Markings, Manner of Death, Animal Sex, Slide Boxes | not imported | These are dropdown-validation lists. Their values arrive through the columns above. |
@@ -132,7 +161,7 @@ there now; `design_docs/database-design.md` §3.11 is the reference.
 **Provenance**
 - The sheet is registered as a `lab.project_artifact` (kind `google_sheet`, with its URI) on the `Unassigned` and `Breeding colony` projects.
 
-## Part 3: The importer, `tools/import_master_log.py`
+## Part 3: The importer, `tools/import_master_log.py` (built differently: see the status above)
 Python standard library + psycopg, like `tools/verify_artifacts.py`. The connection comes from the `PG*` environment, as a member login in `lab_rw`. Reference rows (person, probe, protocol) need only INSERT.
 
 **Input**
@@ -171,7 +200,7 @@ Python standard library + psycopg, like `tools/verify_artifacts.py`. The connect
 - `tests/check_import_master_log.py`, with fixture CSVs covering each anomaly above. It runs against a scratch database in CI the way `check_verify_artifacts.py` does.
 - It asserts that a first run imports, a second run writes nothing, and an edited row produces exactly one correction or update.
 
-## Part 4: Cutover procedure
+## Part 4: Cutover procedure (now §8 of the guide)
 1. Merge the schema and the importer. Deploy them to a staging copy (a restore via `tools/restore_lab.py` into a new database) first.
 2. Export the CSVs → dry run → review the report with the lab → `--apply` on production.
 3. During the parallel run, re-export and run regularly (e.g. weekly). Only differences are applied.

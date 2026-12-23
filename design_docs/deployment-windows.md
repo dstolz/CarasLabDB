@@ -72,6 +72,8 @@ whatever you choose consistent.
 | `lab_forms` | login, `IN ROLE lab_ro` | the forms server's CSV rewrites (§3.6); members enter data under their own logins | those of `lab_ro` |
 | `lab_verifier` | login, `IN ROLE lab_rw` | `tools\verify_artifacts.py` | those of `lab_rw` |
 | `lab_scanner` | login, `IN ROLE lab_rw` | the scheduled NAS search, `tools\import_nas_files.py run`, and `apply` of a reviewed plan (§4.4, [nas-import.md](nas-import.md)) | those of `lab_rw`, plus `INSERT` on `lab.scan_run`, `lab.scan_run_result` and `lab.scan_file`, which `grants.sql` withholds from `lab_rw` |
+| `lab_log_sync` | group role, never a login | marks the one login of the master log sync, for the transition only ([master-log-sync.md](master-log-sync.md)) | those of `lab_rw` |
+| `lab_master_log` | login, `IN ROLE lab_log_sync`; needs a `lab.person` row with `db_login` | `tools\sync_master_log.py sync`, while the lab still keeps its master log in the Google Sheet (§4.9) | those of `lab_rw` |
 
 Why a separate owner: the owner of the schema can drop the immutability
 triggers, and a subject rename cascades into the append-only tables with the
@@ -254,6 +256,10 @@ NULL on what the NAS search registers, and `recorded_login` still says who
 wrote it. The `GRANT` is needed because the scan logs decide what the search
 does next, so `grants.sql` withholds them from `lab_rw`.
 
+The login of the master log sync, `lab_master_log`, is made only while the
+transition lasts, and unlike these it needs a person row
+([master-log-sync.md](master-log-sync.md) §3.2).
+
 The list of directories the NAS search covers (`lab.scan_directory`) is
 the owner's to edit. To let a lab member manage it, grant it to that
 member's login by name, and take it back the same way
@@ -422,6 +428,7 @@ localhost:5432:lab:lab_dashboard:CHANGE_ME_DASH
 localhost:5432:lab:lab_forms:CHANGE_ME_FORMS
 localhost:5432:lab:lab_verifier:CHANGE_ME_VER
 localhost:5432:lab:lab_scanner:CHANGE_ME_SCAN
+localhost:5432:lab:lab_master_log:CHANGE_ME_MLOG
 localhost:5432:*:postgres:POSTGRES_PASSWORD
 ```
 
@@ -694,6 +701,7 @@ non-zero on failure. Task Scheduler does not tell anybody: §4.8 does.
 | NAS search check | daily | `tools\import_nas_files.py check` (§4.4) |
 | Forms CSV rebuild | daily 03:30 | `web\forms\server.py --rebuild-csv --status-dir C:\ProgramData\CarasLabDB\status` as `lab_forms` (§3.6): picks up corrections and withdrawals of form entries made from MATLAB, and leaves its status file |
 | Schema drift check | daily 07:30 | `tools\check_schema_drift.py` as `postgres` (§4.7): `lab` still has the repository's schema and privileges |
+| Master log sync | daily 06:45, during the transition only | `tools\sync_master_log.py sync` as `lab_master_log` (§4.9): brings the colony in line with the Google Sheet |
 | Status check | daily 09:00 | `tools\task_status.py check` (§4.8): tells somebody which job failed or did not run |
 
 **Registering them.** Each job is a launcher of your own,
@@ -1177,7 +1185,9 @@ describes the format.
 - Create the folder once (`New-Item -ItemType Directory -Force
   C:\ProgramData\CarasLabDB\status`); the tools do not create it.
   `LAB\svc-caraslabdb` runs the tasks and the dashboard, so it needs Modify
-  there. Other tasks of the system write their own files to the same folder.
+  there. Other tasks of the system write their own files to the same folder
+  (`forms_csv_rebuild.json`, `schema_drift.json`, and during the transition
+  `master_log_sync.json`, §4.9).
 - **The folder holds no secrets**: the summaries name files, sizes, counts and
   errors, never a password. Only the service account and Administrators need
   to write it.
@@ -1295,6 +1305,28 @@ task; and one failed search that a later wake replaced is seen only in the
 database (§4.4). Watch the two servers with the proxy's health monitoring,
 or open `https://<server>/` and `/forms/` as part of a weekly look; read the
 warnings in `integrity.log`, the held files and `nas-search.log` then too.
+
+### 4.9 The master log sync (during the transition)
+
+While lab members still keep the colony in the Google Sheet,
+`tools\sync_master_log.py sync` copies it into the database once a day, one
+way. [master-log-sync.md](master-log-sync.md) is its guide: what the Sheet must
+look like, the service account at Google (§3.1), the login (§3.2), the launcher
+and the folders with their permissions (§3.4), how to read a report (§4), and
+the cut-over (§8), after which the task is removed. It needs, besides `psycopg`,
+`pip install cryptography`, and HTTPS to `oauth2.googleapis.com` and
+`sheets.googleapis.com`.
+
+- It writes `master_log_sync.json` to the status folder. The status check and
+  the dashboard do not expect that task by default: add it to both `--expect`
+  lists (§3.4, §4.8) with the other tasks you run, and take it out at the
+  cut-over.
+- **Exit codes**: 0 nothing needs a person; 1 something was refused, held or
+  reported, or the Sheet is not as it must be and nothing was written; 2 it
+  could not run.
+- The snapshot and report folders hold people's names and the log's notes. They
+  stay on this machine, readable by the service account and the administrators,
+  as does the key file.
 
 ---
 

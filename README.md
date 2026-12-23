@@ -47,7 +47,7 @@ reading an analysis event rather than reverse-engineering a folder.
 | `web/live/` | Live version of the dashboard: same UI, backed by the real database through a small `/api/data` server |
 | `web/forms/` | Browser data entry: build named, reusable form templates and fill them in for one session of one subject, under each member's own login; a CSV file per subject per project is kept up to date |
 | `mcp-server/` | **Read-only** Model Context Protocol server exposing typed `get*` query tools over the `lab` schema to an LLM agent |
-| `tools/` | Python scripts: `backup_lab.py` / `restore_lab.py` (backup and restore of the database and its roles), `verify_artifacts.py` (checks the files on the NAS against their checksums) and `import_nas_files.py` (searches the NAS directories the administrator lists in the database and registers the files it has not seen; holds everything uncertain for a person; `scan` and `apply` write what needs a correction, after a person has read a plan) |
+| `tools/` | Python scripts: `backup_lab.py` / `restore_lab.py` (backup and restore of the database and its roles), `verify_artifacts.py` (checks the files on the NAS against their checksums) and `import_nas_files.py` (searches the NAS directories the administrator lists in the database and registers the files it has not seen; holds everything uncertain for a person; `scan` and `apply` write what needs a correction, after a person has read a plan), and, for the transition only, `sync_master_log.py` (copies the lab's master log, a Google Sheet, into the database, one way) |
 
 ## The data model
 
@@ -146,7 +146,8 @@ file verifier, `tests/check_lab_data.py` the live dashboard's export,
 Playwright),
 `tests/check_nas_import_parsing.py` (no database) and
 `tests/check_import_nas_files.py` (`run`, `check`, `scan` and `apply` end to
-end) the NAS importer, and
+end) the NAS importer, `tests/check_master_log_sync.py` the sync of the master
+log, and
 `mcp-server/tests/` the MCP server. CI runs them on PostgreSQL 14, 15, 16
 and 17 (`.github/workflows/tests.yml`). The clients' and the app's tests are
 in their own repositories.
@@ -215,6 +216,13 @@ correction, a changed file, part of a copy) is written by hand: `scan` reads
 the directories and writes a plan, a person reads it, and `apply` writes
 exactly that plan (and refuses a group that is no longer as the scan found
 it). See `design_docs/nas-import.md`.
+
+**While the lab still keeps its master log in a Google Sheet:**
+`tools/sync_master_log.py sync`, scheduled daily, reads the Sheet (read-only, as a
+service account) and brings the colony in the database in line with it: it adds
+what is new, changes only values it wrote itself, by the correction paths that
+keep the old value, and reports every other difference. `verify` compares the two
+cell by cell for the cut-over. See `design_docs/master-log-sync.md`.
 
 **Query the schema from an LLM agent:** `mcp-server/` is a **read-only** MCP
 server that exposes typed `get*` tools (subjects, sessions, events, artifacts,

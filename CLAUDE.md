@@ -423,7 +423,9 @@ data. This repository has these parts (the clients and the app are elsewhere):
   See
   `design_docs/mcp-server.md`.
 - **`tools/`** — Python scripts, cross-platform, standard library only except
-  that the verifier, the NAS importer and the integrity report need psycopg:
+  that the verifier, the NAS importer, the integrity report and the master log
+  sync need psycopg, and the last also `cryptography` (RS256; never
+  hand-rolled):
   `backup_lab.py` (database + roles +
   manifest; a psql session that reads no table exports a snapshot and holds
   it open while `pg_dump --snapshot` dumps it and the manifest is counted in
@@ -490,7 +492,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `finished_at` is never earlier than
   `started_at` (the writer clamps it: the wall clock can step back during a
   task); `run_task(task, body, argv)` and
-  `write_status(...)` are its API, `DEFAULT_STALE_HOURS` the task names),
+  `write_status(...)` are its API, `DEFAULT_STALE_HOURS` the task names,
+  `OPTIONAL_STALE_HOURS` those known but expected only with `--expect`),
   `import_nas_files.py` with its package `tools/nas_import/` (searches the
   directories listed in `lab.scan_directory` for files not yet registered and
   registers a session, an event and `artifact` rows with `ok` verifications:
@@ -514,8 +517,13 @@ data. This repository has these parts (the clients and the app are elsewhere):
   edited, truncated, another format, another database, a root not given --
   with nothing written); `run` and `check` take `--status-dir` and write
   `nas_search.json` / `nas_search_check.json`, `run --now` / `--dry-run`,
-  `scan` and `apply` none). See `design_docs/nas-import.md` and the invariants
-  under "Directory searches" below.
+  `scan` and `apply` none; see `design_docs/nas-import.md` and the invariants
+  under "Directory searches" below), and
+  `sync_master_log.py` with its package `tools/master_log/` (for the
+  transition only: the one-way copy of the lab's master log, a Google Sheet,
+  into the colony's tables; `check` / `sync` / `verify`, exit 0 / 1 something
+  needs a person or a precondition stopped it / 2; see
+  `design_docs/master-log-sync.md` and "The master log sync" below).
 
 Read `design_docs/overview.md` first for the conceptual model, then
 `design_docs/database-design.md` for the table-by-table rationale — both are
@@ -529,7 +537,9 @@ owned by a dedicated non-superuser admin role that also applies migrations;
 `lab_rw` and `lab_ro` are group roles, never logins; each lab member has
 their own login `IN ROLE lab_rw`, and the dashboard and MCP server each have a
 login inheriting `lab_ro`; the scheduled NAS search has `lab_scanner`, in
-`lab_rw` plus INSERT on the three scan logs, which `lab_rw` lacks. Never
+`lab_rw` plus INSERT on the three scan logs, which `lab_rw` lacks; the master
+log sync has a login in the group role `lab_log_sync`, which is in `lab_rw`,
+holds no privilege of its own and only marks that login. Never
 document or code a shared `lab_rw` login.
 
 ## Core design: events, not files
@@ -1086,6 +1096,30 @@ records:
   never an update. Expired is `lab.fn_protocol_expired` (in force through
   `expires_on`, by the date in America/New_York, never `current_date`).
   `protocol_usage` counts per protocol and species.
+- **The master log sync** (`tools/master_log/`, `design_docs/master-log-sync.md`).
+  Rules a change must keep:
+  - Google is only read: scope `spreadsheets.readonly`, the token POST and GETs
+    of the one spreadsheet, all tabs in one `spreadsheets.get`; the answer is
+    saved before it is judged. The key, the account and the spreadsheet's id are
+    in no log, report, snapshot, status file, test or document.
+  - Nothing of the real log is in the repository; the test's log is synthetic.
+  - Values as written: no trimming, folding or padding; a conversion is exact
+    (`log.py`) or the record waits, a date's too: an unreadable cell holds its
+    own record and what needs it, and is neither a removal nor a change of
+    identity. Only the structural preconditions (typed ids, no id twice, exact
+    headers) and too many identity changes stop the run before any write.
+  - What the database is known to refuse by a read is reported and not sent
+    (`State.refusals`: its own CHECK expression evaluated in a SELECT, never the
+    rule written again in Python; a protocol that is not registered).
+  - It changes only what its own login wrote: `Engine.decide` is the one place,
+    from the stamped logins, `row_history.changed_by`, and `created_by` for the
+    four tables without a `created_login`. Everything else is reported. It never
+    deletes, retracts, withdraws, unsets or renames, and never replaces a value
+    written after its snapshot was read.
+  - Every statement is in `database.py`, one transaction per record; a write that
+    replaces a value takes the schema's own lock for it and looks again. Event
+    ids are `uuid5` under `engine.NAMESPACE`, which never changes.
+  - `verify` does not use the sync's conversions or comparisons.
 - **Project badges** (`database-design.md` §3.2). `project_badge` holds
   each project's picture as SVG text, one row per project (mutable, in
   `row_history`). The database draws it: `trg_project_badge` (AFTER INSERT on
@@ -1190,7 +1224,9 @@ the runner's own PostgreSQL programs (`tests/check_pitr.py`), runs the NAS
 importer's `run`, `check`,
 `scan` and `apply` end to end against its own database
 (`tests/check_import_nas_files.py`, as the superuser: it creates throw-away
-roles and backdates its own run rows), runs `lab_data.sql` and checks the JSON
+roles and backdates its own run rows), runs the master log sync end to end
+against its own database and a stand-in for Google
+(`tests/check_master_log_sync.py`, as the superuser), runs `lab_data.sql` and checks the JSON
 shape,
 runs the forms server end to end against its own database
 (`tests/check_forms_server.py`, as the superuser: it creates throw-away
@@ -1198,7 +1234,7 @@ logins), runs the MCP server's pytest suite (a skipped test fails the
 step). The `forms-page` job drives the forms page in
 a headless browser (`tests/check_forms_page.py`, Playwright's Chromium)
 against a PostgreSQL 16 service. The `windows` job runs the NAS importer,
-verifier, integrity report, backup and restore, drift, forms server and forms page checks on
+master log sync, verifier, integrity report, backup and restore, drift, forms server and forms page checks on
 Windows with the runner image's PostgreSQL (not the point-in-time recovery
 drill, nor the schema and role assertions). The clients' and the app's CI are
 in their own repositories. There is no package.json. Practical ways to exercise the
@@ -1271,6 +1307,14 @@ code:
   longer as the scan found it: its files, listing age, pairing, subject or
   detail, or the database rows (`tools/nas_import/reviewed.py`). The files
   are read to their end again only with `--reread`.
+- **Master log sync**: `createdb lab_mlog`, apply `schema.sql` and
+  `grants.sql`, then `PGDATABASE=lab_mlog python
+  tests/check_master_log_sync.py` as a superuser (needs psycopg and
+  `cryptography`; a new database each time: it commits rows and creates
+  throw-away logins; prints `check_master_log_sync: OK (...)`). The tool:
+  `python tools/sync_master_log.py check|sync|verify` with `--credentials KEY
+  --spreadsheet-id ID --snapshot-dir D` or `--from-snapshot FILE`, and
+  `--report-dir R`; `sync` as a login in `lab_log_sync` with a person row.
 - **Forms server**: `PGDATABASE=<db> python web/forms/server.py --csv-root
   <dir> --insecure-cookie` (the `lab-forms` launch config), then sign in on
   `http://127.0.0.1:8779/` with a login in `lab_rw`. End to end:
