@@ -356,6 +356,12 @@ data. This repository has these parts (the clients and the app are elsewhere):
   project folder, `csv_export.export_codebook`; key `(None, project)` in the
   writer) is where a column's and a code's meaning per version is written; the
   subjects' CSV files get no column for it.
+  **Markdown in a template's texts** (`forms.md` §3; the "Markdown in a
+  template" section of `forms.js`): an instruction (blocks), a heading and a help
+  line (inline). Rules a change must keep: it is stored as typed and read only in
+  the page; built from elements and text nodes, never markup, no image, links
+  http(s) only; and what may be a measurement, path or file name keeps every
+  character (`> 80%`, `2*3*4`, `*.mat`; a numbered list keeps the numbers typed).
   **Plot over sessions** (`forms.md` §2.1; `GET api/series`, the "plot"
   section of `forms.js`): one field of the form over the subject's sessions,
   and for a number field every other subject on the template and the mean

@@ -57,7 +57,8 @@ what is left on the page after a sign-out or the end of a sign-in; a login
 disabled while the page is open; the ids of pups; a template changed during
 a project (two publishers, what a draft changes, who is on which version and
 the move of several, an entry caught by a move, fields filled in later, the
-list and the plot over versions, a weight on a version without the mark); the network dropping and coming back; and that the
+list and the plot over versions, a weight on a version without the mark); the
+Markdown in a template's texts; the network dropping and coming back; and that the
 browser's console and the server's log stay clean (no script error, no CSP
 violation, no traceback).
 
@@ -3697,6 +3698,98 @@ class Run:
         finally:
             self.close(ctx)
 
+    # An instruction as typed, and the elements it is drawn as (a link's
+    # target, rel and title are looked at apart).
+    MARKDOWN = [
+        ("Check the headcap.\nThen  weigh.\n\n\nDone.", "<p>Check the headcap.\nThen  weigh.</p><p>Done.</p>"),
+        ("**b** *i* __b__ _i_ ***bi*** ~~s~~ `a *b*`",
+         "<p><strong>b</strong> <em>i</em> <strong>b</strong> <em>i</em> <strong><em>bi</em></strong> <s>s</s> <code>a *b*</code></p>"),
+        ("**a *b* c** *a **b** c* **a *b***",
+         "<p><strong>a <em>b</em> c</strong> <em>a <strong>b</strong> c</em> <strong>a <em>b</em></strong></p>"),
+        ("See [the *SOP*](https://example.org/a_(b)_c?x=1&y=2).",
+         '<p>See <a href="https://example.org/a_(b)_c?x=1&amp;y=2">the <em>SOP</em></a>.</p>'),
+        ("(https://example.org/a_b_c), <http://example.org/>",
+         '<p>(<a href="https://example.org/a_b_c">https://example.org/a_b_c</a>), <a href="http://example.org/">http://example.org/</a></p>'),
+        ("# One\n### Three\ntext\n---", "<h5>One</h5><h6>Three</h6><p>text</p><hr>"),
+        ("- a\n  more\n  - b\n\n* c", "<ul><li><p>a\nmore</p><ul><li><p>b</p></li></ul></li><li><p>c</p></li></ul>"),
+        # the numbers typed, unless all are the same
+        ("1. a\n2. b\n4. d", '<ol><li value="1"><p>a</p></li><li value="2"><p>b</p></li><li value="4"><p>d</p></li></ol>'),
+        ("1. a\n1. b", '<ol><li value="1"><p>a</p></li><li value="2"><p>b</p></li></ol>'),
+        ("> said\n>\n> - x", "<blockquote><p>said</p><ul><li><p>x</p></li></ul></blockquote>"),
+        ("```\n**x**  <b>\n```", "<pre><code>**x**  &lt;b&gt;</code></pre>"),
+        ("\\*a\\* \\[x](https://example.org)\n\\# h\n1\\. x",
+         '<p>*a* [x](<a href="https://example.org/">https://example.org</a>)\n# h\n1. x</p>'),
+        # nothing taken from what is not Markdown
+        ("> 80% of baseline\n>80\n+ 5 mV\n1) x", "<p>&gt; 80% of baseline\n&gt;80\n+ 5 mV\n1) x</p>"),
+        ("2*3*4, 5 * 3 * 2, probe_depth_um, *.mat/*.rhd, *.*, food*, ~5 g ~6 g",
+         "<p>2*3*4, 5 * 3 * 2, probe_depth_um, *.mat/*.rhd, *.*, food*, ~5 g ~6 g</p>"),
+        ("\\\\nas\\_raw\\*x and C:\\data\\*.mat", "<p>\\\\nas\\_raw\\*x and C:\\data\\*.mat</p>"),
+        ("**open, `open, [open](, ```", "<p>**open, `open, [open](, ```</p>"),
+        # markup, images and other addresses are text
+        ("<img src=x onerror=alert(1)><b>x</b>", "<p>&lt;img src=x onerror=alert(1)&gt;&lt;b&gt;x&lt;/b&gt;</p>"),
+        ("[x](javascript:alert(1)) [y](data:text/html,z) [z](colony) [w](https://a:b@example.org)",
+         "<p>[x](javascript:alert(1)) [y](data:text/html,z) [z](colony) [w](https://a:b@example.org)</p>"),
+        ("![pic](https://example.org/a.png)",
+         '<p>![pic](<a href="https://example.org/a.png">https://example.org/a.png</a>)</p>'),
+    ]
+
+    def c_markdown(self):
+        """The texts of a template are read as Markdown, in the preview and in
+        the form; they are stored as typed, what only looks like Markdown keeps
+        every character, and a link opens in a tab of its own."""
+        ctx = self.context()
+        try:
+            label = self._versioned("fv md", ["md"], second=False)
+            p = self.page(ctx, "markdown")
+            self.sign_in(p, self.A)
+            b = self._edit(p, "fv md")
+            b.locator(".builder-section .builder-field").first.get_by_placeholder("help text (optional)").fill("see [SOP](https://example.org/sop), *not* <b>")
+            b.get_by_role("button", name="+ Instruction").first.click()
+            box = b.locator(".builder-section .builder-field").last.locator("textarea")
+            shown = """(want) => { const e = document.querySelector('#builder-preview .instruction').cloneNode(true);
+                for (const a of e.querySelectorAll('a')) for (const k of ['target', 'rel', 'title']) a.removeAttribute(k);
+                window.__md = e.innerHTML; return e.innerHTML === want; }"""
+            for text, want in self.MARKDOWN:
+                box.fill(text)
+                try:
+                    p.wait_for_function(shown, arg=want, timeout=5000)
+                except Exception:
+                    raise AssertionError("%r is drawn as %r, not %r" % (text, p.evaluate("window.__md"), want))
+            # texts that could make the reading slow or deep
+            for text in ("*a [" * 4000 + "end1", "> " * 4000 + "end2", "- " * 4000 + "end3", "[" * 8000 + "end4", "`" * 5000 + " `a" * 2000 + " end5"):
+                t0 = time.monotonic()
+                box.fill(text)
+                p.wait_for_function("(t) => document.querySelector('#builder-preview .instruction').textContent.includes(t)", arg=text[-4:])
+                check(time.monotonic() - t0 < 5, "%r... took %.1f s" % (text[:12], time.monotonic() - t0))
+            typed = "Read the [protocol](https://example.org/p) **first**\n\n1. weigh\n2. connect"
+            with p.expect_response("**/api/form/validate") as answer:   # (Publish waits for the check of what is typed)
+                box.fill(typed)
+            check(not answer.value.json()["problems"], "the template has problems: %r" % answer.value.json())
+            expect(p.locator("#btn-publish")).to_be_enabled()
+            p.keyboard.press("Control+s")
+            self.wait_toast(p, "version 2")
+            fields = self.sql("SELECT definition->'sections' FROM lab.form_version WHERE form_name = %s AND version = 2",
+                              (self.form("fv md"),))[0][0]
+            check(typed in [f.get("text") for s in fields for f in s["fields"]], "the text is not stored as typed: %r" % (fields,))
+            self.move("md", "fv md", 2)
+            self.open_subject(p, "md")
+            self.fill_in(p, label)
+            form = p.locator("#entry-panel")
+            expect(form.locator(".instruction ol > li")).to_have_count(2)
+            expect(form.locator(".instruction strong")).to_have_text("first")
+            expect(form.locator(".help em")).to_have_text("not")
+            expect(form.locator(".help.md a")).to_have_attribute("href", "https://example.org/sop")
+            a = form.locator(".instruction a")
+            check((a.get_attribute("target"), a.get_attribute("rel"), a.get_attribute("title"))
+                  == ("_blank", "noopener noreferrer", "https://example.org/p"), "the link's attributes")
+            ctx.route("https://example.org/**", lambda r: r.fulfill(status=200, body="sop", content_type="text/plain"))
+            with ctx.expect_page() as other:
+                a.click()
+            check(other.value.url == "https://example.org/p", "the link opened %s" % other.value.url)
+            expect(form.locator("h2")).to_contain_text(label)
+        finally:
+            self.close(ctx)
+
     def c_choice_made_text(self):
         """A field that was a choice and is a text now is still plotted."""
         ctx = self.context()
@@ -4109,6 +4202,7 @@ class Run:
         ("unsent_version_choice", "c_unsent_version_choice"),
         ("entries_over_versions", "c_entries_over_versions"),
         ("choice_made_text", "c_choice_made_text"),
+        ("markdown", "c_markdown"),
         ("weight_unmarked", "c_weight_unmarked"),
         ("moved_on_return", "c_moved_on_return"),
         ("shortcuts_keep_dialog", "c_shortcuts_keep_dialog"),

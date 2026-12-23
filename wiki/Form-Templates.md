@@ -12,7 +12,7 @@ Press **New template**, or **Copy** on one that is close to what you need.
 2. *Top of the form* is what the person sees first: species, age, latest weight,
    the previous entry. Add with **+ Info item** and **+ Variable**.
 3. Add fields with **+ Field** and group them with **+ Section**.
-   **+ Instruction** adds a paragraph to read.
+   **+ Instruction** adds text to read.
 4. For each field choose how it is entered (number, text, choice, yes/no, date…)
    and the variable it is stored under. Order is the order people fill in.
 5. *Checks* lists what is still wrong. *Preview* shows the form.
@@ -25,6 +25,18 @@ variable. A variable that a form in use has a field for cannot be retired.
 
 Tick **Body weight (compared with the baseline)** on the one field that is the
 animal's weight, in `g`: it colours the animal's card.
+
+## Format text and add links
+
+Instructions, headings and help texts take Markdown. *Preview* shows the result.
+
+- `**bold**`, `*italic*`, and `` `code` `` for text that must stay as typed.
+- `[weighing SOP](https://example.org/sop)` is a link; an address alone becomes
+  one too. Links start with `https://` or `http://` and open in a new tab.
+- In an instruction also `# heading`, `- item` and `1. item`, one to a line.
+
+Tables and images are not supported.
+All the rules: [forms.md §3](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/forms.md#3-building-a-template).
 
 ## Publish a version
 

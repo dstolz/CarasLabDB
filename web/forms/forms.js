@@ -67,6 +67,173 @@
       src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg) });
   }
 
+  // ------------------------------------------------- Markdown in a template
+  // The texts of a template (an instruction; a heading and a help line, inline
+  // only) are read as a small part of Markdown (design_docs/forms.md §3). It
+  // is built from elements and text nodes, never from markup: HTML in a text
+  // is shown as typed, no image is loaded, and a link is http(s) only.
+  // What could be a measurement, a file name or a path is left as typed where
+  // Markdown would take characters from it: "> 80%", "a*b", "*.mat", "\\nas\x".
+  const MD_MAX_DEPTH = 8;
+  const MD_WORD = /[\p{L}\p{N}_]/u;
+
+  function mdLink(url, nodes) {
+    let u;
+    try { u = new URL(url); } catch (e) { return null; }
+    if (!/^https?:\/\//i.test(url) || (u.protocol !== "https:" && u.protocol !== "http:") || u.username || u.password) return null;
+    // the title says where a link with a text of its own leads
+    return el("a", { href: u.href, title: u.href, target: "_blank", rel: "noopener noreferrer" }, nodes);
+  }
+
+  // What stands at I of S as a whole (an escape, code, a link): {len, make},
+  // or null. PLAIN: no links (the text of a link).
+  function mdAtom(s, i, plain) {
+    const c = s[i], rest = () => s.slice(i);
+    let m;
+    if (c === "\\") {
+      const next = s[i + 1] || "", before = s.slice(s.lastIndexOf("\n", i - 1) + 1, i);
+      // after a letter or ":" it is a path ("C:\data\*.mat"), unless it ends what one before it began ("\*a\*")
+      const path = (at) => at > 0 && /[\p{L}\p{N}_:\\]/u.test(before[at - 1]);
+      const began = before.indexOf(c + next);
+      const mark = (next && "*_`[~<".includes(next) && (!path(before.length) || (s[i - 1] !== "\\" && began >= 0 && !path(began))))
+        || (next && "#>-".includes(next) && !before.trim()) || (next === "." && /^\s*\d+$/.test(before));
+      return mark ? { len: 2, make: () => next } : null;
+    }
+    if (c === "`") {
+      const ticks = /^`+/.exec(rest())[0];
+      for (let j = i + ticks.length; (j = s.indexOf(ticks, j)) >= 0;) {
+        const run = /^`+/.exec(s.slice(j))[0].length;
+        if (run === ticks.length) {
+          let code = s.slice(i + run, j);
+          if (/^ .*\S.* $/s.test(code)) code = code.slice(1, -1);
+          return { len: j + run - i, make: () => el("code", { text: code }) };
+        }
+        j += run;
+      }
+      return { len: ticks.length, make: () => ticks };
+    }
+    if (plain) return null;
+    if (c === "[" && s[i - 1] !== "!" && (m = /^\[((?:[^[\]\\]|\\[^])+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)/.exec(rest()))) {
+      const a = mdLink(m[2], mdInline(m[1], true));
+      return { len: m[0].length, make: () => a || m[0] };
+    }
+    if (c === "<" && (m = /^<(https?:\/\/[^\s<>]+)>/i.exec(rest()))) {
+      const a = mdLink(m[1], [m[1]]);
+      return { len: m[0].length, make: () => a || m[0] };
+    }
+    if ((c === "h" || c === "H") && !(i && MD_WORD.test(s[i - 1])) && (m = /^https?:\/\/[^\s<>]+/i.exec(rest()))) {
+      // the punctuation after an address is the sentence's
+      let url = m[0];
+      for (;;) {
+        const last = url[url.length - 1];
+        if (".,;:!?*_~'\"`]".includes(last) || (last === ")" && url.split(")").length > url.split("(").length)) url = url.slice(0, -1);
+        else break;
+      }
+      const a = mdLink(url, [url]);
+      return { len: url.length, make: () => a || url };
+    }
+    return null;
+  }
+
+  // The nodes of the text S: emphasis, code and links.
+  function mdInline(s, plain) {
+    const out = [], atoms = new Map(), unclosed = new Set(); // (no end after one: none after a later one)
+    let text = "";
+    const put = (x) => { if (typeof x === "string") text += x; else { if (text) out.push(text); text = ""; out.push(x); } };
+    const atom = (i) => { if (!atoms.has(i)) atoms.set(i, mdAtom(s, i, plain)); return atoms.get(i); };
+    const runAt = (i) => { let j = i; while (s[j] === s[i]) j++; return j - i; };
+    // The end of the emphasis that the K marks before FROM open, or -1.
+    const closer = (mark, k, from) => {
+      for (let j = from; j < s.length;) {
+        const a = atom(j);
+        if (a) { j += a.len; continue; }
+        if (s[j] !== mark) { j++; continue; }
+        const r = runAt(j), after = s.slice(j + r, j + r + 2);
+        if (/\S/.test(s[j - 1]) && !/^\.?[\p{L}\p{N}_]/u.test(after) && (r === k || (r === 3 && mark !== "~"))) return j + r - k;
+        j += r;
+      }
+      return -1;
+    };
+    for (let i = 0; i < s.length;) {
+      const a = atom(i);
+      if (a) { put(a.make()); i += a.len; continue; }
+      if (!"*_~".includes(s[i])) { put(s[i++]); continue; }
+      const mark = s[i], k = runAt(i), from = i + k;
+      const opens = (mark === "~" ? k === 2 : k <= 3) && !(i && /[\p{L}\p{N}_./\\]/u.test(s[i - 1])) && /[^\s.,;:)]/.test(s[from] || " ");
+      const end = opens && !unclosed.has(mark + k) ? closer(mark, k, from) : -1;
+      if (opens && end < 0) unclosed.add(mark + k);
+      if (end < 0) { put(s.slice(i, from)); i = from; continue; }
+      const inner = mdInline(s.slice(from, end), plain);
+      put(mark === "~" ? el("s", null, inner) : k === 1 ? el("em", null, inner) : k === 2 ? el("strong", null, inner) : el("strong", null, el("em", null, inner)));
+      i = end + k;
+    }
+    if (text) out.push(text);
+    return out;
+  }
+
+  const mdIndent = (line) => /^ */.exec(line)[0].length;
+  const mdItem = (line) => {
+    const m = /^( *)([-*]|(?:0|[1-9]\d{0,8})\.)( +)(\S.*)$/.exec(line);
+    return m && { indent: m[1].length, ordered: m[2].length > 1, number: m[2].slice(0, -1), width: m[1].length + m[2].length + m[3].length, text: m[4] };
+  };
+  const MD_FENCE = /^ {0,3}```[^`]*$/, MD_RULE = /^ {0,3}(?:-{3,}|\*{3,}|_{3,}) *$/, MD_HEAD = /^ {0,3}(#{1,6}) +(\S.*)$/;
+  const MD_QUOTE = /^ {0,3}> +(?=[^\s\d.=<>+-]|[>-] )/; // "> 80%" is a comparison
+
+  // The blocks of the LINES of an instruction. A line break is kept as typed.
+  function mdBlocks(lines, depth) {
+    const out = [];
+    const fenceEnd = (i) => { for (let j = i + 1; j < lines.length; j++) if (/^ {0,3}``` *$/.test(lines[j])) return j; return -1; };
+    const starts = (i) => depth < MD_MAX_DEPTH && (MD_RULE.test(lines[i]) || MD_HEAD.test(lines[i]) || MD_QUOTE.test(lines[i]) || !!mdItem(lines[i]) || (MD_FENCE.test(lines[i]) && fenceEnd(i) > 0));
+    for (let i = 0; i < lines.length;) {
+      if (!lines[i].trim()) { i++; continue; }
+      if (!starts(i)) {
+        const from = i++;
+        while (i < lines.length && lines[i].trim() && !starts(i)) i++;
+        out.push(el("p", null, mdInline(lines.slice(from, i).join("\n"))));
+        continue;
+      }
+      let m;
+      if (MD_FENCE.test(lines[i])) {
+        const end = fenceEnd(i);
+        out.push(el("pre", null, el("code", { text: lines.slice(i + 1, end).join("\n") })));
+        i = end + 1;
+      } else if (MD_RULE.test(lines[i])) {
+        out.push(el("hr")); i++;
+      } else if ((m = MD_HEAD.exec(lines[i]))) {
+        // under the section's h3 and the Heading widget's h4
+        out.push(el(m[1].length === 1 ? "h5" : "h6", null, mdInline(m[2]))); i++;
+      } else if (MD_QUOTE.test(lines[i])) {
+        const inner = [];
+        while (i < lines.length && (MD_QUOTE.test(lines[i]) || /^ {0,3}> *$/.test(lines[i]))) inner.push(lines[i++].replace(/^ {0,3}> ?/, ""));
+        out.push(el("blockquote", null, mdBlocks(inner, depth + 1)));
+      } else {
+        const ordered = mdItem(lines[i]).ordered, items = [];
+        for (;;) {
+          let next = i;
+          while (next < lines.length && !lines[next].trim()) next++;
+          const it = next < lines.length && !MD_RULE.test(lines[next]) ? mdItem(lines[next]) : null;
+          if (!it || it.ordered !== ordered) break;
+          const inner = [it.text];
+          for (i = next + 1; i < lines.length; i++) {
+            if (lines[i].trim() && mdIndent(lines[i]) <= it.indent) break;
+            inner.push(lines[i].slice(Math.min(mdIndent(lines[i]), it.width)));
+          }
+          items.push({ number: it.number, nodes: mdBlocks(inner, depth + 1) });
+        }
+        // The numbers are those typed (a step is never renumbered), except
+        // that a list with one number all through ("1." each) is counted.
+        const count = items.every((x) => x.number === items[0].number);
+        out.push(el(ordered ? "ol" : "ul", null, items.map((x, n) => el("li", { value: ordered ? String(Number(x.number) + (count ? n : 0)) : null }, x.nodes))));
+      }
+    }
+    return out;
+  }
+
+  const instructionBox = (text) => el("div", { class: "instruction md span-full" },
+    mdBlocks(String(text || "").replace(/\r\n?/g, "\n").split("\n").map((l) => l.replace(/^[ \t]+/, (w) => w.replace(/\t/g, "    "))), 0));
+  const headingLine = (text) => el("h4", { class: "fields-heading md span-full" }, mdInline(text || ""));
+  const helpLine = (text) => (text ? el("div", { class: "help md" }, mdInline(text)) : null);
+
   const pad2 = (n) => String(n).padStart(2, "0");
   const ZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { return ""; } })();
 
@@ -2032,7 +2199,7 @@
         el(group ? "span" : "label", { class: "flabel", for: group ? null : id, id: group ? id + "-l" : null },
           text, required ? el("span", { class: "req", text: "*", title: "required" }) : null),
         ctl.input,
-        f.help ? el("div", { class: "help", text: f.help }) : null,
+        helpLine(f.help),
         f.show_previous && prev && prev.field_values[f.variable] != null ? el("div", { class: "prev", text: `Previous: ${prev.field_values[f.variable]}${ctl.units ? " " + ctl.units : ""} (${prev.session_label})` }) : null,
         ctl.below, msg);
       if (ed.mode === "correct") ctl.set(ed.entry.field_values[f.variable]);
@@ -2051,8 +2218,8 @@
       const grid = el("div", { class: "fields" });
       card.appendChild(el("section", { class: "form-section" }, sec.title ? el("h3", { text: sec.title }) : null, grid));
       for (const f of sec.fields || []) {
-        if (f.widget === "heading") { grid.appendChild(el("h4", { class: "fields-heading span-full", text: f.text })); continue; }
-        if (f.widget === "instruction") { grid.appendChild(el("div", { class: "instruction span-full", text: f.text })); continue; }
+        if (f.widget === "heading") { grid.appendChild(headingLine(f.text)); continue; }
+        if (f.widget === "instruction") { grid.appendChild(instructionBox(f.text)); continue; }
         addField(f, grid);
       }
     }
@@ -4101,6 +4268,7 @@
       t.value = f.text || "";
       t.addEventListener("input", () => { f.text = t.value; changed(); });
       box.appendChild(t);
+      if (f.widget === "instruction") box.appendChild(el("div", { class: "var-info", text: "Markdown: **bold**, *italic*, `code`, [text](https://...), # heading, - list, 1. numbered list" }));
       return box;
     }
     const grid = el("div", { class: "grid" });
@@ -4134,7 +4302,7 @@
       });
       box.appendChild(el("label", null, "Options", ta));
     }
-    const help = el("input", { value: f.help || "", placeholder: "help text (optional)" });
+    const help = el("input", { value: f.help || "", placeholder: "help text (optional)", title: "**bold**, *italic*, `code` and [text](https://...) work here" });
     help.addEventListener("input", () => { f.help = help.value; changed(); });
     box.appendChild(el("label", null, "Help", help));
     const req = el("input", { type: "checkbox", checked: !!f.required });
@@ -4205,12 +4373,12 @@
       const grid = el("div", { class: "fields" });
       box.appendChild(el("section", { class: "form-section" }, sec.title ? el("h3", { text: sec.title }) : null, grid));
       for (const f of sec.fields) {
-        if (f.widget === "heading") { grid.appendChild(el("h4", { class: "fields-heading span-full", text: f.text })); continue; }
-        if (f.widget === "instruction") { grid.appendChild(el("div", { class: "instruction span-full", text: f.text })); continue; }
+        if (f.widget === "heading") { grid.appendChild(headingLine(f.text)); continue; }
+        if (f.widget === "instruction") { grid.appendChild(instructionBox(f.text)); continue; }
         const ctl = fieldControl(f, "pv-" + (n++), variables);
         const v = variables[f.variable] || {};
         const text = (f.label || v.label || f.variable || "(field)") + (ctl.units ? ` (${ctl.units})` : "");
-        grid.appendChild(fieldBox(fieldSpan(f, text), el("span", { class: "flabel" }, text, f.required ? el("span", { class: "req", text: "*" }) : null), ctl.input, f.help ? el("div", { class: "help", text: f.help }) : null));
+        grid.appendChild(fieldBox(fieldSpan(f, text), el("span", { class: "flabel" }, text, f.required ? el("span", { class: "req", text: "*" }) : null), ctl.input, helpLine(f.help)));
       }
     }
     box.appendChild(el("div", { class: "fields form-section" },
