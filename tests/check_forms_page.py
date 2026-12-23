@@ -3543,6 +3543,13 @@ class Run:
         try:
             label = self._versioned("fv unsent", ["g", "h", "i"])
             p = self.page(ctx, "unsent-choice")
+            flying, last = set(), [0.0]                              # requests without an answer yet; when that last changed
+
+            def seen(change):
+                return lambda r: (change(r), last.__setitem__(0, time.monotonic()))
+            p.on("request", seen(flying.add))
+            p.on("requestfinished", seen(flying.discard))
+            p.on("requestfailed", seen(flying.discard))
             self.sign_in(p, self.A)
             down = [True]
             p.route("**/api/**", lambda r: r.abort("connectionrefused") if down[0] else r.fallback())
@@ -3566,8 +3573,12 @@ class Run:
             p.click("#btn-send-now")
             rows = p.locator("#outbox-list tbody tr")
             expect(rows.get_by_role("button", name="Continue on version 2…")).to_have_count(3)
+            # (an answer still on its way would say that the server is there)
+            self.wait_until(lambda: not flying and time.monotonic() - last[0] > 0.5, "the page keeps asking the server", page=p)
             down[0] = True
-            p.click("#btn-send-now")
+            p.keyboard.press("Alt+2")                                # (a request that fails; Send now has nothing to send)
+            expect(p.locator("#net")).to_have_text("Server unreachable")
+            p.keyboard.press("Alt+3")
             row = {k: rows.filter(has_text=self.subjects[k]) for k in "ghi"}
             expect(row["g"].get_by_role("button", name="Save as version 1")).to_be_disabled()
             expect(row["g"]).to_contain_text("choose when it answers again")
