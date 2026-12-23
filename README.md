@@ -20,6 +20,10 @@ treats the files on the NAS as *artifacts* produced by those events. The raw and
 derived data are never the source of truth about an experiment; the event log
 is.
 
+Guides for lab members and for whoever runs the server are in the
+[wiki](https://github.com/dstolz/CarasLabDB/wiki); its pages are the files of
+`wiki/` in this repository.
+
 ## Why an event log instead of files?
 
 - **Provenance.** Every derived file traces back through the analysis that
@@ -276,6 +280,8 @@ web/                 Standalone dashboard (synthetic data)
 mcp-server/          Read-only MCP server (Python): typed query tools for LLM agents
 tools/               Backup, restore, file verification and NAS import (Python)
 tests/               Schema and role assertions (psql), tool checks (Python)
+wiki/                The pages of the GitHub wiki, published from here
+                     (.github/workflows/wiki.yml), and the map of help topics
 VERSION              The code version of this repository (below)
 CLAUDE.md            Repo conventions for Claude Code / coding agents
 ```

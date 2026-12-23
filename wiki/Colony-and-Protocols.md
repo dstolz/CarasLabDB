@@ -5,9 +5,12 @@ protocols, which animal is on which, the breeder pairs and the litters. The
 dashboard's Colony tab shows the same records and changes nothing.
 
 > **While the lab still keeps its master log in the Google Sheet, colony facts
-> are entered there and not here.** See
-> [The master log during the transition](Master-Log-for-Members). The page does
-> not stop you, but the two then disagree until a person settles it.
+> are entered there and not here.** The tab then says so at its top, "Colony
+> records are entered in the master log until cut-over; this page shows what was
+> copied from it. Approved numbers are entered here.", and offers only
+> **Reload** and **Approved numbers…**; the database refuses any other colony
+> change with the same reason, whichever program sends it. See
+> [The master log during the transition](Master-Log-for-Members).
 
 It needs the server: a change is written at once, under your login, or not at
 all. Dates are chosen or written `YYYY-MM-DD`. A field left empty means *not

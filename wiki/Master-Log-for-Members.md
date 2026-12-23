@@ -12,9 +12,11 @@ the Sheet is copied into the database once a day.
 | Sessions, weights, form entries, tags, files | the database only (forms page, app, the rig's programs) |
 | Approved numbers of animals per protocol | the database: the Sheet has no place for them |
 
-So leave the **Colony** tab of the forms page for looking things up. It does not
-stop you from changing a litter there, but the database then differs from the
-Sheet, and somebody has to settle it by hand.
+So the **Colony** tab of the forms page is for looking things up, and for the
+approved numbers. Until the change-over it says so at its top and offers no
+other entry, and the database refuses a colony change from any program with the
+reason "colony records are entered in the master log until cut-over". An animal
+the Sheet has no place for is added by the administrator.
 
 ## What to expect
 

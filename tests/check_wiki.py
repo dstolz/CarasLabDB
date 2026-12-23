@@ -146,6 +146,7 @@ LABELS = [
     ("Edit…", FORMS_JS, 'text: "Edit…"'),
     ("expired", FORMS_JS, 'text: "expired"'),
     ("Approved numbers…", FORMS_JS, 'text: "Approved numbers…"'),
+    ("Reload", FORMS_JS, 'text: "Reload", title: "Read the colony again"'),
     ("over by 2", FORMS_JS, "`over by ${"),
     ("Assign a protocol…", FORMS_JS, 'text: "Assign a protocol…"'),
     ("Move…", FORMS_JS, 'text: "Move…"'),
