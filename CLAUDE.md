@@ -197,7 +197,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   cache) and `tasks`, the scheduled tools' status files in `--status-dir`
   (`<task>.json`, format `caraslabdb-task-status/1`, a contract shared with
   `tools/`: do not change it; read on a 5-minute cache, every expected task
-  listed, a bad file reported with its problem, never dropped). The status
+  listed -- `STATUS_TASKS`, the names of `DEFAULT_STALE_HOURS`, or those of
+  `--expect` -- and a bad file reported with its problem, never dropped). The status
   files and the database status are cheap to read, so an expired reading is
   read again before the answer is sent, never shipped stale (a backup that
   failed on Saturday is failed on Monday's first load); and `links`
@@ -422,7 +423,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   See
   `design_docs/mcp-server.md`.
 - **`tools/`** — Python scripts, cross-platform, standard library only except
-  that the verifier and the NAS importer need psycopg: `backup_lab.py` (database + roles +
+  that the verifier, the NAS importer and the integrity report need psycopg:
+  `backup_lab.py` (database + roles +
   manifest; a psql session that reads no table exports a snapshot and holds
   it open while `pg_dump --snapshot` dumps it and the manifest is counted in
   it, so both have the same rows; the dump is verified by reading it to its
@@ -458,6 +460,13 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `--max-hours` ends a run between files, not a failure, and `--log-file`
   keeps the lines about files; exit 0
   / 1 missing or mismatch / 3 a file not checked / 2 usage, connection or a
+  database error),
+  `check_integrity.py` (the scheduled integrity report: calls
+  `lab.fn_check_integrity()` once in a READ ONLY transaction, a `lab_ro`
+  login is enough, and prints every row as
+  `time|severity|check|subject|detail`, errors first; `--log-file`,
+  `--status-dir` writes `integrity_check.json`; exit 0 no `error` row
+  (warnings do not change it) / 1 one or more / 2 usage, connection or a
   database error),
   `pitr_lab.py` (point-in-time recovery, a tool of its own: `init-archive`
   marks the WAL archive folder with the server's system identifier, which
@@ -503,7 +512,9 @@ data. This repository has these parts (the clients and the app are elsewhere):
   exactly the plan a person has read, as the same kind of login as `run`
   (exit 0 / 1 when a group was refused / 2 for a plan that cannot be used --
   edited, truncated, another format, another database, a root not given --
-  with nothing written)). See `design_docs/nas-import.md` and the invariants
+  with nothing written); `run` and `check` take `--status-dir` and write
+  `nas_search.json` / `nas_search_check.json`, `run --now` / `--dry-run`,
+  `scan` and `apply` none). See `design_docs/nas-import.md` and the invariants
   under "Directory searches" below.
 
 Read `design_docs/overview.md` first for the conceptual model, then
@@ -1169,7 +1180,8 @@ migration check and its self-test (`tests/check_migrations.py`; the checkout
 has the full history) and the drift check end to end
 (`tests/check_schema_drift.py`), runs the
 artifact verifier end to end
-(`tests/check_verify_artifacts.py`), backs up `lab_test`, checks the set,
+(`tests/check_verify_artifacts.py`) and the integrity report
+(`tests/check_integrity_tool.py`), backs up `lab_test`, checks the set,
 checks that a dump cut short fails `--check` and restores it with
 `--no-roles` (`tests/check_backup_restore.py`, through the service
 container's own programs with `--pg-exec`, and with the runner's where they
@@ -1186,7 +1198,7 @@ logins), runs the MCP server's pytest suite (a skipped test fails the
 step). The `forms-page` job drives the forms page in
 a headless browser (`tests/check_forms_page.py`, Playwright's Chromium)
 against a PostgreSQL 16 service. The `windows` job runs the NAS importer,
-verifier, backup and restore, drift, forms server and forms page checks on
+verifier, integrity report, backup and restore, drift, forms server and forms page checks on
 Windows with the runner image's PostgreSQL (not the point-in-time recovery
 drill, nor the schema and role assertions). The clients' and the app's CI are
 in their own repositories. There is no package.json. Practical ways to exercise the
@@ -1202,6 +1214,12 @@ code:
   needs psycopg). It only reads files and appends verification rows. Exit
   0 all ok; 1 a file missing or mismatched; 3 none, but a file could not be
   checked; 2 usage, connection or a database error during the run.
+- **Integrity report**: `python tools/check_integrity.py [--log-file F]
+  [--status-dir D]` (connection from the `PG*` environment; needs psycopg).
+  End to end: `createdb lab_integrity`, apply `schema.sql` and `grants.sql`,
+  then `PGDATABASE=lab_integrity PGHOST=localhost python
+  tests/check_integrity_tool.py` as a superuser (a new database each time:
+  it commits integrity errors).
 - **Status check**: `python tests/check_task_status.py` (no database, no
   network; prints `check_task_status: OK`).
 - **Backup / restore**: as a PostgreSQL superuser, `python
@@ -1239,7 +1257,8 @@ code:
   tools/import_nas_files.py run --root <storage_root name>=<mount path>
   [--now] [--dry-run] [--directory ID] [--report-dir DIR] [--cache-file F]
   [--overrides F] [--log-file F]` as `lab_scanner` or the owner (connection
-  from the `PG*` environment), and `check [--root ...] [--log-file F]`.
+  from the `PG*` environment), and `check [--root ...] [--log-file F]`; both
+  take `--status-dir D`.
   `--dry-run` writes nothing; `--now` is a run by hand that never moves the
   schedule. A new directory starts in `report` mode, which registers nothing.
   The reviewed path: `scan --root N=P --directory ID --out DIR [--overrides F]

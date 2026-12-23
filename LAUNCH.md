@@ -50,8 +50,8 @@ notices if it is left out. "Nothing" means only this list does. Section numbers
 - [ ] Register the scheduled jobs and the status check (§4, §4.8). Run each
       once by hand, then this must exit 0:
       `python tools\task_status.py check --status-dir C:\ProgramData\CarasLabDB\status`.
-      The integrity report and the NAS search write no status file: read their
-      logs. *Noticed by:* the status check, once it is itself running (on a
+      A lab that does not run a task (the NAS search is optional) names the
+      others with `--expect` (§4.8), for the dashboard too. *Noticed by:* the status check, once it is itself running (on a
       second machine).
 - [ ] First backup, with `--also-copy` (§4.1), its check, and a look at the
       off-machine copy (`icacls` on one file: the right people can read it).

@@ -468,7 +468,10 @@ files to (one `<task>.json` each); the Overview's *System status* panel
 reads it every 5 minutes and lists every expected task, its file there or
 not, and *Needs attention* the ones that failed, are overdue or do not
 report. The service account needs read access to it. Without the option
-the panel says the folder is not configured. The panel also shows WAL
+the panel says the folder is not configured. The expected tasks are all of
+those of §4; a deployment that does not run one (the NAS search of §4.4 is
+optional) names the ones it runs with `--expect TASK ...`, as for the status
+check (§4.8). The panel also shows WAL
 archiving (`pg_stat_archiver`, which `lab_dashboard` may read) and the NAS
 search. The Overview links the forms page (§3.6) as `forms/`, relative to
 the dashboard, which is where the proxy below serves it; give
@@ -686,7 +689,7 @@ non-zero on failure. Task Scheduler does not tell anybody: §4.8 does.
 | Base backup | weekly, Sunday 04:15 | `tools\pitr_lab.py base-backup` as `postgres` (§4.5) |
 | WAL archive check | daily 08:05 | `tools\pitr_lab.py check` as `postgres` (§4.5) |
 | File verification | weekly | `tools\verify_artifacts.py` (§4.2) |
-| Integrity report | daily | `lab.fn_check_integrity()` (§4.3) |
+| Integrity report | daily | `tools\check_integrity.py` (§4.3) |
 | NAS search | every 15 minutes, do not start a new instance | `tools\import_nas_files.py run` as `lab_scanner` (§4.4) |
 | NAS search check | daily | `tools\import_nas_files.py check` (§4.4) |
 | Forms CSV rebuild | daily 03:30 | `web\forms\server.py --rebuild-csv --status-dir C:\ProgramData\CarasLabDB\status` as `lab_forms` (§3.6): picks up corrections and withdrawals of form entries made from MATLAB, and leaves its status file |
@@ -721,7 +724,7 @@ Register-LabJob "backup check"       check-backup.cmd       (& $daily 8:00am)  6
 Register-LabJob "base backup"        base-backup.cmd        (& $weekly 4:15am) 12
 Register-LabJob "WAL check"          check-wal.cmd          (& $daily 8:05am)  6
 Register-LabJob "file verification"  verify-files.cmd       (& $weekly 6:00pm) 36
-Register-LabJob "integrity report"   integrity.cmd          (& $daily 6:45am)  4
+Register-LabJob "integrity report"   check-integrity.cmd    (& $daily 6:45am)  4
 Register-LabJob "NAS search"         run-nas-search.cmd     $every15           72
 Register-LabJob "NAS search check"   check-nas-search.cmd   (& $daily 8:15am)  1
 Register-LabJob "forms CSV rebuild"  rebuild-forms-csv.cmd  (& $daily 3:30am)  4
@@ -869,37 +872,32 @@ recorded before a database error stay recorded).
 
 ### 4.3 Integrity report
 
-`lab.fn_check_integrity()` returns one row per problem (19 checks; see
-[database-design.md](database-design.md) §4.2); an empty result is healthy.
-Any login can run it; use `lab_dashboard`. Save this as
-`C:\src\CarasLabDB\deploy\integrity.sql` (a file of your own). It prints every
-row and then fails if any is an `error`:
-
-```sql
-\set ON_ERROR_STOP 1
-SELECT now(), * FROM lab.fn_check_integrity();
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM lab.fn_check_integrity() WHERE severity = 'error') THEN
-        RAISE EXCEPTION 'lab.fn_check_integrity() reports errors';
-    END IF;
-END
-$$;
-```
-
-and run it from the task's launcher; `psql` exits with 3 when the check
-fails and 0 when it passes:
+`tools\check_integrity.py` calls `lab.fn_check_integrity()`, which returns
+one row per problem (19 checks; see
+[database-design.md](database-design.md) §4.2), and prints every row as
+`time|severity|check|subject|detail`, errors first, then a line with the
+number of each severity. It only reads; any login in `lab_ro` can run it, so
+use `lab_dashboard`. It needs `psycopg`, as the verifier does. The task's
+launcher, `C:\src\CarasLabDB\deploy\check-integrity.cmd` (a file of your
+own):
 
 ```bat
+@echo off
 set PGHOST=localhost
 set PGDATABASE=lab
 set PGUSER=lab_dashboard
-"C:\Program Files\PostgreSQL\16\bin\psql.exe" -X -tA -F "|" -f C:\src\CarasLabDB\deploy\integrity.sql >> C:\ProgramData\CarasLabDB\integrity.log 2>&1
+"C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\check_integrity.py ^
+    --log-file C:\ProgramData\CarasLabDB\integrity.log ^
+    --status-dir C:\ProgramData\CarasLabDB\status >> C:\ProgramData\CarasLabDB\integrity.out 2>&1
+exit /b %ERRORLEVEL%
 ```
 
-Warnings (an unverified file, a correction that dropped a tag) are worth a
-weekly look; errors (a typed event with no detail row, a failed file check)
-are worth an alert.
+It exits 0 when no row is an `error`, 1 when one is, and 2 on a usage,
+connection or database error. Errors (a typed event with no detail row, a
+failed file check) fail the task, and §4.8 tells somebody. Warnings (an
+unverified file, a correction that dropped a tag) do not: they are counted
+and named in the status file and the dashboard, and are worth a weekly look
+in `integrity.log`.
 
 ### 4.4 Searching the NAS for new files
 
@@ -956,6 +954,7 @@ rem set PGPASSFILE=C:\Users\svc-caraslabdb\AppData\Roaming\postgresql\pgpass.con
 rem add --overrides C:\ProgramData\CarasLabDB\nas-overrides.csv when there is a reviewed one
 "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\import_nas_files.py run ^
     --root "nas-rig3=\\nas\data\RIG3_Backup_2025" ^
+    --status-dir C:\ProgramData\CarasLabDB\status ^
     --report-dir C:\ProgramData\CarasLabDB\nas-reports ^
     --cache-file C:\ProgramData\CarasLabDB\nas-headers.json ^
     --log-file C:\ProgramData\CarasLabDB\nas-search.log >> C:\ProgramData\CarasLabDB\nas-search.out 2>&1
@@ -971,6 +970,7 @@ set PGDATABASE=lab
 set PGUSER=lab_dashboard
 "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\import_nas_files.py check ^
     --root "nas-rig3=\\nas\data\RIG3_Backup_2025" ^
+    --status-dir C:\ProgramData\CarasLabDB\status ^
     --log-file C:\ProgramData\CarasLabDB\nas-check.log >> C:\ProgramData\CarasLabDB\nas-check.out 2>&1
 exit /b %ERRORLEVEL%
 ```
@@ -991,13 +991,22 @@ search of a large tree reads every file once and can take hours).
   not be listed, a share that is not mounted), or a report could not be
   written; 2 on a usage or connection error, including a login that may not
   write the scan logs. `check`: 0, or
-  1 for a problem, or 2 on a usage or connection error. Neither writes a
-  status file, so §4.8 does not see them: the dashboard's *System status*
-  shows the searches, and `nas-check.log` the check. Files held for a person do
-  not fail either task: read them in the dialog, the reports or
+  1 for a problem, or 2 on a usage or connection error. Files held for a
+  person do not fail either task: read them in the dialog, the reports or
   `lab.scan_held` ([nas-import.md](nas-import.md) §9).
+- **Status files.** With `--status-dir`, `run` leaves `nas_search.json` and
+  `check` leaves `nas_search_check.json` (stale after 26 hours), which §4.8
+  and the dashboard read. `nas_search.json` is the latest wake's: the next
+  wake, 15 minutes later, replaces the file of a failed search, so a single
+  failure may not be mailed. The daily `check` names the directories whose
+  latest search failed, and fails once one is overdue. The first search of a
+  large tree writes no file until it ends, so the task can show as missing or
+  stale until then. A deployment that does not run the NAS search leaves both
+  tasks out with `--expect` (§3.4, §4.8).
 - `--now --directory ID` searches one directory at once, by hand, whether or
   not it is due; it does not move the schedule. `--dry-run` writes nothing.
+  Neither writes a status file, so a run by hand never stands for the
+  scheduled one.
 
 ### 4.5 Continuous archiving and base backups (point-in-time recovery)
 
@@ -1151,11 +1160,13 @@ Register both with the function at the start of §4.
 
 ### 4.6 Status files for the dashboard
 
-The backup, backup check, file verification, base-backup and WAL check tasks
-above are given `--status-dir C:\ProgramData\CarasLabDB\status`, and each
-writes one file there when it finishes, whatever the outcome:
-`backup.json`, `backup_check.json`, `verify_artifacts.json`,
-`base_backup.json` and `wal_check.json`. Each is a small JSON object (format
+The backup, backup check, file verification, integrity report, NAS search,
+NAS search check, base-backup and WAL check tasks above are given
+`--status-dir C:\ProgramData\CarasLabDB\status`, and each writes one file
+there when it finishes, whatever the outcome: `backup.json`,
+`backup_check.json`, `verify_artifacts.json`, `integrity_check.json`,
+`nas_search.json`, `nas_search_check.json`, `base_backup.json` and
+`wal_check.json`. Each is a small JSON object (format
 `caraslabdb-task-status/1`: the task, the host, when it started and finished
 in UTC, the exit code, `ok`, a one-line summary, and after how many hours
 without a new file the task counts as stale, 26, or 192 for the weekly
@@ -1267,12 +1278,23 @@ Run it daily on a **second machine** that reads the status folder over a
 read-only share (`\\labserver\caraslabdb-status`; a server that is off or
 stopped cannot report itself), and on the server too (with the local folder)
 if there is no other. It expects every task that writes a file (`--expect
-TASK ...` names fewer, say while a job is not set up yet).
+TASK ...` names fewer, say while a job is not set up yet). A deployment
+without the NAS search, for instance:
 
-What it cannot see: the dashboard and forms servers write no status file, nor
-do the integrity report and the NAS search. Watch the two servers with the
-proxy's health monitoring, or open `https://<server>/` and `/forms/` as part
-of a weekly look; read `integrity.log` and the NAS logs then too.
+```powershell
+    --expect backup backup_check verify_artifacts base_backup wal_check `
+        forms_csv_rebuild schema_drift integrity_check
+```
+
+What it covers of the integrity report and the NAS search: a report with an
+error, one that did not run, a `check` that found a problem (an overdue
+directory among them) and either NAS task that stopped running. What it does
+not: the dashboard and forms servers write no status file; the warnings of
+the integrity report and the files the NAS search holds for a person fail no
+task; and one failed search that a later wake replaced is seen only in the
+database (§4.4). Watch the two servers with the proxy's health monitoring,
+or open `https://<server>/` and `/forms/` as part of a weekly look; read the
+warnings in `integrity.log`, the held files and `nas-search.log` then too.
 
 ---
 
@@ -1618,7 +1640,8 @@ text) FROM jdoe;`.
       target with the rows expected.
 - [ ] `C:\ProgramData\CarasLabDB\status` holds a status file of each task
       given `--status-dir` (§4.6).
-- [ ] The verifier and integrity tasks ran and logged.
+- [ ] The verifier and integrity tasks ran and logged (the integrity report
+      exits 0, §4.3).
 - [ ] `SHOW max_locks_per_transaction;` says 1024 (§1.1).
 - [ ] The backup set has its `config_lab_<stamp>` folder (§4.1), and the
       server-loss drill of §5.2 was run.

@@ -398,19 +398,30 @@ the mounted folders, and the whole procedure, must be tried with a drill on
 the NAS.
 
 **Status files.** The backup, its check, the base backup and the WAL check
+(and the integrity report, the file verification and the NAS search below)
 take `--status-dir DIR` and write `DIR/<task>.json` when they end, for the
 dashboard ([deployment-windows.md](deployment-windows.md) §4.6); for the
 tasks run inside the container, `DIR` is a path there (a mounted folder).
 The folder holds no secrets.
+`tools/task_status.py check` reads it and says which job failed or did not
+run; `--expect` names the tasks a deployment runs, for it and for the
+dashboard server ([deployment-windows.md](deployment-windows.md) §4.8).
 
-**Integrity report**, a daily task:
+**Integrity report**, a daily task on a machine that has Python 3 with
+`psycopg` and can reach the database's port (the one that verifies files,
+below), as a login in `lab_ro`:
 
 ```bash
-docker exec caraslabdb-postgres-1 psql -X -tA -U lab_admin -d lab \
-    -c "SELECT * FROM lab.fn_check_integrity()"
+PGHOST=<nas-ip> PGDATABASE=lab PGUSER=lab_dashboard \
+    python3 /srv/CarasLabDB/tools/check_integrity.py --status-dir DIR
 ```
 
-An empty result is healthy. **File verification** (`tools/verify_artifacts.py`)
+with the password in that user's password file and `DIR` the status folder
+the dashboard reads, as that machine reaches it. It exits 0 when no row is an
+error, 1 when one is, 2 when it could not run
+([deployment-windows.md](deployment-windows.md) §4.3). By hand, `docker exec
+caraslabdb-postgres-1 psql -X -U lab_admin -d lab -c "SELECT * FROM
+lab.fn_check_integrity()"` shows the same rows. **File verification** (`tools/verify_artifacts.py`)
 needs `psycopg` and a mount of the data; run it weekly on a workstation or
 server that mounts the NAS shares, as a login in `lab_rw`, per
 [deployment-windows.md](deployment-windows.md) §4.2.
@@ -419,7 +430,8 @@ server that mounts the NAS shares, as a login in `lab_rw`, per
 [nas-import.md](nas-import.md)) has the same needs and goes the same way: run
 it on a workstation or server that mounts the NAS shares and can reach the
 database's port, as the login `lab_scanner`, every 15 minutes (`run`) with a
-daily `check`, per [deployment-windows.md](deployment-windows.md) §4.4. Create
+daily `check`, per [deployment-windows.md](deployment-windows.md) §4.4, both
+with `--status-dir` (the folder above). Create
 the login on this database like the others (`CREATE ROLE lab_scanner LOGIN
 PASSWORD '...' IN ROLE lab_rw;` and `GRANT INSERT ON lab.scan_run,
 lab.scan_run_result, lab.scan_file TO lab_scanner;`, through `docker exec`

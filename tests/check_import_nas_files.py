@@ -3962,6 +3962,112 @@ def a_time_the_database_does_not_accept_holds_the_group_before_it_is_read():
     w.off()
 
 
+# --------------------------------------------------------------------------- status files
+STATUS_KEYS = ["format", "task", "host", "started_at", "finished_at", "exit_code", "ok",
+               "summary", "stale_after_hours"]
+
+
+def status_file(folder, task, code, *texts, stale=26):
+    """The status file of TASK in FOLDER, the only file there, checked against the contract
+    and removed; its summary."""
+    names = sorted(os.listdir(folder))
+    check(names == [task + ".json"], "the status folder holds %s, not %s.json" % (names, task))
+    path = os.path.join(folder, names[0])
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    os.remove(path)
+    check(list(doc) == STATUS_KEYS, "%s has the keys %s" % (task, list(doc)))
+    got = (doc["format"], doc["task"], doc["exit_code"], doc["ok"], doc["stale_after_hours"])
+    want = ("caraslabdb-task-status/1", task, code, code == 0, stale)
+    check(got == want, "%s.json is %s, not %s: %s" % (task, got, want, doc["summary"]))
+    for text in texts:
+        check(text in doc["summary"], "%s summary lacks %r: %s" % (task, text, doc["summary"]))
+    return doc["summary"]
+
+
+@named
+def run_and_check_write_their_status_files_and_a_run_by_hand_writes_none():
+    w = World("status")
+    states = os.path.join(TMP, "status_%d" % w.n)
+    os.makedirs(states)
+    to = ["--status-dir", states]
+    d = w.directory(I, "intan")
+    recording(w, w.subject(), "260307_101800", blocks=SHORT)
+
+    # A scheduled run that goes well.
+    w.ok(d, now=False, extra=to)
+    status_file(states, "nas_search", 0, "1 of 1 due director(ies) searched, 0 failed, "
+                "0 unreachable", "0 group(s) registered, 0 held", "pending")
+    # A wake that finds nothing due writes the file too.
+    w.ok(d, now=False, extra=to + ["--status-stale-hours", "3"])
+    status_file(states, "nas_search", 0, "0 of 0 due", stale=3)
+
+    # By hand: --now and --dry-run write none, whatever their outcome, and say so.
+    for extra in (["--now"], ["--dry-run"], ["--now", "--dry-run"]):
+        code, out = w.run(d, now=False, extra=to + extra)
+        check(code == 0 and "no status file" in out, "%s: %d %s" % (extra, code, out))
+    code, out = tool("run", "--now", *to)
+    check(code == 2 and os.listdir(states) == [], "a usage error of run --now: %d %s %s"
+          % (code, out, os.listdir(states)))
+
+    # Usage errors, the tool's own and the parser's: exit 2, in the file.
+    code, out = tool("run", *to)
+    check(code == 2, "no --root: %d %s" % (code, out))
+    status_file(states, "nas_search", 2, "at least one --root")
+    code, out = tool("run", "--root", w.root_arg(), "--directory", "x", *to)
+    check(code == 2, "a bad --directory: %d %s" % (code, out))
+    status_file(states, "nas_search", 2, "usage error")
+    code, out = tool("run", "--root", w.root_arg(), *to, env={"PGDATABASE": "no_db_" + TAG})
+    check(code == 2, "no database: %d %s" % (code, out))
+    status_file(states, "nas_search", 2, "cannot connect to the database")
+
+    # A directory that cannot be searched: exit 1, named.
+    gone = w.directory("gone/Data", "intan")
+    shutil.rmtree(w.abs("gone"))
+    code, out = w.run(gone, now=False, extra=to)
+    check(code == 1, "an unreachable directory: %d %s" % (code, out))
+    name = w.last(gone)["outcome"]
+    status_file(states, "nas_search", 1, "1 of 1 due", "1 unreachable", "gone/Data " + name)
+
+    # check: exit 0 names the directory whose latest search failed; then a
+    # problem, exit 1; then a usage error, exit 2.
+    code, out = tool("check", "--root", w.root_arg(), *to)
+    check(code == 0, "check: %d %s" % (code, out))
+    status_file(states, "nas_search_check", 0, "no directory overdue or overlapping",
+                "latest search of: %d %s:gone/Data unreachable" % (gone, w.name))
+    other = World("status-elsewhere")
+    P.write(other.abs("x/y.txt"), b"x")
+    w.directory("never/Data", "intan")
+    code, out = tool("check", "--root", other.root_arg(), *to)
+    check(code == 1, "check of a due root not given: %d %s" % (code, out))
+    status_file(states, "nas_search_check", 1, "problem(s)", "never/Data is due")
+    code, out = tool("check", "--no-such-option", *to)
+    check(code == 2, "check usage: %d %s" % (code, out))
+    status_file(states, "nas_search_check", 2, "usage error")
+
+    # scan and apply are run by a person: they take no --status-dir and write none.
+    code, out = tool("scan", "--root", w.root_arg(), "--directory", str(d), "--out",
+                     os.path.join(TMP, "status_plan_%d" % w.n))
+    check(code == 0 and os.listdir(states) == [], "scan: %d %s" % (code, out))
+    for args in (["scan", "--out", TMP], ["apply", os.path.join(TMP, "none.jsonl")]):
+        code, out = tool(*args, *to)
+        check(code == 2 and "unrecognized arguments" in out and os.listdir(states) == [],
+              "%s with --status-dir: %d %s" % (args[0], code, out))
+
+    # A status file that cannot be written changes no exit status.
+    nowhere = ["--status-dir", os.path.join(TMP, "no-such", "status")]
+    for args, want in ((["run", "--root", w.root_arg(), "--directory", str(d)], 0),
+                       (["run", "--root", w.root_arg(), "--directory", "2147483000"], 2),
+                       (["check", "--root", w.root_arg()], 0),
+                       (["check", "--root", other.root_arg()], 1)):
+        code, out = tool(*args, *nowhere)
+        check(code == want and "could not write the status file" in out,
+              "unwritable status of %s: %d, not %d: %s" % (args, code, want, out))
+    check(not os.path.exists(nowhere[1]), "the status folder was created")
+    w.off()
+    other.off()
+
+
 def audit_statements():
     """Every statement of every run sent in this check: a SELECT, or an INSERT into one of
     the nine tables an unattended run writes (never with a supersedes column); every

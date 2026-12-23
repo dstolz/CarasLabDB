@@ -102,6 +102,19 @@ DIR`` (required), ``--overrides`` and ``--cache-file`` (read, never written).
 ``--cache-file`` (read, never written), ``--report-dir`` (a CSV and a text
 file per directory applied to) and ``--log-file``.
 
+Status files
+------------
+``run`` and ``check`` take ``--status-dir DIR`` and ``--status-stale-hours H``
+(tools/task_status.py): when they end, whatever the outcome, they write
+DIR/nas_search.json and DIR/nas_search_check.json, with the exit code and a
+one-line summary. ``run --now`` and ``run --dry-run`` are runs made by hand:
+they write none (said on stderr), so that one never stands for, or hides, the
+scheduled search. ``scan`` and ``apply`` take neither option. The file of
+``run`` is that of the latest wake: a wake that found nothing to do replaces
+the file of a failed one. A directory whose latest search failed is named in
+the summary of ``check``, and one that keeps failing becomes overdue, which
+fails ``check``.
+
 Connection settings come from the standard libpq environment variables
 (PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD or the password file). The
 login must inherit ``lab_rw`` and hold INSERT on lab.scan_run,
@@ -137,11 +150,14 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import task_status  # noqa: E402
 from nas_import import engine, report, reviewed, subjects, walk  # noqa: E402
 from nas_import.cache import HeaderCache  # noqa: E402
 from nas_import.database import ConnectionLost, Database  # noqa: E402
 
 PROG = "import_nas_files"
+# The commands that are scheduled, and the task whose status file each writes.
+STATUS_TASKS = {"run": "nas_search", "check": "nas_search_check"}
 
 
 class Usage(Exception):
@@ -210,7 +226,7 @@ def connect(roots):
     return db
 
 
-def cmd_run(args):
+def cmd_run(args, status):
     if not args.root:
         raise Usage("give at least one --root NAME=PATH")
     roots = parse_roots(args.root)
@@ -332,6 +348,7 @@ def cmd_run(args):
         sum(r.counters.get("files_pending", 0) for r in results),
         sum(r.counters.get("files_held", 0) for r in results),
         sum(r.counters.get("files_cleared", 0) for r in results))
+    status.summary = run_summary(results, len(todo), skipped, not_searched, unwritten)
     if lost is not None:
         raise Usage("%s; stopped: the database connection was lost (%s)" % (text, lost))
     for r in results:
@@ -352,7 +369,37 @@ def cmd_run(args):
     return 0
 
 
-def cmd_check(args):
+def run_summary(results, due, skipped, not_searched, unwritten):
+    """The status file's line on a scheduled run: the counts first, since the
+    line is cut at task_status.SUMMARY_MAX characters."""
+    outcomes = [r.outcome for r in results]
+
+    def total(counter):
+        return sum(r.counters.get(counter, 0) for r in results)
+
+    text = ("%d of %d due director(ies) searched, %d failed, %d unreachable, %d partial; "
+            "%d group(s) registered, %d held; %d file(s) held, %d pending"
+            % (len(results), due, outcomes.count("failed"), outcomes.count("unreachable"),
+               outcomes.count("partial"), total("groups_registered"), total("groups_held"),
+               total("files_held"), total("files_pending")))
+    if not_searched:
+        text += "; %d not searched (the database connection was lost)" % len(not_searched)
+    if any(skipped.values()):
+        text += "; skipped: " + ", ".join("%d %s" % (n, why) for why, n in skipped.items() if n)
+    for r in results:
+        if r.outcome in ("failed", "unreachable"):
+            text += "; %s %s: %s" % (r.directory.name, r.outcome, r.message)
+    for name, why in not_searched:
+        text += "; %s not searched: %s" % (name, why)
+    for problem in unwritten:
+        text += "; " + problem
+    for r in results:
+        for warning in r.warnings:
+            text += "; %s: warning: %s" % (r.directory.name, warning)
+    return text
+
+
+def cmd_check(args, status):
     roots = parse_roots(args.root)
     db = connect(roots)
     try:
@@ -365,6 +412,7 @@ def cmd_check(args):
     db.close()
     names = {d.id: d.name for d in every}
     problems = []
+    failing = []        # said, not a problem: overdue is what fails the check
     for r in rows:
         if r["mode"] == "off":
             continue
@@ -372,6 +420,8 @@ def cmd_check(args):
         print("directory %s (%s): %d pending, %d held file(s)%s"
               % (name, r["mode"], r["n_pending"], r["n_held"],
                  "; last run " + r["last_run_outcome"] if r["last_run_outcome"] else ""))
+        if r["last_run_outcome"] in ("failed", "unreachable"):
+            failing.append("%s %s" % (name, r["last_run_outcome"]))
         if r["is_overdue"]:
             problems.append("directory %s is overdue: no search has succeeded for more than one "
                             "interval plus 26 hours after one was due" % name)
@@ -393,20 +443,23 @@ def cmd_check(args):
         print("PROBLEM %s" % p)
     held = sum(r["n_held"] for r in rows if r["mode"] != "off")
     pending = sum(r["n_pending"] for r in rows if r["mode"] != "off")
+    latest = "; latest search of: %s" % ", ".join(failing) if failing else ""
     if problems:
         text = "check: %d problem(s): %s" % (len(problems), "; ".join(problems))
         print("%s: ERROR: check: %d problem(s); %d held, %d pending file(s)"
               % (PROG, len(problems), held, pending), file=sys.stderr)
+        status.summary = "%d problem(s): %s%s" % (len(problems), "; ".join(problems), latest)
         report.log_line(args.log_file, "ERROR %s" % text)
         return 1
     text = "check: no directory overdue or overlapping; %d held, %d pending file(s)" % (held,
                                                                                          pending)
+    status.summary = text + latest
     print("%s: OK: %s" % (PROG, text))
     report.log_line(args.log_file, "OK %s" % text)
     return 0
 
 
-def cmd_scan(args):
+def cmd_scan(args, status):
     if not args.root:
         raise Usage("give at least one --root NAME=PATH")
     if not args.directory:
@@ -462,7 +515,7 @@ def cmd_scan(args):
     return 1 if failed else 0
 
 
-def cmd_apply(args):
+def cmd_apply(args, status):
     try:
         plan = reviewed.PlanFile(args.plan)
     except reviewed.PlanError as exc:
@@ -552,6 +605,17 @@ def cmd_apply(args):
 
 
 def main(argv=None):
+    """Run the tool; returns its exit status."""
+    given = sys.argv[1:] if argv is None else list(argv)
+    # The task is known from the command, so that a usage error is recorded
+    # too; a run made by hand stands for no task (see the docstring).
+    task = STATUS_TASKS.get(given[0]) if given else None
+    if task and ("--now" in given or "--dry-run" in given):
+        task = None
+    return task_status.run_task(task, _main, given)
+
+
+def _main(status, argv):
     for stream in (sys.stdout, sys.stderr):      # a path the console cannot show is escaped
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
@@ -593,6 +657,7 @@ def main(argv=None):
                      help="append one line per run (OK or ERROR) to FILE")
     run.add_argument("--dry-run", action="store_true",
                      help="write nothing; print what would be done")
+    task_status.add_arguments(run)
     run.set_defaults(func=cmd_run)
 
     check = sub.add_parser(
@@ -608,6 +673,7 @@ def main(argv=None):
     check.add_argument("--root", action="append", default=[], metavar="NAME=PATH", help=root_help)
     check.add_argument("--log-file", metavar="FILE",
                        help="append one line per run (OK or ERROR) to FILE")
+    task_status.add_arguments(check)
     check.set_defaults(func=cmd_check)
 
     scan = sub.add_parser(
@@ -675,10 +741,16 @@ def main(argv=None):
                        help="append one line per run (OK or ERROR) to FILE")
     apply.set_defaults(func=cmd_apply)
 
-    args = parser.parse_args(argv)
+    args = status.parse_args(parser, argv)
+    if args.command == "run" and (args.now or args.dry_run):
+        status.task = None              # also for an abbreviated --now or --dry-run
+        if args.status_dir:
+            print("%s: no status file: a run made by hand (--now, --dry-run) does not stand for "
+                  "the scheduled search" % PROG, file=sys.stderr)
     try:
-        return args.func(args)
+        return args.func(args, status)
     except Usage as failure:
+        status.summary = str(failure)
         print("%s: %s" % (PROG, failure), file=sys.stderr)
         if getattr(args, "log_file", None):
             try:
