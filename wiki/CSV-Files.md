@@ -9,10 +9,20 @@ folder per project with a file per animal, such as `SUBJ-ID-0123.csv`.
 One row per entry, in order of session time, and one column per field of any of
 the animal's forms in that project. The first columns say which entry, form,
 version, session, person and login it is, whether it was corrected, the note and
-the tags. An empty cell means that the entry has no value there.
+the tags. An empty cell means that the entry has no value there: it was left blank,
+or the entry's form version did not have the field.
 
 Values are exactly what was typed. Withdrawn entries are not in the file, and a
 corrected one shows its current values.
+
+## The codebook
+
+Beside the animals' files, each project's folder has `_codebook.csv`. It says
+what the columns and codes meant in every version of the forms the project uses:
+the label, unit, options with their labels, limits, and the version's note. Look
+there, with the row's `Form version`, when a code of a choice has changed its
+meaning, or to tell a blank from a field that was not asked. It is rewritten when
+a version is published or an animal is moved.
 
 ## Use it safely
 

@@ -24,12 +24,13 @@ another, press **Fill in** on its card.
 
 To give the animal a form it does not have, choose it under
 **Add a form from a template…**, check the project (the animal's own is chosen
-already) and press **Add**. If no template fits, somebody builds one:
+already) and the version (the one most of the project uses), and press **Add**. If no template fits, somebody builds one:
 [Form templates](Form-Templates).
 
 - **Retire** puts a form away for this animal; **Use again** brings it back.
   Its entries stay.
-- **Use v2** (or another number) appears when the template has a newer version:
+- **Use v2** (or another number) appears when the template has a newer version,
+  and **Version…** lets you choose any:
   [Versions and subjects](Form-Templates#versions-and-subjects).
 
 ## Session time and label
@@ -74,7 +75,9 @@ the entry, with the animal's name.
 - *Kept in this browser*: the server did not answer. The entry is safe and is
   sent later: [Unsent entries](Unsent-Entries).
 - *Not saved*: the database refused it and says why. Correct the form and save
-  again.
+  again. If the animal's form was moved to another version while you typed, you
+  choose which one to save it on:
+  [An entry made on another version](Unsent-Entries#an-entry-made-on-another-version).
 
 Pressing Save twice makes one entry. Saving a form with nothing in it is asked
 about first. **Clear** empties the form.

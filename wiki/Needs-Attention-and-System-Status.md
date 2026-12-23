@@ -16,6 +16,10 @@ first. Animals below 85% are folded under them. *Not judged* lists animals
 without a weight, or whose weight cannot be compared, with the reason. The rule
 is the forms page's: [What the colours mean](Baseline-Weight#what-the-colours-mean).
 
+Animals whose newest entry is on a version of a form without a body-weight field
+are listed too: a weight on that entry is not judged. Look at the entry, and mark
+the field in a [new version](Form-Templates#change-a-form-during-a-project).
+
 An animal stays listed until a newer weight, a new baseline or its endpoint is
 recorded.
 

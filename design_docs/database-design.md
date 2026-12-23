@@ -742,7 +742,7 @@ are in [forms.md](forms.md); this is the data model.
 |---|---|
 | `form` | A **template**: `name` (primary key, the variable-name rule, never changes: `trg_form_guard`), `label`, `description`, `retired_at`. Mutable, recorded in `row_history`; `lab_rw` may update `label`, `description` and `retired_at` only. |
 | `form_version` | The template's content, **append-only**: `(form_name, version)`, `definition` (`jsonb`), `note`, `created_by`, `created_login` (stamped). `trg_form_version_policy` numbers versions 1, 2, … under a per-template advisory lock and refuses a definition `lab.fn_form_definition_problems` faults, so a raw `INSERT` is held to the same rules as `lab.fn_publish_form`. |
-| `subject_form` | A template **put to use for one subject in one project** (by default the subject's own; a subject used in another project has its forms there). `UNIQUE (subject_id, project_id, form_name)`. `form_version` is the version new entries use, moved to a newer one explicitly. Mutable (`form_version`, `notes`, `retired_at`) and recorded in `row_history`; `trg_subject_form_guard` keeps the subject, project and template fixed (a subject rename's cascade excepted). |
+| `subject_form` | A template **put to use for one subject in one project** (by default the subject's own; a subject used in another project has its forms there). `UNIQUE (subject_id, project_id, form_name)`. `form_version` is the version new entries use, moved to another one, newer or older, explicitly. `trg_subject_form_version_policy` refuses a version that does not exist or that stores a field under a retired variable. Mutable (`form_version`, `notes`, `retired_at`) and recorded in `row_history`; `trg_subject_form_guard` keeps the subject, project and template fixed (a subject rename's cascade excepted). |
 | `observation_event` | Detail row of an **entry**: which subject form, template and version it was made on, and the session's free-text `session_label`. The `(subject_form_id, form_name)` FK ties the entry's template to the subject form's; `trg_observation_event_policy` ties its subject (on `event`) to the subject form's. |
 
 **An entry is an event.** When the session happened is `event.occurred_at`,
@@ -806,7 +806,7 @@ id with the same digest is `existing` and writes nothing (checked before
 anything else, so an entry already stored is never refused on replay);
 another digest is SQLSTATE `CLB01`. Value problems are `CLB02` with the
 problems as JSON in `DETAIL`; correcting an entry that has already been
-corrected is `CLB03`. A correction holds the lock on the entry it corrects
+corrected is `CLB03`, and a publication over a newer version `CLB12`. A correction holds the lock on the entry it corrects
 that `lab.fn_set_entry_note` and `lab.fn_set_entry_tags` take before they
 decide whether the entry is current, so a note or tags never land on an
 entry whose correction has already carried the old ones, and a second
@@ -819,6 +819,31 @@ every event's correction passes holds the rule too
 lock a retraction takes (§4.3) before it looks, so of the two at once the
 second is refused. A value the correction leaves
 unchanged is carried, so a variable retired since does not refuse it.
+
+**A form changes while it is in use.** Versions are append-only, publishing moves no
+subject form, and a correction stays on its entry's version. Around that:
+
+- `lab.fn_form_changes(form, from_version, definition)` is the one comparison of two
+  versions (a draft's too), one row per difference with a sentence to show. It marks
+  (`asks`) what a client has confirmed before publishing: a choice's value given
+  another label, and the body-weight mark removed.
+- `lab.fn_publish_form(p_expect_version =>)` names the version a definition was made
+  from. When another was published since, `CLB12` and nothing written: publishers are
+  never merged, and none undoes another unseen.
+- A new entry is on its subject form's version, read under the row's lock. It is put
+  on another only when the caller says so (`p_form_version`), and only on one the
+  subject form has used, which `row_history` proves. The digest covers it.
+- A correction can fill in fields that later versions added
+  (`p_added_values`, `lab.fn_form_later_fields`, `lab.fn_added_value_problems`): each
+  is held to its field in the newest version with it, and stored as any other value on
+  the event. `observation_event.form_version` stays, so such a value is recognised as
+  one the version lacks; `observation_invalid` does not judge it.
+- **A variable a form in use stores a field under is not retired**
+  (`trg_variable_guard`): every entry with the field would be refused. In use is a
+  subject form that is not retired, on a version with the field. The guard takes the
+  variable's lock exclusive, the subject form's policy takes it shared, so a
+  retirement and a move never pass each other. `form_variable_retired` (§4.2) reports a
+  form in that state.
 
 **Write and read functions.** `lab.fn_publish_form` (defines the fields'
 variables, registers the template's tags, appends a version unless the
@@ -1243,7 +1268,7 @@ real event everywhere and renders as a blank row.
 
 `lab.fn_check_integrity()` is the scheduled check for that and related
 conditions — run it on a schedule (the deployment guides' scheduled jobs);
-it has 19 checks, and an empty result means healthy:
+it has 20 checks, and an empty result means healthy:
 
 ```sql
 SELECT * FROM lab.fn_check_integrity();
@@ -1266,6 +1291,7 @@ SELECT * FROM lab.fn_check_integrity();
 | `duplicate_active_path` | warning | Two present artifacts at one path; the file can only be one of them, so one was overwritten without a `replaced` disposition (§4.4) |
 | `disposed_file_found` | warning | A file recorded as replaced, moved or deleted that a later checksum check found at its path with its bytes: one of the two records is wrong |
 | `observation_invalid` | warning | Active form entry whose current values break the rules of the form version it was made on (a required value unset since, a number out of range, a value whose variable's type or units are not the field's); `lab.fn_record_observation` refuses such entries, so this catches values changed afterwards by another client (§3.9) |
+| `form_variable_retired` | warning | Version of a form, used by subject forms that are not retired, with a field stored under a variable that has been retired: every new entry with that field is refused. `trg_variable_guard` refuses such a retirement and `trg_subject_form_version_policy` a move onto such a version, so this reports one that got past them (triggers off). One row per form version and variable (§3.9) |
 | `scan_directory_overlap` | warning | Two directories of the importer's list, neither `off`, that are the same directory or one inside the other on one storage root (compared without regard to case). `trg_scan_directory_policy` refuses such a row, but it is a trigger and not a constraint, so a pair that got past it (triggers off, or two writers under snapshot isolation) is reported. One row per pair, under the lower id (§3.10) |
 | `birth_parents_disagree_with_litter` | warning | Active birth event whose dam or sire is not the one of the breeder pair its litter is of. A parent that one side does not record is not a disagreement (§3.11) |
 | `protocol_limit_exceeded` | error | More distinct subjects of a species have been assigned to a protocol, and not withdrawn, than it is approved for (`protocol_usage`). Reported against the protocol code, one row per species |

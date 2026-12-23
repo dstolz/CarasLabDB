@@ -20,7 +20,8 @@ Press **New template**, or **Copy** on one that is close to what you need.
 **Choosing the variable matters.** Type a few letters to see the ones that
 exist. Use an existing one for the same measurement in the same units, so that
 values can be compared across forms; use a new name for anything else. Once
-published, a variable's units and kind cannot change.
+published, a variable's units and kind cannot change; for another unit, use a new
+variable. A variable that a form in use has a field for cannot be retired.
 
 Tick **Body weight (compared with the baseline)** on the one field that is the
 animal's weight, in `g`: it colours the animal's card.
@@ -28,8 +29,24 @@ animal's weight, in `g`: it colours the animal's card.
 ## Publish a version
 
 **Publish (Ctrl+S)** stores version 1, or the next version of a template you
-opened with **Edit**. A published version never changes. Publishing without a
-change stores nothing. Write in *Version note* what you changed.
+opened with **Edit**. A published version never changes. Write in *Version note*
+what you changed.
+
+While you edit, *Checks* lists what differs from the version you opened, under
+*Changes from v1* (that version's number). Read it before you publish. Two
+changes are asked about first, because they change what older data mean or take a
+warning away: a code of a choice that gets another label, and a form whose
+**Body weight (compared with the baseline)** field goes. **Go back to the
+template** publishes nothing; **Publish it as it is** goes on.
+
+Publishing without a change in the fields stores no version. A changed label or
+description is saved all the same, and a version note is then not kept.
+
+*The template was changed meanwhile*: somebody else published after you opened
+the template. Nothing was published and your draft is still there. The dialog
+shows what the other version changed. **Go on from version 2** (the newest
+number) keeps your draft and compares it with that version, so that you can put
+back what should stay; **Open version 2 instead** drops your draft.
 
 If you changed a template and go elsewhere before publishing (another template,
 closing it, signing out, reloading), the page asks *Discard what you typed?*
@@ -38,18 +55,63 @@ the top asks nothing: the template stays as it is.
 
 ## Versions and subjects
 
-Publishing does not move anyone. Each animal's form keeps the version it was
-added with, and entries keep the version they were made on.
+Publishing does not move anyone. Each animal's form keeps its version until you
+move it, and entries keep the version they were made on. A template is shared by
+all projects: another project's animals are offered the new version too.
 
-On the animal's card, **Use v2** (the newest number) makes new entries for that
-animal, on that form, use the newest version. You do this animal by animal. A
-form added to an animal after publishing starts on the newest version. Adding one
-the animal already has brings that one back, on the version it was on.
+- One animal: on its card, **Use v2** (the newest number) or **Version…** (any
+  version, an earlier one too). The dialog shows what changes for the next
+  entries.
+- Several animals: [Who is on which version](#who-is-on-which-version).
+- An animal added later: next to **Add** you choose the version. The one most of
+  the project's animals use is chosen already.
 
-- A field you removed stays in the entries that have it, and in the CSV file as
-  a column. A field you added is empty in the earlier entries.
-- An entry made offline on the old version, and sent after the animal was moved,
-  is refused. Enter it again on the current version.
+**Versions** beside a template lists its versions with their notes. **Show**
+opens the form as it was, and **What changed** the difference from the one before.
+
+## Who is on which version
+
+After publishing, and under **Versions** at any time, *Versions in use* lists
+every animal with this form, by project, with its version and its entries.
+
+1. Tick the animals. A project's box ticks all of its forms in use.
+2. Choose the version, an earlier one if you want to go back.
+3. Press **Move…**, read what changes, and confirm with **Move**.
+
+All ticked animals are moved, or none: if somebody moved one of them meanwhile,
+the page says which, reads the list again and keeps your ticks. A move changes no
+entry.
+
+## Change a form during a project
+
+1. Decide whether it is the same measurement. If it is, keep the
+   variable. If it has another unit, or means something else, use a new variable.
+
+   | You change | Earlier values | CSV file and plot |
+   |---|---|---|
+   | a label | stay | the same column and field |
+   | the variable of a field | stay under the old name | two columns, two fields |
+   | a new field | the earlier entries were not asked | a new column, empty for them |
+   | a removed field | stay | the column stays |
+   | an option added or removed | stay | the same column |
+   | the label of an existing code | stay, and now read differently | one column with two meanings: use a new code |
+   | required, minimum, maximum | stay | nothing |
+   | the body-weight mark removed | stay | weights are no longer compared with the baseline |
+   | the tags on every entry | stay as they are | later entries have the new ones |
+
+2. If another project uses the template and should not follow, press **Copy**
+   and change the copy.
+3. Ask everybody to save, and to check that **Unsent** shows zero.
+4. Edit, read the changes, write the version note, publish.
+5. Move the animals between two sessions, not during one.
+6. Go on. In the list, *not on v1* means that the entry's version did not have
+   the field; an empty cell means that it was left blank.
+7. You know a new field's value for an old session?
+   [Fields added since](Correcting-and-Withdrawing#fields-added-since).
+8. An entry was refused after the move?
+   [An entry made on another version](Unsent-Entries#an-entry-made-on-another-version).
+9. To undo it, move the animals back, or publish the old fields again. Entries
+   made meanwhile keep their version.
 
 ## Tags for entries
 

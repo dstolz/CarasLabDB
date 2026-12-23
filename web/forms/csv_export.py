@@ -14,6 +14,13 @@ one column. A value is written exactly as the database stores it: the text
 the user typed, numbers included (1.50 stays 1.50). A cell is empty when the
 entry has no value for that variable, which includes a field its form version
 did not have (the Form version column says which version each row was made on).
+A value in a column that version did not have was filled in by a correction,
+after the form got the field.
+
+Beside the subjects' files, each project's folder has a codebook, CODEBOOK:
+what every column and every coded value meant, in each version of the forms its
+subjects use (CODEBOOK_COLUMNS). It is written, guarded and rebuilt like the
+others.
 
 The file is regenerated from the database after every change, never
 appended to, so it always matches the database, corrections and withdrawals
@@ -69,6 +76,15 @@ META_COLUMNS = (
     "Corrected", "Note", "Tags",
 )
 TAG_SEPARATOR = "; "
+
+# The codebook of a project's folder: one row per field of each version of each
+# form the project's subjects have, and one per option of a choice.
+CODEBOOK = "_codebook.csv"
+CODEBOOK_COLUMNS = (
+    "Form", "Form label", "Form version", "Published", "Published by", "Version note",
+    "Field", "Column", "Variable", "Label", "Type", "Units", "Value", "Value label",
+    "Required", "Minimum", "Maximum", "Body weight", "Help",
+)
 
 
 def display_tag(tag):
@@ -156,6 +172,30 @@ def relative_path(project_name, subject_id):
     return "%s/%s.csv" % (sanitize_component(project_name), sanitize_component(subject_id))
 
 
+def codebook_path(project_name):
+    """The path of a project's codebook under the CSV root."""
+    return "%s/%s" % (sanitize_component(project_name), CODEBOOK)
+
+
+_PLAIN_NUMBER = re.compile(r"-(0|[1-9][0-9]*)(\.[0-9]+)?")
+
+
+def _guarded(text):
+    """TEXT as a codebook cell. A label, a help text or a version note may start
+    as a formula does (values, options and notes of an entry may not:
+    lab.fn_formula_problem); such a text gets one ' in front, so that a
+    spreadsheet shows it instead of running it."""
+    if text[:1] in ("=", "@", "\t", "\r", "+") or \
+            (text[:1] == "-" and not _PLAIN_NUMBER.fullmatch(text)):
+        return "'" + text
+    return text
+
+
+def column_name(variable, units):
+    """The heading of a variable's column in the subjects' files."""
+    return variable if not units else "%s (%s)" % (variable, units)
+
+
 def _iso(value):
     if value is None:
         return ""
@@ -173,7 +213,7 @@ def render_csv(columns, rows):
     """
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
-    w.writerow(list(META_COLUMNS) + [v if not u else "%s (%s)" % (v, u) for v, u in columns])
+    w.writerow(list(META_COLUMNS) + [column_name(v, u) for v, u in columns])
     for r in rows:
         vals = r.get("values") or {}
         w.writerow([_iso(r.get(c)) for c in META_COLUMNS]
@@ -199,6 +239,62 @@ ORDER BY oa.occurred_at, oa.entry_id
 """
 
 
+SQL_CODEBOOK = """
+SELECT fv.form_name, fm.label AS form_label, fv.version, fv.created_at,
+       coalesce(per.full_name, fv.created_login) AS published_by, fv.note,
+       f.field_no, f.variable, v.units AS variable_units, f.label, f.widget, f.units,
+       o.value ->> 'value' AS option, coalesce(o.value ->> 'label', o.value ->> 'value') AS option_label,
+       f.field -> 'required' = 'true' AS required, f.field ->> 'min' AS min, f.field ->> 'max' AS max,
+       f.field -> 'body_weight' = 'true' AS body_weight, f.field ->> 'help' AS help
+FROM lab.form fm
+JOIN lab.form_version fv ON fv.form_name = fm.name
+LEFT JOIN lab.person per ON per.person_id = fv.created_by
+CROSS JOIN LATERAL lab.fn_form_fields(fv.definition) f
+LEFT JOIN lab.variable v ON v.name = f.variable
+LEFT JOIN LATERAL jsonb_array_elements(CASE f.widget WHEN 'choice' THEN f.field -> 'options'
+                                       WHEN 'yesno' THEN '[{"value": "yes", "label": "Yes"},
+                                                           {"value": "no", "label": "No"}]' END)
+          WITH ORDINALITY o(value, n) ON true
+WHERE fm.name IN (SELECT sf.form_name FROM lab.subject_form sf WHERE sf.project_id = %s)
+ORDER BY fv.form_name COLLATE "C", fv.version, f.field_no, o.n
+"""
+
+
+def _set_zone(cur, time_zone):
+    if time_zone:
+        cur.execute("SELECT set_config('TimeZone', %s, true)", [time_zone])
+    else:
+        cur.execute("SELECT set_config('TimeZone', reset_val, true) FROM pg_settings "
+                    "WHERE name = 'TimeZone'")
+
+
+def _project_name(cur, project_id):
+    cur.execute(SQL_PROJECT, [project_id])
+    row = cur.fetchone()
+    if row is None:
+        raise LookupError("project %s does not exist" % project_id)
+    return row[0]
+
+
+def read_codebook(conn, project_id, time_zone):
+    """(project name, the codebook's bytes) for one project."""
+    with conn.transaction():
+        cur = conn.cursor()
+        _set_zone(cur, time_zone)
+        project_name = _project_name(cur, project_id)
+        cur.execute(SQL_CODEBOOK, [project_id])
+        rows = cur.fetchall()
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow(CODEBOOK_COLUMNS)
+    for r in rows:
+        cells = [r[0], r[1], r[2], r[3], r[4], r[5], r[6], column_name(r[7], r[8]), r[7], r[9],
+                 r[10], r[11], r[12], r[13], "yes" if r[14] else "no", r[15], r[16],
+                 "yes" if r[17] else "no", r[18]]
+        w.writerow([_guarded(_iso(c)) for c in cells])
+    return project_name, b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8")
+
+
 def read_subject_project(conn, subject_id, project_id, time_zone):
     """(project name, columns, rows) for one subject in one project, read in
     one transaction with timestamps in TIME_ZONE (None: the zone the
@@ -210,16 +306,8 @@ def read_subject_project(conn, subject_id, project_id, time_zone):
     all JSON strings."""
     with conn.transaction():
         cur = conn.cursor()
-        if time_zone:
-            cur.execute("SELECT set_config('TimeZone', %s, true)", [time_zone])
-        else:
-            cur.execute("SELECT set_config('TimeZone', reset_val, true) FROM pg_settings "
-                        "WHERE name = 'TimeZone'")
-        cur.execute(SQL_PROJECT, [project_id])
-        row = cur.fetchone()
-        if row is None:
-            raise LookupError("project %s does not exist" % project_id)
-        project_name = row[0]
+        _set_zone(cur, time_zone)
+        project_name = _project_name(cur, project_id)
         cur.execute(SQL_COLUMNS, [subject_id, project_id])
         columns = [(r[0], r[1]) for r in cur.fetchall()]
         cur.execute(SQL_ENTRIES, [subject_id, project_id])
@@ -305,8 +393,13 @@ def write_subject_csv(root, subject_id, project_id, project_name, columns, rows)
     {"status": "written" | "unchanged" | "pending" | "conflict", "path": relative path,
      "set_aside": [names of files moved out of the way], "message": text}.
     """
-    rel = relative_path(project_name, subject_id)
-    data = render_csv(columns, rows)
+    return _write_file(root, relative_path(project_name, subject_id), subject_id, project_id,
+                       render_csv(columns, rows))
+
+
+def _write_file(root, rel, subject_id, project_id, data):
+    """Write DATA at REL under ROOT, the file of SUBJECT_ID (None: the codebook)
+    in the project, as write_subject_csv says."""
     digest = hashlib.sha256(data).hexdigest()
     path = os.path.join(root, *rel.split("/"))
     set_aside = []
@@ -319,9 +412,11 @@ def write_subject_csv(root, subject_id, project_id, project_name, columns, rows)
             if other_rel.lower() == rel.lower() and \
                     (info.get("subject_id"), info.get("project_id")) != (subject_id, str(project_id)):
                 return {"status": "conflict", "path": rel, "set_aside": [],
-                        "message": "%s is already the CSV of subject %s in project %s; names "
+                        "message": "%s is already the %s in project %s; names "
                                    "that differ only in letter case cannot both have a file"
-                                   % (other_rel, info.get("subject_id"), info.get("project_id"))}
+                                   % (other_rel, "CSV of subject %s" % info["subject_id"]
+                                      if info.get("subject_id") is not None else "codebook",
+                                      info.get("project_id"))}
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             # This subject and project had a file at another path (the project
@@ -374,15 +469,25 @@ def export_subject(conn, root, subject_id, project_id, time_zone=None):
         return write_subject_csv(root, subject_id, project_id, project_name, columns, rows)
 
 
+def export_codebook(conn, root, project_id, time_zone=None):
+    """Read the versions of the forms one project's subjects have and write its
+    codebook, under the root's lock as export_subject does."""
+    with root_lock(root):
+        project_name, data = read_codebook(conn, project_id, time_zone)
+        return _write_file(root, codebook_path(project_name), None, project_id, data)
+
+
 def stale_entries(conn, root):
     """Manifest paths whose subject no longer has a form in that project (the
-    subject was renamed, or the project removed)."""
+    subject was renamed, or the project removed), and codebooks of a project
+    without any."""
     with root_lock(root), _manifest_lock:
         files = load_manifest(root)["files"]
     with conn.transaction():
         cur = conn.cursor()
         cur.execute("SELECT DISTINCT subject_id, project_id::text FROM lab.subject_form")
         live = {(r[0], r[1]) for r in cur.fetchall()}
+    live |= {(None, project_id) for _, project_id in live}
     return [rel for rel, info in files.items()
             if (info.get("subject_id"), info.get("project_id")) not in live]
 

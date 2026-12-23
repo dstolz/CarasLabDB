@@ -21,6 +21,7 @@ and does not.
 | `artifact_never_verified` | Files not checked yet. It goes away with the weekly runs |
 | `birth_parents_disagree_with_litter` | A birth and its litter's pair name different parents: decide which is right |
 | `observation_invalid` | A form entry was changed outside the forms page: [correct it](Correcting-and-Withdrawing#correct-an-entry) |
+| `form_variable_retired` | A form in use stores a field under a variable that has been retired, so entries with that field are refused: bring the variable back into use, or [publish a version without the field](Form-Templates#versions-and-subjects) and move the subjects to it |
 
 All checks, with their meaning:
 [database-design.md §4.2](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/database-design.md#42-integrity-report).

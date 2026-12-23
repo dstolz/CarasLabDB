@@ -1,8 +1,12 @@
 # Correcting and withdrawing an entry
 
 Under the form, **Entries on this form** lists the animal's entries on it,
-newest first. The list shows the first four fields of the form, the tags and the
-note; press **Correct** to see all values. It lists the newest 500 at most.
+newest first, with every field, the tags and the note. With many fields the list
+scrolls sideways; the time and the buttons stay in view. It lists the newest 500
+at most.
+
+*not on v1* means that the version the entry was made on did not have that field.
+An empty cell means that it was left blank.
 
 Nothing is ever erased: every version, note and reason stays in the database.
 
@@ -26,6 +30,17 @@ leaves the entry as it was.
 
 A correction keeps the version of the form the entry was made on, also when the
 animal has moved to a newer one.
+
+## Fields added since
+
+An old entry was not asked for a field that a later version added. If you know the
+value, press **Correct** and open *Fields added since version 1* under the form's
+own fields. Fill in what you know and save. The entry stays on its version, and
+the list marks the value *added later*, as the plot does. In the CSV file, the
+row's version tells: it did not have that column.
+
+Do this for a value you have written down, not for a guess. A weight filled in
+this way is not compared with the baseline.
 
 ## Change the note or the tags
 

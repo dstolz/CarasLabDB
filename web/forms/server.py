@@ -382,14 +382,25 @@ SQL_FORMS = """
 SELECT f.name, f.label, f.description, f.retired_at, f.created_at,
        (SELECT max(v.version) FROM lab.form_version v WHERE v.form_name = f.name) AS latest_version,
        (SELECT count(*) FROM lab.subject_form sf WHERE sf.form_name = f.name) AS n_subject_forms,
-       (SELECT count(*) FROM lab.observation_event o WHERE o.form_name = f.name) AS n_entries
+       (SELECT count(*) FROM lab.observation_event o WHERE o.form_name = f.name) AS n_entries,
+       coalesce((SELECT jsonb_agg(jsonb_build_object('project_id', u.project_id,
+                                                     'form_version', u.form_version, 'n', u.n))
+                 FROM (SELECT sf.project_id, sf.form_version, count(*) AS n
+                       FROM lab.subject_form sf
+                       WHERE sf.form_name = f.name AND sf.retired_at IS NULL
+                       GROUP BY sf.project_id, sf.form_version) u), '[]') AS in_use
 FROM lab.form f
 ORDER BY f.retired_at IS NOT NULL, lower(f.label), f.name
 """
 
 SQL_FORM = "SELECT name, label, description, retired_at, created_at FROM lab.form WHERE name = %s"
 SQL_FORM_VERSIONS = """
-SELECT v.version, v.note, v.created_at, v.created_login, p.full_name AS created_by_name
+SELECT v.version, v.note, v.created_at, v.created_login, p.full_name AS created_by_name,
+       (SELECT count(*) FROM lab.subject_form sf
+        WHERE sf.form_name = v.form_name AND sf.form_version = v.version
+          AND sf.retired_at IS NULL) AS n_in_use,
+       (SELECT count(*) FROM lab.observation_event o JOIN lab.event_active e USING (event_id)
+        WHERE o.form_name = v.form_name AND o.form_version = v.version) AS n_entries
 FROM lab.form_version v LEFT JOIN lab.person p ON p.person_id = v.created_by
 WHERE v.form_name = %s ORDER BY v.version
 """
@@ -397,6 +408,54 @@ SQL_FORM_VERSION = """
 SELECT version, definition::text AS definition FROM lab.form_version
 WHERE form_name = %s AND version = coalesce(%s, (SELECT max(version) FROM lab.form_version
                                                  WHERE form_name = %s))
+"""
+# What differs between a version of a template and a definition (a draft, or
+# another version's): lab.fn_form_changes, the one comparison.
+SQL_FORM_CHANGES = """
+SELECT change, variable, label, value, was, now, asks, message
+FROM lab.fn_form_changes(%s, %s, %s::jsonb) ORDER BY ord
+"""
+# The fields later versions of a template have and one version has not: what a
+# correction of an entry on it may fill in (lab.fn_record_observation).
+SQL_LATER_FIELDS = """
+SELECT variable, form_version, label, units, field::text AS field
+FROM lab.fn_form_later_fields(%s, %s) ORDER BY field_no
+"""
+# Every field of every version of a template, for the list of entries and the plot.
+SQL_ALL_FIELDS = """
+SELECT fv.version, f.field_no, f.variable, f.widget, f.label, f.units, f.field::text AS field
+FROM lab.form_version fv CROSS JOIN LATERAL lab.fn_form_fields(fv.definition) f
+WHERE fv.form_name = %s ORDER BY fv.version, f.field_no
+"""
+# Who is on which version of a template.
+SQL_FORM_USAGE = """
+SELECT sf.subject_form_id, sf.subject_id, sf.project_id, p.name AS project,
+       pb.svg AS project_badge, sf.form_version, sf.retired_at, sc.is_endpointed,
+       (SELECT count(*) FROM lab.observation_active oa
+         WHERE oa.subject_form_id = sf.subject_form_id) AS n_entries,
+       (SELECT max(oa.occurred_at) FROM lab.observation_active oa
+         WHERE oa.subject_form_id = sf.subject_form_id) AS last_entry_at
+FROM lab.subject_form sf
+JOIN lab.project p ON p.project_id = sf.project_id
+LEFT JOIN lab.project_badge pb ON pb.project_id = sf.project_id
+JOIN lab.subject_current sc ON sc.subject_id = sf.subject_id
+WHERE sf.form_name = %s
+ORDER BY lower(p.name), sf.project_id, sf.retired_at IS NOT NULL, sf.subject_id
+"""
+# The lock every publication of a template takes (lab.fn_publish_form): a check
+# of the template and the publication after it are one step.
+SQL_FORM_LOCK = """
+SELECT pg_advisory_xact_lock(hashtextextended(
+    concat_ws(':', 'lab.form_version', lab.fn_canonical_variable(%s)), 0))
+"""
+SQL_FORM_NOW = """
+SELECT f.name, f.label, f.description, v.version, v.note, v.created_at, v.created_login,
+       p.full_name AS created_by_name, v.definition::text AS definition
+FROM lab.form f
+LEFT JOIN LATERAL (SELECT * FROM lab.form_version fv WHERE fv.form_name = f.name
+                   ORDER BY fv.version DESC LIMIT 1) v ON true
+LEFT JOIN lab.person p ON p.person_id = v.created_by
+WHERE f.name = lab.fn_canonical_variable(%s)
 """
 SQL_VARIABLES_NAMED = """
 SELECT name, label, description, units, value_type, applies_to, retired_at
@@ -407,7 +466,7 @@ SELECT name, label, description, units, value_type, applies_to, retired_at
 FROM lab.variable
 WHERE name <> 'entry note'
   AND (%s = '' OR name ILIKE '%%' || %s || '%%' OR label ILIKE '%%' || %s || '%%')
-ORDER BY retired_at IS NOT NULL, name LIMIT %s
+ORDER BY name <> lab.fn_canonical_variable(%s), retired_at IS NOT NULL, name LIMIT %s
 """
 # The tags that can be put on an entry (an event), retired ones marked, with
 # the policy of their namespace; and the namespaces themselves, for the
@@ -579,10 +638,6 @@ SELECT EXISTS (SELECT 1 FROM lab.observation_event o WHERE o.event_id = %s::uuid
        AND NOT EXISTS (SELECT 1 FROM lab.event e WHERE e.supersedes = %s::uuid)
        AND NOT EXISTS (SELECT 1 FROM lab.retraction r WHERE r.event_id = %s::uuid) AS takes
 """
-SQL_FORM_DEFINITIONS = """
-SELECT version, definition::text AS definition FROM lab.form_version
-WHERE form_name = %s ORDER BY version
-"""
 SQL_FORM_PROJECT_COUNT = """
 SELECT count(DISTINCT project_id) AS n FROM lab.subject_form WHERE form_name = %s
 """
@@ -597,7 +652,7 @@ SQL_SERIES = """
 SELECT oa.subject_form_id, oa.subject_id, p.name AS project, oa.occurred_at, oa.session_label,
        row_number() OVER (PARTITION BY oa.subject_form_id
                           ORDER BY oa.occurred_at, oa.entry_id) AS session_no,
-       oa.field_values ->> %s AS value
+       oa.form_version, oa.field_values ->> %s AS value
 FROM lab.observation_active oa
 JOIN lab.project p ON p.project_id = oa.project_id
 WHERE oa.form_name = %s
@@ -661,6 +716,27 @@ FROM (
     WHERE oa.subject_id = %s AND oa.field_values ? bw.variable
 ) w
 ORDER BY w.occurred_at DESC, w.event_id DESC
+LIMIT 1
+"""
+# An entry whose weight, if it has one, is not compared with the baseline: the
+# subject's newest entry on a template version without a body-weight field,
+# when an earlier version of that template had one. It is told beside a latest
+# weight that is older (forms.md §2.3).
+SQL_WEIGHT_UNMARKED = """
+SELECT oa.event_id, oa.occurred_at, oa.session_label, oa.form_name, oa.form_version,
+       f.label AS form_label
+FROM lab.observation_active oa
+JOIN lab.form f ON f.name = oa.form_name
+WHERE oa.subject_id = %s
+  AND NOT EXISTS (SELECT 1 FROM lab.form_version v
+                  WHERE v.form_name = oa.form_name AND v.version = oa.form_version
+                    AND jsonb_path_exists(v.definition,
+                                          '$.sections[*].fields[*] ? (@.body_weight == true)'))
+  AND EXISTS (SELECT 1 FROM lab.form_version v
+              WHERE v.form_name = oa.form_name AND v.version < oa.form_version
+                AND jsonb_path_exists(v.definition,
+                                      '$.sections[*].fields[*] ? (@.body_weight == true)'))
+ORDER BY oa.occurred_at DESC, oa.event_id DESC
 LIMIT 1
 """
 # The lock lab.fn_variable_value_policy takes for one (entity, variable): a
@@ -778,48 +854,66 @@ WHERE protocol_code = %s AND species_code = %s FOR UPDATE
 YES_NO = [{"value": "yes", "label": "Yes"}, {"value": "no", "label": "No"}]
 
 
-def plot_field_list(definitions, variables):
+def titled(fields):
+    """Give each of FIELDS (with a label and a variable) the title it is shown
+    under: its label, with the variable's name when another has that label (a
+    field stored under another variable since keeps its label)."""
+    seen = {}
+    for f in fields:
+        seen[f["label"].casefold()] = seen.get(f["label"].casefold(), 0) + 1
+    for f in fields:
+        f["title"] = f["label"] if seen[f["label"].casefold()] == 1 or f["label"] == f["variable"] \
+            else "%s · %s" % (f["label"], f["variable"])
+    return fields
+
+
+def options_of(field):
+    """The options of a field's definition as [(value, label)]."""
+    if field.get("widget") == "yesno":
+        return [(o["value"], o["label"]) for o in YES_NO]
+    return [(o["value"], o.get("label") or o["value"]) for o in field.get("options") or []] \
+        if field.get("widget") == "choice" else []
+
+
+def plot_field_list(rows, variables):
     """The fields a template has had over its versions, for the plot's picker.
 
-    DEFINITIONS are the template's definitions, oldest version first;
-    VARIABLES maps a variable name to its lab.variable row. A field is listed
-    once, where it first appears, with the label and widget of the newest
-    version that has it. kind says how it is drawn: "number" (a number
-    variable, on a number axis), "category" (a choice or yes/no, on an axis
-    of its options) or None (text, dates and times are not drawn). The
-    options of a choice are the newest version's, then any an older version
-    had, so that a value entered on an older version still has its place.
+    ROWS are its versions' fields (SQL_ALL_FIELDS); VARIABLES maps a variable
+    name to its lab.variable row. A field is listed once, where it first
+    appears, with the label and widget of the newest version that has it.
+    kind says how it is drawn: "number" (a number variable, on a number
+    axis), "category" (a choice or yes/no in any version, on an axis of its
+    options) or None (text, dates and times are not drawn). The options of a
+    choice are the newest version's, then any an older version had, so that a
+    value entered on an older version still has its place. A value that has
+    had more than one label has them all, each with the versions it is from
+    ("labels"): which one an entry's value had is its version's.
     """
-    fields, order = {}, []
-    for definition in definitions:
-        for sec in definition.get("sections", []):
-            for f in sec.get("fields", []):
-                name = f.get("variable")
-                if not name or f.get("widget") in ("heading", "instruction"):
-                    continue
-                if name not in fields:
-                    order.append(name)
-                    fields[name] = {"options": []}
-                entry = fields[name]
-                entry["widget"] = f.get("widget")
-                entry["label"] = f.get("label")
-                newer = YES_NO if f.get("widget") == "yesno" else (f.get("options") or [])
-                seen = {o.get("value") for o in newer}
-                entry["options"] = [dict(o) for o in newer] + [
-                    o for o in entry["options"] if o.get("value") not in seen]
+    fields = {}
+    for r in rows:
+        f = fields.setdefault(r["variable"], {"variable": r["variable"], "choice": False,
+                                              "options": [], "labels": {}})
+        field = json.loads(r["field"])
+        f["widget"], f["label"] = r["widget"], r["label"]
+        opts = options_of(field)
+        f["choice"] = f["choice"] or bool(opts)
+        for value, label in opts:
+            f["labels"].setdefault(value, {}).setdefault(label, []).append(r["version"])
+        now = {value for value, _ in opts}
+        f["options"] = [{"value": v, "label": lab} for v, lab in opts] + [
+            o for o in f["options"] if o["value"] not in now]
     out = []
-    for name in order:
-        entry, var = fields[name], variables.get(name) or {}
-        if var.get("value_type") == "number":
-            kind = "number"
-        elif entry["widget"] in ("choice", "yesno"):
-            kind = "category"
-        else:
-            kind = None
-        out.append({"variable": name, "label": entry["label"] or var.get("label") or name,
-                    "units": var.get("units"), "widget": entry["widget"], "kind": kind,
-                    "options": entry["options"] if kind == "category" else []})
-    return out
+    for name, f in fields.items():
+        var = variables.get(name) or {}
+        kind = "number" if var.get("value_type") == "number" else "category" if f["choice"] else None
+        options = f["options"] if kind == "category" else []
+        for o in options:
+            labels = f["labels"][o["value"]]
+            if len(labels) > 1:
+                o["labels"] = [{"label": lab, "versions": vs} for lab, vs in labels.items()]
+        out.append({"variable": name, "label": f["label"], "units": var.get("units"),
+                    "widget": f["widget"], "kind": kind, "options": options})
+    return titled(out)
 
 
 def mean_text(values, places):
@@ -948,14 +1042,20 @@ class App:
     # ---- CSV ----
     def csv_for(self, conn, subject_id, project_id):
         """Regenerate one CSV file from the database now, reading as CONN;
-        its status. Called by the writer's thread and by --rebuild-csv, never
-        by a request: it waits for the CSV folder."""
+        its status. SUBJECT_ID None is the project's codebook. Called by the
+        writer's thread and by --rebuild-csv, never by a request: it waits
+        for the CSV folder."""
         key = (subject_id, str(project_id))
+        name = "codebook" if subject_id is None else subject_id
         try:
-            status = csv_export.export_subject(conn, self.csv_root, subject_id, project_id,
-                                               self.csv_time_zone)
+            if subject_id is None:
+                status = csv_export.export_codebook(conn, self.csv_root, project_id,
+                                                    self.csv_time_zone)
+            else:
+                status = csv_export.export_subject(conn, self.csv_root, subject_id, project_id,
+                                                   self.csv_time_zone)
         except Exception:
-            _log("CSV %s / %s failed:\n%s" % (subject_id, project_id, traceback.format_exc()))
+            _log("CSV %s / %s failed:\n%s" % (name, project_id, traceback.format_exc()))
             status = {"status": "pending", "path": None, "set_aside": [],
                       "message": "the CSV could not be regenerated; it is retried later"}
         with self._csv_wake:
@@ -964,10 +1064,9 @@ class App:
             elif key not in self._queue:    # (else changed again meanwhile: still to write)
                 self._pending.pop(key, None)
         if status["status"] != "written" and status["status"] != "unchanged":
-            _log("CSV %s / %s: %s %s" % (subject_id, project_id, status["status"],
-                                         status["message"]))
+            _log("CSV %s / %s: %s %s" % (name, project_id, status["status"], status["message"]))
         for moved in status.get("set_aside") or ():
-            _log("CSV %s / %s: set aside %s" % (subject_id, project_id, moved))
+            _log("CSV %s / %s: set aside %s" % (name, project_id, moved))
         return status
 
     def queue_csv(self, subject_id, project_id):
@@ -987,6 +1086,17 @@ class App:
             self._start_writer_locked()
             self._csv_wake.notify_all()
         return before or {"status": "queued", "message": ""}
+
+    def queue_codebooks(self, project_ids):
+        """Have the writer regenerate the codebooks of these projects."""
+        for project_id in sorted({str(p) for p in project_ids}):
+            self.queue_csv(None, project_id)
+
+    def queue_form_csv(self, conn, name):
+        """A template has a new version or label: the codebook of every project
+        it is used in says so."""
+        self.queue_codebooks(r["project_id"] for r in self.rows(
+            conn, "SELECT DISTINCT project_id FROM lab.subject_form WHERE form_name = %s", [name]))
 
     def _csv_problem_locked(self, key):
         st = self._pending.get(key)
@@ -1101,15 +1211,17 @@ class App:
 
     @staticmethod
     def csv_keys(conn):
-        """Every (subject, project) that has a CSV file."""
+        """Every (subject, project) that has a CSV file, then (None, project)
+        for each project's codebook."""
         with conn.transaction():
             cur = conn.cursor()
             cur.execute("SELECT DISTINCT subject_id, project_id::text FROM lab.subject_form "
                         "ORDER BY 1, 2")
-            return cur.fetchall()
+            keys = cur.fetchall()
+        return keys + [(None, p) for p in sorted({p for _, p in keys})]
 
     def rebuild_all(self, conn):
-        """Regenerate every subject's CSV; move files no subject form owns any
+        """Regenerate every subject's CSV and every codebook; move files no subject form owns any
         more into _moved/. Returns (counts by status, list of moved paths,
         list of the files set aside on the way: renamed .edited-, or moved
         into _moved/ after a project was renamed)."""
@@ -1155,9 +1267,25 @@ class App:
         for h in definition.get("header", []):
             if h.get("variable"):
                 names.add(h["variable"])
+        later = self.rows(conn, SQL_LATER_FIELDS, [name, ver["version"]])
+        for r in later:
+            r["field"] = json.loads(r["field"])
+            names.add(r["variable"])
         return {"form": form, "version": ver["version"], "definition": definition,
-                "versions": self.rows(conn, SQL_FORM_VERSIONS, [name]),
+                "later_fields": later,
                 "variables": self.variables(conn, names)}
+
+    def changes(self, conn, name, base, definition):
+        """What DEFINITION (JSON text) changes of version BASE of a template."""
+        return self.rows(conn, SQL_FORM_CHANGES, [name, base, definition])
+
+    def version_definition(self, conn, name, version):
+        """A version's definition as JSON text; 404 when there is none."""
+        r = self.one(conn, "SELECT definition::text AS definition FROM lab.form_version "
+                           "WHERE form_name = %s AND version = %s", [name, version])
+        if r is None:
+            raise ApiError(404, "Form %s has no version %s." % (name, version))
+        return r["definition"]
 
     def subject_context(self, conn, subject_form_id):
         sf = self.one(conn, SQL_SUBJECT_FORM, [subject_form_id])
@@ -1176,6 +1304,7 @@ class App:
             "form": bundle,
             "subject": subject,
             "latest_weight": self.latest_weight(conn, sf["subject_id"]),
+            "weight_unmarked": self.weight_unmarked(conn, sf["subject_id"]),
             "members": self.rows(conn, SQL_MEMBERS, [sf["project_id"]]),
             "subject_tags": [r["display_tag"] for r in
                              self.rows(conn, SQL_SUBJECT_TAGS, [sf["subject_id"]])],
@@ -1195,11 +1324,8 @@ class App:
         }
 
     def plot_fields(self, conn, form_name):
-        definitions = [json.loads(r["definition"])
-                       for r in self.rows(conn, SQL_FORM_DEFINITIONS, [form_name])]
-        names = {f.get("variable") for d in definitions for sec in d.get("sections", [])
-                 for f in sec.get("fields", []) if f.get("variable")}
-        return plot_field_list(definitions, self.variables(conn, names))
+        rows = self.rows(conn, SQL_ALL_FIELDS, [form_name])
+        return plot_field_list(rows, self.variables(conn, {r["variable"] for r in rows}))
 
     def series(self, conn, subject_form_id, variable, compare, all_projects):
         """One field over the sessions of a subject form and, with COMPARE,
@@ -1214,11 +1340,11 @@ class App:
             raise ApiError(404, "Form %s has no field stored as %s."
                            % (sf["form_name"], variable))
         if field["kind"] is None:
-            raise ApiError(422, "%s is not a number or a choice, so it cannot be plotted."
-                           % field["label"])
+            raise ApiError(422, "%s is not a number or a choice, and was in no version, so it "
+                                "cannot be plotted." % field["title"])
         if compare and field["kind"] != "number":
             raise ApiError(422, "Subjects can be compared on number fields only; %s is a "
-                                "choice." % field["label"])
+                                "choice." % field["title"])
         only = None if compare else subject_form_id
         project = None if (all_projects or not compare) else sf["project_id"]
         rows = self.rows(conn, SQL_SERIES, [variable, sf["form_name"], only, only, project,
@@ -1227,6 +1353,12 @@ class App:
             raise ApiError(422, "This template has more than %d entries %s, too many to "
                                 "plot together." % (SERIES_LIMIT, "in all projects"
                                                     if all_projects else "in this project"))
+        # The label a choice's value had for the person who entered it is its own
+        # version's; a value filled in later has the newest version's.
+        own = {r["version"]: dict(options_of(json.loads(r["field"])))
+               for r in self.rows(conn, SQL_ALL_FIELDS, [sf["form_name"]])
+               if r["variable"] == variable}
+        newest = own[max(own)]
         series, by_id = [], {}
         by_session, places, with_value = {}, 0, set()
         for r in rows:
@@ -1239,6 +1371,9 @@ class App:
             by_id[key]["points"].append({"session_no": r["session_no"],
                                          "occurred_at": r["occurred_at"],
                                          "session_label": r["session_label"],
+                                         "form_version": r["form_version"],
+                                         "asked": r["form_version"] in own,
+                                         "label": own.get(r["form_version"], newest).get(r["value"]),
                                          "value": r["value"]})
             if field["kind"] != "number" or r["value"] is None:
                 continue
@@ -1268,6 +1403,37 @@ class App:
             r["field_values"] = json.loads(r["field_values"])
             out.append(r)
         return out
+
+    def entry_columns(self, conn, form_name, entries):
+        """How ENTRIES of one subject form are listed, whatever version each was
+        made on: {"columns": the fields any of them has or has a value for, in
+        the CSV's order (first appearance over the versions), each with the
+        label of the newest version listed that has it; "versions": for each of
+        their versions its variables, and the labels of its choices' values}."""
+        rows = self.rows(conn, SQL_ALL_FIELDS, [form_name])
+        listed = {e["form_version"] for e in entries}
+        filled = {v for e in entries for v in e["field_values"]}
+        columns, versions = {}, {str(v): {"variables": [], "labels": {}} for v in sorted(listed)}
+        for r in rows:
+            opts = {v: lab for v, lab in options_of(json.loads(r["field"])) if lab != v}
+            if r["version"] in listed:
+                v = versions[str(r["version"])]
+                v["variables"].append(r["variable"])
+                if opts:
+                    v["labels"][r["variable"]] = opts
+            c = columns.setdefault(r["variable"], {"variable": r["variable"], "listed": False,
+                                                   "label": r["label"], "units": r["units"],
+                                                   "labels": {}})
+            if r["version"] in listed or not c["listed"]:
+                c.update(label=r["label"], units=r["units"], labels=opts)
+            c["listed"] = c["listed"] or r["version"] in listed
+        columns = [c for c in columns.values() if c.pop("listed") or c["variable"] in filled]
+        return {"columns": titled(columns), "versions": versions}
+
+    def weight_unmarked(self, conn, subject_id):
+        """The subject's newest entry on a version without a body-weight field
+        of a template that had one (SQL_WEIGHT_UNMARKED), or None."""
+        return self.one(conn, SQL_WEIGHT_UNMARKED, [subject_id])
 
     def latest_weight(self, conn, subject_id):
         """The subject's latest weight on record (SQL_LATEST_WEIGHT), or None."""
@@ -1718,7 +1884,7 @@ def make_handler(app):
     @with_conn
     def r_variables(h, s, body, extra):
         q = (body.get("q") or "").strip()
-        return {"variables": app.rows(s.conn, SQL_VARIABLE_SEARCH, [q, q, q, LIST_LIMIT])}
+        return {"variables": app.rows(s.conn, SQL_VARIABLE_SEARCH, [q, q, q, q, LIST_LIMIT])}
 
     @with_conn
     def r_tags(h, s, body, extra):
@@ -1759,7 +1925,8 @@ def make_handler(app):
             raise ApiError(404, "There is no subject %s." % sid)
         return {"subject": subject, "subject_forms": app.rows(s.conn, SQL_SUBJECT_FORMS, [sid]),
                 "baseline": app.baseline(s.conn, sid),
-                "latest_weight": app.latest_weight(s.conn, sid)}
+                "latest_weight": app.latest_weight(s.conn, sid),
+                "weight_unmarked": app.weight_unmarked(s.conn, sid)}
 
     @with_conn
     def r_baseline(h, s, body, extra):
@@ -1777,8 +1944,12 @@ def make_handler(app):
         sfid = as_uuid(need(body, "subject_form"), "subject_form")
         # One more than are listed, to know whether there are more.
         entries = app.entries(s.conn, sfid, ENTRY_LIMIT + 1)
-        return {"entries": entries[:ENTRY_LIMIT], "more": len(entries) > ENTRY_LIMIT,
-                "limit": ENTRY_LIMIT}
+        out = {"entries": entries[:ENTRY_LIMIT], "more": len(entries) > ENTRY_LIMIT,
+               "limit": ENTRY_LIMIT}
+        name = entries[0]["form_name"] if entries else None
+        out.update(app.entry_columns(s.conn, name, out["entries"]) if name
+                   else {"columns": [], "versions": {}})
+        return out
 
     @with_conn
     def r_series(h, s, body, extra):
@@ -1797,24 +1968,97 @@ def make_handler(app):
 
     @with_conn
     def r_form_validate(h, s, body, extra):
-        definition = need(body, "definition", dict)
+        """The problems of a draft and, with the template's name and the version
+        the draft was made from (base_version), what it changes of it."""
+        definition = json.dumps(need(body, "definition", dict))
         problems = app.rows(s.conn, "SELECT ord, path, problem FROM "
                                     "lab.fn_form_definition_problems(%s::jsonb, false)",
-                            [json.dumps(definition)])
-        return {"problems": problems}
+                            [definition])
+        name, base = opt(body, "name"), opt(body, "base_version", int)
+        return {"problems": problems,
+                "changes": app.changes(s.conn, name, base, definition) if name and base else []}
+
+    def whole(body, key):
+        """body[KEY] of a GET, a version number."""
+        try:
+            return int(need(body, key))
+        except ValueError:
+            raise ApiError(400, "%s is not a number." % key)
+
+    @with_conn
+    def r_form_changes(h, s, body, extra):
+        """What version `to` of a template changes of version `from`."""
+        name, base, to = need(body, "name"), whole(body, "from"), whole(body, "to")
+        app.version_definition(s.conn, name, base)
+        return {"name": name, "from": base, "to": to,
+                "changes": app.changes(s.conn, name, base,
+                                       app.version_definition(s.conn, name, to))}
+
+    @with_conn
+    def r_form_usage(h, s, body, extra):
+        """A template's versions and every subject form on it."""
+        name = need(body, "name")
+        form = app.one(s.conn, SQL_FORM, [name])
+        if form is None:
+            raise ApiError(404, "There is no form template named %s." % name)
+        return {"form": form, "versions": app.rows(s.conn, SQL_FORM_VERSIONS, [name]),
+                "subject_forms": app.rows(s.conn, SQL_FORM_USAGE, [name])}
 
     @writes
     def r_form_publish(h, s, body, extra):
-        definition = need(body, "definition", dict)
+        """Publish a template (forms.md §3), through lab.fn_publish_form.
+        expect_version is the version the draft was made from, 0 for a new
+        template, always present. label and description are sent when the
+        person changed them, with what the page showed (expect_label,
+        expect_description). When someone published another version, or changed
+        one of the two, since, nothing is written: 409 (form_changed), with the
+        template as it is now and what the newer version changed, for the person
+        to decide. Compared under the lock every publication takes; a template
+        that is already what is sent (the same publication again) is no
+        conflict."""
+        name = need(body, "name")
+        definition = json.dumps(need(body, "definition", dict))
+        if "expect_version" not in body:
+            raise ApiError(400, "expect_version is missing: send the version the template was "
+                                "opened at, or 0 for a new template.")
+        expect = need(body, "expect_version", int)
+        label, description = opt(body, "label"), opt(body, "description")
         with s.conn.transaction():
-            r = app.one(s.conn, "SELECT version_number, is_new FROM lab.fn_publish_form("
+            s.conn.execute(SQL_FORM_LOCK, [name])
+            now = app.one(s.conn, SQL_FORM_NOW, [name])
+            changed = []
+            if now is not None:
+                same = app.one(s.conn, "SELECT %s::jsonb = %s::jsonb AS same",
+                               [now["definition"], definition])["same"]
+                if (now["version"] or 0) != expect and not same:
+                    changed.append("version")
+                if label and expect and now["label"] not in (label, opt(body, "expect_label")):
+                    changed.append("label")
+                if description is not None and expect and (now["description"] or "") not in (
+                        description, opt(body, "expect_description") or ""):
+                    changed.append("description")
+            if changed:
+                changes = [] if not expect or "version" not in changed else app.changes(
+                    s.conn, now["name"], expect, now["definition"])
+                del now["definition"]
+                raise ApiError(409, ("There is a template named %s already" % now["name"]
+                                     if not expect else "The template was changed after this page "
+                                     "opened it (it is at version %s now)" % now["version"])
+                               + ", so nothing was published.",
+                               code="form_changed", changed=changed, now=now, changes=changes)
+            r = app.one(s.conn, "SELECT * FROM lab.fn_publish_form("
                                 "%s, %s::jsonb, p_label => %s, p_description => %s, "
-                                "p_note => %s)",
-                        [need(body, "name"), json.dumps(definition), opt(body, "label"),
-                         opt(body, "description"), opt(body, "note")])
-            name = app.one(s.conn, "SELECT lab.fn_canonical_variable(%s) AS n",
-                           [body["name"]])["n"]
-        return {"name": name, "version": r["version_number"], "is_new": r["is_new"]}
+                                "p_note => %s, p_expect_version => %s)",
+                        [name, definition, label, description, opt(body, "note"), expect])
+            name = app.one(s.conn, "SELECT lab.fn_canonical_variable(%s) AS n", [name])["n"]
+            older = app.one(s.conn, "SELECT count(*) AS n FROM lab.subject_form WHERE form_name = %s "
+                                    "AND form_version < %s AND retired_at IS NULL",
+                            [name, r["version_number"]])["n"]
+        if r["is_new"] or r["label_changed"]:
+            app.queue_form_csv(s.conn, name)
+        return {"name": name, "version": r["version_number"], "is_new": r["is_new"],
+                "label_changed": r["label_changed"],
+                "description_changed": r["description_changed"], "on_older_versions": older}
 
     @writes
     def r_form_retire(h, s, body, extra):
@@ -1830,31 +2074,111 @@ def make_handler(app):
 
     @writes
     def r_subject_form_add(h, s, body, extra):
+        """Put a template to use for a subject, on form_version (the newest when
+        it is left out). A subject form that is there already stays on its
+        version, and is brought back into use when it was retired: the answer
+        says so (existing, was_retired) and names the version."""
         project = opt(body, "project_id")
+        version = opt(body, "form_version", int)
         with s.conn.transaction():
-            r = app.one(s.conn, "SELECT lab.fn_add_subject_form(%s, %s, %s::uuid) AS id",
-                        [need(body, "subject_id"), need(body, "form_name"),
-                         as_uuid(project, "project_id") if project else None])
-        return {"subject_form_id": r["id"]}
+            before = {str(r["subject_form_id"]): r["retired_at"] for r in app.rows(
+                s.conn, "SELECT subject_form_id, retired_at FROM lab.subject_form "
+                        "WHERE subject_id = %s AND form_name = lab.fn_canonical_variable(%s)",
+                [need(body, "subject_id"), need(body, "form_name")])}
+            sfid = app.one(s.conn, "SELECT lab.fn_add_subject_form(%s, %s, %s::uuid, %s) AS id",
+                           [body["subject_id"], body["form_name"],
+                            as_uuid(project, "project_id") if project else None, version])["id"]
+            sf = app.one(s.conn, "SELECT form_version, project_id, EXISTS (SELECT 1 FROM "
+                                 "lab.subject_form o WHERE o.subject_id = sf.subject_id "
+                                 "AND o.project_id = sf.project_id "
+                                 "AND o.subject_form_id <> sf.subject_form_id) AS has_file "
+                                 "FROM lab.subject_form sf WHERE sf.subject_form_id = %s", [sfid])
+        # (a first form's file is written with its first entry)
+        if sf["has_file"]:
+            app.queue_csv(body["subject_id"], sf["project_id"])
+        app.queue_codebooks([sf["project_id"]])
+        return {"subject_form_id": sfid, "form_version": sf["form_version"],
+                "existing": str(sfid) in before, "was_retired": before.get(str(sfid)) is not None}
+
+    def move_subject_forms(s, moves, version, retired=None):
+        """Set the version (None: left as it is) and whether retired (None: the
+        same) of the subject forms MOVES, [(id, the version the page showed)],
+        in one transaction: all, or none when one is on another version by now
+        (409 version_changed, with each as it is) or does not exist. Compared
+        under the rows' locks, taken in one order; each move is in
+        lab.row_history. Entries are not touched. The CSV files whose columns
+        this may change are written again."""
+        with s.conn.transaction():
+            rows = {str(r["subject_form_id"]): r for r in app.rows(
+                s.conn, "SELECT subject_form_id, subject_id, project_id, form_version "
+                        "FROM lab.subject_form WHERE subject_form_id = ANY(%s::uuid[]) "
+                        "ORDER BY subject_form_id FOR NO KEY UPDATE", [[m[0] for m in moves]])}
+            if len(rows) < len({m[0] for m in moves}):
+                raise ApiError(404, "That subject form does not exist.")
+            other = [rows[i] for i, shown in moves
+                     if version is not None and shown != rows[i]["form_version"]]
+            if other:
+                raise ApiError(409, "Someone changed the version of %s since this page read it (%s), "
+                                    "so nothing was changed."
+                               % ("this subject's form" if len(moves) == 1 else
+                                  "%d of these forms" % len(other),
+                                  ", ".join("%s: version %d" % (r["subject_id"], r["form_version"])
+                                            for r in sorted(other, key=lambda r: r["subject_id"]))),
+                               code="version_changed",
+                               now=[{"subject_form_id": r["subject_form_id"],
+                                     "subject_id": r["subject_id"],
+                                     "form_version": r["form_version"]} for r in other])
+            sets, params = [], []
+            if version is not None:
+                sets.append("form_version = %s")
+                params.append(version)
+            if retired is not None:
+                sets.append("retired_at = CASE WHEN %s THEN coalesce(retired_at, now()) END")
+                params.append(retired)
+            s.conn.execute("UPDATE lab.subject_form SET " + ", ".join(sets)
+                           + " WHERE subject_form_id = ANY(%s::uuid[])", params + [list(rows)])
+        for r in rows.values():
+            app.queue_csv(r["subject_id"], r["project_id"])
+        app.queue_codebooks(r["project_id"] for r in rows.values())
+        return rows
 
     @writes
     def r_subject_form_update(h, s, body, extra):
+        """Change one subject form: its version (form_version, naming the one
+        the page showed, expect_form_version) and whether it is retired."""
         sfid = as_uuid(need(body, "subject_form_id"), "subject_form_id")
-        sets, params = [], []
-        if body.get("form_version") is not None:
-            sets.append("form_version = %s")
-            params.append(need(body, "form_version", int))
-        if isinstance(body.get("retired"), bool):
-            sets.append("retired_at = CASE WHEN %s THEN now() END")
-            params.append(body["retired"])
-        if not sets:
+        version = opt(body, "form_version", int)
+        retired = body.get("retired") if isinstance(body.get("retired"), bool) else None
+        if version is None and retired is None:
             raise ApiError(400, "Nothing to change.")
+        expect = need(body, "expect_form_version", int) if version is not None else None
+        r = move_subject_forms(s, [(sfid, expect)], version, retired)[sfid]
+        return {"subject_form_id": sfid, "subject_id": r["subject_id"],
+                "form_version": r["form_version"] if version is None else version}
+
+    @writes
+    def r_subject_form_move(h, s, body, extra):
+        """Move several subject forms of one template to form_version, each
+        naming the version the page showed ({subject_form_id,
+        expect_form_version}): all or none."""
+        version = need(body, "form_version", int)
+        items = body.get("subject_forms")
+        if not isinstance(items, list) or not items or not all(isinstance(x, dict) for x in items):
+            raise ApiError(400, "subject_forms must be a list of {subject_form_id, "
+                                "expect_form_version}.")
+        moves = [(as_uuid(need(x, "subject_form_id"), "subject_form_id"),
+                  need(x, "expect_form_version", int)) for x in items]
+        if len({i for i, _ in moves}) != len(moves):
+            raise ApiError(400, "A subject form is listed twice.")
         with s.conn.transaction():
-            n = s.conn.execute("UPDATE lab.subject_form SET " + ", ".join(sets)
-                               + " WHERE subject_form_id = %s", params + [sfid]).rowcount
-        if n != 1:
-            raise ApiError(404, "That subject form does not exist.")
-        return {"subject_form_id": sfid}
+            names = app.rows(s.conn, "SELECT DISTINCT form_name FROM lab.subject_form "
+                                     "WHERE subject_form_id = ANY(%s::uuid[])",
+                             [[i for i, _ in moves]])
+        if [r["form_name"] for r in names] != [need(body, "form_name")]:
+            raise ApiError(400, "Every subject form must be on the template %s."
+                           % body["form_name"])
+        move_subject_forms(s, moves, version)
+        return {"form_name": body["form_name"], "form_version": version, "moved": len(moves)}
 
     @with_conn
     def r_entry_check(h, s, body, extra):
@@ -1937,6 +2261,16 @@ def make_handler(app):
         # arrive after the subject form has moved to another one. It is then
         # refused rather than stored on a version nobody filled in.
         form_version = opt(body, "form_version", int)
+        # keep_form_version: the person was told so, and chose to have the entry
+        # on the version it was filled in on all the same. The function takes
+        # only a version the subject form has used.
+        keep = body.get("keep_form_version")
+        if keep not in (None, True) or (keep and (form_version is None or old)):
+            raise ApiError(400, "keep_form_version is true, for a new entry that names its "
+                                "form_version, or left out.")
+        # added: a correction's values for fields that later versions of the form
+        # have and the entry's has not; null clears one, one not named stays.
+        added = opt(body, "added", dict)
         attributes = {"client": "caraslabdb-forms"}
         entered_at = opt(body, "entered_at")
         if entered_at:
@@ -1951,15 +2285,16 @@ def make_handler(app):
             # function, with that reason)
             if old and fresh and app.one(s.conn, SQL_ENTRY_TAKES_CHANGE, [old, old, old])["takes"]:
                 entry_changed(s, old, note_id, tags_shown)
-            if form_version is not None and not old and fresh:
+            if form_version is not None and not old and fresh and not keep:
                 # FOR SHARE: a change of the subject form's version waits
                 # until this entry is stored on the version checked here.
                 now = app.one(s.conn, "SELECT form_version FROM lab.subject_form "
                                       "WHERE subject_form_id = %s FOR SHARE", [sfid])
                 if now is not None and now["form_version"] != form_version:
-                    raise ApiError(409, "This entry was made on version %d of the form, and the "
-                                        "subject's form now uses version %d, so it was not "
-                                        "saved. Enter it again on version %d."
+                    raise ApiError(409, "This entry was filled in on version %d of the form, and "
+                                        "the subject's form now uses version %d, so it was not "
+                                        "saved. Continue on version %d, or save it as the version "
+                                        "it was filled in on."
                                    % (form_version, now["form_version"], now["form_version"]),
                                    code="form_version_changed",
                                    form_version=now["form_version"])
@@ -1967,10 +2302,12 @@ def make_handler(app):
                 SELECT lab.fn_record_observation(
                     %s::uuid, %s::uuid, %s::timestamptz, %s, %s::jsonb, %s,
                     p_supersedes => %s::uuid, p_attributes => %s::jsonb,
-                    p_tags => %s::text[]) AS outcome""",
+                    p_tags => %s::text[], p_form_version => %s,
+                    p_added_values => %s::jsonb) AS outcome""",
                 [eid, sfid, occurred_at, need(body, "session_label"),
                  json.dumps(values), opt(body, "note"),
-                 old, json.dumps(attributes), tags])["outcome"]
+                 old, json.dumps(attributes), tags, form_version if keep else None,
+                 json.dumps(added) if added else None])["outcome"]
             if old and outcome == "inserted":
                 entry_changed(s, old, note_id, tags_shown)
             key = app.one(s.conn, SQL_ENTRY_KEY, [eid])
@@ -2339,6 +2676,8 @@ def make_handler(app):
         ("POST", "/api/logout"): r_logout,
         ("GET", "/api/forms"): r_forms,
         ("GET", "/api/form"): r_form,
+        ("GET", "/api/form/changes"): r_form_changes,
+        ("GET", "/api/form/usage"): r_form_usage,
         ("GET", "/api/variables"): r_variables,
         ("GET", "/api/tags"): r_tags,
         ("GET", "/api/tag/check"): r_tag_check,
@@ -2356,6 +2695,7 @@ def make_handler(app):
         ("POST", "/api/form/retire"): r_form_retire,
         ("POST", "/api/subject-form/add"): r_subject_form_add,
         ("POST", "/api/subject-form/update"): r_subject_form_update,
+        ("POST", "/api/subject-form/move"): r_subject_form_move,
         ("POST", "/api/entry/check"): r_entry_check,
         ("POST", "/api/entry/submit"): r_entry_submit,
         ("POST", "/api/entry/note"): r_entry_note,
@@ -2385,7 +2725,7 @@ def db_error(exc):
         except ValueError:
             pass
         return 422, {"error": message, "problems": problems, "code": state}
-    if state in ("CLB01", "CLB03", "CLB10", "CLB11"):
+    if state in ("CLB01", "CLB03", "CLB10", "CLB11", "CLB12"):
         return 409, {"error": message, "hint": hint, "code": state}
     if state == "42501":
         return 403, {"error": "Your login may not do that (%s)." % message, "code": state}
@@ -2446,7 +2786,7 @@ def rebuild_summary(counts, moved, set_aside):
         parts.append("%d in conflict with another subject's file" % counts["conflict"])
     if renamed:
         parts.append("%d moved into %s" % (renamed, csv_export.MOVED_DIR))
-    return "%d subject CSV file%s: %s" % (n, "" if n == 1 else "s", ", ".join(parts))
+    return "%d CSV file%s: %s" % (n, "" if n == 1 else "s", ", ".join(parts))
 
 
 def rebuild_csv(ap, args):
