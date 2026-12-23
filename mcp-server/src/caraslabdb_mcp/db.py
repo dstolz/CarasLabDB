@@ -119,6 +119,8 @@ DEFAULT_ORDER_BY = {
     "lab.storage_root": "root_id",
     "lab.species": "code",
     "lab.probe": "probe_id",
+    "lab.virus": "name",
+    "lab.rig": "name",
     "lab.pipeline": "name",
     "lab.event_type": "code",
     "lab.artifact_role": "code",

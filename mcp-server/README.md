@@ -25,7 +25,7 @@ env-var-driven connection convention already used by `web/live/server.py`.
 Read tools over the schema's tables, views and functions:
 
 - **Reference/lookup**: `get_species`, `get_storage_roots`, `get_probes`,
-  `get_pipelines`, `get_event_types`, `get_artifact_roles`,
+  `get_viruses`, `get_rigs`, `get_pipelines`, `get_event_types`, `get_artifact_roles`,
   `get_acquisition_systems`.
 - **Dimensions**: `get_persons` (includes `db_login`, the database login a
   person connects with), `get_projects`, `get_project_members`,

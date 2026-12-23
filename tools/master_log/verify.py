@@ -150,6 +150,9 @@ def reconcile(snapshot, database, me, reasons=None):
             if (kind, key, "id") not in sheet and name != "id":
                 continue             # said once, by its name
             note = "" if (kind, key, "id") in sheet else "not in the log; the list is not the log's"
+        elif kind in ("virus", "rig"):
+            if key in database.created_by_others(kind, "name", me):
+                note = "added by another login, or set inactive"
         elif kind == "project":
             if name == "id" and (key in own or key in titles):
                 continue

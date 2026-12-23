@@ -37,6 +37,7 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 
 ANIMALS, LITTERS, PAIRS = "Master Animal Log", "Breeding Log", "Breeder Pairs"
 PROTOCOLS, PEOPLE, PROBES, PROJECTS = "Protocols", "Personnel", "Electrodes", "Experiments"
+VIRUSES, RIGS = "Viruses", "Rigs"
 
 # The columns of each tab, in order: (header as the Sheet has it, field, rule).
 # The header row must be exactly this. rule None: derived by the Sheet from
@@ -88,13 +89,16 @@ COLUMNS = {
         ("Expiration date", "expires_on", "date")),
     PEOPLE: (("Lab Member", "id", "text"), ("Position", "role", "text")),
     PROBES: (("Electrode Types", "id", "text"), ("Channel Count", "n_channels", "count")),
+    VIRUSES: (("Virus", "id", "text"),),
+    RIGS: (("Experimental Rig", "id", "text"),),
     PROJECTS: (("Experiment Title", "id", "text"), ("Data Log #", "data log number", "text")),
 }
 TABS = tuple(COLUMNS)
 
 # Record kinds, in the order they are written: each needs only those before it.
-KIND_OF = {PEOPLE: "person", PROBES: "probe", PROTOCOLS: "protocol", PROJECTS: "project",
-           PAIRS: "pair", LITTERS: "litter", ANIMALS: "animal"}
+KIND_OF = {PEOPLE: "person", PROBES: "probe", VIRUSES: "virus", RIGS: "rig",
+           PROTOCOLS: "protocol", PROJECTS: "project", PAIRS: "pair", LITTERS: "litter",
+           ANIMALS: "animal"}
 TAB_OF = {kind: tab for tab, kind in KIND_OF.items()}
 
 # The columns whose cells must be typed values: an id a formula gives is a row
@@ -220,6 +224,7 @@ class Record:
     values: dict                     # field -> text (a day as YYYY-MM-DD) or None
     cells: dict                      # field -> Cell, the filled ones
     problems: list = field(default_factory=list)     # (field or None, sentence)
+    again: list = field(default_factory=list)        # other rows of a list with the same line
 
     def get(self, name):
         return self.values.get(name)
@@ -266,7 +271,7 @@ def _headers(tab, rows, stops):
     return False
 
 
-def _fold(text):
+def fold(text):
     """Case of A-Z folded, as lab.subject's unique index folds an id."""
     return re.sub("[A-Z]", lambda m: m.group().lower(), text)
 
@@ -355,9 +360,9 @@ def _repeated(tab, kind, found, rejected, stops):
     if tab in FROZEN:
         by_fold = collections.defaultdict(list)
         for key, record in found.items():
-            by_fold[_fold(key)].append((key, record.ref("id")))
+            by_fold[fold(key)].append((key, record.ref("id")))
         for key, again in rejected.items():
-            by_fold[_fold(key)].extend((key, r.ref("id")) for r in again)
+            by_fold[fold(key)].extend((key, r.ref("id")) for r in again)
         for same in by_fold.values():
             if len(same) > 1:
                 stops.append("tab %s: the id %s is in more than one row (%s)" % (
@@ -366,6 +371,7 @@ def _repeated(tab, kind, found, rejected, stops):
         return
     for key, again in rejected.items():
         first = found[key]
+        first.again = [r.row for r in again]
         if any(r.values != first.values for r in again):
             first.problems.append((None, "it is listed more than once with different entries "
                                          "(rows %s)" % _some(str(r.row) for r in [first] + again)))
@@ -377,7 +383,7 @@ def _breeders(records, stops):
     for record in records["pair"].values():
         for name in ("dam_subject_id", "sire_subject_id"):
             if record.get(name) is not None:
-                seen[_fold(record.get(name))].append((record.get(name), record.ref(name)))
+                seen[fold(record.get(name))].append((record.get(name), record.ref(name)))
     for same in seen.values():
         if len(same) > 1:
             stops.append("tab %s: the id %s is in more than one cell (%s)" % (

@@ -147,7 +147,7 @@ def test_schema_map_matches_the_catalog(seed):
 
 def test_tool_surface_is_read_only_and_takes_no_identifiers(seed):
     tools = asyncio.run(app.list_tools())
-    assert len(tools) == 40
+    assert len(tools) == 42
     for tool in tools:
         assert tool.name.startswith("get_") or tool.name in ("find_by_tags", "find_by_variable"), \
             tool.name
@@ -165,7 +165,7 @@ def test_every_list_tool_is_bounded_and_puts_the_flags_first(seed, seed5):
         "get_counts": {"question": "events_by_type"},
     }
     tools = [t.name for t in asyncio.run(app.list_tools()) if t.name != "get_event_detail"]
-    assert len(tools) == 39
+    assert len(tools) == 41
     for name in tools:
         args = required.get(name, {})
         res = call(name, limit=10**9, **args)
@@ -174,6 +174,28 @@ def test_every_list_tool_is_bounded_and_puts_the_flags_first(seed, seed5):
         assert call(name, limit=0, **args)["limit"] == db.DEFAULT_LIMIT
         with pytest.raises(Exception, match="limit"):
             call(name, limit=-1, **args)
+
+
+def test_get_viruses_and_rigs(seed):
+    import psycopg
+
+    tag = seed["tag"]
+    with psycopg.connect(dbname=TEST_DB, autocommit=True) as conn:
+        for table in ("virus", "rig"):
+            conn.execute("INSERT INTO lab." + table + " (name, notes) VALUES (%s, 'x'), (%s, NULL)",
+                         [f"B [{tag}] #2", f"a [{tag}] #1"])
+            conn.execute("UPDATE lab." + table + " SET is_active = false WHERE name = %s",
+                         [f"a [{tag}] #1"])
+    for tool in ("get_viruses", "get_rigs"):
+        rows = call(tool, name=f"B [{tag}] #2")["rows"]
+        assert [(r["name"], r["notes"], r["is_active"]) for r in rows] == [(f"B [{tag}] #2", "x", True)]
+        assert call(tool, name=f"b [{tag}] #2")["row_count"] == 0          # as written
+        retired = [r["name"] for r in call(tool, is_active=False, limit=1000)["rows"]]
+        assert f"a [{tag}] #1" in retired and f"B [{tag}] #2" not in retired
+        names = [r["name"] for r in call(tool, limit=1000)["rows"]]
+        assert {f"a [{tag}] #1", f"B [{tag}] #2"} <= set(names)
+        short = call(tool, limit=1)
+        assert short["row_count"] == 1 and short["truncated"] is True
 
 
 def test_get_persons_email_is_case_insensitive(seed):
@@ -1519,7 +1541,7 @@ def test_over_stdio_a_lab_ro_login_gets_exact_text_and_read_only_tools(seed_exac
 
     tools, result = _over_stdio(["--require-read-only-role", "--conninfo", f"dbname={TEST_DB}"],
                                 steps)
-    assert len(tools) == 40
+    assert len(tools) == 42
     assert all(t.annotations and t.annotations.readOnlyHint is True
                and t.annotations.destructiveHint is False for t in tools)
     assert not result.isError

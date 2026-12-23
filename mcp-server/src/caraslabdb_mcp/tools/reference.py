@@ -6,6 +6,8 @@ a caller should never have to know which tables are "small" to know whether
 it saw all the rows.
 """
 
+from typing import Optional
+
 from .. import db
 from . import READ_ONLY, OptText
 
@@ -41,6 +43,45 @@ def register(app):
         `truncated` true means more rows matched than were returned.
         """
         return db.select_from("lab.probe", {"probe_id": probe_id}, limit=limit)
+
+    @app.tool(annotations=READ_ONLY)
+    def get_viruses(
+        name: OptText = None,
+        is_active: Optional[bool] = None,
+        limit: int = db.DEFAULT_LIMIT,
+    ) -> dict:
+        """List the viruses the lab uses (lab.virus), ordered by name.
+
+        Each row: virus_id, name (as written), notes, is_active (false: retired,
+        no longer used), created_at, created_by, created_login. Only a list of
+        names: no other table refers to it.
+
+        name is matched exactly, case included. A filter left out (or null)
+        is not applied -- it never means "IS NULL". Returns {"row_count",
+        "limit", "truncated", "rows"}; `truncated` true means more rows matched
+        than were returned (raise `limit`, max 1000).
+        """
+        return db.select_from("lab.virus", {"name": name, "is_active": is_active}, limit=limit)
+
+    @app.tool(annotations=READ_ONLY)
+    def get_rigs(
+        name: OptText = None,
+        is_active: Optional[bool] = None,
+        limit: int = db.DEFAULT_LIMIT,
+    ) -> dict:
+        """List the lab's experimental rigs (lab.rig), ordered by name.
+
+        Each row: rig_id, name (as written), notes, is_active (false: retired),
+        created_at, created_by, created_login. Only a list of names: the `rig`
+        of a session or another record is free text that no row here need
+        match.
+
+        name is matched exactly, case included. A filter left out (or null)
+        is not applied -- it never means "IS NULL". Returns {"row_count",
+        "limit", "truncated", "rows"}; `truncated` true means more rows matched
+        than were returned (raise `limit`, max 1000).
+        """
+        return db.select_from("lab.rig", {"name": name, "is_active": is_active}, limit=limit)
 
     @app.tool(annotations=READ_ONLY)
     def get_pipelines(

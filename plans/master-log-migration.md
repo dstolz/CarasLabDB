@@ -25,7 +25,8 @@
 > - Left out, since each would say more than the sheet does: `tissue_collected`
 >   from the slide box, project members from the lab member, an electrode's maker
 >   and model, viruses and rigs as tags, the sheet as a project document. They are
->   open decisions (§9 of the guide).
+>   open decisions (§9 of the guide). Viruses and rigs are since imported as two
+>   lists of names (`lab.virus`, `lab.rig`).
 >
 > The rest is the plan as it was written; the profile is of 2026-11-15.
 
