@@ -31,6 +31,21 @@
 -- owner's to edit, or a member's the owner grants it to:
 --     GRANT INSERT, UPDATE ON lab.scan_directory TO jdoe;
 --
+-- A third group role marks one login and carries no privilege of its own:
+--
+--   lab_log_sync  The login that mirrors the lab's master log into the
+--           database while the lab still keeps it (tools/sync_master_log.py,
+--           design_docs/master-log-sync.md). In lab_rw; what lab_rw may write
+--           is all the tool needs. The tool changes only values its own login
+--           wrote, told by the logins the database stamps, so it refuses to
+--           run as anyone outside this role: a member who ran it would make
+--           the log's values their own, and the scheduled sync would then
+--           take them for a person's and never change them. One login:
+--               CREATE ROLE lab_master_log LOGIN PASSWORD '...' IN ROLE lab_log_sync;
+--           with a lab.person row whose db_login names it (created_by is the
+--           only stamp of a litter, a pair, a protocol or a project). Never
+--           put a person's login in it.
+--
 -- Each is created here as a group role (NOLOGIN) if it does not exist yet. A
 -- deployment that already made lab_rw or lab_ro a login keeps that; this
 -- script only sets privileges. Creating a missing role needs CREATEROLE.
@@ -45,6 +60,13 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'lab_ro') THEN
         CREATE ROLE lab_ro NOLOGIN;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'lab_log_sync') THEN
+        CREATE ROLE lab_log_sync NOLOGIN;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_auth_members m
+                   WHERE m.roleid = 'lab_rw'::regrole AND m.member = 'lab_log_sync'::regrole) THEN
+        GRANT lab_rw TO lab_log_sync;
     END IF;
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO lab_rw, lab_ro', current_database());
 END;

@@ -68,6 +68,8 @@ $$;
 --             rename cascade with a plain UPDATE under its own search path.
 -- rt_scanner  the login the scheduled search for new files runs as: a member
 --             that may also append to the scan logs.
+-- rt_log_sync the login that mirrors the master log: in lab_log_sync, which is
+--             in lab_rw and holds nothing of its own.
 -- rt_lister   a member the owner lets manage the list of directories to
 --             search.
 CREATE ROLE rt_member  LOGIN IN ROLE lab_rw;
@@ -77,6 +79,7 @@ CREATE ROLE rt_renamer LOGIN IN ROLE lab_rw;
 CREATE ROLE rt_keyholder LOGIN IN ROLE lab_rw;
 CREATE ROLE rt_scanner LOGIN IN ROLE lab_rw;
 CREATE ROLE rt_lister  LOGIN IN ROLE lab_rw;
+CREATE ROLE rt_log_sync LOGIN IN ROLE lab_log_sync;
 GRANT INSERT ON lab.scan_run, lab.scan_run_result, lab.scan_file TO rt_scanner;
 GRANT INSERT, UPDATE ON lab.scan_directory TO rt_lister;
 GRANT UPDATE ON lab.subject TO rt_legacy, rt_keyholder;
@@ -1136,6 +1139,88 @@ SELECT pg_temp.expect_error(
 SELECT pg_temp.expect_error(
     format($q$SELECT lab.fn_withdraw_protocol_assignment(%s, 'x')$q$, :rt_fixture_pa),
     'permission denied');
+RESET SESSION AUTHORIZATION;
+
+-- ---------------------------------------------------------------------------
+-- The master log sync (lab_log_sync)
+-- ---------------------------------------------------------------------------
+-- The role marks the login and carries nothing: no privilege on anything in
+-- schema lab names it, its only membership is lab_rw, and lab_rw is not in it
+-- (a member is not taken for the sync).
+SELECT pg_temp.assert(
+    NOT (SELECT rolcanlogin OR rolsuper OR rolcreaterole FROM pg_roles
+         WHERE rolname = 'lab_log_sync')
+    AND (SELECT array_agg(roleid::regrole::text) FROM pg_auth_members
+         WHERE member = 'lab_log_sync'::regrole) = ARRAY['lab_rw']
+    AND NOT pg_has_role('rt_member', 'lab_log_sync', 'MEMBER')
+    AND NOT pg_has_role('rt_reader', 'lab_log_sync', 'MEMBER')
+    AND NOT EXISTS (
+        SELECT 1 FROM pg_class c, aclexplode(c.relacl) a
+        WHERE c.relnamespace = 'lab'::regnamespace AND a.grantee = 'lab_log_sync'::regrole)
+    AND NOT EXISTS (
+        SELECT 1 FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a
+        WHERE c.relnamespace = 'lab'::regnamespace AND a.grantee = 'lab_log_sync'::regrole),
+    'lab_log_sync is a group role in lab_rw without a privilege of its own');
+
+-- It writes what the tool writes, stamped with its login, ...
+UPDATE lab.person SET db_login = 'rt_log_sync'
+WHERE person_id = '00000000-0000-0000-0000-0000000000a2';
+SET SESSION AUTHORIZATION rt_log_sync;
+INSERT INTO lab.person (full_name, role) VALUES ('Log Person', 'student');
+INSERT INTO lab.probe (description, n_channels) VALUES ('Log probe', 32);
+INSERT INTO lab.protocol (code, title, created_by) VALUES ('RT-LOG', 'Log', lab.fn_current_person());
+INSERT INTO lab.project (name, created_by) VALUES ('Log project', lab.fn_current_person());
+INSERT INTO lab.subject (subject_id, project_id, sex)
+SELECT v.id, p.project_id, v.sex
+FROM lab.project p, (VALUES ('LOG-DAM', 'F'), ('LOG-SIRE', 'M'), ('LOG-1', 'F')) v(id, sex)
+WHERE p.name = 'Log project';
+INSERT INTO lab.breeder_pair (pair_code, dam_subject_id, sire_subject_id, created_by)
+VALUES ('RT-LOG', 'LOG-DAM', 'LOG-SIRE', lab.fn_current_person());
+INSERT INTO lab.litter (litter_id, pair_code, litter_number, born_on, created_by)
+VALUES ('RT-LITTER', 'RT-LOG', 1, '2026-03-02', lab.fn_current_person());
+INSERT INTO lab.event (event_id, event_type, subject_id, occurred_at) VALUES
+    ('00000000-0000-0000-0000-000000105c01', 'birth', 'LOG-1', '2026-03-02 12:00-05'),
+    ('00000000-0000-0000-0000-000000105c02', 'endpoint', 'LOG-1', '2026-06-02 12:00-04');
+INSERT INTO lab.birth_event (event_id, dam_subject_id, sire_subject_id, litter_id)
+VALUES ('00000000-0000-0000-0000-000000105c01', 'LOG-DAM', 'LOG-SIRE', 'RT-LITTER');
+INSERT INTO lab.endpoint_event (event_id) VALUES ('00000000-0000-0000-0000-000000105c02');
+SELECT lab.fn_supersede_event('00000000-0000-0000-0000-000000105c02', '{}', '{"method": "x"}') \g /dev/null
+SELECT lab.fn_define_variable('log marking', 'text', NULL, 'Marking', 'as written', ARRAY['subject']) \g /dev/null
+SELECT lab.fn_set_variable('subject', 'LOG-1', 'log marking', p_text => 'Left') \g /dev/null
+SELECT lab.fn_assign_protocol('LOG-1', 'RT-LOG') \g /dev/null
+UPDATE lab.subject SET notes = 'as written' WHERE subject_id = 'LOG-1';
+UPDATE lab.litter SET n_pups = 4 WHERE litter_id = 'RT-LITTER';
+UPDATE lab.breeder_pair SET notes = 'as written' WHERE pair_code = 'RT-LOG';
+UPDATE lab.protocol SET title = 'as written' WHERE code = 'RT-LOG';
+SELECT pg_temp.assert(
+    (SELECT created_login FROM lab.subject WHERE subject_id = 'LOG-1') = 'rt_log_sync'
+    AND (SELECT count(*) FROM lab.event WHERE subject_id = 'LOG-1'
+         AND recorded_login = 'rt_log_sync') = 3
+    AND (SELECT set_login FROM lab.variable_current WHERE subject_id = 'LOG-1') = 'rt_log_sync'
+    AND (SELECT assigned_login FROM lab.protocol_assignment WHERE subject_id = 'LOG-1')
+        = 'rt_log_sync'
+    AND (SELECT count(*) FROM lab.row_history WHERE changed_by = 'rt_log_sync') = 4
+    AND (SELECT p.db_login FROM lab.litter l JOIN lab.person p ON p.person_id = l.created_by
+         WHERE l.litter_id = 'RT-LITTER') = 'rt_log_sync',
+    'the sync writes the colony as a member does, and each value tells its login');
+-- ... and cannot do more than a member: map a login to a person, edit a
+-- person or a probe, rename an animal, delete, or write the logs only the
+-- database or the NAS search writes.
+SELECT pg_temp.expect_error($q$INSERT INTO lab.person (full_name, db_login) VALUES ('X', 'x')$q$,
+    'permission denied');
+SELECT pg_temp.expect_error($q$UPDATE lab.person SET role = 'x'$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$UPDATE lab.probe SET n_channels = 1$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$UPDATE lab.subject SET subject_id = 'LOG-2' WHERE subject_id = 'LOG-1'$q$,
+    'permission denied');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_rename_subject('LOG-1', 'LOG-2')$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.subject WHERE subject_id = 'LOG-1'$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.litter$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.species (code, common_name) SELECT 'x', 'x'
+                               WHERE false; UPDATE lab.species SET common_name = 'x'$q$,
+    'permission denied');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.row_history (table_name, operation, row_key, old_row)
+                               VALUES ('subject', 'DELETE', '{}', '{}')$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.scan_file (status) VALUES ('held')$q$, 'permission denied');
 RESET SESSION AUTHORIZATION;
 
 ROLLBACK;
