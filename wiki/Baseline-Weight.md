@@ -28,6 +28,10 @@ from a form's body-weight field. While you type a weight, the card already
 shows it as *Weight being entered (not saved)*. The comparison is exact: 80%
 exactly is red, 85% exactly is not coloured.
 
+If the newest entry was made on a version of a form that no longer has a
+body-weight field, the card says so: the weight it shows is an older one, and a
+weight on that entry is not compared.
+
 *not compared:* gives the reason: no baseline is set, or one of the two is not in
 grams. A baseline without units is taken as grams, and the card says so.
 

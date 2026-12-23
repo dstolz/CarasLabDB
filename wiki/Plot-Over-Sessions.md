@@ -6,10 +6,15 @@ field over the animal's sessions. It reads the database, so it needs the server.
 ## Read the plot
 
 - Choose the **Field**. Numbers are drawn as a line, choices and yes/no as dots.
-  Texts, dates and times cannot be plotted.
+  Texts, dates and times cannot be plotted, except a text that was a choice in an
+  earlier version. Two fields with the same label show their variable's name.
+- When a code of a choice has had two labels, its line shows both with their
+  versions, and pointing at a dot says what it meant for that entry.
 - The horizontal axis is the session number: the first, second, third entry on
   this form by session time, whatever the order they were typed in.
-- A session without a value is a gap. The line is not drawn across it.
+- A session without a value is a gap. The line is not drawn across it. Pointing
+  at it says when the entry's version did not have the field, and pointing at a
+  value when it was filled in later.
 - Corrected entries show their current value; withdrawn ones are left out.
 - Point at the plot to read a session, or use `←` `→` `Home` `End` when the plot
   has the focus. **Values** under it lists every number drawn.

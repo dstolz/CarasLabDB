@@ -16,7 +16,10 @@ administrator.
 | *which a spreadsheet opening the CSV would run as a formula* | The text starts with `=`, `@`, `+` or `-` | Start it with a letter |
 | *happens twice on* | The clocks went back that night | Choose the first or the second |
 | *does not happen on* | The clocks went forward and skipped that time | Correct the time |
-| *This entry was made on version … of the form* | The animal's form moved to a newer version meanwhile | Enter it again on the current version |
+| *This entry was filled in on version … of the form* | The animal's form moved to another version meanwhile | [Choose which version to save it on](Unsent-Entries#an-entry-made-on-another-version) |
+| *Someone changed the version of* | Another person moved the animal's form | Look at the version shown now, and move it again if it is still wanted |
+| *The template was changed meanwhile* | Somebody published a version after you opened the template | [Publish a version](Form-Templates#publish-a-version) |
+| *has no body-weight field* | The newest entry is on a version whose weight is not compared, so the card shows an older weight | Look at that entry, and mark the field in a new version |
 | *Someone changed the tags of this entry meanwhile* | Another person changed the entry | [Choose which to keep](Correcting-and-Withdrawing#when-somebody-changed-it-too) |
 | *The note was changed meanwhile* | The same, for the note | [Choose which to keep](Correcting-and-Withdrawing#when-somebody-changed-it-too) |
 | *CSV file is waiting to be rewritten* | The file is open in Excel, or the folder cannot be reached | Close the file. Your entry is saved |

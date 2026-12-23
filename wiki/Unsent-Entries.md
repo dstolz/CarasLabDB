@@ -52,6 +52,24 @@ A refused entry is never sent again by itself, and never deleted by the page.
   changed the same entry. See
   [When somebody changed it too](Correcting-and-Withdrawing#when-somebody-changed-it-too).
 
+## An entry made on another version
+
+Somebody moved the animal's form to another version of the template after you
+opened it. Your entry is not stored, and you choose. The same two buttons are on
+the form, if it is still open, and in the row on the **Unsent** tab:
+
+- **Continue on version 2…** opens the form of the version in use, filled in with
+  what it still has. What has no place there is listed; **Add them to the note**
+  keeps it. Check the form, fill in what is new, and save. The refused entry
+  leaves the list only then.
+- **Save as version 1** stores the entry as you filled it in, on the version you
+  filled it in on.
+
+Choose the first when the new form asks for something you know, the second when
+the session was recorded by the old form. Both need the server; while it cannot
+be reached, the entry waits. An imported entry has the same choice under
+**Check and send…**.
+
 ## Discard an unsent item
 
 **Discard** removes an item that has not reached the database. Download a copy

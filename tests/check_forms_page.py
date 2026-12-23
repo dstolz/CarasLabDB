@@ -3277,7 +3277,7 @@ class Run:
             check("fv ben" in [i.input_value() for i in b.get_by_placeholder("variable name, e.g. probe depth").all()], "the draft is gone")
             p.keyboard.press("Control+s")
             dlg.get_by_role("button", name="Go on from version 2").click()
-            expect(p.locator("#builder-problems h3")).to_have_text("Changes from v2")
+            expect(p.locator("#builder-problems h3")).to_contain_text("Changes from v2")
             expect(p.locator("#builder-changes")).to_contain_text("Field removed: Ann's field")
             b.get_by_role("button", name="+ Field").click()
             f = b.locator(".builder-field").last

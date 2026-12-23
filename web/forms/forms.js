@@ -930,10 +930,12 @@
     "forms.unsent.states": "Unsent-Entries#what-the-states-mean",
     "forms.unsent.offline": "Unsent-Entries#when-the-server-cannot-be-reached",
     "forms.unsent.refused": "Unsent-Entries#refused-entries",
+    "forms.unsent.version": "Unsent-Entries#an-entry-made-on-another-version",
     "forms.unsent.discard": "Unsent-Entries#discard-an-unsent-item",
     "forms.unsent.import": "Unsent-Entries#import-a-downloaded-file",
     "forms.entries": "Correcting-and-Withdrawing",
     "forms.correct": "Correcting-and-Withdrawing#correct-an-entry",
+    "forms.correct.later": "Correcting-and-Withdrawing#fields-added-since",
     "forms.note": "Correcting-and-Withdrawing#change-the-note-or-the-tags",
     "forms.withdraw": "Correcting-and-Withdrawing#withdraw-an-entry",
     "forms.conflict": "Correcting-and-Withdrawing#when-somebody-changed-it-too",
@@ -953,9 +955,12 @@
     "forms.templates.build": "Form-Templates#build-a-template",
     "forms.templates.publish": "Form-Templates#publish-a-version",
     "forms.templates.versions": "Form-Templates#versions-and-subjects",
+    "forms.templates.changing": "Form-Templates#change-a-form-during-a-project",
+    "forms.templates.moved": "Form-Templates#who-is-on-which-version",
     "forms.templates.tags": "Form-Templates#tags-for-entries",
     "forms.templates.retire": "Form-Templates#retire-a-template",
     "forms.csv": "CSV-Files",
+    "forms.csv.codebook": "CSV-Files#the-codebook",
     "forms.messages": "Messages-and-What-to-Do#on-the-forms-page",
     "forms.shortcuts": "Keyboard-Shortcuts#forms-page-shortcuts",
     "transition.members": "Master-Log-for-Members",
@@ -981,7 +986,7 @@
   // The topic of what is on the screen.
   function viewTopic() {
     if (!S.session) return "forms.sign-in";
-    if (S.view === "templates") return S.builder ? "forms.templates.build" : "forms.templates";
+    if (S.view === "templates") return S.builder ? "forms.templates.build" : S.versions ? "forms.templates.moved" : "forms.templates";
     return S.view === "outbox" ? "forms.unsent" : S.view === "colony" ? "forms.colony" : "forms.enter";
   }
   // The header's link follows the view; every link follows the base.
@@ -1282,7 +1287,7 @@
       if (sel) sel.addEventListener("change", show);
       show();
       setTimeout(() => (sel || ok).focus(), 0);
-    });
+    }, "forms.templates.versions");
     if (go !== true) return;
     const version = wanted(), id = String(f.subject_form_id);
     const shown = S.sfId === id, left = shown ? await leaveForm() : null;
@@ -2055,7 +2060,7 @@
       const filled = laterFields.some((r) => ed.entry.field_values[r.variable] != null);
       card.appendChild(el("details", { class: "form-section", id: "later-fields", open: filled },
         el("summary", null, el("h3", { text: `Fields added since version ${bundle.version} (${laterFields.length})` })),
-        el("p", { class: "help", text: `This entry was made on version ${bundle.version}, which did not ask for these. Fill in what you know of this session, or leave them empty. The entry stays on version ${bundle.version}, and a value filled in here is marked as added later.` }), grid));
+        el("p", { class: "help", text: `This entry was made on version ${bundle.version}, which did not ask for these. Fill in what you know of this session, or leave them empty. The entry stays on version ${bundle.version}, and a value filled in here is marked as added later. ` }, helpLink("forms.correct.later")), grid));
       for (const r of laterFields) addField(r.field, grid, r.form_version);
     }
     // The refused entry's values: each whose variable is still a field here, and
@@ -2127,7 +2132,7 @@
             choice.hidden = true;
             save();
           } })),
-        el("div", { class: "small", text: `Continue: the form of version ${now}, filled in with what it still has. Save as version ${mine}: the entry is stored as you filled it in, on version ${mine}.` })));
+        el("div", { class: "small", text: `Continue: the form of version ${now}, filled in with what it still has. Save as version ${mine}: the entry is stored as you filled it in, on version ${mine}. ` }, helpLink("forms.unsent.version"))));
       choice.hidden = false;
       choice.scrollIntoView({ block: "center" });
       try { const rows = await changesBetween(sf.form_name, mine, now); list.appendChild(el("div", { text: `Version ${now} differs from version ${mine}:` })); list.appendChild(changesList(rows, "In nothing.")); } catch (e) { /* the choice stands without it */ }
@@ -3460,7 +3465,7 @@
     const off = S.online === false;
     return el("div", { class: "version-choices" }, el("div", { class: "row gap" },
       el("button", { type: "button", class: "primary", disabled: off, text: `Continue on version ${now}…`, title: "Open the form of the version in use, filled in with what it still has", onclick: () => continueEntry(it) }),
-      el("button", { type: "button", disabled: off, text: `Save as version ${was}`, title: "Store the entry as it was filled in, on the version it was filled in on", onclick: () => saveAsFilledIn(it) })),
+      el("button", { type: "button", disabled: off, text: `Save as version ${was}`, title: "Store the entry as it was filled in, on the version it was filled in on", onclick: () => saveAsFilledIn(it) }), helpLink("forms.unsent.version")),
       off ? el("div", { class: "muted", text: "Both need the server: choose when it answers again." }) : null);
   }
   // Store the refused entry IT on the version it was filled in on: chosen on
@@ -3932,7 +3937,7 @@
     if (!problems.length) box.appendChild(el("p", { class: "ok", text: "No problems: the template can be published." }));
     else box.appendChild(el("ul", { class: "problems" }, problems.map((p) => el("li", { text: p }))));
     if (!b.isNew && changes) {
-      box.appendChild(el("h3", { text: `Changes from v${b.version}` }));
+      box.appendChild(el("h3", null, `Changes from v${b.version} `, helpLink("forms.templates.changing", null, "Help: changing a form")));
       box.appendChild(el("div", { id: "builder-changes" }, changesList(changes.concat(labelChanges(b)), "None: publishing stores no new version.")));
     }
     const pub = $("btn-publish");
@@ -4229,7 +4234,7 @@
           const back = el("button", { type: "button", class: "primary", text: "Go back to the template", onclick: () => done(false) });
           d.appendChild(el("div", { class: "actions" }, back, el("button", { type: "button", text: "Publish it as it is", onclick: () => done(true) })));
           setTimeout(() => back.focus(), 0);
-        });
+        }, "forms.templates.changing");
         if (go !== true || S.builder !== b) return;
       }
       const text = builderText(b), note = b.note.trim();
@@ -4249,7 +4254,7 @@
         clear($("builder")).hidden = true;
         // the subjects stay on their versions: who is on which, and the move, are shown at once
         if (out.is_new && out.on_older_versions) openVersions(out.name, out.version);
-        else { $("template-list").hidden = false; loadTemplates(); }
+        else { $("template-list").hidden = false; loadTemplates(); paintHelp(); }
       }
       if (S.subject) reloadSubject();
     } catch (e) {
@@ -4283,7 +4288,7 @@
         el("button", { type: "button", text: "Decide later", onclick: () => done(null) })));
       d.appendChild(el("p", { class: "small muted", text: newer ? `Going on keeps your draft and compares it with version ${now.version}: what it would undo of these changes is then listed under Checks. Put back by hand what should stay, then publish.` : "Going on keeps your draft; publishing it then replaces what was changed." }));
       setTimeout(() => go.focus(), 0);
-    });
+    }, "forms.templates.publish");
     if (S.builder !== b) return;
     if (choice === "open") { openBuilder(b.name); return; }
     if (choice === "on") {
@@ -4306,6 +4311,7 @@
     S.versions = { name, just: just || null, data: null, ticked: new Set(), to: null, problem: null };
     $("template-list").hidden = true;
     clear($("form-versions")).hidden = false;
+    paintHelp();
     await loadVersions();
   }
   function closeVersions() {
@@ -4313,6 +4319,7 @@
     clear($("form-versions")).hidden = true;
     $("template-list").hidden = false;
     loadTemplates();
+    paintHelp();
   }
   async function loadVersions() {
     const v = S.versions, box = $("form-versions");
@@ -4334,6 +4341,7 @@
     const v = S.versions, box = clear($("form-versions")), { form, versions, subject_forms: rows } = v.data;
     const latest = versions.length ? versions[versions.length - 1].version : 0;
     const top = el("div", { class: "card" });
+    top.appendChild(helpLink("forms.templates.versions", "card-help"));
     top.appendChild(el("div", { class: "row between gap" }, el("h2", { text: `Versions of ${form.label}` }), el("button", { type: "button", onclick: closeVersions, text: "Back to the templates" })));
     top.appendChild(el("div", { class: "table-wrap" }, el("table", { id: "versions-table" },
       el("thead", null, el("tr", null, ["Version", "Published", "By", "Version note", "Subjects on it", "Entries", ""].map((t) => el("th", { text: t })))),
@@ -4342,9 +4350,11 @@
         el("td", { class: "note-cell", text: r.note || "" }), el("td", { text: String(r.n_in_use) }), el("td", { text: String(r.n_entries) }),
         el("td", null, el("div", { class: "row gap row-actions" }, el("button", { type: "button", onclick: () => showVersion(r.version), text: "Show" }),
           r.version > 1 ? el("button", { type: "button", onclick: () => showChanges(r.version - 1, r.version), text: "What changed" }) : null))))))));
+    top.appendChild(el("p", { class: "small muted" }, "What each version's fields and codes meant is also in the codebook beside the CSV files. ", helpLink("forms.csv.codebook", null, "Help: the codebook")));
     box.appendChild(top);
 
     const card = el("div", { class: "card" });
+    card.appendChild(helpLink("forms.templates.moved", "card-help"));
     card.appendChild(el("h2", { text: "Versions in use" }));
     const older = rows.filter((r) => !r.retired_at && r.form_version < latest);
     if (v.just) card.appendChild(el("div", { class: "alert" + (older.length ? "" : " ok"), text: older.length ? `Version ${v.just} is published. ${older.length === 1 ? "1 subject form still uses" : older.length + " subject forms still use"} an older version, and new entries on ${older.length === 1 ? "it are" : "them are"} made on that one until you move ${older.length === 1 ? "it" : "them"}.` : `Version ${v.just} is published, and every subject form in use is on it.` }));
@@ -4409,7 +4419,7 @@
       const ok = el("button", { type: "button", class: "primary", text: "Move", onclick: () => done(true) });
       d.appendChild(el("div", { class: "actions" }, ok, el("button", { type: "button", text: "Cancel", onclick: () => done(false) })));
       setTimeout(() => ok.focus(), 0);
-    });
+    }, "forms.templates.moved");
     if (yes !== true || S.versions !== v) return;
     v.problem = null;
     try {
@@ -4429,12 +4439,12 @@
     const box = el("div", { class: "preview version-preview" });
     previewInto(box, bundle.definition, bundle.form.label, bundle.variables);
     for (const x of box.querySelectorAll("input, select, textarea, button")) x.disabled = true;
-    await infoDialog(`${bundle.form.label}, version ${n}`, box);
+    await infoDialog(`${bundle.form.label}, version ${n}`, box, "forms.templates.versions");
   }
   async function showChanges(from, to) {
     let rows;
     try { rows = await changesBetween(S.versions.name, from, to); } catch (e) { toast(e instanceof NetError ? "The server cannot be reached." : e.message, "error"); return; }
-    await infoDialog(`What version ${to} changed of version ${from}`, changesList(rows, "Nothing."));
+    await infoDialog(`What version ${to} changed of version ${from}`, changesList(rows, "Nothing."), "forms.templates.versions");
   }
 
   // ----------------------------------------------------------------- colony
