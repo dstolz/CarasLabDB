@@ -1323,7 +1323,8 @@ runs the forms server end to end against its own database
 logins), runs the MCP server's pytest suite (a skipped test fails the
 step). The `forms-page` job drives the forms page in
 a headless browser (`tests/check_forms_page.py`, Playwright's Chromium)
-against a PostgreSQL 16 service. The `windows` job runs the NAS importer,
+against a PostgreSQL 16 service, and the dashboards' help links
+(`tests/check_dashboard_page.py`). The `windows` job runs the NAS importer,
 master log sync, verifier, integrity report, backup and restore, drift, forms server and forms page checks on
 Windows with the runner image's PostgreSQL (not the point-in-time recovery
 drill, nor the schema and role assertions). The clients' and the app's CI are
@@ -1424,6 +1425,10 @@ code:
   change>` is the negative control: the new check must fail with it.
   Layout, and what only MATLAB shows, stay with the manual checklist,
   `design_docs/testing-locally.md` §4.1.
+- **Dashboards' help links, in a browser**: `python
+  tests/check_dashboard_page.py [--channel msedge] [--page F] [--live F]` (no
+  database; needs Playwright; `--page` / `--live` serve an earlier file as the
+  negative control; prints `check_dashboard_page: OK`).
 - **MCP server**: `cd mcp-server && pip install -e .[test] && python -m pytest
   tests` (set `CARASLABDB_TEST_DB` to a scratch database to include the
   integration tests)

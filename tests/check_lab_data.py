@@ -422,6 +422,17 @@ def check_shape(data, source):
         bad("colonyEntry is %r" % (data["colonyEntry"],))
 
     check_status(data["status"], bad)
+    if data["help_url"] != server.DEFAULT_HELP_URL:
+        bad("help_url is %r, not the default" % data["help_url"])
+    # --help-url: an https address, a relative path or nothing
+    for url in ("", "https://help.example/wiki", "help", "/docs/wiki", "../wiki"):
+        if server.help_url_problem(url) is not None:
+            bad("--help-url %r was refused" % url)
+    for url in ("http://help.example/wiki", "javascript:alert(1)", "file:///C:/wiki", "//help.example/wiki",
+                "https://", "https:wiki", "https:///wiki", "https://help.example/w?x=1",
+                "https://help.example/w#a", " help", "a b", 'https://help.example/"'):
+        if server.help_url_problem(url) is None:
+            bad("--help-url %r was accepted" % url)
     links = data["links"]
     if not isinstance(links, list):
         bad("links is not an array")

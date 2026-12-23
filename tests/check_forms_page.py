@@ -147,6 +147,7 @@ class Server:
         self.port, self.csv_root, self.log_path = port, csv_root, log_path
         self.proc = None
         self.log = None
+        self.extra = []                        # more options of server.py
 
     def start(self):
         if port_open(self.port):
@@ -157,7 +158,7 @@ class Server:
         self.log.flush()
         self.proc = subprocess.Popen(
             [sys.executable, os.path.join(REPO, "web", "forms", "server.py"), "--port", str(self.port),
-             "--csv-root", self.csv_root, "--insecure-cookie"],
+             "--csv-root", self.csv_root, "--insecure-cookie"] + self.extra,
             env=env, stdout=self.log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             creationflags=NOWIN)
         end = time.monotonic() + 30
@@ -1229,7 +1230,7 @@ class Run:
             self.sign_in(p, self.A)
             sid = self.open_subject(p, "W")
             expect(p.locator("#subject-card .baseline-line")).to_contain_text("70 g")
-            p.locator("#subject-card").get_by_role("button", name="Change…").click()
+            p.locator("#subject-card .baseline-line button").click()
             dlg = p.locator("#dialog")
             value = dlg.locator("input").first
             msg = dlg.locator(".error.small")
@@ -1606,6 +1607,115 @@ class Run:
             check(any("second note" in r for r in rows[1:]), "the CSV does not have the new note: %r" % rows)
         finally:
             self.close(ctx)
+
+    # ---------------------------------------------------------- help links
+    def c_help_links(self):
+        """Every view and dialog links the wiki's page about it, signed out too;
+        F1 opens it without leaving the page; --help-url moves them or hides
+        them all."""
+        wiki = "https://github.com/dstolz/CarasLabDB/wiki/"
+        with open(os.path.join(REPO, "wiki", "help-topics.json"), encoding="utf-8") as fh:
+            topics = json.load(fh)["topics"]
+
+        def url(topic, base=wiki):
+            t = topics[topic]
+            return base + t["page"] + ("#" + t["anchor"] if t["anchor"] else "")
+
+        def browser():
+            ctx = self.context()
+            for site in ("https://github.com/**", "https://help.example/**"):
+                ctx.route(site, lambda r: r.fulfill(status=200, body="help", content_type="text/plain"))
+            return ctx
+
+        def f1(p, ctx, want):
+            here = p.url
+            with ctx.expect_page(timeout=5000) as new:
+                p.keyboard.press("F1")
+            got = new.value
+            got.wait_for_load_state()
+            check(got.url == want, "F1 opened %s, not %s" % (got.url, want))
+            got.close()
+            check(p.url == here, "F1 navigated the page away to %s" % p.url)
+
+        ctx = browser()
+        try:
+            p = self.page(ctx, "help")
+            p.goto(BASE)
+            p.locator("#login-form").wait_for(state="visible")
+            top, dlg = p.locator("#help-top"), p.locator("#dialog")
+            link = dlg.locator("a.dialog-help")
+            expect(top).to_be_visible()
+            expect(top).to_have_attribute("href", url("forms.sign-in"))
+            expect(top).to_have_attribute("target", "_blank")
+            expect(top).to_have_attribute("rel", "noopener noreferrer")
+            f1(p, ctx, url("forms.sign-in"))
+            p.fill("#login-name", self.A)
+            p.fill("#login-pass", "not the password")
+            p.click("#login-form button[type=submit]")
+            expect(p.locator("#login-help-link")).to_have_attribute("href", url("forms.messages"))
+            self.sign_in(p, self.A, goto=False)
+            for key, topic in (("Alt+2", "forms.templates"), ("Alt+3", "forms.unsent"),
+                               ("Alt+4", "forms.colony"), ("Alt+1", "forms.enter")):
+                p.keyboard.press(key)
+                expect(top).to_have_attribute("href", url(topic))
+                f1(p, ctx, url(topic))
+            p.keyboard.press("Alt+2")
+            p.get_by_role("button", name="New template").click()
+            expect(top).to_have_attribute("href", url("forms.templates.build"))
+            p.locator("#builder").get_by_role("button", name="Close").click()
+            expect(top).to_have_attribute("href", url("forms.templates"))
+            p.keyboard.press("Alt+4")
+            p.locator("#colony-body").get_by_role("button", name="Add pair…").click()
+            expect(link).to_have_attribute("href", url("forms.colony.pairs"))
+            f1(p, ctx, url("forms.colony.pairs"))
+            p.keyboard.press("Control+Shift+Slash")          # over it: the list's own
+            expect(p.locator("dialog[open]")).to_have_count(2)
+            f1(p, ctx, url("forms.shortcuts"))
+            p.keyboard.press("Escape")
+            p.keyboard.press("Escape")
+            expect(dlg).not_to_be_visible()
+            p.keyboard.press("Alt+1")
+            self.open_subject(p, "K")
+            p.locator("#subject-card .baseline-line button").click()
+            expect(link).to_have_attribute("href", url("forms.baseline"))
+            # the dialog's own first field keeps the focus, not the help link
+            expect(dlg.locator("input").first).to_be_focused()
+            p.keyboard.press("Escape")
+            p.locator("#btn-logout").click()
+            p.locator("#login-form").wait_for(state="visible")
+            expect(top).to_have_attribute("href", url("forms.sign-in"))
+        finally:
+            self.close(ctx)
+
+        try:
+            for option, base in (("", None), ("https://help.example/lab/wiki/", "https://help.example/lab/wiki/")):
+                self.server.stop()
+                self.server.extra = ["--help-url", option]
+                self.server.start()
+                ctx = browser()
+                try:
+                    p = self.page(ctx, "help-url")
+                    self.sign_in(p, self.A)
+                    top = p.locator("#help-top")
+                    if base:
+                        expect(top).to_have_attribute("href", url("forms.enter", base))
+                        f1(p, ctx, url("forms.enter", base))
+                        continue
+                    p.keyboard.press("Control+Shift+Slash")
+                    expect(p.locator("#dialog")).to_contain_text("Keyboard shortcuts")
+                    check("F1" not in p.locator("#dialog").inner_text(), "F1 is listed with help off")
+                    check(p.locator("a.help-link:visible").count() == 0, "a help link shows with --help-url ''")
+                    check(p.locator("a.help-link[href]").count() == 0, "a help link has an address with --help-url ''")
+                    n = len(ctx.pages)
+                    p.keyboard.press("F1")
+                    p.wait_for_timeout(500)
+                    check(len(ctx.pages) == n, "F1 opened a page with --help-url ''")
+                finally:
+                    self.close(ctx)
+        finally:
+            self.server.stop()
+            self.server.extra = []
+            self.server.start()
 
     # ---------------------------------------------------------- item 1
     def _held_send(self, p, sid):
@@ -3375,6 +3485,7 @@ class Run:
         ("weight_colours", "c_weight_colours"),
         ("plot", "c_plot"),
         ("keyboard_shortcuts", "c_keyboard_shortcuts"),
+        ("help_links", "c_help_links"),
         ("discard_while_send_fails", "c_discard_while_send_fails"),
         ("discard_while_send_succeeds", "c_discard_while_send_succeeds"),
         ("failed_send_keeps_removal", "c_failed_send_keeps_removal"),
