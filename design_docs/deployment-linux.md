@@ -191,6 +191,12 @@ ALTER ROLE jdoe NOLOGIN;
 UPDATE lab.person SET is_active = false WHERE db_login = 'jdoe';
 ```
 
+The forms page ends the member's session at their next request, whatever the
+session had left: that request is not carried out, the page signs out and says
+why, and entries not yet sent stay in that browser. A connection another program
+has open goes on until it is closed (as a superuser: `SELECT
+pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'jdoe';`).
+
 Seed your reference rows (`storage_root`, `species`, ...) before real use;
 members may add them, but only `lab_admin` can edit them afterwards. Renaming a subject is `SELECT lab.fn_rename_subject('old',
 'new')` as `lab_admin`; `lab_rw` cannot change a `subject_id`.

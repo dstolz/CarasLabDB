@@ -87,7 +87,7 @@ flowchart LR
 - **Retraction.** The withdrawal of an event or artifact that should never
   have been recorded (entered twice, registered by mistake), with a reason.
   The row stays in the database but is no longer active; superseding it
-  later brings it back.
+  later brings it back (a form entry excepted: withdrawn, it stays withdrawn).
 - **File disposition.** What became of a registered file: replaced (other
   bytes at its path now), moved, deleted, or restored. The artifact row stays
   a true record of what was produced, so analyses that read the file keep

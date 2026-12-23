@@ -235,8 +235,11 @@ data. This repository has these parts (the clients and the app are elsewhere):
   login the page shows (an outbox item: its author's): one naming another
   login than the cookie's session (a sign-in in another tab) is 401
   `signed_out` with nothing done, so nothing is recorded under a login the
-  page does not show. Only a lost connection (closed, or SQLSTATE class 08)
-  signs a member out; a timeout or deadlock is a retryable 503. A successful
+  page does not show. A lost connection (closed, or SQLSTATE class 08) signs a
+  member out, and so does a login that may no longer sign in or has left
+  `lab_rw`: `require_member` asks the database on the session's connection
+  before every request (never cached), and answers 401 `signed_out` with nothing
+  done; a timeout or deadlock is a retryable 503. A successful
   sign-in ends the session the request's cookie named (`SessionStore.remove`,
   as sign-out); a session's connection is never closed under a request that
   holds its lock (`Session.close` defers it to `with_conn`). Failed sign-ins
@@ -244,14 +247,20 @@ data. This repository has these parts (the clients and the app are elsewhere):
   each other; once the pause has passed the count starts again. The outbox's
   sends have a timeout (`SEND_TIMEOUT_MS`) and take the network-error path;
   Discard and `flush` hold one lock (`caraslab-forms-outbox`) and write back
-  an item only if it is still there unchanged (`obIfStill`). A correction
+  an item only if it is still there unchanged (`obIfStill`). An item the server
+  answers with an error of its own (`serverFault`: 500, never 502 / 503 / 504)
+  steps aside (`item.aside`): it stays, the items after it are sent, and it is
+  tried again last, a minute later or by *Send now*; items about the same entry
+  keep their order (`sameEntry`); a server out of reach or busy stops the queue.
+  A correction
   sends a datetime value or session time the person did not change as the
   text the server gave. A new entry sends the minute the form was opened at
   as that instant; a typed session time or datetime field value that happens
   twice on its date (clocks going back) is asked about, never guessed, and
   one that does not happen (clocks going forward) is refused beside its
   field, never moved (`localTimeKind`, the one classification, in the
-  browser's zone). A note change names the
+  browser's zone), and a session time or value out of range is refused there
+  too (`rangeProblem`). A note change names the
   `note_value_id` the page showed (`expect_value_id`) and is refused (409,
   nothing written) when the newest row of the entry's note is another,
   compared under the locks `fn_set_entry_note` takes; the refused item stays
@@ -272,7 +281,15 @@ data. This repository has these parts (the clients and the app are elsewhere):
   again, with its answer, after a read it waited for): with something typed
   in it that is neither saved nor in the outbox (`formUnsaved`, also what
   `beforeunload` asks) it is one question, stay or discard, Esc stays;
-  otherwise none. A change of tab leaves the form as it is and asks nothing.
+  otherwise none. The template builder is asked about by the same function
+  (`leave`, with `leaveBuilder`; `builderUnsaved` compares it with what was
+  opened or published). A change of tab leaves both as they are and asks nothing.
+  **Signed out, nothing read is in the document**: `VIEWS` is the one list of
+  the views; without a session they and an open dialog are kept outside the
+  document (`AWAY`, where `$` finds them), given back to the same login and
+  emptied for another (`forgetShown`). A dialog is never replaced by another
+  (`openDialog` stacks one that opens over it), and the page's shortcuts do
+  nothing while one is open.
   What an answer does to the screen it does only while the form it is about
   is still there (`sendEntry`); a refused item is never deleted by the page.
   An entry with no value, note or chosen tag is asked about. JSON bodies
@@ -363,10 +380,14 @@ data. This repository has these parts (the clients and the app are elsewhere):
   (`litterIdSuggestion`, `litterNumberSuggestion`: in their fields, with what
   they follow from), and its pups are written with it in one transaction
   through `lab.fn_add_litter_pups`. A pup's subject id is assigned, never
-  typed: `SUBJ-ID-` and four digits after the highest in the database, never
-  filling a gap; the server holds a request to it (`colony_pups`: `409` with
-  `pup_id_highest`, and the page renumbers its rows and asks to look), and one
+  typed: the database's next ones (`lab.fn_next_pup_ids`, the one definition;
+  `next_pup_ids` in `api/colony`), which neither the page nor the server works
+  out; the server holds a request to them (`colony_pups`: `409` with
+  `pup_id_highest` and `next_pup_ids`, and the page renumbers its rows and asks
+  to look), and one
   sent twice is told that its pups are registered, never given new ids.
+  The approved numbers' dialog shows each species' own number and note; what is
+  typed for one is never sent for another, nor dropped unsaid (`colonyLimit`).
   `#colony/add-litter[/<pair>]` opens the
   dialog (the dashboard's links). While `lab.colony_entry` says `master_log`
   (`entered_in` in `api/colony`) the tab shows a notice and offers the approved
@@ -581,7 +602,8 @@ records:
   `lab.fn_retract('event'|'artifact', id, reason)` appends a `retraction`
   row; the row stays, leaves the `*_active` views, and superseding it later
   restores it (the successor is active; a form entry's correction is refused
-  instead, `fn_record_observation`). Not a substitute for a correction.
+  instead with `CLB10`, by `fn_record_observation` and, for every other way,
+  `trg_event_supersede_same_type`). Not a substitute for a correction.
   `trg_retraction_policy` decides under an advisory lock per row
   (`lab.supersedes:<kind>:<id>`) that a correction's insert takes too
   (`trg_event_supersede_same_type`; `trg_artifact_acyclic`, after the
@@ -770,9 +792,13 @@ records:
   `schema_test.sql` as the database's own. The two `fn_record_*` functions
   report such a time as `CLB02`.
 - **Names that look the same are one name.** `subject_id` is printable ASCII
-  without a space at either end and unique whatever the case of `A`-`Z`
-  (`uq_subject_id_nocase`, folded with `translate`, never `lower()`);
-  `project.name` and `storage_root.name` are not empty, without control
+  without a space at either end and unique whatever the case of `A`-`Z` and the
+  leading zeros of each run of digits (`uq_subject_id_key` on
+  `lab.fn_subject_id_key`, the one definition; folded with `translate`, never
+  `lower()`): `SUBJ-ID-597` and `SUBJ-ID-0597` are one animal. The key only
+  compares: an id is stored and looked up as written, never padded or stripped,
+  and `fn_rename_subject` may respell a subject's own id;
+  `person.full_name`, `project.name` and `storage_root.name` are not empty, without control
   characters, and without white space of any kind at either end;
   `storage_root.name` is unique whatever the case of `A`-`Z` too.
 - **File and folder names are printable ASCII.** The five path CHECKs
@@ -1210,7 +1236,9 @@ administrators only). Pure helpers they call: `fn_normalized_path`,
 `fn_canonical_tag`, `fn_canonical_variable`, `fn_tag_match`,
 `fn_tag_filter_problems`, `fn_find_by_tags`, `fn_artifact_lineage`,
 `fn_event_current`, `fn_current_person`,
-`fn_check_integrity`, `fn_scan_status`, `fn_protocol_expired`. Views:
+`fn_check_integrity`, `fn_scan_status`, `fn_protocol_expired`,
+`fn_next_pup_ids(p_count integer) RETURNS TABLE (ordinal integer, subject_id
+text)` (the next pups' ids; it reserves nothing). Views:
 `event_active`, `event_version`, `artifact_active`, `artifact_version`,
 `artifact_present`, `artifact_disposition_latest`,
 `artifact_verification_latest`, `artifact_verification_history`,
