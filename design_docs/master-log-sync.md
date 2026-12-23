@@ -43,12 +43,29 @@ says why and exits 1.
 - **The header rows are as they are now**, every column in its place and no new
   one (`COLUMNS` in `tools/master_log/log.py` is the list). A renamed or moved
   column stops the run; it is never guessed by its position.
-- **Every date cell is a date**: a real date shown as `2025-Aug-11`,
-  `8/11/2025`, `08/11/2025`, `8/11/25` or `August 11, 2025`, where what is shown
-  and what the cell holds are the same day; or text in one of these forms with a
-  four-digit year. One date cell that is anything else (`Aug 11`, `#N/A`, a time
-  of day) stops the run. *Date of Birth* is looked up from the litter, so an
-  animal with a mistyped litter id shows an error there and stops it too.
+
+What single cells hold matters too, but does not stop the run: the record is
+**held** (§4), with everything that needs it, and the rest goes on. Once the
+cell is corrected, the next run takes it.
+
+- **A date cell holds a date**: a real date shown as `2025-Aug-11`, `8/11/2025`,
+  `08/11/2025`, `8/11/25` or `August 11, 2025`, where what is shown and what the
+  cell holds are the same day; or text in one of these forms with a four-digit
+  year. Anything else (`Aug 11`, `#N/A`, a time of day) is not read.
+- **A count is a plain whole number**, and no imported cell shows an error.
+
+An unreadable cell is never taken for a removed or a different value, so it does
+not count as a change of identity (§5).
+
+**A lookup error in *Date of Birth*.** The Sheet looks that date up from the
+litter. An animal whose litter id is mistyped therefore shows `#N/A` there, and
+in *Parent Breeder Pair* and *Breeder Litter #*. The report has a line for each
+of the three, such as `animal "SUBJ-ID-12", Date of Birth: it is an error (#N/A),
+not a date (Master Animal Log!E13)`, under *Held*. Correct the *Unique Litter ID*
+of that row, not the date. If the animal is in the database already, nothing of
+it is changed meanwhile; the mistyped litter id itself does read as another
+litter, so that animal counts as one change of identity (§5). A litter with an unreadable date is held the same way,
+and its animals that are not in the database yet wait for it.
 
 ## 3. Setting it up
 
@@ -113,10 +130,12 @@ python tools/sync_master_log.py check --credentials KEY.json --spreadsheet-id ID
 ```
 
 `check` writes nothing to the database, and any login that can read will do.
-Read its report (§4), then run `sync` with the same options as
-`lab_master_log`. `check` cannot say what the database will refuse, such as an
-experiment title that ends in a space; the report of the first `sync` does.
-Correct those cells in the Sheet and run it again.
+Read its report (§4), correct the cells it names, then run `sync` with the same
+options as `lab_master_log`. `check` finds by reading what the database would
+refuse of three kinds: a protocol that is not registered, an experiment title it
+does not take (one that ends in a space), and a marking, lab member, slide box
+or housing cell of blanks only. Any other refusal is known only when a `sync`
+sends the record (§4).
 
 ### 3.4 The schedule
 
@@ -200,7 +219,7 @@ line each, with the cell in the Sheet.
 
 | Heading | Means | What to do |
 |---|---|---|
-| `refused` | the database did not take it; its own message and code are given | correct the cell in the Sheet |
+| `refused` | the database does not take it; its own message is given, with its code when the record was sent | correct the cell in the Sheet |
 | `held` | the tool cannot take it as it is: a cell no rule reads, the log contradicts itself, an identity changed (§5) | correct the Sheet, or decide |
 | `waits` | it needs a record that is refused or held | nothing: it comes in by itself |
 | `reported` | the two differ and the tool may not decide (§5) | make them agree |
@@ -210,7 +229,17 @@ line each, with the cell in the Sheet.
 
 Refusals you will meet: `project_name_ck` (a title that starts or ends with a
 space), `variable_value_text_ck` (a cell of blanks only), `protocol ... is not
-registered` (the *Protocols* tab does not have it, spelled exactly so).
+registered` (the *Protocols* tab does not have it, spelled exactly so). These
+three are *found by a read*, as the line says, and are not sent: the tool looks
+the protocol up, and has the database evaluate its own rule for the text. They
+carry no code.
+
+Every other refusal is found by sending the record, which is done again at every
+run until the cell is corrected. Among them: a sex other than `M`, `F` or `U`; an
+id the database does not take; a title or name a spreadsheet would run as a
+formula (`=...`); a date before 1990; a pair retired before it arrived or a
+protocol that expires before its approval; a litter number that is 0 or that the
+pair has twice; a variable whose definition somebody changed or retired.
 
 **Exit codes**: 0, nothing needs a person. 1, something above does, or the run
 stopped (§2). 2, it could not run: options, the key, Google, or the database.
@@ -219,8 +248,9 @@ Exit 1 repeats every day until the last item is settled; so does the dashboard's
 
 A run writes each record on its own. If the connection is lost half way, what
 was written stays, whole, and the next run goes on. A run over a Sheet that did
-not change writes no row. (A refused value that is sent again uses up a number
-of an id sequence; the gap means nothing.)
+not change writes no row and uses up no number of an id sequence. (One exception:
+a value sent for a variable that somebody restricted to other things than animals
+or projects. The gap means nothing.)
 
 ## 5. What a sync does with a difference
 

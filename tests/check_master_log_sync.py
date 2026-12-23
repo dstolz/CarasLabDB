@@ -486,8 +486,8 @@ def reading_google(book):
     shots = folder("live")
     empty = contents(True)
     live = ("--credentials", KEY_FILE, "--spreadsheet-id", SHEET_ID, "--snapshot-dir", shots)
-    ran = tool("check", *live)
-    check(ran.code == 0, "check of the live Sheet: exit %d\n%s" % (ran.code, ran.out))
+    ran = tool("check", *live)          # 1: what the database will refuse is known by a read
+    check(ran.code == 1, "check of the live Sheet: exit %d\n%s" % (ran.code, ran.out))
     check([r[:2] for r in Google.requests] == [
         ("POST", "/token"), ("GET", "/v4/spreadsheets/" + SHEET_ID)],
         "the requests made: %s" % Google.requests)
@@ -512,7 +512,7 @@ def reading_google(book):
     fast = "google.RETRY_AFTER = (0, 0)"
     ran = tool("check", "--snapshot-dir", shots, patch=fast, env={
         "GOOGLE_APPLICATION_CREDENTIALS": KEY_FILE, "CARASLABDB_MASTER_LOG_ID": SHEET_ID})
-    check(ran.code == 0 and [r[0] for r in Google.requests] == ["POST", "GET", "GET"],
+    check(ran.code == 1 and [r[0] for r in Google.requests] == ["POST", "GET", "GET"],
           "after a 503: exit %d, %s" % (ran.code, Google.requests))
 
     states = folder("status")
@@ -581,14 +581,6 @@ def preconditions(book):
         "a moved column": (swapped, ("column 6 is headed 'Marking', not 'Sex'",)),
         "a new column": (lambda b: b.headers[tab].append("Weight"),
                          ("column 18 is headed 'Weight', not with nothing",)),
-        "a date typed as text": (lambda b: b.animal(20).update(died=text("Aug 11 2025")),
-                                 ("cell M21 (Date of Death of SUBJ-ID-20)",)),
-        "a text with a two-digit year": (lambda b: b.animal(20).update(died=text("8/11/25")),
-                                         ("\"8/11/25\" is not a date in a known form",)),
-        "a day shown that is not the day held": (
-            lambda b: b.animal(20).update(died=number(45880, "2025-Aug-12")), ("shows",)),
-        "a time of day": (lambda b: b.animal(20).update(died=number(45880.5, "2025-Aug-11")),
-                          ("which is no whole day",)),
     }
     check(len(header[tab]) == 17, "the animal log's columns changed")
     for what, (fn, said) in cases.items():
@@ -636,8 +628,10 @@ def logins(book):
     before = contents(True)
     # (--sync-login: roles are the cluster's, and another database's sync may have one too)
     ran = tool("check", "--from-snapshot", path, "--sync-login", SYNC, login=READER)
-    check(ran.code == 0 and len(ran.of("added", "animal", column="")) == 35,
-          "check as lab_ro: exit %d, %s" % (ran.code, ran.out))
+    check(ran.code == 1 and len(ran.of("added", "animal", column="")) == 33
+          and {r["key"] for r in ran.of("refused")} == {"Practice breaks ", "SUBJ-ID-8", "SUBJ-ID-9"}
+          and {r["key"] for r in ran.of("waits")} == {"SUBJ-ID-6", "SUBJ-ID-7"},
+          "check as lab_ro: exit %d, %s\n%s" % (ran.code, ran.out, ran.text))
     dry = sync(book, "--dry-run")
     check(dry.count() == ran.count(), "check and --dry-run differ: %s, %s"
           % (ran.count(), dry.count()))
@@ -659,10 +653,14 @@ def first_sync(book, live):
     check(set(refused) == {("project", "Practice breaks ", ""),
                            ("animal", "SUBJ-ID-8", "Protocol Number"),
                            ("animal", "SUBJ-ID-9", "Housed with which non-littermates?")}
-          and refused["project", "Practice breaks ", ""][0] == "23514"
-          and "project_name_ck" in refused["project", "Practice breaks ", ""][1]
+          and refused["project", "Practice breaks ", ""]
+          == ("", 'new row for relation "project" violates check constraint "project_name_ck" '
+                  '(found by a read; not sent)')
+          and refused["animal", "SUBJ-ID-9", "Housed with which non-littermates?"]
+          == ("", 'new row for relation "variable_value" violates check constraint '
+                  '"variable_value_text_ck" (found by a read; not sent)')
           and refused["animal", "SUBJ-ID-8", "Protocol Number"]
-          == ("P0001", "protocol Protocol Number is not registered"),
+          == ("", "protocol Protocol Number is not registered (found by a read; not sent)"),
           "refused: %s" % refused)
     check({r["key"] for r in ran.of("waits")} == {"SUBJ-ID-6", "SUBJ-ID-7"}
           and not ran.of("held") and not ran.of("reported"),
@@ -755,12 +753,29 @@ def newest(live):
 
 
 def again(book):
-    """The same Sheet again writes no row; with nothing refused, no sequence moves either."""
-    before = contents()
+    """The same Sheet again writes no row and moves no sequence, with refusals outstanding."""
+    before = contents(True)
     ran = sync(book)
     check(not ran.of("added") and not ran.of("changed") and len(ran.of("refused")) == 3,
           "the second sync: %s" % ran.count())
-    check(contents() == before, "the second sync wrote to %s" % differs(before, contents()))
+    unwritten(before, "the second sync")
+    # The reads say what the database would have said: the same values, sent.
+    for sql, state, said in (
+            ("INSERT INTO lab.project (name) VALUES ('Practice breaks ')", "23514",
+             'new row for relation "project" violates check constraint "project_name_ck"'),
+            ("SELECT lab.fn_set_variable('subject', 'SUBJ-ID-9', 'marking', p_text => '   ')",
+             "23514", 'new row for relation "variable_value" violates check constraint '
+             '"variable_value_text_ck"'),
+            ("SELECT lab.fn_assign_protocol('SUBJ-ID-8', 'Protocol Number')", "P0001",
+             "protocol Protocol Number is not registered")):
+        try:
+            conn.execute(sql)
+            fail("the database takes what the tool calls refused: " + sql)
+        except psycopg.Error as exc:
+            check((exc.sqlstate, exc.diag.message_primary) == (state, said),
+                  "the database says %s %s" % (exc.sqlstate, exc.diag.message_primary))
+            check(any(r["detail"] == said + " (found by a read; not sent)"
+                      for r in ran.of("refused")), "the report does not say: " + said)
 
 
 def corrected(book):
@@ -1105,6 +1120,90 @@ def cells_held(book):
     check(sync(book).code == 0, "back to a clean log")
 
 
+def unreadable_dates(book):
+    """A date no rule reads holds its own record and what needs it; the rest goes on."""
+    b = book.copy()
+    b.litters.append(dict(b.litter(9), id="LITTER-ID-12", number=6, born="2025-12-01",
+                          wean=text("in January")))
+    b.animals.append(dict(b.animal(34), id="SUBJ-ID-45", litter="LITTER-ID-12"))  # needs it
+    b.animals.append(dict(b.animal(34), id="SUBJ-ID-46", litter="LITTER-ID-9",
+                          died=text("Aug 11 2025")))                    # a new animal's death
+    b.animals.append(dict(b.animal(34), id="SUBJ-ID-47", litter="LITTER-ID-99"))  # no such litter
+    b.animals.append(dict(b.animal(34), id="SUBJ-ID-48", litter="LITTER-ID-9"))   # goes in
+    forms = {20: (text("8/11/25"), "is not a date in a known form"),
+             21: (number(45880, "2025-Aug-12"), "the two must be one day"),
+             22: (number(45880.5, "2025-Aug-11"), "which is no whole day")}
+    for n, (cell, _why) in forms.items():
+        b.animal(n).update(died=cell, notes="held with its date")
+    b.litter(2)["born"] = text("June")        # its animals' looked-up birth dates: unreadable too
+    pups = [a["id"] for a in b.animals if a["litter"] == "LITTER-ID-2"]
+    # One of them has its own readable date: it is not held for its litter's.
+    reads = pups.pop()
+    row = [a["id"] for a in b.animals].index(reads) + 2
+    b.extra[log_module.ANIMALS, row, 4] = day("2024-06-10")
+    next(a for a in b.animals if a["id"] == reads)["notes"] = "goes on"
+    b.animal(15)["died"] = text("Feb 3")      # a death the database has
+    b.litter(3).update(wean=text("soon"), notes="held with its date")
+    b.animal(12)["notes"] = "goes on"         # of litter 3: held is the litter, not its animals
+    check(b.animal(12)["litter"] == "LITTER-ID-3", "the fixture's litters changed")
+    b.pairs[2][3] = text("last autumn")
+    path = saved(b)
+    ran = tool("sync", "--from-snapshot", path, "--max-identity-changes", "0")
+    held = {(r["key"], r["column"]): r for r in ran.of("held")}
+    check(ran.code == 1 and set(held) == {
+        ("LITTER-ID-12", "Date of Wean"), ("SUBJ-ID-46", "Date of Death"),
+        ("SUBJ-ID-47", "Date of Birth"), ("SUBJ-ID-47", "Parent Breeder Pair"),
+        ("SUBJ-ID-47", "Breeder Litter #"), ("LITTER-ID-2", "Litter Date of Birth"),
+        ("LITTER-ID-3", "Date of Wean"), ("C", "Date of Arrival")}
+        | {("SUBJ-ID-%d" % n, "Date of Death") for n in (15, *forms)}
+        | {(sid, "Date of Birth") for sid in pups},
+        "unreadable dates: exit %d, %s\n%s" % (ran.code, sorted(held), ran.text))
+    check(all(why in held["SUBJ-ID-%d" % n, "Date of Death"]["detail"]
+              for n, (_cell, why) in forms.items())
+          and held["SUBJ-ID-47", "Date of Birth"]["detail"] == "it is an error (#N/A), not a date"
+          and held["SUBJ-ID-47", "Date of Birth"]["sheet"] == "#N/A"
+          and held[pups[0], "Date of Birth"]["sheet"] == "June"
+          and held["SUBJ-ID-46", "Date of Death"]["sheet"] == "Aug 11 2025"
+          and held["SUBJ-ID-46", "Date of Death"]["cell"].startswith("Master Animal Log!M"),
+          "what is said of them: %s" % held)
+    check(not ran.of("reported") and not ran.of("refused")
+          and [r["key"] for r in ran.of("waits")] == ["SUBJ-ID-45"]
+          and {r["key"] for r in ran.of("added")} == {"SUBJ-ID-48"}
+          and len(ran.of("added", column="")) == 1
+          and {(r["key"], r["column"]) for r in ran.of("changed")}
+          == {("SUBJ-ID-12", "Notes"), (reads, "Notes")},
+          "the rest of the run: %s\n%s" % (ran.count(), ran.text))
+    check(not q("SELECT 1 FROM lab.subject WHERE notes = 'held with its date'")
+          and not q("SELECT 1 FROM lab.litter WHERE notes = 'held with its date'")
+          and q1("SELECT date_of_birth::text FROM lab.subject WHERE subject_id = %s", (pups[0],))
+          == "2024-06-10", "a held record was written to")
+    # The negative control: an unreadable cell taken for a blank one.
+    blank = tool("sync", "--from-snapshot", path, "--dry-run",
+                 patch="real = log.read_date\nlog.read_date = lambda cell: "
+                       "real(cell) if not real(cell)[2] else (None, 'none', None)")
+    check(not blank.of("held", "animal", "SUBJ-ID-15")
+          and blank.of("changed", "animal", "SUBJ-ID-15", "Date of Death")
+          and blank.of("changed", "animal", "SUBJ-ID-20", "Notes"),
+          "without the date rule the outcome would be the same: %s" % blank.count())
+    # The cells corrected: what was held or waited comes in.
+    b.litter(12)["wean"], b.litter(2)["born"] = "2025-12-31", "2024-06-10"
+    b.litter(3).update(wean=book.litter(3)["wean"], notes="two fostered")
+    b.pairs[2][3], b.animal(15)["died"] = book.pairs[2][3], book.animal(15)["died"]
+    del b.extra[log_module.ANIMALS, row, 4]
+    b.animal(46).update(died="2025-12-24", manner="Perfusion")
+    b.animal(47)["litter"] = "LITTER-ID-12"
+    for n in forms:
+        b.animal(n).update(died="2025-08-11", manner="Perfusion", notes="read now")
+    ran = sync(b)
+    check(ran.code == 0 and {(r["key"], r["column"]) for r in ran.of("added")} >= {
+        ("LITTER-ID-12", ""), ("SUBJ-ID-45", ""), ("SUBJ-ID-46", ""), ("SUBJ-ID-47", ""),
+        ("SUBJ-ID-46", "Date of Death")} | {("SUBJ-ID-%d" % n, "Date of Death") for n in forms}
+        and ("LITTER-ID-3", "Notes") in {(r["key"], r["column"]) for r in ran.of("changed")},
+        "the cells corrected: exit %d\n%s" % (ran.code, ran.text))
+    check(tool("verify", "--from-snapshot", saved(b)).code == 0, "verify after the corrections")
+    book.__dict__.update(b.__dict__)
+
+
 def interrupted(book):
     """A connection lost half way: exit 2, whole records only, and the next run goes on."""
     b = book.copy()
@@ -1189,6 +1288,7 @@ try:
     identity(the_book)
     renamed(the_book)
     cells_held(the_book)
+    unreadable_dates(the_book)
     interrupted(the_book)
     never_destroys()
 finally:

@@ -1,8 +1,9 @@
 """What the master log must look like, and what its cells say.
 
 Database-free: :func:`read` turns a snapshot into records keyed by their ids,
-each value as text, and lists the preconditions that do not hold. Any of
-those stops the run before a write.
+each value as text, and lists the preconditions that do not hold (ids that
+are formulas, an id twice, other headers). Any of those stops the run before a
+write.
 
 **As written.** A text cell is the text the Sheet shows, whole: no trimming,
 case folding or padding. The conversions, each exact:
@@ -11,8 +12,7 @@ case folding or padding. The conversions, each exact:
             shown text is that same day in one of :data:`DATE_FORMATS`; or a
             text cell that is a day in one of those with a four-digit year.
             A two-digit year is taken only beside a serial, which says which
-            century is meant. Any other date cell is a precondition that
-            fails.
+            century is meant.
 ``count``   Plain digits (``0`` or no leading zero), and the stored value is
             that number.
 ``text``    The text shown. A cell that holds a number is taken only when it
@@ -20,8 +20,9 @@ case folding or padding. The conversions, each exact:
             ``11.96``, nor a date the Sheet made of ``5-6``); an error
             (``#N/A``) is no value.
 
-A count or text cell that fits no rule is a problem of its record, which then
-waits (:attr:`Record.problems`).
+A cell that fits no rule is a problem of its record, which then waits
+(:attr:`Record.problems`); its value is None, which never means that the cell
+is blank. The other records go on.
 """
 
 from __future__ import annotations
@@ -154,6 +155,8 @@ def serial_date(stored):
 
 def read_date(cell):
     """(day, name of the format, problem) of a date cell that is filled."""
+    if cell.kind == "errorValue":
+        return None, None, "it is an error (%s), not a date" % cell.text
     if cell.kind == "numberValue":
         day = serial_date(cell.stored)
         if day is None:
@@ -225,6 +228,10 @@ class Record:
         """The cell's text, or None."""
         cell = self.cells.get(name)
         return cell.text if cell else None
+
+    def unreadable(self, name):
+        """Whether the cell is filled and no rule reads it."""
+        return any(name == field_name for field_name, _why in self.problems)
 
     def ref(self, name):
         cell = self.cells.get(name)
@@ -316,8 +323,7 @@ def read(snapshot):
                 if rule == "date":
                     day, form, problem = read_date(cell)
                     if problem:
-                        stops.append("tab %s, cell %s (%s of %s): %s" % (
-                            tab, cell.ref, header_name(tab, name), key, problem))
+                        record.problems.append((name, problem))
                     else:
                         conversions["date: " + form] += 1
                     record.values[name] = day.isoformat() if day else None

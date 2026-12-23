@@ -18,8 +18,10 @@ are keyed by their ids. For each cell that is mapped:
   nothing at all is written for that record. More of them in one run than the
   limit means that rows have shifted: :class:`Shifted`, before any write.
 
-A record the database refuses, or a cell no rule can read, waits, and so does
-every record that needs it.
+A record the database refuses, or one with a cell no rule can read, waits, and
+so does every record that needs it. An unreadable cell is neither a removal nor
+another value. What the database is known to refuse by a read (a protocol that
+is not registered, a text its CHECK does not take) is reported and not sent.
 """
 
 from __future__ import annotations
@@ -66,6 +68,18 @@ class Item:
 
 class Shifted(Exception):
     """More records changed identity than one run may hold. Nothing was written."""
+
+
+def texts_to_judge(log):
+    """The texts of LOG a sync may send to the columns of database.JUDGED."""
+    animals, projects = log.records["animal"].values(), log.records["project"].values()
+    return {
+        ("variable_value", "value_text"): [
+            r.get(name) for records, names in ((animals, log_module.SUBJECT_VARIABLES),
+                                               (projects, log_module.PROJECT_VARIABLES))
+            for r in records for name in names if r.get(name) is not None],
+        ("project", "name"): [r.key for r in projects] + [
+            r.get("project") for r in animals if r.get("project") is not None]}
 
 
 def _when(moment):
@@ -124,6 +138,15 @@ class Engine:
                 return False, None
         self.say(outcome, kind, key, column, **said)
         return True, given
+
+    def _known_refusal(self, table, column, text, kind, key, header="", **said):
+        """Say that a CHECK of the database refuses TEXT, found by a read; True then."""
+        name = self.state.refusals.get((table, column, text))
+        if name is None:
+            return False
+        self.say(REFUSED, kind, key, header, detail="new row for relation \"%s\" violates check "
+                 "constraint \"%s\" (found by a read; not sent)" % (table, name), **said)
+        return True
 
     def owner(self, table, key, column, row):
         """Who wrote COLUMN of a row edited in place as it stands (a By)."""
@@ -328,7 +351,9 @@ class Engine:
                 values = {f: record.get(f) for f in fields}
                 done, _ = self.do(ADDED, "protocol", code, "",
                                   lambda w: w.add_protocol(code, values), cell=record.ref("id"))
-                if not done:
+                if done:
+                    self.state.protocols[code] = db_module.Row(values, self._now())
+                else:
                     self.stuck["protocol", code] = "the database refused it"
             else:
                 self._edit(record, "protocol", row, [(f, f, record.get(f)) for f in fields])
@@ -373,6 +398,9 @@ class Engine:
                                                                _when(by.at)))
             self.stuck["project", name] = "it was renamed in the database"
             return False
+        if self._known_refusal("project", "name", name, "project", name, cell=cell):
+            self.stuck["project", name] = "the database refuses it"
+            return False
         done, uid = self.do(ADDED, "project", name, "", lambda w: w.add_project(name), cell=cell)
         if done:
             self.state.projects[name] = db_module.Row(
@@ -410,6 +438,9 @@ class Engine:
             return
         if latest is not None and not self.decide(record.kind, record.key, header, text, held,
                                                   latest.by, record.ref(field_name)):
+            return
+        if self._known_refusal("variable_value", "value_text", text, record.kind, record.key,
+                               header, sheet=text, database=held, cell=record.ref(field_name)):
             return
         done, _ = self.do(CHANGED if latest else ADDED, record.kind, record.key, header,
                           lambda w: w.set_variable(kind, entity_id, name, text,
@@ -498,7 +529,7 @@ class Engine:
                     self._inconsistent(record, "pair_code", "the Breeder Pairs tab has no pair %s"
                                        % _quoted(pair))
                     continue
-                if any(self._disagrees(record, name, pairs[pair].get(field_name), "pair " + pair)
+                if any(self._disagrees(record, name, pairs[pair], field_name)
                        for name, field_name in (("dam", "dam_subject_id"),
                                                 ("sire", "sire_subject_id"))):
                     continue
@@ -537,12 +568,14 @@ class Engine:
                  sheet=record.shown(name), detail=why, cell=record.ref(name))
         self.stuck[record.kind, record.key] = "the log does not agree with itself about it"
 
-    def _disagrees(self, record, name, expected, of):
-        """A derived cell must say what the record it is derived from says."""
-        if record.get(name) == expected:
+    def _disagrees(self, record, name, source, field_name):
+        """A derived cell must say what SOURCE, the record it is derived from, says. One
+        whose own cell cannot be read says nothing: SOURCE is held, not RECORD."""
+        if record.get(name) == source.get(field_name) or source.unreadable(field_name):
             return False
-        self._inconsistent(record, name, "it says %s, and %s has %s"
-                           % (_quoted(record.get(name)), of, _quoted(expected)))
+        self._inconsistent(record, name, "it says %s, and %s %s has %s"
+                           % (_quoted(record.get(name)), source.kind, source.key,
+                              _quoted(source.get(field_name))))
         return True
 
     # -- animals ------------------------------------------------------------------------------
@@ -571,10 +604,9 @@ class Engine:
             self._inconsistent(record, "litter", "the Breeding Log has no litter %s"
                                % _quoted(record.get("litter")))
             return False
-        of = "litter " + litter.key
-        if self._disagrees(record, "pair", litter.get("pair_code"), of) \
-                or self._disagrees(record, "litter_number", litter.get("litter_number"), of) \
-                or self._disagrees(record, "born_on", litter.get("born_on"), of):
+        if self._disagrees(record, "pair", litter, "pair_code") \
+                or self._disagrees(record, "litter_number", litter, "litter_number") \
+                or self._disagrees(record, "born_on", litter, "born_on"):
             return False
         births = self.state.events.get((key, "birth"), [])
         if (row is None or not births) and ("litter", litter.key) in self.stuck:
@@ -618,7 +650,9 @@ class Engine:
             self.say(REPORTED, "animal", key, "Unique Litter ID", cell=record.ref("litter"),
                      detail="the database has %d births of it in force" % len(births))
         elif births:
-            if births[0].dam != birth["dam"] or births[0].sire != birth["sire"]:
+            if any(there != birth[parent] and not (pair and pair.unreadable(cell))
+                   for there, parent, cell in ((births[0].dam, "dam", "dam_subject_id"),
+                                               (births[0].sire, "sire", "sire_subject_id"))):
                 self.say(REPORTED, "animal", key, "Parent Breeder Pair", cell=record.ref("pair"),
                          sheet="%s x %s" % (birth["dam"], birth["sire"]),
                          database="%s x %s" % (births[0].dam, births[0].sire),
@@ -743,6 +777,11 @@ class Engine:
                      cell=record.ref("protocol"),
                      detail="needs protocol %s: %s" % (_quoted(code), self.stuck["protocol", code]))
             return
+        if code not in self.state.protocols:
+            self.say(REFUSED, "animal", key, header, sheet=code, database=held,
+                     cell=record.ref("protocol"),
+                     detail="protocol %s is not registered (found by a read; not sent)" % code)
+            return
         self.do(CHANGED if held else ADDED, "animal", key, header, lambda w: w.assign_protocol(
             key, code, self._import(record, "protocol"), now.id if now else None),
             sheet=code, database=held, cell=record.ref("protocol"),
@@ -751,7 +790,10 @@ class Engine:
     # -- what the Sheet does not have -------------------------------------------------------------
     def do_gone(self):
         records = self.log.records
-        breeders = {r.get(f) for r in records["pair"].values() for f in _IDENTITY["pair"]}
+        # An unreadable cell does not take away what the database has there.
+        breeders = {r.get(f) for r in records["pair"].values() for f in _IDENTITY["pair"]} | {
+            self.state.pairs[r.key].values[f] for r in records["pair"].values()
+            for f in _IDENTITY["pair"] if r.unreadable(f) and r.key in self.state.pairs}
         for kind, table, held, there in (
                 ("animal", "subject", self.state.subjects, set(records["animal"]) | breeders),
                 ("litter", "litter", self.state.litters, set(records["litter"])),
@@ -766,7 +808,9 @@ class Engine:
                          "(added by %s at %s%s): nothing is removed" % (
                              row.by.who, _when(row.by.at),
                              "; its id was %s" % ", ".join(renamed_from) if renamed_from else ""))
-        titles = set(records["project"]) | {r.get("project") for r in records["animal"].values()}
+        titles = set(records["project"]) | {r.get("project") for r in records["animal"].values()} | {
+            self.state.subjects[r.key].values["project_id"] for r in records["animal"].values()
+            if r.unreadable("project") and r.key in self.state.subjects}
         for name, row in self.state.projects.items():
             if name in titles or name in (log_module.UNASSIGNED, log_module.COLONY) \
                     or not row.by.mine or not row.is_active:

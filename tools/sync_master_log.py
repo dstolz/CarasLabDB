@@ -18,8 +18,11 @@ removed.
 Commands
 --------
 ``check``   What a ``sync`` would add, change, hold and report. Writes nothing
-            to the database and needs no more than ``lab_ro``. It cannot say
-            what the database will refuse: that is known when a sync sends it.
+            to the database and needs no more than ``lab_ro``. Of what the
+            database will refuse it says what a read can tell: a protocol that
+            is not registered, an experiment title or a marking, lab member,
+            slide box or housing text its CHECK does not take. Any other
+            refusal is known when a sync sends the record.
 ``sync``    Adds what the database does not have, record by record, each in
             its own transaction; changes a value that differs only where the
             value there is the sync's own (decided by the logins the database
@@ -73,8 +76,9 @@ Other options
                        transition lasts.
 
 What stops a run before any write (exit 1): an id column that is still a
-formula, an id in two rows, a header row that is not as expected, a date cell
-that fits no rule (tools/master_log/log.py), too many identity changes.
+formula, an id in two rows, a header row that is not as expected, too many
+identity changes. A cell that no rule reads (tools/master_log/log.py), a date
+among them, holds its own record and what needs it; the rest goes on.
 
 Connection settings come from the PG* environment variables. ``sync`` runs as
 a login of its own in the group role ``lab_log_sync`` (design_docs/grants.sql),
@@ -267,7 +271,7 @@ def cmd_sync(args, run):
             me = sync_login(db, args)
         names = list(log_module.SUBJECT_VARIABLES) + list(log_module.PROJECT_VARIABLES)
         try:
-            state = db.read_state(me, names)
+            state = db.read_state(me, names, engine.texts_to_judge(log))
         except Exception as exc:
             raise Usage("cannot read the database: %s" % " ".join(str(exc).split())) from None
         work = engine.Engine(log, state, snapshot, me, None if dry else db,

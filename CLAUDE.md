@@ -1104,9 +1104,13 @@ records:
     in no log, report, snapshot, status file, test or document.
   - Nothing of the real log is in the repository; the test's log is synthetic.
   - Values as written: no trimming, folding or padding; a conversion is exact
-    (`log.py`) or the record waits. The preconditions (typed ids, no id twice,
-    exact headers, every date read by a rule) and too many identity changes stop
-    the run before any write.
+    (`log.py`) or the record waits, a date's too: an unreadable cell holds its
+    own record and what needs it, and is neither a removal nor a change of
+    identity. Only the structural preconditions (typed ids, no id twice, exact
+    headers) and too many identity changes stop the run before any write.
+  - What the database is known to refuse by a read is reported and not sent
+    (`State.refusals`: its own CHECK expression evaluated in a SELECT, never the
+    rule written again in Python; a protocol that is not registered).
   - It changes only what its own login wrote: `Engine.decide` is the one place,
     from the stamped logins, `row_history.changed_by`, and `created_by` for the
     four tables without a `created_login`. Everything else is reported. It never

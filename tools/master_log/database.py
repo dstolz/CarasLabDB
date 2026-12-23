@@ -59,6 +59,11 @@ INSERTS = ("person", "probe", "protocol", "project", "subject", "breeder_pair", 
            "protocol_assignment")
 
 
+# Columns whose values are judged by a read before they are sent: by the CHECK
+# constraints the database has on that column alone, evaluated by the database.
+JUDGED = (("variable_value", "value_text"), ("project", "name"))
+
+
 class ConnectionLost(Exception):
     """The connection is gone; nothing more may be written on it."""
 
@@ -140,7 +145,17 @@ class State:
     variables: dict                  # (kind, entity_id, variable) -> Value
     definitions: set
     protocol_of: dict                # subject_id -> Assignment
+    refusals: dict                   # (table, column, text) -> the CHECK it would violate
 
+
+# The CHECK constraints on one column alone, as PostgreSQL writes them.
+_CHECKS_SQL = """
+SELECT c.conname, pg_get_expr(c.conbin, c.conrelid)
+FROM pg_catalog.pg_constraint c
+JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND c.conkey = ARRAY[a.attnum]
+WHERE c.contype = 'c' AND c.conrelid = ('lab.' || %s::text)::regclass AND a.attname = %s
+ORDER BY c.conname
+"""
 
 _MEMBER_SQL = """
 WITH RECURSIVE held(oid) AS (
@@ -296,20 +311,35 @@ class Database:
         return self._rows("SELECT pg_try_advisory_lock(%s, %s)", LOCK)[0][0]
 
     # -- reading ------------------------------------------------------------
-    def read_state(self, me, variables):
-        """The State, in one read-only snapshot. ME is the sync's login."""
+    def read_state(self, me, variables, texts):
+        """The State, in one read-only snapshot. ME is the sync's login; TEXTS the values
+        that may be sent, {(table, column) of JUDGED: [text]}."""
         import psycopg
         p = {"me": me, "names": list(variables)}
         conn = self.conn
         conn.read_only, conn.isolation_level = True, psycopg.IsolationLevel.REPEATABLE_READ
         try:
             with conn.transaction():
-                return self._state(p)
+                return self._state(p, self._refusals(texts))
         finally:
             if not conn.closed:
                 conn.read_only, conn.isolation_level = None, None
 
-    def _state(self, p):
+    def _refusals(self, texts):
+        """{(table, column, text): constraint} of the TEXTS a CHECK of the database refuses.
+        The constraint's own expression, as the catalog has it, is evaluated by PostgreSQL."""
+        out = {}
+        for table, column in JUDGED:
+            # A NUL cannot be sent at all: left to the write, whose refusal is reported.
+            given = [t for t in dict.fromkeys(texts.get((table, column), ())) if "\0" not in t]
+            for name, expression in self._rows(_CHECKS_SQL, (table, column)):
+                for (text,) in self._rows(
+                        "SELECT %s FROM unnest(%%s::text[]) AS v(%s) WHERE (%s) IS FALSE"
+                        % (column, column, expression.replace("%", "%%")), (given,)):
+                    out.setdefault((table, column, text), name)
+        return out
+
+    def _state(self, p, refusals):
         me = p["me"]
         edits = {(t, k, c): By(who == me, who, at)
                  for t, k, c, who, at in self._rows(_EDITS_SQL)}
@@ -356,6 +386,7 @@ class Database:
                          for uid, sid, who, at in self._rows(_PAST_EVENTS_SQL)},
             variables={(k, i, v): Value(vid, text, By(bool(mine), who, at))
                        for k, i, v, vid, text, mine, who, at in self._rows(_VALUES_SQL, p)},
+            refusals=refusals,
             definitions={r[0] for r in self._rows("SELECT name FROM lab.variable")},
             protocol_of={sid: Assignment(aid, code, on, source, By(bool(mine), who, at))
                          for sid, aid, code, on, source, mine, who, at
