@@ -13,7 +13,7 @@ line for every record or cell something is said about:
               refused or held), ``reported`` (a difference that is a person's
               to decide), ``note`` (nothing to do)
 ``kind``, ``key``   the record: ``animal`` and its id, ``litter``, ``pair``,
-              ``breeder``, ``project``, ``protocol``, ``person``, ``probe``,
+              ``breeder``, ``project``, ``protocol``, ``person``, ``probe``, ``virus``, ``rig``,
               ``variable`` (a definition), ``row`` (one without an id)
 ``column``    the Sheet's column; empty for the whole record
 ``sheet``, ``database``   what each says (for a change: the new and the old)

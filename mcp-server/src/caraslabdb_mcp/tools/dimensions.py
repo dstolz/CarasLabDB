@@ -57,6 +57,8 @@ def register(app):
 
         name is matched exactly, case included. A filter left out (or null)
         is not applied -- it never means "IS NULL". Ordered by name.
+        created_by is the person named as a row's creator, created_login the
+        database login that added it.
 
         Tag filters (current tags only; see get_tag_namespaces / get_tags):
         `tags` = the project must have ALL of these, `any_tags` = at least

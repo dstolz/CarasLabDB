@@ -262,7 +262,63 @@ SELECT pg_temp.expect_error(
 SELECT pg_temp.expect_error(
     $q$UPDATE lab.session SET created_login = 'someone_else' WHERE subject_id = 'R-stamp'$q$,
     'created_login is set by the database and never changes');
+-- A project, a pair, a litter and a protocol: whatever the member sends and
+-- whoever they name as creator, the row carries their login; UPDATE of the
+-- column is not granted, and of every other column it still is.
+INSERT INTO lab.project (name, created_by, created_login)
+VALUES ('R-stamp project', '00000000-0000-0000-0000-0000000000a2', 'someone_else');
+INSERT INTO lab.breeder_pair (pair_code, created_by, created_login)
+VALUES ('R-stamp', '00000000-0000-0000-0000-0000000000a2', 'someone_else');
+INSERT INTO lab.litter (litter_id, created_login) VALUES ('R-stamp', 'someone_else');
+INSERT INTO lab.protocol (code, created_login) VALUES ('R-stamp', 'someone_else');
+SELECT pg_temp.assert(
+    (SELECT created_login || '|' || created_by FROM lab.project WHERE name = 'R-stamp project')
+        = 'rt_member|00000000-0000-0000-0000-0000000000a2'
+    AND (SELECT created_login || '|' || created_by FROM lab.breeder_pair WHERE pair_code = 'R-stamp')
+        = 'rt_member|00000000-0000-0000-0000-0000000000a2'
+    AND (SELECT created_login || '|' || created_by FROM lab.litter WHERE litter_id = 'R-stamp')
+        = 'rt_member|00000000-0000-0000-0000-0000000000a1'
+    AND (SELECT created_login || '|' || created_by FROM lab.protocol WHERE code = 'R-stamp')
+        = 'rt_member|00000000-0000-0000-0000-0000000000a1',
+    'the colony records and a project carry the member''s login whoever they name');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.project SET created_login = 'someone_else'$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.breeder_pair SET created_login = 'someone_else'$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.litter SET created_login = 'someone_else'$q$, 'permission denied');
+SELECT pg_temp.expect_error(
+    $q$UPDATE lab.protocol SET created_login = 'someone_else'$q$, 'permission denied');
+SELECT pg_temp.assert(
+    (SELECT bool_and(has_column_privilege('lab.' || c.table_name, c.column_name::text, 'UPDATE')
+                     = (c.column_name <> 'created_login'))
+     FROM information_schema.columns c
+     WHERE c.table_schema = 'lab'
+       AND c.table_name IN ('project', 'breeder_pair', 'litter', 'protocol')),
+    'a member may update every column of the four but created_login');
 ROLLBACK TO SAVEPOINT stamps;
+
+-- The vocabularies of viruses and rigs follow lab.probe: a member adds to them,
+-- and only the owner edits or retires one; nobody's row is removed.
+SAVEPOINT vocabularies;
+INSERT INTO lab.probe (description) VALUES ('roles probe');
+INSERT INTO lab.virus (name, created_login) VALUES ('Roles virus', 'someone_else');
+INSERT INTO lab.rig (name) VALUES ('Roles rig');
+SELECT pg_temp.assert(
+    (SELECT created_login || '|' || created_by FROM lab.virus WHERE name = 'Roles virus')
+        = 'rt_member|00000000-0000-0000-0000-0000000000a1'
+    AND (SELECT created_login FROM lab.rig WHERE name = 'Roles rig') = 'rt_member'
+    AND NOT has_table_privilege('lab.virus', 'UPDATE, DELETE, TRUNCATE')
+    AND NOT has_any_column_privilege('lab.virus', 'UPDATE')
+    AND NOT has_table_privilege('lab.rig', 'UPDATE, DELETE, TRUNCATE')
+    AND NOT has_any_column_privilege('lab.rig', 'UPDATE')
+    AND NOT has_table_privilege('lab.probe', 'UPDATE, DELETE'),
+    'a member adds a virus and a rig under their own login, and edits neither');
+SELECT pg_temp.expect_error($q$UPDATE lab.virus SET is_active = false$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$UPDATE lab.rig SET name = 'x'$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.virus$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.rig$q$, 'permission denied');
+ROLLBACK TO SAVEPOINT vocabularies;
 
 -- May record what became of a file; the record is permanent and carries the
 -- member's login and person, whatever the member sends.

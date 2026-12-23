@@ -44,9 +44,8 @@
 --           the log's values their own, and the scheduled sync would then
 --           take them for a person's and never change them. One login:
 --               CREATE ROLE lab_master_log LOGIN PASSWORD '...' IN ROLE lab_log_sync;
---           with a lab.person row whose db_login names it (created_by is the
---           only stamp of a litter, a pair, a protocol or a project). Never
---           put a person's login in it.
+--           with a lab.person row whose db_login names it (the person its
+--           rows name as their creator). Never put a person's login in it.
 --
 -- Each is created here as a group role (NOLOGIN) if it does not exist yet. A
 -- deployment that already made lab_rw or lab_ro a login keeps that; this
@@ -178,9 +177,17 @@ REVOKE INSERT ON lab.scan_file_latest, lab.scan_held, lab.scan_directory_status 
 -- storage_root, vocabularies) stay owner-only: lab.person in particular is
 -- what recorded_by / created_by / applied_by point at, so a member who could
 -- edit it could reassign other people's entries.
-GRANT UPDATE ON lab.session, lab.project, lab.project_member,
+GRANT UPDATE ON lab.session, lab.project_member,
                 lab.project_artifact,
                 lab.tag_namespace, lab.tag, lab.variable TO lab_rw;
+
+-- lab.project is editable column by column: every column but created_login,
+-- the login the database stamped at the insert, which nothing changes
+-- (trg_project_created_login_guard holds the same line). The REVOKE undoes the
+-- table-level grant of an earlier version of this script.
+REVOKE UPDATE ON lab.project FROM lab_rw;
+GRANT UPDATE (project_id, name, description, started_on, is_active, created_at,
+              created_by, protocol_ids, notes) ON lab.project TO lab_rw;
 
 -- Remove: only a project's membership and its documents. Who works on a
 -- project and which links it keeps are current-state facts that members
@@ -221,8 +228,16 @@ GRANT UPDATE (form_version, notes, retired_at) ON lab.subject_form TO lab_rw;
 -- INSERT to the same rules) and changes neither. No DELETE is granted on any
 -- of them, as on nothing else. While lab.colony_entry says 'master_log' the
 -- triggers refuse all of this to a member, the approved numbers excepted.
-GRANT UPDATE ON lab.breeder_pair, lab.litter, lab.protocol, lab.protocol_species_limit
-    TO lab_rw;
+-- Column by column for the three that have a created_login, which is left out
+-- (see lab.project above).
+REVOKE UPDATE ON lab.breeder_pair, lab.litter, lab.protocol FROM lab_rw;
+GRANT UPDATE (pair_code, dam_subject_id, sire_subject_id, arrived_on, retired_on,
+              notes, created_at, created_by) ON lab.breeder_pair TO lab_rw;
+GRANT UPDATE (litter_id, pair_code, litter_number, born_on, n_pups, scheduled_wean_on,
+              claimed_by, notes, created_at, created_by) ON lab.litter TO lab_rw;
+GRANT UPDATE (code, title, description, approved_on, expires_on, created_at,
+              created_by) ON lab.protocol TO lab_rw;
+GRANT UPDATE ON lab.protocol_species_limit TO lab_rw;
 
 -- The repeats of a check's result (lab.artifact_verification_repeat): a
 -- check that finds a file's latest result again is counted there by

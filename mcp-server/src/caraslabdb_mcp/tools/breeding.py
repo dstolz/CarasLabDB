@@ -21,8 +21,9 @@ def register(app):
         dam_subject_id and sire_subject_id (the breeders, which are subjects
         -- see get_subjects; either may be null when it is not recorded),
         arrived_on, retired_on (dates; null when not recorded), notes,
-        created_at, created_by. The pairs are records the lab edits in
-        place: a pair's dam or sire is the one recorded now.
+        created_at, created_by (the person named as creator), created_login
+        (the database login that added it). The pairs are records the lab
+        edits in place: a pair's dam or sire is the one recorded now.
 
         subject_id keeps the pairs whose dam OR sire is that subject
         ("which pair is BF-3 in?"); pair_code is matched exactly, case
@@ -55,8 +56,9 @@ def register(app):
         Each row: litter_id (e.g. "LITTER-ID-7"), pair_code (see
         get_breeder_pairs), litter_number (the pair's 1st, 2nd, ... litter),
         born_on, n_pups, scheduled_wean_on, claimed_by (a person_id),
-        notes, created_at, created_by. Rows with no pair_code or
-        litter_number sort after the others.
+        notes, created_at, created_by (the person named as creator),
+        created_login (the database login that added it). Rows with no
+        pair_code or litter_number sort after the others.
 
         n_pups is the pup count the breeding record gives, kept as the
         record has it: it can be smaller than the number of animals whose

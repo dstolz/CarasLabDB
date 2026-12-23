@@ -17,7 +17,7 @@ complete runnable DDL lives alongside it in [schema.sql](schema.sql).
 The schema has ten layers:
 
 1. **Reference tables** — mostly-static vocabulary and registries (`person`,
-   `probe`, `pipeline`, `storage_root`, `species`, and the categorical lookups
+   `probe`, `virus`, `rig`, `pipeline`, `storage_root`, `species`, and the categorical lookups
    `event_type` / `artifact_role` / `acquisition_system`).
 2. **Projects** — `project`, its membership (`project_member`), its
    attachments (`project_artifact`) and its badge (`project_badge`). Unlike
@@ -181,6 +181,7 @@ erDiagram
 | `storage_root` | Named NAS roots. Paths elsewhere are stored **relative** to a root so they resolve across machines/OSes; the per-OS mount point lives in client config, not the DB. `name` follows the name rules of §3.2 and is unique whatever the case of `A`-`Z`, since it is typed on command lines (`--root NAME=PATH`). |
 | `species` | Species vocabulary for `subject`. |
 | `probe` | Electrode/probe device registry, including channel geometry as JSONB. Referenced by surgeries (implant) and recordings (acquisition device). |
+| `virus`, `rig` | The viruses and the experimental rigs the lab uses, one name each, **as written** (a tag would take no space, capital, `#` or bracket). `name` follows the name rules of §3.2 and is unique whatever the case of `A`-`Z`; `notes`, `is_active` (a name is retired, never deleted), `created_at`, `created_by` and `created_login`. Like `probe`: a member adds a row, only the owner edits one, and every edit is in `row_history`. **Nothing refers to them**: `session.rig` and the other `rig` columns are free text with no foreign key (a rig named on an old session need not be listed), and no detail table has a virus column. The master log sync fills both (master-log-sync.md §7); the dashboards and the clients do not show them yet. A name reaches no CSV cell, so `fn_formula_problem` does not apply. |
 | `pipeline` | Analysis pipeline registry (name + repo). Each *run* pins its own `code_version`/`parameters` on the `analysis_event`, so this table stays stable while runs vary. |
 | `event_type` | The nine event-type codes; the discriminator that selects a detail table. |
 | `artifact_role` | Role a file plays (`raw`, `spikes`, `lfp`, `video`, `figure`, …). |
@@ -1032,7 +1033,7 @@ statement are held alike. Held are new rows and changes of `breeder_pair`,
 `birth` and `endpoint` events with their details, corrections and retractions;
 and the five variables the sync writes (`marking`, `lab member`, `slide box`,
 `housed with which non-littermates` of a subject, `data log number` of a
-project). Not held: `protocol_species_limit`, projects, people and probes, a
+project). Not held: `protocol_species_limit`, projects, people, probes, viruses and rigs, a
 subject's other columns, the cascade of `lab.fn_rename_subject`, and every other
 event, variable, session, file, tag and form.
 A privilege could not do this: `grants.sql` would differ from the deployed
@@ -1149,7 +1150,8 @@ a *person*. The database also records the *login* that was connected, in
 `protocol_assignment.assigned_login` and
 `protocol_assignment_withdrawal.withdrawn_login`, in `event_input.recorded_login`
 (with `recorded_at` the database's too; an edge names no person), in
-`subject.created_login` and `session.created_login` (which never change
+`subject.created_login`, `session.created_login` and the `created_login` of
+`project`, `breeder_pair`, `litter` and `protocol` (which never change
 afterwards: `row_history` records no INSERT), and for the importer
 `scan_directory.created_login` and `scan_run.run_login`: `trg_*_stamp_login` sets each to `session_user`
 whatever the client sends, the same guarantee `row_history` gives for the
