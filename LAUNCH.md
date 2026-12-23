@@ -11,7 +11,7 @@ notices if it is left out. "Nothing" means only this list does. Section numbers
       doing so while other members still edit the Sheet
       ([master-log-sync.md](design_docs/master-log-sync.md)). Before the first
       real sync: the open decisions (§9 there), and in the Sheet the frozen id
-      columns (§2) and the experiment titles that end in a space. Until the
+      columns (§2) and the experiment titles and members' names that end in a space. Until the
       animals are there, the NAS search holds their files (`unknown_subject`: it
       never creates a subject), and the forms page would give new pups ids from
       `SUBJ-ID-0001` on, which the lab's animals already have. *Noticed by:* a
@@ -41,8 +41,10 @@ notices if it is left out. "Nothing" means only this list does. Section numbers
       and the same with `design_docs/grants.sql`. Write down the commit.
       *Noticed by:* the clients refuse to connect; the drift check (§4.7).
 - [ ] One login per member and per service, never a shared one (§1.4), and the
-      reference rows (`storage_root`, `species`, ...). *Noticed by:* nothing
-      for a shared login.
+      reference rows (`storage_root`, `species`, ...). Whoever leaves is
+      disabled with `ALTER ROLE ... NOLOGIN` (§1.4), which takes effect on the
+      forms page at their next request. *Noticed by:* nothing for a shared
+      login.
 - [ ] **Begin the transition**, as `lab_admin`, before a member's first sign-in:
       `UPDATE lab.colony_entry SET entered_in = 'master_log';`
       ([master-log-sync.md](design_docs/master-log-sync.md) §1). A fresh install
@@ -81,8 +83,10 @@ notices if it is left out. "Nothing" means only this list does. Section numbers
       the WAL check.
 - [ ] A restore drill (§5), a point-in-time drill (§5.1) and the server-loss
       drill on a spare machine (§5.2). *Noticed by:* nothing.
-- [ ] §8, the verification checklist, on the Windows server: nothing in CI
-      runs on Windows. *Noticed by:* nothing.
+- [ ] §8, the verification checklist, on the Windows server: CI's `windows` job
+      runs the server tools and the forms checks on Windows, but not the
+      installer, the services, Task Scheduler, the firewall, IIS, the dashboard
+      server or the point-in-time recovery. *Noticed by:* nothing.
 
 ## At launch (when the lab starts entering real data)
 

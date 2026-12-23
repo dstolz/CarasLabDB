@@ -9,10 +9,12 @@ normal.
 | State | Meaning | What to do |
 |---|---|---|
 | *waiting* | Not sent yet: the server did not answer, or the entry's author is not signed in | Nothing, or press **Send now**. It is sent by itself |
+| *set aside* | The server answered with an error of its own for this item, shown beside it. Nothing was stored | Nothing: it is tried again later and by **Send now**, and the items after it are sent meanwhile. Tell the administrator if it stays |
 | *refused* | The database did not accept it, and says why. Nothing was stored | See [Refused entries](#refused-entries) |
 | *imported* | It came from a file and has not been checked | **Check and send…** |
 
-Entries of another login wait until that person signs in on this browser.
+Entries of another login wait until that person signs in on this browser. A
+correction or a note of an entry that was set aside waits behind it.
 
 **The entries are in this browser on this computer only.** Do not clear the
 browser's site data while something is waiting, and do not enter data in a

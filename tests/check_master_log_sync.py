@@ -145,8 +145,8 @@ class Book:
         self.pairs = [["A", "BF-1", "BM-1", "2023-11-02", "2025-03-01", "from the vendor"],
                       ["B", "BF-2", "BM-2", "2024-02-14", None, None],
                       ["C", "BF-3", "BM-3", "2024-09-09", None, "quiet\npair"]]
-        self.people = [["Ada Example", "Professor"], ["Ben Sample ", "Student"],
-                       ["Cleo Muster", "Technician"]]
+        self.people = [["Ada Example", "Professor"], ["Ben Sample", "Student"],
+                       ["Cleo Muster", "Technician"], ["Dan Space ", "Student"]]
         self.probes = [["Example 4x8 silicon", 32], ["Example tetrode", 4]]
         self.protocols = [["P-TEST-01", "Hearing in gerbils", "First line\nsecond line",
                            "June 26, 2022", "June 26, 2025"],
@@ -159,7 +159,8 @@ class Book:
                                   + datetime.timedelta(days=30)).isoformat(),
                          "claimed": None, "notes": None}
                         for i, (p, n, b, c, _a) in enumerate(LITTERS, 1)]
-        self.litters[1]["claimed"] = "Ben Sample "
+        self.litters[1]["claimed"] = "Ben Sample"
+        self.litters[7]["claimed"] = "Dan Space "               # a name ending in a space
         self.litters[2]["notes"] = "two fostered "
         self.animals = []
         for litter, (*_rest, animals) in zip(self.litters, LITTERS):
@@ -722,8 +723,9 @@ def logins(book):
     # (--sync-login: roles are the cluster's, and another database's sync may have one too)
     ran = tool("check", "--from-snapshot", path, "--sync-login", SYNC, login=READER)
     check(ran.code == 1 and len(ran.of("added", "animal", column="")) == 33
-          and {r["key"] for r in ran.of("refused")} == {"Practice breaks ", "SUBJ-ID-8", "SUBJ-ID-9"}
-          and {r["key"] for r in ran.of("waits")} == {"SUBJ-ID-6", "SUBJ-ID-7"},
+          and {r["key"] for r in ran.of("refused")} == {"Practice breaks ", "Dan Space ",
+                                                      "SUBJ-ID-8", "SUBJ-ID-9"}
+          and {r["key"] for r in ran.of("waits")} == {"SUBJ-ID-6", "SUBJ-ID-7", "LITTER-ID-8"},
           "check as lab_ro: exit %d, %s\n%s" % (ran.code, ran.out, ran.text))
     dry = sync(book, "--dry-run")
     check(dry.count() == ran.count(), "check and --dry-run differ: %s, %s"
@@ -739,15 +741,18 @@ def first_sync(book, live):
     check(ran.code == 1, "the first sync: exit %d\n%s" % (ran.code, ran.out))
     doc = json.load(open(os.path.join(states, "master_log_sync.json"), encoding="utf-8"))
     check(doc["task"] == "master_log_sync" and doc["exit_code"] == 1 and doc["ok"] is False
-          and doc["stale_after_hours"] == 26 and "3 refused" in doc["summary"],
+          and doc["stale_after_hours"] == 26 and "4 refused" in doc["summary"],
           "the status file: %s" % doc)
     refused = {(r["kind"], r["key"], r["column"]): (r["sqlstate"], r["detail"])
                for r in ran.of("refused")}
-    check(set(refused) == {("project", "Practice breaks ", ""),
+    check(set(refused) == {("project", "Practice breaks ", ""), ("person", "Dan Space ", ""),
                            ("animal", "SUBJ-ID-8", "Protocol Number"),
                            ("animal", "SUBJ-ID-9", "Housed with which non-littermates?")}
           and refused["project", "Practice breaks ", ""]
           == ("", 'new row for relation "project" violates check constraint "project_name_ck" '
+                  '(found by a read; not sent)')
+          and refused["person", "Dan Space ", ""]
+          == ("", 'new row for relation "person" violates check constraint "person_name_ck" '
                   '(found by a read; not sent)')
           and refused["animal", "SUBJ-ID-9", "Housed with which non-littermates?"]
           == ("", 'new row for relation "variable_value" violates check constraint '
@@ -755,7 +760,9 @@ def first_sync(book, live):
           and refused["animal", "SUBJ-ID-8", "Protocol Number"]
           == ("", "protocol Protocol Number is not registered (found by a read; not sent)"),
           "refused: %s" % refused)
-    check({r["key"] for r in ran.of("waits")} == {"SUBJ-ID-6", "SUBJ-ID-7"}
+    check({r["key"] for r in ran.of("waits")} == {"SUBJ-ID-6", "SUBJ-ID-7", "LITTER-ID-8"}
+          and one(ran.of("waits", "litter"), "the litter of the person")["detail"]
+          == 'needs person "Dan Space ": the database refuses it'
           and not ran.of("held") and not ran.of("reported"),
           "waiting: %s; %s" % (ran.of("waits"), ran.count()))
     check(one(ran.of("note"), "the unlisted title")["key"] == "Unlisted pilot", "the note")
@@ -809,7 +816,7 @@ def first_sync(book, live):
                       p.full_name FROM lab.litter l LEFT JOIN lab.person p
                       ON p.person_id = l.claimed_by WHERE l.litter_id IN ('LITTER-ID-2',
                       'LITTER-ID-4') ORDER BY l.litter_id""")
-          == [(2, "2024-06-10", 4, "2024-07-10", "Ben Sample "),
+          == [(2, "2024-06-10", 4, "2024-07-10", "Ben Sample"),
               (2, "2024-10-21", None, "2024-11-20", None)], "the litters")
     values = dict(((r[0], r[1]), r[2]) for r in q(
         "SELECT entity_id, variable, value FROM lab.variable_current WHERE entity_kind = 'subject' "
@@ -833,7 +840,7 @@ def first_sync(book, live):
     bare = tool("verify", "--from-snapshot", newest(live))
     check(bare.code == 1 and {r["what"] for r in bare.rows if r["fails"] == "yes"} == {"absent"}
           and {r["key"] for r in bare.rows if r["fails"] == "yes"}
-          == {"Practice breaks ", "SUBJ-ID-6", "SUBJ-ID-7", "SUBJ-ID-8", "SUBJ-ID-9"},
+          == {"Practice breaks ", "Dan Space ", "LITTER-ID-8", "SUBJ-ID-6", "SUBJ-ID-7", "SUBJ-ID-8", "SUBJ-ID-9"},
           "verify without the report: %s" % bare.out)
     other = tool("verify", "--from-snapshot", saved(book), "--sync-report", ran.csv)
     check(other.code == 2 and "another snapshot" in other.out, "another report: " + other.out)
@@ -849,13 +856,15 @@ def again(book):
     """The same Sheet again writes no row and moves no sequence, with refusals outstanding."""
     before = contents(True)
     ran = sync(book)
-    check(not ran.of("added") and not ran.of("changed") and len(ran.of("refused")) == 3,
+    check(not ran.of("added") and not ran.of("changed") and len(ran.of("refused")) == 4,
           "the second sync: %s" % ran.count())
     unwritten(before, "the second sync")
     # The reads say what the database would have said: the same values, sent.
     for sql, state, said in (
             ("INSERT INTO lab.project (name) VALUES ('Practice breaks ')", "23514",
              'new row for relation "project" violates check constraint "project_name_ck"'),
+            ("INSERT INTO lab.person (full_name) VALUES ('Dan Space ')", "23514",
+             'new row for relation "person" violates check constraint "person_name_ck"'),
             ("SELECT lab.fn_set_variable('subject', 'SUBJ-ID-9', 'marking', p_text => '   ')",
              "23514", 'new row for relation "variable_value" violates check constraint '
              '"variable_value_text_ck"'),
@@ -872,9 +881,11 @@ def again(book):
 
 
 def corrected(book):
-    """The owner corrects the title, the protocol cell and the blank cell: what waited comes in."""
+    """The owner corrects the title, the name, the protocol cell and the blank cell: what waited
+    comes in."""
     for project in book.projects:
         project[0] = project[0].rstrip(" ")
+    book.people[3][0] = book.litter(8)["claimed"] = "Dan Space"
     for n in (6, 7):
         book.animal(n)["project"] = "Practice breaks"
     book.animal(8)["protocol"] = "P-TEST-01"
@@ -882,7 +893,7 @@ def corrected(book):
     ran = sync(book)
     check(ran.code == 0 and {(r["kind"], r["key"]) for r in ran.of("added")} == {
         ("project", "Practice breaks"), ("animal", "SUBJ-ID-6"), ("animal", "SUBJ-ID-7"),
-        ("animal", "SUBJ-ID-8")} and not ran.of("changed"),
+        ("animal", "SUBJ-ID-8"), ("person", "Dan Space"), ("litter", "LITTER-ID-8")} and not ran.of("changed"),
         "after the correction: exit %d, %s\n%s" % (ran.code, ran.count(), ran.text))
     check(q1("SELECT value_text FROM lab.variable_current WHERE entity_id = 'SUBJ-ID-7' "
              "AND variable = 'housed with which non-littermates'") == "208", "a number as text")

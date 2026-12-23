@@ -1846,7 +1846,7 @@ check(ok("POST", "/api/entry/submit", correction)["outcome"] == "existing",
 # --------------------------------------------------------------------------
 col = ok("GET", "/api/colony")
 check(col["entered_in"] == "database" and set(col) == {"entered_in", "pairs", "litters", "protocols", "limits", "usage", "assignments", "species",
-                   "people", "projects", "pup_id_highest"}, "api/colony answered %r" % sorted(col))
+                   "people", "projects", "next_pup_ids", "pup_id_highest"}, "api/colony answered %r" % sorted(col))
 pc, lc, rc = "FCP-" + tag, "FCL-" + tag, "FCR-" + tag
 
 
@@ -1927,6 +1927,8 @@ high = sql("SELECT coalesce(max(right(subject_id, 4)::int), 0) FROM lab.subject 
            "WHERE subject_id ~ '^SUBJ-ID-[0-9]{4}$'")[0][0]
 check(colony["pup_id_highest"] == high, "pup_id_highest is %r, not %r" % (colony["pup_id_highest"], high))
 pid = ["SUBJ-ID-%04d" % (high + k) for k in range(7)]   # pid[1] is the next
+check(len(colony["next_pup_ids"]) == 50 and colony["next_pup_ids"][:6] == pid[1:],
+      "api/colony gives %r as the next ids" % colony["next_pup_ids"])
 pups = {"project_id": proj, "species_code": "meriones_unguiculatus",
         "pups": [{"subject_id": pid[1], "sex": "F", "birth_weight_g": "2.90"},
                  {"subject_id": pid[2], "sex": "X", "birth_weight_g": None}]}
@@ -1966,6 +1968,18 @@ status, out, _ = call("POST", "/api/colony/save", {"kind": "pair", "mode": "add"
 check(status == 400, "pups are taken with a pair: %r" % out)
 lit = [r for r in ok("GET", "/api/colony")["litters"] if r["litter_id"] == lc2][0]
 check((lit["n_pups"], lit["births"]) == ("6", 3), "the litter with pups reads back as %r" % lit)
+# The sequence is the database's (lab.fn_next_pup_ids): an id written with
+# fewer digits counts, and it goes on past four.
+for number, taken, following in ((high + 40, "SUBJ-ID-%d" % (high + 40), "SUBJ-ID-%04d" % (high + 41)),
+                                 (9999, "SUBJ-ID-9999", "SUBJ-ID-10000")):
+    sql("INSERT INTO lab.subject (subject_id, project_id) VALUES (%s, %s)", (taken, p1))
+    status, out, _ = call("POST", "/api/colony/pups", dict(later, pups=[{"subject_id": taken}]))
+    check(status == 409 and out["pup_id_highest"] == number and out["next_pup_ids"][0] == following
+          and following in out["error"], "after %s the next id is not %s: %r" % (taken, following, out))
+    out = ok("POST", "/api/colony/pups", dict(later, pups=[{"subject_id": following}]))
+    check([p["subject_id"] for p in out["pups"]] == [following], "the pup was registered as %r" % out)
+status, out, _ = call("POST", "/api/colony/pups", dict(later, pups=[{"subject_id": "x"}] * 51))
+check(status == 422 and "At most 50 pups" in out["error"], "51 pups at once: %s %r" % (status, out))
 
 lim = {"protocol_code": rc, "species_code": "meriones_unguiculatus", "approved_n": "12",
        "note": "letter", "expect": None}
@@ -2140,6 +2154,44 @@ out = ok("POST", "/api/entry/note", {"event_id": en2, "note": "Decided.",
 check(out["outcome"] == "set" and out["csv"]["status"] == "queued", "the decided note: %r" % out)
 check_csv(p1, "after the note changes")
 
+# A login the administrator disables (ALTER ROLE ... NOLOGIN, the offboarding
+# of the deployment guides), whose password expires, or that leaves lab_rw,
+# loses its session at the next request, whatever it asks for: nothing is
+# done, the connection is closed, and the other sessions go on.
+jar3 = http.cookiejar.CookieJar()
+opener3 = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar3))
+asks = [("GET", "/api/forms", None), ("GET", "/api/session", None),
+        ("POST", "/api/entry/submit", dict(entry1, session_label="offboarded " + tag))]
+for off, on in (("ALTER ROLE %s NOLOGIN", "ALTER ROLE %s LOGIN"),
+                ("ALTER ROLE %s VALID UNTIL '2020-01-01'", "ALTER ROLE %s VALID UNTIL 'infinity'"),
+                ("REVOKE lab_rw FROM %s", "GRANT lab_rw TO %s")):
+    for method, path, body in asks:
+        status, out, _ = call("POST", "/api/login", {"login": member2, "password": password},
+                              client=opener3)
+        check(status == 200, "signing in before %s failed: %r" % (off, out))
+        status, out, _ = call("GET", "/api/forms", client=opener3)
+        check(status == 200, "a member's request failed: %r" % out)
+        token3 = jar_token(jar3)
+        conn3 = app.sessions.peek(token3).conn
+        body = body and dict(body, event_id=str(uuid.uuid4()))
+        sql(off % member2)
+        try:
+            status, out, hdrs = call(method, path, body, client=opener3, login=member2)
+            if path == "/api/session":
+                check(status == 200 and out == {"signed_in": False}, "api/session after %s: %s %r" % (off, status, out))
+            else:
+                check(status == 401 and out.get("signed_out") and member2 in out["error"]
+                      and "disabled it" in out["error"], "%s after %s: %s %r" % (path, off, status, out))
+            check("Max-Age=0" in hdrs.get("Set-Cookie", "") and SLOGIN not in hdrs,
+                  "the answer after %s still states a session: %s" % (off, dict(hdrs)))
+            check(app.sessions.peek(token3) is None and until(lambda: conn3.closed),
+                  "the session goes on after " + off)
+            check(body is None or not sql("SELECT 1 FROM lab.event WHERE event_id = %s", (body["event_id"],)),
+                  "an entry was recorded after " + off)
+        finally:
+            sql(on % member2)
+check(call("GET", "/api/forms")[0] == 200, "another member's session ended too")
+
 # Sign-out ends the session, and its answer states none.
 status, out, hdrs = call("POST", "/api/logout", {})
 check(status == 200 and SLOGIN not in hdrs and SLEFT not in hdrs,
@@ -2157,5 +2209,5 @@ sql("DROP ROLE %s" % reader)
 print("check_forms_server: OK (sign-in, templates, subject forms, entries, corrections, notes, "
       "a note changed by someone else meanwhile, "
       "withdrawal, the CSV files, the plot's series, the tags, the baseline weight, the latest "
-      "weight, the colony, the formula rule, the service worker, the session's stated end, the template "
+      "weight, the colony, the formula rule, the service worker, the session's stated end, a login disabled during its session, the template "
       "version of an entry and the rebuild's status file)")

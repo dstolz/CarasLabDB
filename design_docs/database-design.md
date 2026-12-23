@@ -202,10 +202,10 @@ These four tables are the schema's mutable layer. They are intentionally
 current-state facts, not a log of events. Every change to them is still
 recorded, with its previous value, in `row_history` (§3.6).
 
-**Names.** A `project` or `storage_root` name is not empty, holds no control
-character and neither starts nor ends with white space of any kind, a
+**Names.** A `project`, `storage_root` or `person` name is not empty, holds no
+control character and neither starts nor ends with white space of any kind, a
 no-break or zero-width space included (`project_name_ck`,
-`storage_root_name_ck`): `P1` and `P1` with a tab behind it would be two
+`storage_root_name_ck`, `person_name_ck`): `P1` and `P1` with a tab behind it would be two
 projects that look the same. Such a name is refused, never rewritten.
 
 Members of `lab_rw` edit `project`, `project_member` and `project_artifact` in
@@ -261,9 +261,12 @@ and no `birth_event`. Descriptive fields (`species_code`, `sex`, `strain`,
 `genotype`, `source`) live here because they are stable identity attributes;
 anything that *happens* to the subject over time is an event. `subject_id` is
 printable ASCII without a space at either end, and unique whatever the case of
-`A`-`Z` (`uq_subject_id_nocase`): `subj-id-0123`, or `SUBJ-ID-0123` with a line
-end behind it, is refused beside `SUBJ-ID-0123`, because two such animals could
-not be merged afterwards.
+`A`-`Z` and the leading zeros of its numbers (`uq_subject_id_key`, on
+`lab.fn_subject_id_key`): `subj-id-0123`, `SUBJ-ID-123`, or `SUBJ-ID-0123` with a
+line end behind it, is refused beside `SUBJ-ID-0123`, because two such animals
+could not be merged afterwards. An id is stored as it was written, never padded
+or stripped, and found by exactly that text; `lab.fn_rename_subject` may give a
+subject another spelling of its own id.
 
 **`session`** — a recording period mapping 1:1 to a NAS folder `subject/session`.
 `UNIQUE(subject_id, label)` and `UNIQUE(storage_root_id, relative_path)` enforce
@@ -795,7 +798,10 @@ decide whether the entry is current, so a note or tags never land on an
 entry whose correction has already carried the old ones, and a second
 correction made at the same time is `CLB03`. An entry that was withdrawn
 takes no correction, note or tags (`CLB10`): a correction would be active, and
-an entry taken out as made in error would be back. A correction takes the
+an entry taken out as made in error would be back. For a correction the trigger
+every event's correction passes holds the rule too
+(`trg_event_supersede_same_type`), so `lab.fn_supersede_event` and a plain
+`INSERT` are refused alike. A correction takes the
 lock a retraction takes (§4.3) before it looks, so of the two at once the
 second is refused. A value the correction leaves
 unchanged is carried, so a variable retired since does not refuse it.
@@ -1048,7 +1054,11 @@ event's `occurred_at` is 12:00 in America/New_York on that date with
 (`nas-import.md`). It refuses a litter with no `born_on`, a subject that
 exists, and, when no species is given, a litter whose dam and sire are not
 recorded with one same species. It never changes the litter's `n_pups`. It
-runs with the caller's privileges.
+runs with the caller's privileges. The ids to give the pups are
+`lab.fn_next_pup_ids(count)`: `SUBJ-ID-` and the numbers after the highest one
+in use, with at least four digits, never filling a gap. That is the one
+definition of the sequence; it reserves nothing, so a caller shows the ids before
+it writes, and of two that write the same ones the second is refused.
 
 **Reads and writes.** `protocol_assignment_current` is one row per subject;
 `protocol_assignment_history` is every assignment with `is_withdrawn`,
@@ -1335,26 +1345,26 @@ SELECT lab.fn_retract('event', '<event_id>', 'entered twice');
 SELECT lab.fn_retract('artifact', '<artifact_id>', 'registered under the wrong path');
 ```
 
-The row, and everything that refers to it, stays in the database; the
-`*_active` views (and so `subject_current`, `fn_find_by_tags` and the
-clients' default reads) stop returning it, and `event_version` /
-`artifact_version` show it with `is_retracted = true`. `retraction` is
-append-only (one row per retracted row, `uq_retraction_event` /
-`uq_retraction_artifact`), and `trg_retraction_policy` accepts only the
-current version of a row, once. It decides that under a transaction-level
-advisory lock per row (`lab.supersedes:<kind>:<id>`) that the insert of a
-correction of the row takes as well (`trg_event_supersede_same_type`;
-`trg_artifact_acyclic`, after the provenance lock), so a retraction and a
-correction of one row happen one after the other: a retraction that comes
-second is refused as superseded, never recorded on a row a correction
-replaced meanwhile, and a correction that comes second is allowed (below). A retraction is permanent; to bring a
-retracted row back, **supersede** it: the successor is an ordinary active
-row. (The entries of forms are the exception: `lab.fn_record_observation`
-refuses to correct a withdrawn one, §3.9.) Retracting an event does not retract the files it produced or the
-events that consumed them; `fn_check_integrity()` reports those as
-`artifact_producer_retracted` and `input_retracted` until they are dealt
-with. `retracted_by` and `retracted_login` are filled like the other
-attribution columns.
+The row, and everything that refers to it, stays in the database; the `*_active`
+views (and so `subject_current`, `fn_find_by_tags` and the clients' default
+reads) stop returning it, and `event_version` / `artifact_version` show it with
+`is_retracted = true`. `retraction` is append-only (one row per retracted row,
+`uq_retraction_event` / `uq_retraction_artifact`), and `trg_retraction_policy`
+accepts only the current version of a row, once. It decides that under a
+transaction-level advisory lock per row (`lab.supersedes:<kind>:<id>`) that the
+insert of a correction of the row takes as well
+(`trg_event_supersede_same_type`; `trg_artifact_acyclic`, after the provenance
+lock), so a retraction and a correction of one row happen one after the other: a
+retraction that comes second is refused as superseded, never recorded on a row a
+correction replaced meanwhile, and a correction that comes second is allowed
+(below). A retraction is permanent; to bring a retracted row back, **supersede**
+it: the successor is an ordinary active row. (The entries of forms are the
+exception: a withdrawn one takes no correction, whichever way it is written,
+§3.9.) Retracting an event does not retract the files it produced or the events
+that consumed them; `fn_check_integrity()` reports those as
+`artifact_producer_retracted` and `input_retracted` until they are dealt with.
+`retracted_by` and `retracted_login` are filled like the other attribution
+columns.
 
 ### 4.4 File disposition
 
@@ -1567,7 +1577,8 @@ correction, a move or a copy whole (`fn_supersede_event()`,
 `fn_canonical_tags()`,
 `fn_subject_project_columns()`, `fn_event_original()`), the schedule functions
 (`fn_scan_status()`, `fn_scan_due()`, `fn_scan_window_open()`), the
-colony and protocol functions (`fn_add_litter_pups()`, `fn_assign_protocol()`,
+colony and protocol functions (`fn_add_litter_pups()`, `fn_next_pup_ids()`,
+`fn_subject_id_key()`, `fn_assign_protocol()`,
 `fn_withdraw_protocol_assignment()`, `fn_require_colony_entry()`,
 `fn_protocol_expired()`),
 `fn_current_person()`,
