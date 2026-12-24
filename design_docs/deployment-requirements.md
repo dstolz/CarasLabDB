@@ -14,7 +14,7 @@ result can be traced back to the animal, procedure and recording it came from.
 The data files themselves stay on the lab's NAS; the database holds only the
 records that describe them.
 
-What we need. A PostgreSQL database (version 14 or newer) holding a single
+What we need. A PostgreSQL database (version 17 or newer) holding a single
 database of short text records. The load is small: a modest virtual machine
 (2 cores, 4 GB memory, 50 GB disk) would be more than enough, and nothing
 beyond PostgreSQL and Python 3 is needed on it. Alongside the database we have
@@ -86,9 +86,9 @@ to *reach* the database over the network.
 
 **Software**
 
-- PostgreSQL **version 14 or newer**. Any currently supported major release
-  is fine; we recommend whichever IT normally deploys. No extensions are
-  required (the schema uses only built-in features).
+- PostgreSQL **version 17 or newer** (the schema is tested on 17 and 18
+  only). Among those we recommend whichever IT normally deploys. No
+  extensions are required (the schema uses only built-in features).
 - Any operating system PostgreSQL supports. The lab's deployment is on a
   MECM-managed Windows 11 machine; Linux and Docker on a Synology NAS are
   also documented. A virtual machine is fine.

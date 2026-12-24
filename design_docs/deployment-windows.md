@@ -110,8 +110,9 @@ account, a managed service account or a local account is **confirm with IT**
 
 On a MECM-managed machine the installation is usually done by IT, from
 Software Center or as a package they deploy (§9). Ask for one PostgreSQL
-**major version, 14 or later (16 is a good default), pinned**: a new major
+**major version, 17 or newer, pinned**: a new major
 version needs the upgrade in §6.1 and must not arrive as an automatic update.
+The schema is tested on 17 and 18 only, and this guide's paths show 17.
 
 If you install it yourself, use the EDB Windows installer from
 <https://www.postgresql.org/download/windows/>:
@@ -129,7 +130,7 @@ service (`postgresql-x64-17` for version 17). Confirm:
 Get-Service postgresql*
 ```
 
-Put the client programs on the PATH (adjust `16`):
+Put the client programs on the PATH (adjust `17`):
 
 ```powershell
 $env:Path += ";C:\Program Files\PostgreSQL\17\bin"          # this session
@@ -1917,7 +1918,7 @@ A summary the lab can hand to IT. Each item is stated only as far as the lab
 can be sure of it; where it says **confirm with IT**, the answer is yours.
 
 - **Software installation and updates are controlled by MECM.** The server
-  needs PostgreSQL (one major version, 14 or later, pinned: a major-version
+  needs PostgreSQL (one major version, 17 or newer, pinned: a major-version
   change needs the dump-and-restore in §6.1 and must not happen as an
   automatic update; minor updates within the version are routine), Python 3
   with the `psycopg` package for the verifier and the forms server, and, for
