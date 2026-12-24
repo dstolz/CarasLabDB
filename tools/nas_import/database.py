@@ -162,7 +162,7 @@ def _under(path: str, value: str = "%s") -> str:
 
     starts_with is the definition. Beside it, the same as a range of
     text_pattern_ops' operators, which the path indexes serve also where
-    starts_with is not served (PostgreSQL 14, a generic plan): what begins with
+    starts_with is not served (a generic plan): what begins with
     'd/' sorts, byte by byte, from 'd/' to before 'd0' ('0' follows '/'),
     whatever characters come after, so it holds for lower() of a path too.
     """

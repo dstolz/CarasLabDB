@@ -8,7 +8,7 @@ Synology guides ([deployment-linux.md](deployment-linux.md),
 
 The guide covers, end to end:
 
-1. **The PostgreSQL database**: PostgreSQL 14+ installed on the server,
+1. **The PostgreSQL database**: PostgreSQL 17+ installed on the server,
    `design_docs/schema.sql` and `design_docs/grants.sql` applied by a
    dedicated, non-superuser owner role, one login per lab member, network
    access, TLS (§1).
@@ -51,7 +51,7 @@ only where noted.
 
 | Component | Requires | Where it runs |
 |-----------|----------|---------------|
-| Database  | PostgreSQL 14 or newer | The lab server |
+| Database  | PostgreSQL 17 or newer | The lab server |
 | Live dashboard | Python 3; `psql` on the PATH, or the `psycopg` package | The lab server, bound to 127.0.0.1 |
 | Forms server | Python 3 with the `psycopg` package | The lab server, bound to 127.0.0.1 |
 | Reverse proxy | IIS with URL Rewrite and Application Request Routing (ARR) | The lab server |
@@ -123,7 +123,7 @@ If you install it yourself, use the EDB Windows installer from
 - Skip Stack Builder.
 
 The installer registers PostgreSQL as an automatically started Windows
-service (`postgresql-x64-16` for version 16). Confirm:
+service (`postgresql-x64-17` for version 17). Confirm:
 
 ```powershell
 Get-Service postgresql*
@@ -132,14 +132,14 @@ Get-Service postgresql*
 Put the client programs on the PATH (adjust `16`):
 
 ```powershell
-$env:Path += ";C:\Program Files\PostgreSQL\16\bin"          # this session
+$env:Path += ";C:\Program Files\PostgreSQL\17\bin"          # this session
 [Environment]::SetEnvironmentVariable(
     "Path",
-    [Environment]::GetEnvironmentVariable("Path","User") + ";C:\Program Files\PostgreSQL\16\bin",
+    [Environment]::GetEnvironmentVariable("Path","User") + ";C:\Program Files\PostgreSQL\17\bin",
     "User")                                                 # permanently, for you
 ```
 
-The data directory is `C:\Program Files\PostgreSQL\16\data` by default; it
+The data directory is `C:\Program Files\PostgreSQL\17\data` by default; it
 holds `postgresql.conf` and `pg_hba.conf`.
 
 **Before anything is stored**, set in `postgresql.conf`
@@ -148,7 +148,7 @@ holds `postgresql.conf` and `pg_hba.conf`.
 max_locks_per_transaction = 1024
 ```
 
-and restart the service (elevated: `Restart-Service postgresql-x64-16`):
+and restart the service (elevated: `Restart-Service postgresql-x64-17`):
 every transaction takes advisory locks for each file it writes, from a table all connections
 share, so at the default of 64 a correction of about 1,200 files or a record of about 3,000
 fails with `out of shared memory` and can make another member's small write fail meanwhile.
@@ -169,8 +169,8 @@ it without that, start `psql -U postgres -d postgres` and type
 `\password lab_admin` at its prompt.
 
 - `CREATEROLE` lets `lab_admin` create `lab_rw` / `lab_ro` (in the next step)
-  and the members' logins, and disable them, without the superuser. On
-  PostgreSQL 16 and later a `CREATEROLE` role may manage only the roles it
+  and the members' logins, and disable them, without the superuser. A
+  `CREATEROLE` role may manage only the roles it
   created or was given `ADMIN OPTION` on, which is why `grants.sql` should be
   run by `lab_admin` and not by `postgres`.
 - `REVOKE ALL ... FROM PUBLIC` means only roles granted `CONNECT` (by
@@ -178,10 +178,9 @@ it without that, start `psql -U postgres -d postgres` and type
   connect to `lab`. §6 relies on it to lock clients out during an upgrade.
 - `REVOKE CREATE ON SCHEMA public FROM PUBLIC` stops a member from creating
   objects in schema `public`, where a function could be found before a
-  built-in through a privileged caller's search path. PostgreSQL 15 and
-  later already withhold it (the command is then harmless); 14 grants it,
-  and only `postgres` may take it back there, so `grants.sql`, run by
-  `lab_admin`, can only warn about it.
+  built-in through a privileged caller's search path. A new cluster already
+  withholds it (the command is then harmless); one upgraded from PostgreSQL
+  14 may still grant it.
 
 ### 1.3 Apply the schema and the grants as the owner
 
@@ -332,7 +331,7 @@ from the server itself. Until TLS is set up (§1.6), write `host` instead of
 Restart the service (elevated):
 
 ```powershell
-Restart-Service postgresql-x64-16
+Restart-Service postgresql-x64-17
 ```
 
 Open the port to the same subnets only, scoped with `-RemoteAddress`
@@ -780,7 +779,7 @@ hashes. Standard library only.
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\backup_lab.py `
-    --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost -d lab `
+    --pg-bin "C:\Program Files\PostgreSQL\17\bin" -U postgres --host localhost -d lab `
     --copy-to \\fileserver\labshare\caraslabdb-backups `
     --log-file C:\ProgramData\CarasLabDB\backup.log `
     --status-dir C:\ProgramData\CarasLabDB\status `
@@ -802,7 +801,7 @@ as the backup does, so a file cut short or damaged since fails it:
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\backup_lab.py `
-    --pg-bin "C:\Program Files\PostgreSQL\16\bin" --check 26 -d lab `
+    --pg-bin "C:\Program Files\PostgreSQL\17\bin" --check 26 -d lab `
     --status-dir C:\ProgramData\CarasLabDB\status D:\CarasLabDB\backups
 ```
 
@@ -816,11 +815,11 @@ with its SHA-256 in the manifest, copied to `--copy-to`, verified by
 `--check` and pruned with the set:
 
 ```powershell
-    --also-copy "C:\Program Files\PostgreSQL\16\data\postgresql.conf" `
-    --also-copy "C:\Program Files\PostgreSQL\16\data\postgresql.auto.conf" `
-    --also-copy "C:\Program Files\PostgreSQL\16\data\pg_hba.conf" `
-    --also-copy "C:\Program Files\PostgreSQL\16\data\server.crt" `
-    --also-copy "C:\Program Files\PostgreSQL\16\data\server.key" `
+    --also-copy "C:\Program Files\PostgreSQL\17\data\postgresql.conf" `
+    --also-copy "C:\Program Files\PostgreSQL\17\data\postgresql.auto.conf" `
+    --also-copy "C:\Program Files\PostgreSQL\17\data\pg_hba.conf" `
+    --also-copy "C:\Program Files\PostgreSQL\17\data\server.crt" `
+    --also-copy "C:\Program Files\PostgreSQL\17\data\server.key" `
     --also-copy C:\src\CarasLabDB\deploy `
     --also-copy C:\ProgramData\CarasLabDB\expected-grants.txt `
     --also-copy C:\ProgramData\CarasLabDB\tasks `
@@ -1069,7 +1068,7 @@ them like the backup folders.
 
 - The archive folder is written by **the account the PostgreSQL service runs
   as**, since the server runs `archive_command` itself. `Get-CimInstance
-  Win32_Service -Filter "Name='postgresql-x64-16'" | Select-Object StartName`
+  Win32_Service -Filter "Name='postgresql-x64-17'" | Select-Object StartName`
   shows it; the EDB installer uses `NT AUTHORITY\NetworkService`, which
   reaches a share on another machine as the server's computer account
   (`LAB\<server>$`): **confirm with IT**. That account needs Modify on the
@@ -1093,7 +1092,7 @@ icacls E:\CarasLabDB\base-backups /inheritance:r /grant:r "LAB\svc-caraslabdb:(O
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\pitr_lab.py init-archive `
-    --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost `
+    --pg-bin "C:\Program Files\PostgreSQL\17\bin" -U postgres --host localhost `
     \\fileserver\labshare\caraslabdb-wal
 ```
 
@@ -1118,7 +1117,7 @@ archive_command = '"C:\\Program Files\\Python312\\python.exe" "C:\\src\\CarasLab
   path that holds `%` or `"` cannot be used. `wal_level` stays at its
   default, `replica`.
 - `archive_mode` takes effect at a restart of the service (elevated:
-  `Restart-Service postgresql-x64-16`). Then force a segment and see it
+  `Restart-Service postgresql-x64-17`). Then force a segment and see it
   arrive in the folder:
 
   ```powershell
@@ -1126,7 +1125,7 @@ archive_command = '"C:\\Program Files\\Python312\\python.exe" "C:\\src\\CarasLab
   psql -X -U postgres -h localhost -d postgres -c "SELECT last_archived_wal, last_archived_time, failed_count, last_failed_wal FROM pg_stat_archiver;"
   ```
 
-  A failure is in the server log (`C:\Program Files\PostgreSQL\16\data\log`)
+  A failure is in the server log (`C:\Program Files\PostgreSQL\17\data\log`)
   as a `pitr_lab: ERROR: ...` line.
 - A segment that cannot be archived stays in the data directory's `pg_wal`
   folder and the server tries again every minute: nothing is lost, but
@@ -1146,7 +1145,7 @@ scram-sha-256`; keep that line):
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\pitr_lab.py base-backup `
-    --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost `
+    --pg-bin "C:\Program Files\PostgreSQL\17\bin" -U postgres --host localhost `
     --archive-dir \\fileserver\labshare\caraslabdb-wal --keep 2 `
     --log-file C:\ProgramData\CarasLabDB\base-backup.log `
     --status-dir C:\ProgramData\CarasLabDB\status `
@@ -1163,7 +1162,7 @@ last WAL segment, and only then removes base backups beyond the newest
 segment does not arrive it exits 1, keeping the new backup and removing
 nothing. With weekly backups and `--keep 2` the archive reaches back one to
 two weeks; the daily dumps reach back 30 days. Plain format and not tar,
-because `pg_verifybackup` of PostgreSQL 14 to 17 checks only a plain backup,
+because `pg_verifybackup` of PostgreSQL 17 checks only a plain backup,
 and a restore uses the folder as it is.
 
 **The check task**, daily, also as `postgres` (it reads settings only a
@@ -1171,7 +1170,7 @@ superuser reads):
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\pitr_lab.py check `
-    --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost `
+    --pg-bin "C:\Program Files\PostgreSQL\17\bin" -U postgres --host localhost `
     --archive-dir \\fileserver\labshare\caraslabdb-wal `
     --log-file C:\ProgramData\CarasLabDB\wal-check.log `
     --status-dir C:\ProgramData\CarasLabDB\status `
@@ -1235,9 +1234,7 @@ privileges on the two databases, and drops the scratch database. It writes
 nothing to `lab`. Standard library only, with the PostgreSQL programs.
 
 It runs as `postgres`, like the backup: it creates a database, applies the
-scripts there as `lab_admin` (`SET ROLE`), and on PostgreSQL 14 only a
-superuser can set up the scratch database's schema `public` as §1.2 does.
-On 15 and later `lab_admin` given `CREATEDB` can run it instead, but then
+scripts there as `lab_admin` (`SET ROLE`). `lab_admin` given `CREATEDB` can run it instead, but then
 its password has to be in the service account's password file.
 
 **Grants by name.** §1.4 and §7 grant some privileges to logins by name,
@@ -1270,7 +1267,7 @@ set PGHOST=localhost
 set PGPORT=5432
 set PGUSER=postgres
 "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\check_schema_drift.py ^
-    --pg-bin "C:\Program Files\PostgreSQL\16\bin" -d lab ^
+    --pg-bin "C:\Program Files\PostgreSQL\17\bin" -d lab ^
     --expected-grants C:\ProgramData\CarasLabDB\expected-grants.txt ^
     --report-dir C:\ProgramData\CarasLabDB\drift-reports ^
     --status-dir C:\ProgramData\CarasLabDB\status ^
@@ -1395,7 +1392,7 @@ spare machine with the same PostgreSQL major version or newer:
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\restore_lab.py `
-    --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost `
+    --pg-bin "C:\Program Files\PostgreSQL\17\bin" -U postgres --host localhost `
     D:\CarasLabDB\backups\lab_20261113_023000.dump lab_restored
 psql -U postgres -d postgres -c "DROP DATABASE lab_restored;"
 ```
@@ -1445,7 +1442,7 @@ production with `restore_lab.py`, as in §5. Use it
 
    ```powershell
    & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\pitr_lab.py prepare-restore `
-       --pg-bin "C:\Program Files\PostgreSQL\16\bin" `
+       --pg-bin "C:\Program Files\PostgreSQL\17\bin" `
        --archive-dir \\fileserver\labshare\caraslabdb-wal `
        --target-time 2026-11-29T14:05:00-05:00 --new-port 5433 `
        \\fileserver\labshare\caraslabdb-base D:\CarasLabDB\pitr\lab_1405
@@ -1474,7 +1471,7 @@ production with `restore_lab.py`, as in §5. Use it
 
 
    ```powershell
-   & "C:\Program Files\PostgreSQL\16\bin\pg_ctl.exe" -D D:\CarasLabDB\pitr\lab_1405 `
+   & "C:\Program Files\PostgreSQL\17\bin\pg_ctl.exe" -D D:\CarasLabDB\pitr\lab_1405 `
        -l D:\CarasLabDB\pitr\lab_1405\restore.log start
    ```
 
@@ -1504,10 +1501,10 @@ production with `restore_lab.py`, as in §5. Use it
 
    ```powershell
    & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\backup_lab.py `
-       --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost --port 5433 `
+       --pg-bin "C:\Program Files\PostgreSQL\17\bin" -U postgres --host localhost --port 5433 `
        -d lab D:\CarasLabDB\pitr\out
    & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\restore_lab.py `
-       --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost --port 5432 `
+       --pg-bin "C:\Program Files\PostgreSQL\17\bin" -U postgres --host localhost --port 5432 `
        D:\CarasLabDB\pitr\out\lab_<stamp>.dump lab_restored
    ```
 
@@ -1560,7 +1557,7 @@ archive (§4.5).
 
        ```powershell
        & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\restore_lab.py `
-           --pg-bin "C:\Program Files\PostgreSQL\16\bin" -U postgres --host localhost `
+           --pg-bin "C:\Program Files\PostgreSQL\17\bin" -U postgres --host localhost `
            \\fileserver\labshare\caraslabdb-backups\lab_<stamp>.dump lab
        ```
 

@@ -46,7 +46,7 @@ reading an analysis event rather than reverse-engineering a folder.
 
 | Component | Role |
 |---|---|
-| `design_docs/schema.sql` | Canonical PostgreSQL 14+ DDL (schema `lab`) — the single source of truth for the data model |
+| `design_docs/schema.sql` | Canonical PostgreSQL 17+ DDL (schema `lab`) — the single source of truth for the data model |
 | `web/lab-dashboard.html` | Standalone HTML/JS dashboard visualizing the data model with seeded synthetic data (no backend) |
 | `web/live/` | Live version of the dashboard: same UI, backed by the real database through a small `/api/data` server |
 | `web/forms/` | Browser data entry: build named, reusable form templates and fill them in for one session of one subject, under each member's own login; a CSV file per subject per project is kept up to date |

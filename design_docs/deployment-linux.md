@@ -12,7 +12,7 @@ server or workstation (Debian/Ubuntu and RHEL/Rocky/Fedora commands are both
 given):
 
 1. **The PostgreSQL database**: applies `design_docs/schema.sql` and
-   `design_docs/grants.sql` to a running Postgres 14+ server. This is the
+   `design_docs/grants.sql` to a running Postgres 17+ server. This is the
    actual data store.
 2. **The clients** (CarasLabDB-client) and **the MATLAB app**
    (CarasLabDB-app): the tools researchers use to read and write metadata.
@@ -43,7 +43,7 @@ verified in this repository's testing)*.
 
 | Component | Requires | Where it runs |
 |-----------|----------|---------------|
-| Database  | PostgreSQL 14 or newer | Lab server (or localhost for testing) |
+| Database  | PostgreSQL 17 or newer | Lab server (or localhost for testing) |
 | Clients and MATLAB app | See CarasLabDB-client and CarasLabDB-app | Each researcher workstation |
 | Web dashboard | Any modern browser; Python 3 (optional, only to serve it) | Anywhere |
 | Live dashboard, backups, checks | Python 3; the PostgreSQL client programs; `psycopg` for the verifier | The lab server |
@@ -69,24 +69,28 @@ lab still keeps its master log in the Google Sheet, `lab_master_log` (in
 
 *(Not verified in this repository's testing.)*
 
-Use your distribution's package (Ubuntu 24.04 and current Fedora/Rocky ship
-Postgres 16). For a specific newer version, add the official PGDG repository
-from <https://www.postgresql.org/download/linux/> instead.
+PostgreSQL 17 is the minimum. A distribution's own package may be older (Ubuntu
+24.04 ships 16): look before you install it, and otherwise use the official PGDG
+repository, <https://www.postgresql.org/download/linux/>, as here.
 
 **Debian / Ubuntu**: the package auto-creates a cluster and starts the service:
 
 ```bash
 sudo apt update
-sudo apt install -y postgresql postgresql-client
+sudo apt install -y postgresql-common
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh
+sudo apt install -y postgresql-17 postgresql-client-17
 ```
 
 **RHEL / Rocky / Fedora**: you must initialize the data directory and enable
-the service yourself:
+the service yourself. With the PGDG repository added (the page above gives the
+command for your release), the service is `postgresql-17`, which stands for
+`postgresql` in the commands of this guide:
 
 ```bash
-sudo dnf install -y postgresql-server postgresql
-sudo postgresql-setup --initdb
-sudo systemctl enable --now postgresql
+sudo dnf install -y postgresql17-server postgresql17
+sudo /usr/pgsql-17/bin/postgresql-17-setup initdb
+sudo systemctl enable --now postgresql-17
 ```
 
 On RHEL-family systems the initial `pg_hba.conf` authenticates TCP
@@ -125,9 +129,9 @@ sudo -u postgres psql -c "REVOKE ALL ON DATABASE lab FROM PUBLIC;"
 sudo -u postgres psql -d lab -c "REVOKE CREATE ON SCHEMA public FROM PUBLIC;"
 ```
 
-The last line matters on PostgreSQL 14, which lets every role create
-objects in schema `public` (15 and later do not); only `postgres` may take
-that back there (see `grants.sql`).
+The last line changes nothing on a new cluster. It matters on one upgraded
+from PostgreSQL 14, which let every role create objects in schema `public`
+(see `grants.sql`).
 
 Put the administrator's password in their own `~/.pgpass` (mode `600`):
 `localhost:5432:*:lab_admin:CHANGE_ME_ADMIN`.
@@ -144,8 +148,7 @@ psql -X -h localhost -U lab_admin -d lab -c "SELECT max(version) FROM lab.schema
 
 `schema.sql` prints `NOTICE: trigger ... does not exist, skipping` lines;
 they are expected. It creates the `lab` schema, all tables, triggers, views
-and functions. On PostgreSQL 13+ `gen_random_uuid()` is built in, so the
-commented-out `pgcrypto` line at the top is not needed.
+and functions. No extension is needed.
 
 `grants.sql` creates the group roles `lab_rw` and `lab_ro` without `LOGIN` if
 they do not exist, and sets the privileges every deployment uses: both read
@@ -155,7 +158,7 @@ vocabulary, the variable definitions and the descriptive columns of
 `subject` (not `subject_id`); it may not edit `lab.person` or set its
 `db_login`, and may not add event types. `UPDATE`/`DELETE` on the event log,
 artifacts, provenance edges and logs are blocked by triggers whatever is
-granted. Run it as `lab_admin` (on PostgreSQL 16 a `CREATEROLE` role may
+granted. Run it as `lab_admin` (a `CREATEROLE` role may
 manage only roles it created), and again after every migration.
 
 ### 1.4 Logins: members and services
@@ -211,8 +214,8 @@ If MATLAB will run on the **same** machine as Postgres, only the
 For a shared server, edit the two config files. Their location differs by
 distribution:
 
-- Debian/Ubuntu: `/etc/postgresql/16/main/`
-- RHEL/Rocky/Fedora: `/var/lib/pgsql/data/`
+- Debian/Ubuntu: `/etc/postgresql/17/main/`
+- RHEL/Rocky/Fedora: `/var/lib/pgsql/17/data/`
 
 (`sudo -u postgres psql -c 'SHOW config_file;'` prints the exact path.)
 
@@ -413,7 +416,7 @@ sudo -u postgres python3 /srv/CarasLabDB/tools/backup_lab.py -d lab \
 sudo -u postgres python3 /srv/CarasLabDB/tools/backup_lab.py --check 26 -d lab /var/backups/caraslabdb
 ```
 
-Add `--also-copy /etc/postgresql/16/main` (and the TLS certificate and key,
+Add `--also-copy /etc/postgresql/17/main` (and the TLS certificate and key,
 the dashboard's systemd unit, the proxy's configuration and a saved `crontab
 -l`; on RHEL the two `.conf` files in the data directory) so that the set
 also holds what rebuilds the server: files the `postgres` user can read,
@@ -472,7 +475,7 @@ sudo -u postgres python3 /srv/CarasLabDB/tools/pitr_lab.py init-archive /mnt/off
 ```
 
 It prints the lines for `postgresql.conf` (Debian/Ubuntu:
-`/etc/postgresql/16/main/postgresql.conf`), here:
+`/etc/postgresql/17/main/postgresql.conf`), here:
 
 ```
 archive_mode = on
@@ -484,8 +487,8 @@ then `sudo systemctl restart postgresql`. Base backups weekly and the check
 daily, from the `postgres` crontab:
 
 ```cron
-15 4 * * 0 python3 /srv/CarasLabDB/tools/pitr_lab.py base-backup --pg-bin /usr/lib/postgresql/16/bin --archive-dir /mnt/offsite/caraslabdb-wal --log-file /var/backups/caraslabdb/base-backup.log /mnt/offsite/caraslabdb-base
-5  8 * * * python3 /srv/CarasLabDB/tools/pitr_lab.py check --pg-bin /usr/lib/postgresql/16/bin --archive-dir /mnt/offsite/caraslabdb-wal /mnt/offsite/caraslabdb-base || echo "CarasLabDB WAL archive needs attention" | mail -s "CarasLabDB WAL archive" admin@example.edu
+15 4 * * 0 python3 /srv/CarasLabDB/tools/pitr_lab.py base-backup --pg-bin /usr/lib/postgresql/17/bin --archive-dir /mnt/offsite/caraslabdb-wal --log-file /var/backups/caraslabdb/base-backup.log /mnt/offsite/caraslabdb-base
+5  8 * * * python3 /srv/CarasLabDB/tools/pitr_lab.py check --pg-bin /usr/lib/postgresql/17/bin --archive-dir /mnt/offsite/caraslabdb-wal /mnt/offsite/caraslabdb-base || echo "CarasLabDB WAL archive needs attention" | mail -s "CarasLabDB WAL archive" admin@example.edu
 ```
 
 To recover to a moment, build a new data directory and start it on another
@@ -495,10 +498,10 @@ then take the database out with `backup_lab.py --port 5433` and
 
 ```bash
 sudo -u postgres python3 /srv/CarasLabDB/tools/pitr_lab.py prepare-restore \
-    --pg-bin /usr/lib/postgresql/16/bin --archive-dir /mnt/offsite/caraslabdb-wal \
+    --pg-bin /usr/lib/postgresql/17/bin --archive-dir /mnt/offsite/caraslabdb-wal \
     --target-time 2026-11-29T14:05:00-05:00 --new-port 5433 \
     /mnt/offsite/caraslabdb-base /var/lib/postgresql/pitr_1405
-sudo -u postgres /usr/lib/postgresql/16/bin/pg_ctl -D /var/lib/postgresql/pitr_1405 \
+sudo -u postgres /usr/lib/postgresql/17/bin/pg_ctl -D /var/lib/postgresql/pitr_1405 \
     -l /var/lib/postgresql/pitr_1405/restore.log start
 ```
 

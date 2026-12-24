@@ -45,9 +45,9 @@ difference: review what the first run prints, then put it in the file.
 Who runs it. The login needs to create a database (superuser, or CREATEDB)
 and to install the scratch copy as the deployed objects' owner: a superuser
 (postgres, which the backup job already uses), or the owner itself
-(lab_admin) given CREATEDB. On PostgreSQL 14 only a superuser can revoke
-CREATE on schema public from PUBLIC, as the guides do for lab, so there it
-must run as a superuser; otherwise it stops with exit 2. It never prompts for
+(lab_admin) given CREATEDB. Where new databases let every role create objects in
+schema public (a cluster upgraded from PostgreSQL 14) only a superuser can
+take that away, as the guides do for lab; another login stops with exit 2. It never prompts for
 a password (password file or peer authentication, as backup_lab.py). The
 repository's two scripts run on the server with that login's privileges:
 keep the checkout as protected as the one backup_lab.py runs from.
@@ -627,8 +627,7 @@ def run_check(args, out):
                          if "WARNING:" in line]
         if pg.query(scratch, PUBLIC_CREATE_SQL) != [("false",)]:
             raise Fail("every role may create objects in schema public of the scratch database, "
-                       "and login %s cannot take that away (on PostgreSQL 14 only a superuser "
-                       "can): run the check as a superuser" % me)
+                       "and login %s cannot take that away: run the check as a superuser" % me)
         repo_version = pg.query(scratch, "SELECT max(version)::text FROM lab.schema_version")
         repo_version = repo_version[0][0] if repo_version else ""
         raw_expected = pg.dump_schema(scratch)

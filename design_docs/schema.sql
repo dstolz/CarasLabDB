@@ -1,5 +1,5 @@
 -- ============================================================================
--- Lab Metadata System — schema DDL (PostgreSQL 14+)
+-- Lab Metadata System — schema DDL (PostgreSQL 17+)
 -- ============================================================================
 -- Canonical, runnable schema for the append-only event log, artifact index, and
 -- provenance DAG. See design_docs/database-design.md for the ER diagram and the
@@ -14,11 +14,9 @@
 -- install from this file and an upgraded database must end up with identical
 -- schemas.
 --
--- Requires privileges to create a schema. gen_random_uuid() is in core since
--- PG 13; the pgcrypto line is a fallback for older servers.
+-- Requires privileges to create a schema. gen_random_uuid() is in core.
 -- ============================================================================
 
--- CREATE EXTENSION IF NOT EXISTS pgcrypto;   -- only needed on PG < 13
 CREATE SCHEMA IF NOT EXISTS lab;
 
 -- ---------------------------------------------------------------------------
@@ -1802,10 +1800,9 @@ CREATE INDEX ix_artifact_checksum ON lab.artifact (checksum);
 -- comes first. uq_artifact_file_original cannot serve them: it holds only the
 -- rows that correct nothing, and no query says so. text_pattern_ops compares
 -- byte by byte, so the prefix search can use the index whatever the
--- database's collation is (from PostgreSQL 15 on; 14 has no index support for
--- starts_with and filters); equality is the same under it.
+-- database's collation is; equality is the same under it.
 --
--- For 14, and for a prefix not known when the plan is made, a prefix search
+-- For a prefix not known when the plan is made, a prefix search
 -- also gives the index its range, beside starts_with, which stays the answer:
 --     relative_path ~>=~ <prefix> AND relative_path ~<~ (<prefix> || chr(127))
 -- It loses no row because a stored path is printable ASCII (the path CHECKs:

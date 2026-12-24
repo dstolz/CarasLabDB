@@ -556,7 +556,7 @@ between a bug and the database.
 gives it `SELECT` on every table and view, including tables added later
 (default privileges). Apply it, then create a dedicated login that inherits
 it. On the Windows 11 deployment machine, in PowerShell (if `psql` is not on
-`PATH`, use its full path, e.g. `& "C:\Program Files\PostgreSQL\16\bin\psql.exe"`):
+`PATH`, use its full path, e.g. `& "C:\Program Files\PostgreSQL\17\bin\psql.exe"`):
 
 ```powershell
 psql -U postgres -d lab_test -v ON_ERROR_STOP=1 -f design_docs\grants.sql

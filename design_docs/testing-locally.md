@@ -44,7 +44,7 @@ Commands are **PowerShell** unless the block is labelled `sql`.
 
 Everything runs on one Windows 11 box:
 
-- **PostgreSQL 14+** installed and the service running (`Get-Service postgresql*`).
+- **PostgreSQL 17+** installed and the service running (`Get-Service postgresql*`).
 - `psql`, `createdb`, `dropdb`, `pg_dump` on `PATH` (see `deployment-windows.md` §1.1).
 - **Python** (optional) if you want to serve the dashboard over HTTP.
 - The repo checked out at a stable path, e.g. `C:\src\CarasLabDB`.
@@ -64,7 +64,7 @@ the superuser password once, so `createdb`/`psql` resolve and don't hang on a
 hidden `Password:` prompt (adjust `16` to your installed major version):
 
 ```powershell
-$env:Path += ";C:\Program Files\PostgreSQL\16\bin"
+$env:Path += ";C:\Program Files\PostgreSQL\17\bin"
 $env:PGPASSWORD = Read-Host "postgres password" -AsSecureString | ForEach-Object { [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($_)) }
 createdb -U postgres lab_test
 psql -U postgres -d lab_test -f design_docs/schema.sql
@@ -81,7 +81,7 @@ To make `createdb`, `psql`, `pg_dump`, etc. permanently available (new terminals
 included), add the `bin` folder to your user `PATH` once, then open a new shell:
 
 ```powershell
-[Environment]::SetEnvironmentVariable("Path", $env:Path + ";C:\Program Files\PostgreSQL\16\bin", "User")
+[Environment]::SetEnvironmentVariable("Path", $env:Path + ";C:\Program Files\PostgreSQL\17\bin", "User")
 ```
 
 If you'd rather set it for **all users** (`"Machine"` instead of `"User"`) or the
@@ -107,7 +107,7 @@ psql -U postgres -d lab_test -v ON_ERROR_STOP=1 -f design_docs/schema.sql
 of plowing through — so a clean run with no error output means the whole file
 applied: the tables and indexes, the views, the trigger functions and the
 triggers built from them, the lineage and integrity functions, and the seed
-vocabulary `INSERT`s at the end. On PostgreSQL 14+ `gen_random_uuid()` is built
+vocabulary `INSERT`s at the end. `gen_random_uuid()` is built
 in; you should **not** need the `pgcrypto` extension.
 
 Note that `schema.sql` creates **no roles** and issues no `GRANT`s (its only
@@ -388,7 +388,7 @@ dropdb -U postgres lab_test_restored
 **Pass:** the backup prints `backup_lab: OK: ...`; the check prints `... is
 recent and readable`; the restore ends with `restore_lab: OK` after a report
 whose row counts match the manifest. Add `--pg-bin "C:\Program
-Files\PostgreSQL\16\bin"` if the programs are not on the PATH.
+Files\PostgreSQL\17\bin"` if the programs are not on the PATH.
 
 `tests/check_backup_restore.py` does the same end to end, and also checks
 that `--check` fails on a dump cut short, that rows written during a
@@ -414,7 +414,7 @@ temporary folder on free ports of 127.0.0.1, and touches no other server and
 no `PG*` variable:
 
 ```bash
-python3 tests/check_pitr.py --pg-bin /usr/lib/postgresql/16/bin   # as root: sudo -u postgres ...
+python3 tests/check_pitr.py --pg-bin /usr/lib/postgresql/17/bin   # as root: sudo -u postgres ...
 ```
 
 **Pass:** `check_pitr: OK (...)`. It archives through the helper (the same
@@ -426,7 +426,7 @@ to it), takes the database out of that cluster with `backup_lab.py` and
 base backup, and checks that `check` fails on broken archiving, a damaged and
 an old base backup, and that a base backup prunes nothing while archiving
 fails. CI runs it on Linux and on Windows (`--pg-bin "C:\Program
-Files\PostgreSQL\16\bin"`), where an administrator may run it too.
+Files\PostgreSQL\17\bin"`), where an administrator may run it too.
 
 The file verifier and the live dashboard's export have end-to-end checks.
 `tests/check_verify_artifacts.py` writes rows, so give it its own database;
