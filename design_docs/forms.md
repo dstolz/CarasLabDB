@@ -516,8 +516,36 @@ asked about by the browser.
   | Show the previous entry's value | under the field, while filling in |
   | Body weight (compared with the baseline) | number and whole-number fields in `g` (never `kg`): this field is the subject's weight, which colours the subject's card (§2.3). One field of a template at most; ticking one unticks the others |
 
-  *+ Instruction* adds a paragraph of instructions, and a *Heading* widget
-  adds a heading. Neither stores anything.
+  *+ Instruction* adds instructions, and a *Heading* widget adds a heading.
+  Neither stores anything.
+
+  **Markdown.** An instruction is read as Markdown; a heading and a field's
+  help are one line each, so only the first four rows below apply to them.
+  Labels, units, options and section titles are plain text.
+
+  | Typed | Shown |
+  |---|---|
+  | `**bold**` `*italic*` `~~struck~~` (also `__bold__`, `_italic_`) | emphasis |
+  | `` `code` `` | as typed, in a fixed-width font |
+  | `[text](https://...)`, or the address alone | a link; it opens in a new tab, and pointing at it shows the address |
+  | `\*` `\_` `` \` `` `\[` `\~` `\<`, and `\#` `\-` `\>` `1\.` at the start of a line | the character itself |
+  | `# heading` (one to six `#`; two sizes) | a heading |
+  | `- item` or `* item`, `1. item`; indented for a list in a list | a list |
+  | `> text` | a quotation |
+  | a line of three backticks before and after | lines of code |
+  | `---` on a line of its own | a rule |
+
+  It differs from other Markdown where that would change what was written:
+  a line break is kept; a numbered list has the numbers typed (`1. 2. 4.`
+  stays so; only a list with the same number on every item is counted up);
+  and `> 80%`, `+ 5 mV`, `2*3*4`, `*.mat`, `probe_depth` and `\\nas\_raw` are
+  shown as typed. Put anything else that must keep its marks in backticks.
+  Tables, images and HTML are not read: they are shown as text. A link must
+  begin with `https://` or `http://`; any other is shown as typed.
+
+  The text is stored as typed, and only the page interprets it: the codebook
+  (§6) has it with its marks. Versions published
+  before this was added are read the same way.
 
 | Widget | Entered as | Stored as |
 |---|---|---|
@@ -1100,7 +1128,8 @@ to move unsent entries from a computer whose browser cannot reach the server.
   Source is `subject`, `project` or `previous_entry`.
 - Field keys are `widget`, `variable`, `label`, `units`, `required`, `min`,
   `max`, `options`, `help`, `show_previous`, `body_weight`, and `text`
-  (headings and instructions only).
+  (headings and instructions only). `text` and `help` are Markdown (§3),
+  stored as typed.
 - `body_weight: true` marks the field that is the subject's body weight
   (§2.3): a `number` or `integer` field with `units` `g` (never `kg`), one field
   of a definition at most. It applies to the entries made on that version.

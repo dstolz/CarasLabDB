@@ -222,6 +222,23 @@ td.note-cell { white-space: pre-wrap; max-width: 320px; }
 .choices label { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; margin: 0; cursor: pointer; }
 .choices input { min-height: 0; margin: 0; }
 .instruction { padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 4px; margin-bottom: 12px; white-space: pre-wrap; }
+.builder-field > textarea { width: 100%; min-height: 84px; }
+/* Markdown in a template's texts (instructionBox, headingLine, helpLine) */
+.md { overflow-wrap: anywhere; }
+.md a { color: var(--accent); }
+.md code { font-family: ui-monospace, Consolas, monospace; font-size: .92em; white-space: pre-wrap; }
+.instruction.md { white-space: normal; }
+.instruction.md p { white-space: pre-wrap; }
+.instruction.md > *, .instruction.md blockquote > * { margin: 0 0 8px; }
+.instruction.md > :last-child, .instruction.md blockquote > :last-child { margin-bottom: 0; }
+.instruction.md h5 { font-size: 14px; }
+.instruction.md h6 { font-size: 13px; }
+.instruction.md ul, .instruction.md ol { padding-left: 26px; }
+.instruction.md li > * { margin: 0 0 2px; }
+.instruction.md blockquote { padding-left: 10px; border-left: 2px solid var(--border); color: var(--muted); }
+.instruction.md pre { overflow-x: auto; }
+.instruction.md pre code { white-space: pre; }
+.instruction.md hr { border: 0; border-top: 1px solid var(--border); }
 .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
 /* Save stays in view at the bottom of the window while the form is longer
    than the window. */
