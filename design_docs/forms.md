@@ -1070,6 +1070,9 @@ to move unsent entries from a computer whose browser cannot reach the server.
   refused until 30 seconds have passed since the last; then the count
   starts again, so an occasional wrong password (anyone's) never keeps a
   member out.
+  A connection that the database closes without a reason during a sign-in is
+  tried once more (on Windows the reason for a refused login can be lost), and
+  counts as one attempt.
 - Every request that changes something must carry `X-CarasLab-Forms: 1` and
   come from the page's own origin. It also names the login the page shows
   (`X-CarasLab-Login`; for an entry from the outbox, its author's). A

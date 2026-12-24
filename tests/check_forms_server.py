@@ -11,8 +11,8 @@ that has schema.sql and grants.sql applied and that this check may write to
     PGDATABASE=lab_forms python tests/check_forms_server.py
 
 Starts the server in this process on a free port with a temporary CSV root
-and drives its HTTP API as a browser would: sign-in (and its refusals),
-the request checks, publishing templates, putting them to use for a subject
+and drives its HTTP API as a browser would: sign-in (its refusals, and a connection
+closed without a reason), the request checks, publishing templates, putting them to use for a subject
 in two projects, entries, a replay and a conflicting replay, a correction, a
 note change and a withdrawal. After each change it compares the subject's
 CSV with the file expected from the database, byte for byte, and it checks
@@ -190,6 +190,72 @@ check(status == 401 and out.get("signed_out"), "an API read without a session is
 
 status, out, _ = call("POST", "/api/login", {"login": member, "password": "wrong"})
 check(status == 401, "a wrong password is not refused with 401: %s %r" % (status, out))
+
+
+class Dropper:
+    """Stands between the forms server and PostgreSQL and closes the first
+    DROP connections of LOGIN with no answer, as a refused login can end on
+    Windows; the others go through. SEEN counts LOGIN's connections."""
+
+    def __init__(self, login):
+        self.start, self.drop, self.seen = b"user\0" + login.encode() + b"\0", 0, 0
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self.run, daemon=True).start()
+
+    # what the App uses as psycopg: every connection goes through this one
+    def __getattr__(self, name):
+        return getattr(psycopg, name)
+
+    def connect(self, **params):
+        return psycopg.connect(host="127.0.0.1", port=self.port, sslmode="disable", gssencmode="disable", **params)
+
+    def run(self):
+        while True:
+            threading.Thread(target=self.relay, args=(self.sock.accept()[0],), daemon=True).start()
+
+    def relay(self, client):
+        first = client.recv(65536)
+        if self.start in first:
+            self.seen += 1
+            if self.seen <= self.drop:
+                client.close()
+                return
+        host, port = admin.info.host, admin.info.port
+        if host.startswith("/"):
+            db = socket.socket(socket.AF_UNIX)
+            db.connect("%s/.s.PGSQL.%d" % (host, port))
+        else:
+            db = socket.create_connection((host, port))
+        db.sendall(first)
+
+        def copy(a, b):
+            try:
+                for chunk in iter(lambda: a.recv(65536), b""):
+                    b.sendall(chunk)
+                b.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+        threading.Thread(target=copy, args=(db, client), daemon=True).start()
+        copy(client, db)
+
+
+# A connection closed without a reason is tried once more, and the second
+# answer is the one told: never more tries, and one failed sign-in counted.
+dropper = Dropper(member2)
+app.psycopg = dropper
+other = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+for drop, typed, want, seen, failures in ((0, "wrong", 401, 1, 1), (1, "wrong", 401, 2, 2), (9, "wrong", 503, 2, 2),
+                                          (9, password, 503, 2, 2), (1, password, 200, 2, 0), (0, password, 200, 1, 0)):
+    dropper.drop, dropper.seen = drop, 0
+    status, out, _ = call("POST", "/api/login", {"login": member2, "password": typed}, client=other)
+    what = "%d connections closed, %s password: " % (drop, "wrong" if typed == "wrong" else "right")
+    check(status == want, what + "%s %r, not %s" % (status, out, want))
+    check(dropper.seen == seen, what + "%d connections, not %d" % (dropper.seen, seen))
+    check(app.sessions._failures.get(member2, (0,))[0] == failures, what + "the failures counted are %r" % app.sessions._failures)
+status, out, _ = call("POST", "/api/logout", {}, client=other, login=member2)
+check(status == 200, "the second member cannot sign out: %s %r" % (status, out))
+app.psycopg = psycopg
 status, out, _ = call("POST", "/api/login", {"login": member, "password": ""})
 check(status == 400, "an empty password is not refused")
 status, out, _ = call("POST", "/api/login", {"login": reader, "password": password})
