@@ -5889,6 +5889,187 @@ SELECT * FROM (SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000
 SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.event WHERE event_id = 'ec000000-0000-0000-0000-00000000000c'),
     'a LIMIT 0 probe around lab.fn_record_event writes nothing');
 
+-- ---------------------------------------------------------------------------
+-- One piece of work recorded by two senders (work_key): the second record,
+-- under an id of its own, writes nothing and is told the first one's event.
+-- ---------------------------------------------------------------------------
+-- A record that names no work has none, and is answered as it always was.
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.event e WHERE e.attributes ? 'work_key'),
+    'a record without work_key stores none');
+
+CREATE TEMP TABLE re_work AS
+SELECT lab.fn_record_event(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-0000000000d1", "event_type": "analysis",
+    "occurred_at": "2026-11-20T10:00:00-05:00",
+    "session_id": "00000000-0000-0000-0000-0000000e5e01",
+    "work_key": "curation:run-0001:2026-11-20T15:00:00.000+00:00",
+    "attributes": {"client": "first"},
+    "detail": {"pipeline_name": "sorter-review", "finished_at": "2026-11-20T10:30:00-05:00"},
+    "inputs": [{"artifact_id": "ac000000-0000-0000-0000-000000000001"}],
+    "outputs": [{"storage_root_id": %1$s, "relative_path": "RE1/s1/sort/clusters.npy",
+                 "checksum": "%2$s", "artifact_id": "ac000000-0000-0000-0000-0000000000d1"},
+                {"storage_root_id": %1$s, "relative_path": "RE1/s1/sort/group.tsv",
+                 "checksum": "%3$s", "artifact_id": "ac000000-0000-0000-0000-0000000000d2"}]} $r$,
+    (SELECT id FROM re_root), repeat('d1', 32), repeat('d2', 32))::jsonb, repeat('d', 64)) AS r;
+SELECT pg_temp.assert(
+    (SELECT r->>'outcome' FROM re_work) = 'inserted'
+    AND (SELECT e.attributes->>'work_key' FROM lab.event e
+          WHERE e.event_id = 'ec000000-0000-0000-0000-0000000000d1')
+        = 'curation:run-0001:2026-11-20T15:00:00.000+00:00'
+    AND (SELECT e.attributes->>'client' FROM lab.event e
+          WHERE e.event_id = 'ec000000-0000-0000-0000-0000000000d1') = 'first',
+    'a record that names its work is inserted, with the key in attributes.work_key');
+
+-- The second sender's record of that work: another id, another digest, other
+-- words about it; one file the first named, one it did not, an input the
+-- event has an edge to and one it has not, a replacement nobody recorded.
+CREATE TEMP TABLE re_work_counts AS
+SELECT (SELECT count(*) FROM lab.event) AS events, (SELECT count(*) FROM lab.artifact) AS artifacts,
+       (SELECT count(*) FROM lab.event_input) AS edges,
+       (SELECT count(*) FROM lab.artifact_disposition) AS dispositions;
+CREATE FUNCTION pg_temp.second_record(p_extra jsonb DEFAULT '{}') RETURNS jsonb
+LANGUAGE sql AS $f$
+    SELECT format($r$ {
+        "event_id": "ec000000-0000-0000-0000-0000000000d2", "event_type": "analysis",
+        "occurred_at": "2026-11-20T10:05:00-05:00",
+        "session_id": "00000000-0000-0000-0000-0000000e5e01",
+        "work_key": "curation:run-0001:2026-11-20T15:00:00.000+00:00",
+        "attributes": {"client": "second"}, "notes": "seen at the next look",
+        "detail": {"pipeline_name": "another name for it"},
+        "inputs": [{"artifact_id": "ac000000-0000-0000-0000-000000000001"},
+                   {"artifact_id": "ac000000-0000-0000-0000-0000000000a9"}],
+        "outputs": [{"storage_root_id": %1$s, "relative_path": "RE1\\s1\\sort\\clusters.npy",
+                     "checksum": "%2$s", "artifact_id": "ac000000-0000-0000-0000-0000000000e1",
+                     "replaces": "ac000000-0000-0000-0000-000000000001"},
+                    {"storage_root_id": %1$s, "relative_path": "RE1/s1/sort/info.tsv",
+                     "checksum": "%3$s", "artifact_id": "ac000000-0000-0000-0000-0000000000e2"}]} $r$,
+        (SELECT id FROM re_root), upper(repeat('d1', 32)), repeat('d3', 32))::jsonb || p_extra;
+$f$;
+CREATE TEMP TABLE re_same AS
+SELECT lab.fn_record_event(pg_temp.second_record(), repeat('e', 64)) AS r;
+SELECT pg_temp.assert(
+    (SELECT r FROM re_same) = '{
+        "event_id": "ec000000-0000-0000-0000-0000000000d1", "outcome": "same_work",
+        "outputs": [{"artifact_id": "ac000000-0000-0000-0000-0000000000d1", "unchanged": true},
+                    {"artifact_id": null, "unchanged": false}],
+        "skipped_inputs": ["ac000000-0000-0000-0000-0000000000a9"],
+        "skipped_replaces": ["ac000000-0000-0000-0000-000000000001"]}'::jsonb,
+    'a second record of one work is told same_work, the first one''s event and what it lacks: '
+    || (SELECT r::text FROM re_same));
+SELECT pg_temp.assert(
+    (SELECT (c.events, c.artifacts, c.edges, c.dispositions) FROM re_work_counts c)
+    = ((SELECT count(*) FROM lab.event), (SELECT count(*) FROM lab.artifact),
+       (SELECT count(*) FROM lab.event_input), (SELECT count(*) FROM lab.artifact_disposition))
+    AND NOT EXISTS (SELECT 1 FROM lab.event WHERE event_id = 'ec000000-0000-0000-0000-0000000000d2')
+    AND (SELECT e.attributes->>'client' || '|' || coalesce(e.notes, '')
+           FROM lab.event e WHERE e.event_id = 'ec000000-0000-0000-0000-0000000000d1') = 'first|'
+    AND (SELECT d.pipeline_name FROM lab.analysis_event d
+          WHERE d.event_id = 'ec000000-0000-0000-0000-0000000000d1') = 'sorter-review',
+    'a second record of one work writes nothing, and the first stands as it was sent');
+-- Sent again it is told the same; a record that names no session or subject too.
+SELECT pg_temp.assert(
+    lab.fn_record_event(pg_temp.second_record(), repeat('e', 64)) = (SELECT r FROM re_same)
+    AND lab.fn_record_event(pg_temp.second_record() - 'session_id', repeat('e', 64))
+        = (SELECT r FROM re_same),
+    'same_work is the answer every time the second record is sent');
+-- The first record sent again is still its own event.
+SELECT pg_temp.assert(lab.fn_record_event(format($r$ {
+    "event_id": "ec000000-0000-0000-0000-0000000000d1", "event_type": "analysis",
+    "occurred_at": "2026-11-20T10:00:00-05:00",
+    "work_key": "curation:run-0001:2026-11-20T15:00:00.000+00:00"} $r$)::jsonb, repeat('d', 64))
+    ->> 'outcome' = 'existing', 'the first record of a work, sent again, is existing');
+-- The key is per event type: the same text under another type is other work.
+SELECT pg_temp.assert(lab.fn_record_event('{
+    "event_id": "ec000000-0000-0000-0000-0000000000d3", "event_type": "behavior",
+    "occurred_at": "2026-11-20T10:00:00-05:00", "subject_id": "RE1",
+    "work_key": "curation:run-0001:2026-11-20T15:00:00.000+00:00"}', repeat('f', 64))
+    ->> 'outcome' = 'inserted', 'a work key names work of one event type');
+
+-- CLB14: the record names another subject, or another session.
+INSERT INTO lab.session (session_id, subject_id, label, storage_root_id, relative_path)
+VALUES ('00000000-0000-0000-0000-0000000e5e02', 'RE1', 's2', (SELECT id FROM re_root), 'RE1/s2');
+SELECT pg_temp.assert(pg_temp.expect_detail(format($q$
+    SELECT lab.fn_record_event(%L, %L)$q$,
+    pg_temp.second_record('{"session_id": "00000000-0000-0000-0000-0000000e5e02"}'), repeat('e', 64)),
+    'CLB14', '^the work is recorded already as event ec000000-0000-0000-0000-0000000000d1, and this '
+             'record cannot join it: that event is of session 00000000-0000-0000-0000-0000000e5e01, '
+             'this record of session 00000000-0000-0000-0000-0000000e5e02$')
+    = '[{"field": "work_key", "problem": "that event is of session '
+      '00000000-0000-0000-0000-0000000e5e01, this record of session '
+      '00000000-0000-0000-0000-0000000e5e02", "event_id": "ec000000-0000-0000-0000-0000000000d1"}]',
+    'a second record of a work that names another session is refused, CLB14, with the reason');
+SELECT pg_temp.expect_state(format($q$
+    SELECT lab.fn_record_event(%L, %L)$q$,
+    (pg_temp.second_record() - 'session_id') || '{"subject_id": "RE2"}', repeat('e', 64)),
+    'CLB14', 'cannot join it: that event is of subject RE1, this record of subject RE2$');
+
+-- A correction of the event is still that work: the answer names the version in force.
+SELECT lab.fn_supersede_event('ec000000-0000-0000-0000-0000000000d1', '{"notes": "checked"}');
+SELECT pg_temp.assert(
+    lab.fn_event_current('ec000000-0000-0000-0000-0000000000d1') <> 'ec000000-0000-0000-0000-0000000000d1'
+    AND lab.fn_record_event(pg_temp.second_record(), repeat('e', 64))
+        = jsonb_set((SELECT r FROM re_same), '{event_id}',
+                    to_jsonb(lab.fn_event_current('ec000000-0000-0000-0000-0000000000d1')))
+          -- the correction took the first version's files over as rows of its own
+          || jsonb_build_object('outputs', jsonb_build_array(
+                 jsonb_build_object('artifact_id',
+                     (SELECT a.artifact_id FROM lab.artifact_active a
+                       WHERE a.relative_path = 'RE1/s1/sort/clusters.npy'), 'unchanged', true),
+                 '{"artifact_id": null, "unchanged": false}'::jsonb)),
+    'a second record of a work whose event was corrected is told the version in force');
+-- A plain INSERT cannot make a second event of the work, nor a key of another shape.
+SELECT pg_temp.expect_state($q$
+    INSERT INTO lab.event (event_type, subject_id, occurred_at, attributes)
+    VALUES ('analysis', 'RE1', '2026-11-20 10:00-05',
+            '{"work_key": "curation:run-0001:2026-11-20T15:00:00.000+00:00"}')$q$,
+    '23505', 'uq_event_work_key_original');
+SELECT pg_temp.expect_state($q$
+    INSERT INTO lab.event (event_type, subject_id, occurred_at, attributes)
+    VALUES ('analysis', 'RE1', '2026-11-20 10:00-05', '{"work_key": "two words"}')$q$,
+    '23514', 'event_work_key_ck');
+SELECT pg_temp.expect_state($q$
+    INSERT INTO lab.event (event_type, subject_id, occurred_at, attributes)
+    VALUES ('analysis', 'RE1', '2026-11-20 10:00-05', '{"work_key": 7}')$q$,
+    '23514', 'event_work_key_ck');
+
+-- CLB14: the event was retracted. The work is not entered again behind it.
+SELECT lab.fn_retract('event', lab.fn_event_current('ec000000-0000-0000-0000-0000000000d1'),
+                      'entered in error');
+SELECT pg_temp.expect_state(format($q$
+    SELECT lab.fn_record_event(%L, %L)$q$, pg_temp.second_record(), repeat('e', 64)),
+    'CLB14', '^the work is recorded already as event [0-9a-f-]{36}, and this record cannot join '
+             'it: that event was retracted$');
+SELECT pg_temp.assert(
+    (SELECT c.events + 2 FROM re_work_counts c) = (SELECT count(*) FROM lab.event)
+    AND NOT EXISTS (SELECT 1 FROM lab.event WHERE event_id = 'ec000000-0000-0000-0000-0000000000d2'),
+    'a refused second record of a work writes nothing');
+
+-- CLB02: a key of another shape, or given among the attributes.
+SELECT pg_temp.assert(pg_temp.expect_detail(format($q$
+    SELECT lab.fn_record_event('{"event_id": "ec000000-0000-0000-0000-0000000000d4",
+        "event_type": "analysis", "occurred_at": "2026-11-20T10:00:00-05:00", "subject_id": "RE1",
+        "work_key": %s, "attributes": {"work_key": "x"}}', %L)$q$, k.given, repeat('1', 64)),
+    'CLB02', '^the record cannot be stored: .*work_key')::jsonb
+    @> format('[{"field": "attributes", "problem": "work_key is a member of the record itself, '
+              'not of attributes"}, {"field": "work_key", "problem": "%s"}]', k.problem)::jsonb,
+    'a work key that is ' || left(k.given, 20) || ' is refused, CLB02, with both problems')
+FROM (VALUES ('"two words"', 'must be 1 to 200 printable ASCII characters without a space'),
+             ('""', 'must be 1 to 200 printable ASCII characters without a space'),
+             ('"caf\u00e9"', 'must be 1 to 200 printable ASCII characters without a space'),
+             ('"' || repeat('k', 201) || '"',
+              'must be 1 to 200 printable ASCII characters without a space'),
+             ('7', 'must be text')) k(given, problem);
+SELECT pg_temp.assert(lab.fn_record_event(format('{"event_id": "ec000000-0000-0000-0000-0000000000d4",
+    "event_type": "analysis", "occurred_at": "2026-11-20T10:00:00-05:00", "subject_id": "RE1",
+    "work_key": "%s"}', repeat('k', 200))::jsonb, repeat('1', 64)) ->> 'outcome' = 'inserted',
+    'a work key of 200 characters is taken');
+-- One definition raises the refusal, and nothing else begins like it.
+SELECT pg_temp.assert(
+    (SELECT string_agg(proname, ',') FROM pg_proc WHERE pronamespace = 'lab'::regnamespace
+        AND (prosrc LIKE '%CLB14%' OR prosrc LIKE '%the work is recorded already as event%'))
+    = 'fn_record_event', 'only lab.fn_record_event raises CLB14');
+
 -- Its helpers pin the search path, and the write function is not SECURITY DEFINER.
 SELECT pg_temp.assert(
     (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace

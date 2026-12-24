@@ -369,6 +369,24 @@ quietly corrupts every per-subject rollup. This is the same declarative trick
 as `(event_id, event_type)`, and it needs the `UNIQUE (session_id, subject_id)`
 on `session` as its target.
 
+**One piece of work is one event.** Two programs can come to record the same
+work: one that did it, and one that finds its files afterwards. Each mints an
+event id of its own, so the id cannot say that the two records are one. A
+record sent through `lab.fn_record_event` may therefore name its work,
+`work_key`: text that whatever did the work gives it, the same from every
+sender (1 to 200 printable ASCII characters without a space, compared byte for
+byte). The first record is stored with the key in `attributes.work_key`, and
+`uq_event_work_key_original` allows one event that is no correction per event
+type and key. A later record with that key under another id writes nothing:
+its answer is `same_work`, with the event's version in force and, per file and
+input it names, what the database has of it, so its sender can add what is
+missing to that event. The two records are not compared beyond the key, and
+the first stands. Two cases are refused instead (`CLB14`, message beginning
+`the work is recorded already as event <uuid>, and this record cannot join
+it: `), for a person to decide: the event was retracted, or the later record
+names another session or subject than the event's. A record that names no
+work is stored as it always was.
+
 **Video.** Behavioral video is not a separate event type; it is an `artifact`
 with `role = 'video'`. A recording that is primarily video sets
 `recording_event.modality = 'video'` (or `'multimodal'` when video accompanies
