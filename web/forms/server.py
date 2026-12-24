@@ -969,6 +969,15 @@ def _help_url_arg(text):
     return text
 
 
+def closed_without_reason(exc):
+    """Whether a connection attempt ended with the connection closed and no
+    message of the server's (libpq's own words for it; psycopg has no SQLSTATE
+    for a connection that was never made)."""
+    msg = str(exc)
+    return "server closed the connection unexpectedly" in msg \
+        or "could not receive data from server" in msg
+
+
 class App:
     def __init__(self, csv_root, public_origins, secure_cookie, idle_minutes, max_hours,
                  csv_time_zone=None, service_login=True, help_url=DEFAULT_HELP_URL):
@@ -1014,13 +1023,26 @@ class App:
         return conn
 
     def connect_member(self, login, password):
+        """A connection as the member. One that the server closed without
+        saying why is tried once more: on Windows the reason PostgreSQL gives
+        when it refuses a login can be lost with the connection, and a
+        mistyped password then looks like a database out of reach. The second
+        answer counts, whatever it is."""
         params = {"user": login, "password": password, "connect_timeout": CONNECT_TIMEOUT,
                   "application_name": "caraslabdb-forms", "autocommit": True,
                   "options": "-c statement_timeout=%d" % STATEMENT_TIMEOUT_MS}
         dbname = os.environ.get("PGDATABASE")
         if dbname:
             params["dbname"] = dbname
-        return self._utc(self.psycopg.connect(**params))
+        try:
+            conn = self.psycopg.connect(**params)
+        except self.psycopg.OperationalError as exc:
+            if not closed_without_reason(exc):
+                raise
+            _log("sign-in for %s: the database closed the connection without a reason; "
+                 "trying once more" % login)
+            conn = self.psycopg.connect(**params)
+        return self._utc(conn)
 
     def service_conn(self):
         """The PG* login the CSV files are read with; None when it cannot
