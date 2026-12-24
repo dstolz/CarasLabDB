@@ -8,6 +8,7 @@
 - [Plot over sessions](Plot-Over-Sessions)
 - [Baseline weight](Baseline-Weight)
 - [Colony and protocols](Colony-and-Protocols)
+- [Locked projects](Locked-Projects)
 - [Form templates](Form-Templates)
 - [CSV files](CSV-Files)
 

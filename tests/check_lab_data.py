@@ -65,6 +65,7 @@ ROW_KEYS = {
                  "created_by"},
     "projectMembers": {"project_id", "person_id", "role"},
     "projectBadges": {"project_id", "design_no", "svg"},
+    "projectLocks": {"project_id", "note", "locked_at", "locked_by", "locked_login"},
     "projectArtifacts": {"project_artifact_id", "project_id", "title", "kind",
                          "content_type", "uri", "storage_root_id", "relative_path",
                          "description", "created_at", "created_by"},
@@ -324,6 +325,10 @@ def check_shape(data, source):
         if not isinstance(b["svg"], str) or not b["svg"].startswith("<svg ") \
                 or not b["svg"].endswith("</svg>"):
             bad("badge of %s is not SVG text" % b["project_id"])
+    # a locked project is listed once, and only while it is locked
+    locked = [r["project_id"] for r in data["projectLocks"]]
+    if len(set(locked)) != len(locked) or not set(locked) <= project_ids:
+        bad("projectLocks names a project twice, or one not in the export")
     subject_ids = {s["subject_id"] for s in data["subjects"]}
     for r in data["subjectForms"]:
         v = r["form_version"]
@@ -649,6 +654,14 @@ BEGIN
         RETURNING scan_run_id INTO run;
     INSERT INTO lab.scan_run_result (scan_run_id, outcome, message)
         VALUES (run, 'failed', 'check_lab_data: a folder could not be listed');
+    -- the project locked, unlocked and locked again; another one's lock removed
+    PERFORM lab.fn_lock_project(proj, 'check_lab_data first');
+    PERFORM lab.fn_unlock_project(proj);
+    PERFORM lab.fn_lock_project(proj, 'check_lab_data "locked"');
+    INSERT INTO lab.project (name) VALUES ('check_lab_data open ' || gen_random_uuid())
+        RETURNING project_id INTO proj;
+    PERFORM lab.fn_lock_project(proj, 'check_lab_data open');
+    PERFORM lab.fn_unlock_project(proj);
 END
 $fx$;
 """ % {"subject": FX_SUBJECT, "path": FX_PATH, "occurred": FX_OCCURRED, "size": FX_SIZE,
@@ -775,6 +788,12 @@ def check_fixture(data, integrity_counts, stored_badges):
     exported = {b["project_id"]: b["svg"] for b in data["projectBadges"]}
     if fx_project not in exported or exported != stored_badges:
         bad("projectBadges is not lab.project_badge's svg as stored")
+    # the lock in force, with its note; a removed lock is not in the export
+    locks = [r for r in data["projectLocks"] if (r["note"] or "").startswith("check_lab_data")]
+    if [(r["project_id"], r["note"]) for r in locks] != [(fx_project, 'check_lab_data "locked"')] \
+            or not locks[0]["locked_login"] \
+            or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", locks[0]["locked_at"]):
+        bad("projectLocks is %r" % locks)
     sessions = [s for s in data["sessions"] if s["subject_id"] == FX_SUBJECT]
     if len(sessions) != 1:
         bad("expected 1 fixture session, found %d" % len(sessions))

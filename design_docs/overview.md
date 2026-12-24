@@ -40,7 +40,7 @@ reading an analysis event rather than reverse-engineering a folder.
 
 | Component | Role |
 |---|---|
-| PostgreSQL database | Append-only event log, artifact index, provenance graph, tag and variable definitions and their value logs, retractions, file dispositions, the list of NAS directories searched for new files with its run log, the breeding colony (pairs, litters), the IACUC protocols with their approved numbers and the log of which animal is on which |
+| PostgreSQL database | Append-only event log, artifact index, provenance graph, tag and variable definitions and their value logs, retractions, file dispositions, project locks, the list of NAS directories searched for new files with its run log, the breeding colony (pairs, litters), the IACUC protocols with their approved numbers and the log of which animal is on which |
 | NAS storage | Actual data, laid out as `subject/session/...` |
 | Clients (CarasLabDB-client: MATLAB, Python, R) | Programmatic push/pull between a program and the database, including tagging, variables, retraction, file dispositions, and recording an event with its files through `lab.fn_record_event`. A program uses the database only through them |
 | MATLAB app (CarasLabDB-app, a `uifigure` app) | Interactive metadata entry and browsing for the lab, with a tag filter, per-row tag (Ctrl+T) and variable (Ctrl+L) editors, retraction, file dispositions (Ctrl+Shift+F), a daily husbandry grid, the integrity report and the list of NAS directories searched for new files (Ctrl+Shift+D) |

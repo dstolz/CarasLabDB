@@ -55,6 +55,9 @@ def register(app):
     ) -> dict:
         """List projects, optionally filtered by id, name, active status, or tags.
 
+        Which projects are locked (nothing in them can be changed) is not a
+        column here: get_project_locks.
+
         name is matched exactly, case included. A filter left out (or null)
         is not applied -- it never means "IS NULL". Ordered by name.
         created_by is the person named as a row's creator, created_login the
@@ -76,6 +79,38 @@ def register(app):
         return db.select_from("lab.project", {
             "project_id": project_id, "name": name, "is_active": is_active,
         }, limit=limit, tag_filters=("project", tags, any_tags, none_tags))
+
+    @app.tool(annotations=READ_ONLY)
+    def get_project_locks(
+        project_id: OptText = None,
+        current_only: bool = True,
+        limit: int = db.DEFAULT_LIMIT,
+    ) -> dict:
+        """List the projects that are locked now, or the whole log of locks.
+
+        While a project is locked the database refuses every change in it --
+        its subjects, sessions, events, files, tags, variables and form
+        entries, a correction or withdrawal included -- until somebody
+        removes the lock. Checks of its files are still recorded.
+
+        current_only=True (the default) reads lab.project_locked: one row per
+        project locked NOW, with project_id, lock_id, note (why, null when
+        not given), locked_at, locked_by (person_id) and locked_login. A
+        project with no row is not locked.
+
+        current_only=False reads lab.project_lock, the append-only log: every
+        lock and every removal of one, each with lock_id, project_id, op
+        ('lock' or 'unlock'), note, set_at, set_by (person_id) and set_login,
+        in the order the database took them. A 'lock' row there does not mean
+        that the project is locked now: its latest row decides.
+
+        A filter left out (or null) is not applied -- it never means "IS
+        NULL". Ordered by project_id, or the log by lock_id (oldest first).
+        Returns {"row_count", "limit", "truncated", "rows"}; `truncated` true
+        means more rows matched than were returned (raise `limit`, max 1000).
+        """
+        return db.select_from("lab.project_locked" if current_only else "lab.project_lock",
+                              {"project_id": project_id}, limit=limit)
 
     @app.tool(annotations=READ_ONLY)
     def get_project_members(

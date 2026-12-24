@@ -14,6 +14,7 @@
     "forms.enter.tags": {"page": "Entering-a-Session", "anchor": "tags-on-an-entry", "label": "Help: tags on an entry"},
     "forms.enter.save": {"page": "Entering-a-Session", "anchor": "save-the-entry", "label": "Help: saving an entry"},
     "forms.enter.leave": {"page": "Entering-a-Session", "anchor": "leave-a-form", "label": "Help: leaving a form"},
+    "forms.projects": {"page": "Locked-Projects", "anchor": "lock-or-unlock-a-project", "label": "Help: locking a project"},
     "forms.unsent": {"page": "Unsent-Entries", "anchor": null, "label": "Help: unsent entries"},
     "forms.unsent.states": {"page": "Unsent-Entries", "anchor": "what-the-states-mean", "label": "Help: what the states mean"},
     "forms.unsent.offline": {"page": "Unsent-Entries", "anchor": "when-the-server-cannot-be-reached", "label": "Help: working offline"},

@@ -47,9 +47,12 @@
   <section id="view-enter" class="view" hidden>
     <div class="card subject-bar">
       <a class="help-link card-help" data-help="forms.enter.subject" target="_blank" rel="noopener noreferrer" hidden>Help: choosing the subject</a>
-      <label class="grow">Subject
-        <input id="subject-search" placeholder="Type a subject id (Ctrl+K)" autocomplete="off" spellcheck="false">
-      </label>
+      <div class="row gap">
+        <label class="grow">Subject
+          <input id="subject-search" placeholder="Type a subject id (Ctrl+K)" autocomplete="off" spellcheck="false">
+        </label>
+        <button type="button" id="btn-projects" title="Lock a project so that nothing in it can be changed, or remove its lock">Projects…</button>
+      </div>
       <ul id="subject-results" class="results" hidden></ul>
     </div>
     <div id="subject-panel" hidden></div>

@@ -62,6 +62,7 @@ erDiagram
     project      ||--o{ project_member   : has
     project      ||--o{ project_artifact : collects
     project      ||--o| project_badge    : shown_by
+    project      ||--o{ project_lock     : locked_by
     project      ||--o{ subject          : groups
     person       ||--o{ project_member   : joins
     person       ||--o{ event            : records
@@ -197,8 +198,9 @@ erDiagram
 | `project_artifact` | Project-level attachments — NAS files *and* external references (Google Docs/Sheets, arbitrary URLs). Distinct from the provenance `artifact` table: these are reference material, not checksummed data files produced by an event. A `CHECK` enforces that `kind = 'file'` rows are located by (`storage_root_id`, `relative_path`) and every other kind by `uri`, never both. |
 
 | `project_badge` | Each project's badge: a small round picture, stored as SVG text, that tells projects apart at a glance. The database draws it when the project is created (`trg_project_badge`), so every client downloads the same picture (`getProjectBadge` / `get_project_badge`) and none draws its own. Only the owner changes one (`lab.fn_assign_project_badge`). See below. |
+| `project_lock` | Append-only: each time a project was locked or unlocked. See *Locks* below. |
 
-These four tables are the schema's mutable layer. They are intentionally
+The first four tables are the schema's mutable layer. They are intentionally
 **not** covered by the append-only triggers in §4: membership and documents are
 current-state facts, not a log of events. Every change to them is still
 recorded, with its previous value, in `row_history` (§3.6).
@@ -216,6 +218,34 @@ and `project_artifact` only; the removed row stays in `row_history` with the
 login that removed it). A project itself is never deleted: one that is
 finished is set `is_active = false`. The clients (CarasLabDB-client) have
 methods for this, and the app's project editor is built on them.
+
+**Locks.** A project that must not change any more, such as one that is
+published, can be locked. `project_lock` is an append-only log of `lock` and
+`unlock` rows (optional `note`, `set_by`, the login in `set_login`; ids and times
+the database's), and a project is locked while its latest row is a `lock`:
+`lab.project_locked` lists those and no other. `lab.fn_lock_project(project_id,
+note)` and `lab.fn_unlock_project(project_id, note)` write it; any member of
+`lab_rw` may do either. To leave it to the owner, `REVOKE INSERT ON
+lab.project_lock FROM lab_rw`, and `GRANT` it to the logins that may.
+
+While a project is locked every write that would change something in it is
+refused, whoever makes it, the owner included, and with whatever client: SQLSTATE
+`CLB13`, message beginning `the project is locked, nothing in it can be changed:
+`, with who locked it and why. `lab.fn_project_lock_guard` is the one definition,
+on a trigger of each table (`trg_*_project_lock`), and `lab.fn_entity_projects`
+says which projects a row belongs to: a subject's own, and for a form entry its
+subject form's as well.
+
+| Held | Not held |
+|---|---|
+| the project's row, members, documents and badge | a check of a file (`artifact_verification`): what is locked must still be found damaged |
+| its subjects, sessions and subject forms: new, changed or removed; a subject moved into or out of it | the memory of the NAS search (`scan_file`); the search registers nothing for it (`nas-import.md`, `project_locked`) |
+| its events with their detail rows, input edges and files: new, corrected or retracted; a file's disposition or copy | a file of it used as the input of another project's event |
+| tags and variables on any of these, set or cleared | what belongs to no project: people, breeder pairs, litters, protocols, templates, the vocabularies |
+| protocol assignments of its subjects, and their withdrawal | an `UPDATE` that changes nothing, and a record sent again that is there already |
+
+A lock waits for the writes in progress in the project, and a write that starts
+after it sees it (one advisory lock per project, shared by the writers).
 
 **Badges.** A badge is one of 276 480 designs (`design_no`, 0–276 479), each
 a 100 × 100 circle of radius 46 with a dark outline (`#232B35`), drawn by

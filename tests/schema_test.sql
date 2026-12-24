@@ -1021,6 +1021,7 @@ FROM (SELECT string_agg(c.table_name || '.' || c.column_name, ', ') AS missing
         AND NOT EXISTS (SELECT 1 FROM time_range r WHERE r.tbl = c.table_name AND r.col = c.column_name)
         AND (c.table_name, c.column_name) NOT IN (
             ('schema_version', 'applied_at'), ('project_badge', 'assigned_at'),
+            ('project_lock', 'set_at'),
             ('protocol_assignment', 'assigned_at'), ('protocol_assignment_withdrawal', 'withdrawn_at'),
             ('event_input', 'recorded_at'), ('scan_directory', 'mode_changed_at'),
             ('scan_run', 'started_at'), ('scan_run_result', 'finished_at'),
@@ -6701,6 +6702,248 @@ SELECT pg_temp.assert(
      FROM lab.row_history h WHERE h.table_name = 'colony_entry' AND h.changed_by = session_user
        AND h.changed_at IS NOT NULL) = 'database>master_log master_log>database',
     'every change of the switch is in lab.row_history');
+
+-- ---------------------------------------------------------------------------
+-- Locked projects (lab.project_lock, lab.fn_project_lock_guard)
+-- ---------------------------------------------------------------------------
+-- One definition raises the refusal, and every table whose rows can belong to a
+-- project is either guarded or here with the reason it is not: a table added
+-- later has to be put in one of the two lists.
+SELECT pg_temp.assert(
+    (SELECT string_agg(proname, ',') FROM pg_proc WHERE pronamespace = 'lab'::regnamespace
+        AND (prosrc LIKE '%CLB13%' OR prosrc LIKE '%the project is locked, nothing%'))
+    = 'fn_project_lock_guard', 'only lab.fn_project_lock_guard raises CLB13');
+SELECT pg_temp.assert(x.wrong IS NULL, 'guarded against a locked project, or a reason not to be: ' || x.wrong)
+FROM (SELECT string_agg(c.relname, ', ') AS wrong
+      FROM pg_class c
+      WHERE c.relnamespace = 'lab'::regnamespace AND c.relkind = 'r'
+        AND EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid
+                    AND t.tgfoid = 'lab.fn_project_lock_guard()'::regprocedure)
+         = (c.relname IN (
+            -- the lock's own log
+            'project_lock',
+            -- lab-wide: belongs to no project
+            'person', 'storage_root', 'species', 'probe', 'virus', 'rig', 'pipeline', 'event_type',
+            'artifact_role', 'acquisition_system', 'scan_layout', 'breeder_pair', 'litter',
+            'protocol', 'protocol_species_limit', 'colony_entry', 'tag_namespace', 'tag',
+            'variable', 'form', 'form_version', 'scan_directory', 'scan_run', 'scan_run_result',
+            -- what is observed of files, and what the database logs itself
+            'artifact_verification', 'artifact_verification_repeat', 'scan_file',
+            'maintenance_log', 'row_history', 'schema_version'))) x;
+SELECT pg_temp.assert(
+    (SELECT bool_and(CASE WHEN c.relname IN ('project_member', 'project_artifact', 'project_badge',
+                                             'subject', 'session', 'subject_form')
+                          THEN t.tgtype = 31                    -- before, row: insert, delete, update
+                          WHEN c.relname = 'project' THEN t.tgtype = 27          -- delete, update
+                          ELSE t.tgtype = 7 END)                                 -- insert
+     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+     WHERE t.tgfoid = 'lab.fn_project_lock_guard()'::regprocedure),
+    'the guard is on every operation a table admits');
+
+-- PL1 is the project to be locked, PL2 another one. PL-A is PL1's animal;
+-- PL-B is PL2's and has a form in each of them; PL-C is PL2's only.
+INSERT INTO lab.project (project_id, name) VALUES
+    ('d0100000-0000-0000-0000-0000000000b1', 'lock me'),
+    ('d0100000-0000-0000-0000-0000000000b2', 'leave me open');
+INSERT INTO lab.person (person_id, full_name) VALUES ('d0100000-0000-0000-0000-0000000000a1', 'Lock Person');
+INSERT INTO lab.project_member (project_id, person_id)
+VALUES ('d0100000-0000-0000-0000-0000000000b1', 'd0100000-0000-0000-0000-0000000000a1');
+INSERT INTO lab.project_artifact (project_id, title, kind, uri)
+VALUES ('d0100000-0000-0000-0000-0000000000b1', 'doc', 'url', 'https://example.org');
+INSERT INTO lab.subject (subject_id, project_id) VALUES
+    ('PL-A', 'd0100000-0000-0000-0000-0000000000b1'),
+    ('PL-B', 'd0100000-0000-0000-0000-0000000000b2'),
+    ('PL-C', 'd0100000-0000-0000-0000-0000000000b2');
+INSERT INTO lab.session (session_id, subject_id, label, storage_root_id, relative_path)
+SELECT v.id::uuid, v.s, 's1', r.root_id, v.s || '/s1' FROM lab.storage_root r,
+    (VALUES ('d0100000-0000-0000-0000-0000000000c1', 'PL-A'),
+            ('d0100000-0000-0000-0000-0000000000c3', 'PL-C')) v(id, s)
+WHERE r.name = 'nas-test';
+INSERT INTO lab.event (event_id, event_type, subject_id, session_id, occurred_at) VALUES
+    ('d0100000-0000-0000-0000-0000000000e1', 'recording', 'PL-A', 'd0100000-0000-0000-0000-0000000000c1', '2026-10-01 12:00-04'),
+    ('d0100000-0000-0000-0000-0000000000e2', 'husbandry', 'PL-A', NULL, '2026-10-01 12:00-04'),
+    ('d0100000-0000-0000-0000-0000000000e3', 'husbandry', 'PL-C', NULL, '2026-10-01 12:00-04'),
+    ('d0100000-0000-0000-0000-0000000000e4', 'analysis',  NULL,   NULL, '2026-10-01 12:00-04'),
+    ('d0100000-0000-0000-0000-0000000000e6', 'recording', 'PL-C', 'd0100000-0000-0000-0000-0000000000c3', '2026-10-01 12:00-04');
+INSERT INTO lab.recording_event (event_id) VALUES ('d0100000-0000-0000-0000-0000000000e1'),
+                                                  ('d0100000-0000-0000-0000-0000000000e6');
+INSERT INTO lab.husbandry_event (event_id, measure, weight_g)
+VALUES ('d0100000-0000-0000-0000-0000000000e2', 'weight', 70), ('d0100000-0000-0000-0000-0000000000e3', 'weight', 70);
+INSERT INTO lab.analysis_event (event_id) VALUES ('d0100000-0000-0000-0000-0000000000e4');
+-- One event of each type without its detail row, for the detail tables.
+INSERT INTO lab.event (event_id, event_type, session_id, occurred_at)
+SELECT ('d0100000-0000-0000-0001-' || lpad(row_number() OVER (ORDER BY t.code)::text, 12, '0'))::uuid,
+       t.code, 'd0100000-0000-0000-0000-0000000000c1', '2026-10-01 12:00-04'
+FROM lab.event_type t WHERE t.code <> 'observation';
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum, role)
+SELECT v.id::uuid, v.e::uuid, r.root_id, v.path, repeat(v.c, 64), 'raw' FROM lab.storage_root r,
+    (VALUES ('d0100000-0000-0000-0000-0000000000f1', 'd0100000-0000-0000-0000-0000000000e1', 'PL-A/s1/a.rhd', 'a'),
+            ('d0100000-0000-0000-0000-0000000000f2', 'd0100000-0000-0000-0000-0000000000e1', 'PL-A/s1/b.rhd', 'b'),
+            ('d0100000-0000-0000-0000-0000000000f3', 'd0100000-0000-0000-0000-0000000000e6', 'PL-C/s1/a.rhd', 'c')) v(id, e, path, c)
+WHERE r.name = 'nas-test';
+SELECT lab.fn_define_variable('pl depth', 'number', 'um', 'Depth', NULL, ARRAY['event']) \g /dev/null
+SELECT lab.fn_publish_form('pl form',
+    '{"format": 1, "sections": [{"fields": [{"widget": "number", "variable": "pl depth", "label": "Depth"}]}]}') \g /dev/null
+SELECT lab.fn_add_subject_form('PL-B', 'pl form', 'd0100000-0000-0000-0000-0000000000b1') AS pl_sf1 \gset
+SELECT lab.fn_add_subject_form('PL-B', 'pl form', 'd0100000-0000-0000-0000-0000000000b2') AS pl_sf2 \gset
+SELECT lab.fn_add_subject_form('PL-A', 'pl form', 'd0100000-0000-0000-0000-0000000000b2') AS pl_sf3 \gset
+SELECT lab.fn_record_observation('d0100000-0000-0000-0000-0000000000e7', :'pl_sf1',
+    '2026-10-02 12:00-04', 'day 1', '{"pl depth": "1200"}', 'note') \g /dev/null
+SELECT lab.fn_record_observation('d0100000-0000-0000-0000-0000000000e8', :'pl_sf2',
+    '2026-10-02 12:00-04', 'day 1', '{"pl depth": "1200"}', 'note') \g /dev/null
+INSERT INTO lab.protocol (code) VALUES ('PL-P1'), ('PL-P2');
+SELECT lab.fn_assign_protocol('PL-A', 'PL-P1') AS pl_pa \gset
+SELECT lab.fn_tag('project', 'd0100000-0000-0000-0000-0000000000b1', 'topic:pl') \g /dev/null
+SELECT lab.fn_set_variable('subject', 'PL-A', 'baseline weight', 71.5) \g /dev/null
+
+SELECT pg_temp.assert(
+    lab.fn_entity_projects('event', 'd0100000-0000-0000-0000-0000000000e7')
+        = ARRAY['d0100000-0000-0000-0000-0000000000b1', 'd0100000-0000-0000-0000-0000000000b2']::uuid[]
+    AND lab.fn_entity_projects('event', 'd0100000-0000-0000-0000-0000000000e4') = '{}'
+    AND lab.fn_entity_projects('artifact', 'd0100000-0000-0000-0000-0000000000f1')
+        = ARRAY['d0100000-0000-0000-0000-0000000000b1']::uuid[]
+    AND lab.fn_entity_projects('session', NULL) = '{}',
+    'the projects of an entity: its subject''s, and its subject form''s');
+
+CREATE TEMP TABLE pl_held (stmt text);
+INSERT INTO pl_held VALUES
+    ($q$UPDATE lab.project SET description = 'x' WHERE project_id = 'd0100000-0000-0000-0000-0000000000b1'$q$),
+    ($q$UPDATE lab.project SET is_active = false WHERE project_id = 'd0100000-0000-0000-0000-0000000000b1'$q$),
+    ($q$INSERT INTO lab.project_member (project_id, person_id) SELECT 'd0100000-0000-0000-0000-0000000000b1', person_id FROM lab.person WHERE full_name <> 'Lock Person' LIMIT 1$q$),
+    ($q$UPDATE lab.project_member SET role = 'x' WHERE project_id = 'd0100000-0000-0000-0000-0000000000b1'$q$),
+    ($q$DELETE FROM lab.project_member WHERE project_id = 'd0100000-0000-0000-0000-0000000000b1'$q$),
+    ($q$INSERT INTO lab.project_artifact (project_id, title, kind, uri) VALUES ('d0100000-0000-0000-0000-0000000000b1', 'x', 'url', 'x')$q$),
+    ($q$UPDATE lab.project_artifact SET title = 'x' WHERE project_id = 'd0100000-0000-0000-0000-0000000000b1'$q$),
+    ($q$DELETE FROM lab.project_artifact WHERE project_id = 'd0100000-0000-0000-0000-0000000000b1'$q$),
+    ($q$SELECT lab.fn_assign_project_badge('d0100000-0000-0000-0000-0000000000b1')$q$),
+    ($q$INSERT INTO lab.subject (subject_id, project_id) VALUES ('PL-NEW', 'd0100000-0000-0000-0000-0000000000b1')$q$),
+    ($q$UPDATE lab.subject SET notes = 'x' WHERE subject_id = 'PL-A'$q$),
+    ($q$UPDATE lab.subject SET project_id = 'd0100000-0000-0000-0000-0000000000b2' WHERE subject_id = 'PL-A'$q$),
+    ($q$UPDATE lab.subject SET project_id = 'd0100000-0000-0000-0000-0000000000b1' WHERE subject_id = 'PL-C'$q$),
+    ($q$SELECT lab.fn_rename_subject('PL-A', 'PL-A2')$q$),
+    ($q$SELECT lab.fn_rename_subject('PL-B', 'PL-B2')$q$),
+    ($q$INSERT INTO lab.session (subject_id, label, storage_root_id, relative_path) SELECT 'PL-A', 's2', root_id, 'PL-A/s2' FROM lab.storage_root WHERE name = 'nas-test'$q$),
+    ($q$UPDATE lab.session SET rig = 'x' WHERE session_id = 'd0100000-0000-0000-0000-0000000000c1'$q$),
+    ($q$INSERT INTO lab.event (event_type, session_id, occurred_at) VALUES ('behavior', 'd0100000-0000-0000-0000-0000000000c1', now())$q$),
+    ($q$SELECT lab.fn_supersede_event('d0100000-0000-0000-0000-0000000000e2', '{"notes": "x"}', '{}')$q$),
+    ($q$INSERT INTO lab.event (event_type, subject_id, occurred_at, supersedes) VALUES ('husbandry', 'PL-C', now(), 'd0100000-0000-0000-0000-0000000000e2')$q$),
+    ($q$SELECT lab.fn_retract('event', 'd0100000-0000-0000-0000-0000000000e2', 'x')$q$),
+    ($q$SELECT lab.fn_retract('artifact', 'd0100000-0000-0000-0000-0000000000f1', 'x')$q$),
+    ($q$SELECT lab.fn_supersede_artifact('d0100000-0000-0000-0000-0000000000f1', '{"format": "x"}')$q$),
+    ($q$INSERT INTO lab.artifact (produced_by_event_id, storage_root_id, relative_path, checksum) SELECT 'd0100000-0000-0000-0000-0000000000e1', root_id, 'PL-A/s1/c.rhd', repeat('d', 64) FROM lab.storage_root WHERE name = 'nas-test'$q$),
+    ($q$INSERT INTO lab.artifact (produced_by_event_id, subject_id, storage_root_id, relative_path, checksum) SELECT 'd0100000-0000-0000-0000-0000000000e4', 'PL-A', root_id, 'PL-A/s1/d.rhd', repeat('d', 64) FROM lab.storage_root WHERE name = 'nas-test'$q$),
+    ($q$INSERT INTO lab.artifact_disposition (artifact_id, disposition, occurred_at) VALUES ('d0100000-0000-0000-0000-0000000000f1', 'deleted', now())$q$),
+    ($q$INSERT INTO lab.event_input (event_id, artifact_id) VALUES ('d0100000-0000-0000-0000-0000000000e2', 'd0100000-0000-0000-0000-0000000000f3')$q$),
+    ($q$SELECT lab.fn_tag('project', 'd0100000-0000-0000-0000-0000000000b1', 'topic:pl_more')$q$),
+    ($q$SELECT lab.fn_tag('project', 'd0100000-0000-0000-0000-0000000000b1', 'topic:pl', 'remove')$q$),
+    ($q$SELECT lab.fn_tag('subject', 'PL-A', 'topic:pl')$q$),
+    ($q$SELECT lab.fn_tag('session', 'd0100000-0000-0000-0000-0000000000c1', 'topic:pl')$q$),
+    ($q$SELECT lab.fn_tag('event', 'd0100000-0000-0000-0000-0000000000e1', 'topic:pl')$q$),
+    ($q$SELECT lab.fn_tag('artifact', 'd0100000-0000-0000-0000-0000000000f1', 'topic:pl')$q$),
+    ($q$SELECT lab.fn_set_variable('project', 'd0100000-0000-0000-0000-0000000000b1', 'pl note', p_text => 'x')$q$),
+    ($q$SELECT lab.fn_set_variable('subject', 'PL-A', 'baseline weight', 72)$q$),
+    ($q$SELECT lab.fn_unset_variable('subject', 'PL-A', 'baseline weight')$q$),
+    ($q$SELECT lab.fn_set_variable('session', 'd0100000-0000-0000-0000-0000000000c1', 'pl note', p_text => 'x')$q$),
+    ($q$SELECT lab.fn_set_variable('event', 'd0100000-0000-0000-0000-0000000000e1', 'pl note', p_text => 'x')$q$),
+    ($q$SELECT lab.fn_set_variable('artifact', 'd0100000-0000-0000-0000-0000000000f1', 'pl note', p_text => 'x')$q$),
+    ($q$SELECT lab.fn_assign_protocol('PL-A', 'PL-P2')$q$),
+    (format('SELECT lab.fn_withdraw_protocol_assignment(%s, %L)', :pl_pa, 'x')),
+    ($q$SELECT lab.fn_add_subject_form('PL-C', 'pl form', 'd0100000-0000-0000-0000-0000000000b1')$q$),
+    -- the subject's own project is held too: an entry in PL2 about PL1's animal
+    (format('UPDATE lab.subject_form SET notes = %L WHERE subject_form_id = %L', 'x', :'pl_sf3')),
+    (format('SELECT lab.fn_record_observation(gen_random_uuid(), %L, now(), %L, %L)', :'pl_sf3', 'x', '{"pl depth": "1"}')),
+    -- and the subject form's: PL2's animal on PL1's form
+    (format('UPDATE lab.subject_form SET retired_at = now() WHERE subject_form_id = %L', :'pl_sf1')),
+    (format('SELECT lab.fn_record_observation(gen_random_uuid(), %L, now(), %L, %L)', :'pl_sf1', 'x', '{"pl depth": "1"}')),
+    (format('SELECT lab.fn_record_observation(gen_random_uuid(), %L, now(), %L, %L, p_supersedes => %L)', :'pl_sf1', 'x', '{"pl depth": "1"}', 'd0100000-0000-0000-0000-0000000000e7')),
+    ($q$SELECT lab.fn_set_entry_note('d0100000-0000-0000-0000-0000000000e7', 'x')$q$),
+    ($q$SELECT lab.fn_set_entry_tags('d0100000-0000-0000-0000-0000000000e7', ARRAY['topic:pl'])$q$),
+    ($q$SELECT lab.fn_retract('event', 'd0100000-0000-0000-0000-0000000000e7', 'x')$q$);
+INSERT INTO pl_held
+SELECT format('INSERT INTO lab.%I (event_id%s) VALUES (%L%s)', e.event_type || '_event',
+              CASE e.event_type WHEN 'husbandry' THEN ', measure' ELSE '' END, e.event_id,
+              CASE e.event_type WHEN 'husbandry' THEN ', ''weight''' ELSE '' END)
+FROM lab.event e WHERE e.event_id::text LIKE 'd0100000-0000-0000-0001-%';
+-- A copy record alone (its artifact row would be refused first).
+INSERT INTO lab.artifact (artifact_id, produced_by_event_id, storage_root_id, relative_path, checksum, role)
+SELECT 'd0100000-0000-0000-0000-0000000000f4', 'd0100000-0000-0000-0000-0000000000e1', root_id,
+       'PL-A/copy/a.rhd', repeat('a', 64), 'raw' FROM lab.storage_root WHERE name = 'nas-test';
+INSERT INTO pl_held VALUES
+    ($q$INSERT INTO lab.artifact_copy (artifact_id, source_artifact_id) VALUES ('d0100000-0000-0000-0000-0000000000f4', 'd0100000-0000-0000-0000-0000000000f1')$q$);
+
+CREATE TEMP TABLE pl_open (stmt text);
+INSERT INTO pl_open VALUES
+    ($q$UPDATE lab.project SET description = 'x' WHERE project_id = 'd0100000-0000-0000-0000-0000000000b2'$q$),
+    ($q$UPDATE lab.project SET name = name WHERE project_id = 'd0100000-0000-0000-0000-0000000000b1'$q$),
+    ($q$INSERT INTO lab.project (name) VALUES ('lock, new')$q$),
+    ($q$INSERT INTO lab.subject (subject_id, project_id) VALUES ('PL-NEW', 'd0100000-0000-0000-0000-0000000000b2')$q$),
+    ($q$UPDATE lab.subject SET notes = 'x' WHERE subject_id = 'PL-B'$q$),
+    ($q$SELECT lab.fn_rename_subject('PL-C', 'PL-C2')$q$),
+    ($q$SELECT lab.fn_set_variable('subject', 'PL-B', 'baseline weight', 72)$q$),
+    ($q$SELECT lab.fn_supersede_event('d0100000-0000-0000-0000-0000000000e3', '{"notes": "x"}', '{}')$q$),
+    ($q$INSERT INTO lab.event_input (event_id, artifact_id) VALUES ('d0100000-0000-0000-0000-0000000000e4', 'd0100000-0000-0000-0000-0000000000f1')$q$),
+    ($q$SELECT lab.fn_tag('event', 'd0100000-0000-0000-0000-0000000000e4', 'topic:pl')$q$),
+    ($q$SELECT * FROM lab.fn_record_verification('d0100000-0000-0000-0000-0000000000f1', 'missing')$q$),
+    (format('SELECT lab.fn_record_observation(gen_random_uuid(), %L, now(), %L, %L)', :'pl_sf2', 'x', '{"pl depth": "1"}')),
+    ($q$SELECT lab.fn_set_entry_note('d0100000-0000-0000-0000-0000000000e8', 'x')$q$),
+    -- an entry sent again writes nothing, and is told so
+    (format('SELECT lab.fn_record_observation(%L, %L, %L, %L, %L, %L)', 'd0100000-0000-0000-0000-0000000000e7',
+            :'pl_sf1', '2026-10-02 12:00-04', 'day 1', '{"pl depth": "1200"}', 'note'));
+
+CREATE FUNCTION pg_temp.pl_wrong(p_locked boolean) RETURNS text LANGUAGE sql AS $$
+    SELECT string_agg(x.stmt || ' -> ' || x.got, E'\n')
+    FROM (SELECT h.stmt, pg_temp.attempt(h.stmt) AS got,
+                 CASE WHEN p_locked THEN 'CLB13 the project is locked, nothing in it can be changed: lock me'
+                      ELSE 'ok' END AS want FROM pl_held h
+          UNION ALL SELECT o.stmt, pg_temp.attempt(o.stmt), 'ok' FROM pl_open o) x
+    WHERE x.got IS DISTINCT FROM x.want
+$$;
+SELECT pg_temp.assert(x.w IS NULL, 'before the lock everything goes: ' || x.w)
+FROM (SELECT pg_temp.pl_wrong(false) AS w) x;
+SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM lab.project_locked), 'no project is locked until one is');
+
+INSERT INTO lab.project_lock (lock_id, project_id, op, note, set_at, set_by, set_login)
+OVERRIDING SYSTEM VALUE
+VALUES (1000000, 'd0100000-0000-0000-0000-0000000000b1', 'lock', 'published ', '2001-01-01',
+        'd0100000-0000-0000-0000-0000000000a1', 'somebody');
+SELECT pg_temp.assert(
+    (SELECT count(*) = 1 AND bool_and(l.project_id = 'd0100000-0000-0000-0000-0000000000b1'
+            AND l.lock_id <> 1000000 AND l.note = 'published ' AND l.locked_login = session_user
+            AND l.locked_by = 'd0100000-0000-0000-0000-0000000000a1'
+            AND l.locked_at > now() - interval '1 hour') FROM lab.project_locked l),
+    'the lock''s id, time and login are the database''s, its note and person as given');
+SELECT pg_temp.assert(x.w IS NULL, 'a locked project is held, and nothing else: ' || x.w)
+FROM (SELECT pg_temp.pl_wrong(true) AS w) x;
+DO $$
+DECLARE v_detail text;
+BEGIN
+    UPDATE lab.subject SET notes = 'x' WHERE subject_id = 'PL-A';
+    RAISE EXCEPTION 'ASSERTION FAILED: not refused';
+EXCEPTION WHEN SQLSTATE 'CLB13' THEN
+    GET STACKED DIAGNOSTICS v_detail = PG_EXCEPTION_DETAIL;
+    PERFORM pg_temp.assert(v_detail ~ '^Locked by Lock Person on \d{4}-\d\d-\d\d: published $',
+                           'the refusal says who locked it, when and why: ' || v_detail);
+END;
+$$;
+SELECT pg_temp.expect_error($q$SELECT lab.fn_lock_project('d0100000-0000-0000-0000-0000000000b1')$q$,
+    'is locked already');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_unlock_project('d0100000-0000-0000-0000-0000000000b2')$q$,
+    'is not locked');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_lock_project('d0100000-0000-0000-0000-00000000ffff')$q$,
+    'does not exist');
+SELECT pg_temp.expect_error($q$INSERT INTO lab.project_lock (project_id, op) VALUES
+    ('d0100000-0000-0000-0000-0000000000b2', 'hold')$q$, 'project_lock_op_ck');
+SELECT pg_temp.expect_error($q$UPDATE lab.project_lock SET op = 'unlock'$q$, 'append-only log');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.project_lock$q$, 'append-only log');
+SELECT pg_temp.expect_error($q$TRUNCATE lab.project_lock$q$, 'append-only log');
+
+SELECT lab.fn_unlock_project('d0100000-0000-0000-0000-0000000000b1', ' ') \g /dev/null
+SELECT pg_temp.assert(
+    NOT EXISTS (SELECT 1 FROM lab.project_locked)
+    AND (SELECT string_agg(op || ':' || coalesce(note, '-'), ',' ORDER BY lock_id) FROM lab.project_lock)
+        = 'lock:published ,unlock:-', 'an unlock is a row, and both stay');
+SELECT pg_temp.assert(x.w IS NULL, 'after the lock is removed everything goes again: ' || x.w)
+FROM (SELECT pg_temp.pl_wrong(false) AS w) x;
 
 -- ---------------------------------------------------------------------------
 -- Client metadata probes
