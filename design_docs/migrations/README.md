@@ -9,7 +9,7 @@ From launch on, every change to the schema is made twice: in `schema.sql`,
 which installs the current version on a fresh database, and in a numbered
 script here, which brings a database at the previous version to the same
 place. `tests/check_migrations.py` checks that the two agree, in CI on
-PostgreSQL 14 to 17.
+PostgreSQL 17 and 18.
 
 ## At launch, once
 
