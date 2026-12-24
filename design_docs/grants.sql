@@ -139,6 +139,10 @@ REVOKE INSERT ON lab.event_type FROM lab_rw;
 -- front of every client that shows the picture.
 REVOKE INSERT ON lab.project_badge FROM lab_rw;
 
+-- lab.project_lock keeps its INSERT: any member may lock a project and remove a
+-- lock (lab.fn_lock_project, lab.fn_unlock_project). To leave that to some:
+-- REVOKE INSERT ON lab.project_lock FROM lab_rw; and GRANT it to their logins.
+
 -- And except lab.colony_entry, the switch that says where the colony's facts
 -- are entered during the transition from the master log
 -- (design_docs/master-log-sync.md). Its one row exists and only the owner

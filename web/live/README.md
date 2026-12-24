@@ -35,7 +35,9 @@ web/live/
    whole value log); `retractions` is `lab.retraction`; `subjectForms` is
    `lab.subject_form` with each template's label (how a subject is
    associated with a project other than its own); timestamps are UTC
-   ISO-8601 strings and `NOW` is epoch milliseconds; `bodyWeightFields`
+   ISO-8601 strings and `NOW` is epoch milliseconds; `projectLocks` is
+   `lab.project_locked`, the projects locked now and no other (the pages show a
+   padlock beside the name of each, and nothing for the rest); `bodyWeightFields`
    names, per form template version, the field marked `"body_weight": true`;
    the colony comes as `breederPairs`, `litters`, `protocols` (each with
    `is_expired`, the database's `lab.fn_protocol_expired`), `protocolLimits`,

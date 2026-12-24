@@ -28,7 +28,7 @@ Read tools over the schema's tables, views and functions:
   `get_viruses`, `get_rigs`, `get_pipelines`, `get_event_types`, `get_artifact_roles`,
   `get_acquisition_systems`.
 - **Dimensions**: `get_persons` (includes `db_login`, the database login a
-  person connects with), `get_projects`, `get_project_members`,
+  person connects with), `get_projects`, `get_project_locks`, `get_project_members`,
   `get_project_artifacts`, `get_subjects`, `get_sessions`,
   `get_subject_current`.
 - **Events**: `get_events` (filterable by type/subject/session/`supersedes`

@@ -194,6 +194,7 @@ class Sighting:
     settled: dict[str, ArtifactFact]          # own and paired: files not opened
     stats: ReadStats
     cache_keys: set = field(default_factory=set)
+    locked: dict[str, str] = field(default_factory=dict)    # subject -> its locked project's name
     local_time: dict = field(default_factory=dict)
 
     def own(self, path: str) -> bool:
@@ -375,7 +376,7 @@ def sight(db: Database, directory: Directory, root_path: str, overrides=(),
     wanted |= {a.event_id for a in artifacts.values()}
     events = db.event_facts(wanted)
     return Sighting(directory, [p for p, _s in partner_specs], root_path, listing, interp, memory,
-                    artifacts, events, stat_of, settled, stats, keys)
+                    artifacts, events, stat_of, settled, stats, keys, db.locked_subjects())
 
 
 # --------------------------------------------------------------------------- planning
@@ -556,6 +557,18 @@ def too_large_hold(g: Group) -> tuple[str, str] | None:
 
 def _held(path: str, st: tuple[int, int], code: str, reason: str, key: str | None) -> MemoryWrite:
     return MemoryWrite(path, "held", st[0], st[1], key, code, reason)
+
+
+def lock_hold(s: Sighting, g: Group) -> tuple[str, str] | None:
+    """``project_locked`` when nothing may be added about G's subject, before a file is read.
+
+    The database refuses it whatever is decided here (lab.fn_project_lock_guard).
+    """
+    name = s.locked.get(g.subject_id)
+    if name is None:
+        return None
+    return ("project_locked", "subject %s is in the project %s, which is locked: nothing is "
+            "added to it until the lock is removed" % (g.subject_id, name))
 
 
 def session_hold(db: Database, s: Sighting, g: Group, session_id: str | None, paired: bool,
@@ -798,6 +811,8 @@ def plan(db: Database, s: Sighting, now_us: int) -> Plan:
                 hold = host_hold(g, host, paired, session_id)
             elif still:
                 hold = _new_event_hold(db, s, g, session_id, paired, by_key)
+        if hold is None and still:
+            hold = lock_hold(s, g)
 
         gp = GroupPlan(g, "done", own=own, hosts=hosts, session_id=session_id, digest=digest,
                        would_correct=would_correct, paired=paired)

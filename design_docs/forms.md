@@ -476,6 +476,27 @@ the tab is then read again.
 
 The MATLAB app (CarasLabDB-app) shows and changes the same records.
 
+### 2.5 Locked projects
+
+*Projects…* beside the subject box lists the projects and locks or unlocks one
+(`lab.fn_lock_project`, `lab.fn_unlock_project`; the rule and what it holds are in
+`database-design.md` §3.2). Any member may do either, with an optional note.
+
+- A padlock beside a project's name, on the subject's card, its forms and in the
+  list, says that it is locked, and its tooltip by whom, when and why. A project
+  without one is not locked; the page says nothing about it.
+- The database decides, not the page: an entry, a correction, a withdrawal, a
+  note, tags, a baseline weight or a subject form in a locked project is refused
+  (`CLB13`), nothing is written, and the page shows the database's message. An
+  entry refused for it stays on *Unsent* and can be sent once the lock is
+  removed.
+- The form being filled in says at its top that its project is locked, or the
+  subject's own project (which holds the entry too). What is typed in it is kept.
+- An unlock names the lock that the page showed. When it is another by now
+  (someone unlocked the project and it was locked again), nothing is done and the
+  list is read again.
+- It needs the server; nothing of it goes into the outbox.
+
 ## 3. Building a template
 
 *Templates → New template* (or *Edit*, or *Copy*). *Close*, signing out, and
@@ -1224,14 +1245,14 @@ The page uses these JSON endpoints, under the page's own path.
 | Method | Endpoints |
 |---|---|
 | `GET` | `api/session`, `api/forms`, `api/form?name=&version=`, `api/form/changes?name=&from=&to=`, `api/form/usage?name=`, `api/variables?q=`, `api/tags`, `api/tag/check?tag=`, `api/subjects?q=`, `api/projects`, `api/subject?subject=`, `api/context?subject_form=`, `api/entries?subject_form=`, `api/series?subject_form=&variable=&compare=`, `api/note-history?event_id=`, `api/baseline?subject=`, `api/colony` |
-| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/subject-form/move`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw`, `api/baseline`, `api/colony/save`, `api/colony/pups`, `api/colony/limit`, `api/colony/assign`, `api/colony/withdraw` |
+| `POST` | `api/login`, `api/logout`, `api/form/validate`, `api/form/publish`, `api/form/retire`, `api/tag/register`, `api/subject-form/add`, `api/subject-form/update`, `api/subject-form/move`, `api/entry/check`, `api/entry/submit`, `api/entry/note`, `api/entry/tags`, `api/entry/withdraw`, `api/baseline`, `api/project/lock`, `api/colony/save`, `api/colony/pups`, `api/colony/limit`, `api/colony/assign`, `api/colony/withdraw` |
 
 Every `POST` but `api/login` and `api/logout` names, in `X-CarasLab-Login`
 (percent-encoded), the login the page shows; when that is not the
 session's login it is answered `401` with `signed_out`, nothing done and the
 session left as it is (§8). A request of a session whose login may no longer sign in is
 `401` with `signed_out` too, and ends the session (§8). The answers carry the database's own messages
-for refusals: `409` for `CLB01`, `CLB03`, `CLB10`, `CLB11` and `CLB12`, `422` for `CLB02` with its
+for refusals: `409` for `CLB01`, `CLB03`, `CLB10`, `CLB11`, `CLB12` and `CLB13`, `422` for `CLB02` with its
 `problems`. A statement that fails on a working connection (a statement or
 lock timeout, a deadlock) is `503` with its SQLSTATE as `code` and without
 `signed_out`: nothing was changed, and the request may be sent again. A lost
@@ -1379,6 +1400,14 @@ latest weight on record (§2.3), or `null`: `source` (`husbandry` or
 (`g` for a husbandry weight, else the variable's units) and, for a form,
 `form_name`, `form_label`, `session_label` and `variable`. The page
 compares it with the baseline; the server does no arithmetic on it.
+
+`api/projects`, `api/subject`, its `subject_forms` and the `subject_form` of
+`api/context` carry `project_lock`: the lock in force (`lock_id`, `locked_at`,
+`locked_by` as a name, `locked_login`, `note`) or `null`. `POST api/project/lock`
+takes `project_id`, `locked` (true to lock, false to unlock), `note` (optional)
+and, to unlock, `expect_lock_id`, the `lock_id` that was shown: another one now is
+`409` with `code` `lock_changed`, nothing done. It answers with `projects`, as
+`api/projects`. A write in a locked project is `409` with `code` `CLB13`.
 
 `POST api/baseline` takes `subject_id`, `value` (text), `note` (optional)
 and `expect_value_id`: the `latest_value_id` the page showed, `null` when it

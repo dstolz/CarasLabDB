@@ -12,6 +12,7 @@ administrator.
 | *You are signed out.* | Your sign-in ended | Sign in again. Nothing saved is lost |
 | *This browser has signed in again since this page did* | Another login signed in in another tab | Sign in again here |
 | *Not saved.* with a reason | The database refused the entry; nothing was stored | Correct the form and save again |
+| *the project is locked, nothing in it can be changed* | Somebody locked the project; nothing was stored | Ask them, or [remove the lock](Locked-Projects#lock-or-unlock-a-project), and send the entry again |
 | *is not a plain decimal number* | A number is not written plainly | Write it like `70` or `70.5` |
 | *which a spreadsheet opening the CSV would run as a formula* | The text starts with `=`, `@`, `+` or `-` | Start it with a letter |
 | *happens twice on* | The clocks went back that night | Choose the first or the second |

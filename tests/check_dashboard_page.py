@@ -13,7 +13,8 @@ base is used and "" hides every link; the live page's "could not load" notice
 links its help. A subject whose newest entry is on a form version without a
 body-weight field is said to be, where its older weight is judged; two variables
 of one label are told apart in "Variables over time"; and the demo's daily check
-is on two versions. The Backups page and its line on the Overview: a good word
+is on two versions. A locked project has a padlock, with who locked it and why,
+beside its name; a project that is not locked has nothing. The Backups page and its line on the Overview: a good word
 only for a backup task whose latest run ended ok in time; a failed or overdue
 one is named and loses its word; details of another run are said to be; a set
 with fewer rows is shown as that; what a detail file says is shown as text,
@@ -436,6 +437,43 @@ def main():
                         "href", url("dashboard.export"))
             data = json.loads(p.evaluate("() => JSON.stringify(window.LAB_DATA)"))
 
+            # a locked project has a padlock beside its name wherever it is named;
+            # one that is not locked has no icon and no word about it
+            lock, = data["projectLocks"]
+            names = {q["project_id"]: q["name"] for q in data["projects"]}
+            locked = names[lock["project_id"]]
+            unlocked = names[pid]
+            check(locked != unlocked, "the demo's first project is locked")
+
+            def padlocks(scope, said=lock["note"]):
+                icons = scope.locator(".plock")
+                expect(icons).to_have_count(1)
+                expect(icons).to_have_attribute("title", re.compile("^Locked by .*: " + re.escape(said) + "$"))
+                return icons
+
+            for where in ("#proj-links .proj-link", "#view-projects tbody tr"):
+                p.evaluate("h => { location.hash = h; }", "" if "links" in where else "tab=projects")
+                rows = p.locator(where)
+                expect(rows.first).to_be_visible()
+                padlocks(rows.filter(has_text=locked))
+                expect(rows.locator(".plock")).to_have_count(1)
+                check("nlocked" not in rows.filter(has_text=unlocked).inner_text(), "a project is said to be unlocked")
+            p.locator("#view-projects tbody tr").filter(has_text=locked).click()
+            padlocks(p.locator("#modal-title"))
+            p.keyboard.press("Escape")
+            p.fill("#goto", locked)
+            padlocks(p.locator(".finder-item"))
+            p.fill("#goto", unlocked)
+            expect(p.locator(".finder-item .plock")).to_have_count(0)
+            p.keyboard.press("Escape")
+            for project, n in ((lock["project_id"], 1), (pid, 0)):
+                p.evaluate("h => { location.hash = h; }", "page=project:" + project)
+                expect(p.locator("#entity-page h2").first).to_contain_text(names[project])
+                expect(p.locator("#entity-page h2 .plock")).to_have_count(n)
+                expect(p.locator("#entity-page .pg-sub").first).to_contain_text(
+                    "locked by " if n else "started ")
+                check(n or "ocked" not in p.locator(".pg-head").inner_text(), "an open project's page speaks of a lock")
+
             # the Backups page, and its line on the Overview (the demo: every
             # backup task ok)
             p.evaluate("() => { location.hash = ''; }")
@@ -521,6 +559,21 @@ def main():
             expect(p.locator("#backup-strip")).to_have_class("card bk-strip good")
             p.keyboard.press("b")
             expect(p.locator("#pg-sec-sets")).to_contain_text("has left no details")
+            ctx.close()
+
+            def locks(body):           # the live data's own locks: none, and a note that is markup
+                body["projectLocks"] = [dict(lock, project_id=pid, locked_by=None, locked_login="a_login",
+                                             note='<b id="planted3">"x"</b>')]
+            ctx, p = with_status(locks)
+            rows = p.locator("#proj-links .proj-link")
+            expect(padlocks(rows.filter(has_text=unlocked), '<b id="planted3">"x"</b>')).to_have_attribute(
+                "title", re.compile("^Locked by a_login, "))
+            expect(rows.locator(".plock")).to_have_count(1)
+            check(p.locator("#planted3").count() == 0, "a lock's note became markup")
+            ctx.close()
+            ctx, p = with_status(lambda body: body.pop("projectLocks"))
+            expect(p.locator("#proj-links .proj-link").first).to_be_visible()
+            check(p.locator(".plock").count() == 0, "a lock without the data")
             ctx.close()
 
             for change, said in ((lambda body: body.pop("status"), "not part of this data"),

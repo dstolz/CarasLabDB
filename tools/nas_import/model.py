@@ -165,6 +165,8 @@ REASON_CODES: dict[str, str] = {
     "copy_session_mismatch": "database side: the files of an ePsych session paired with a "
                              "recording are copies of an event in another session than the "
                              "recording's",
+    "project_locked": "database side: the subject's project is locked, so nothing is added to it "
+                      "until the lock is removed",
 }
 
 # Codes of notes: things done or noticed that do not stop registration.

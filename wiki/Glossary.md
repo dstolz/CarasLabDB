@@ -15,6 +15,7 @@
 | Event | Something that happened: a birth, a surgery, a recording, a behavior session, a husbandry measure, a form entry, an analysis |
 | Held | Waiting for a person, with the reason. Used for files the NAS search will not register, for records of the master log, and for imported entries |
 | Litter | Pups born together to a breeder pair, with the breeding record's count and planned wean date |
+| Locked | Said of a project in which nothing can be changed until somebody [removes the lock](Locked-Projects) |
 | Login | Your own database account. The database stamps it on everything you record |
 | NAS | The lab's network storage, where the data files are |
 | Namespace | The part of a tag before the colon, with its rules (`qc:pass`: one value per entry) |

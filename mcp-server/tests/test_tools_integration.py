@@ -147,7 +147,7 @@ def test_schema_map_matches_the_catalog(seed):
 
 def test_tool_surface_is_read_only_and_takes_no_identifiers(seed):
     tools = asyncio.run(app.list_tools())
-    assert len(tools) == 42
+    assert len(tools) == 43
     for tool in tools:
         assert tool.name.startswith("get_") or tool.name in ("find_by_tags", "find_by_variable"), \
             tool.name
@@ -165,7 +165,7 @@ def test_every_list_tool_is_bounded_and_puts_the_flags_first(seed, seed5):
         "get_counts": {"question": "events_by_type"},
     }
     tools = [t.name for t in asyncio.run(app.list_tools()) if t.name != "get_event_detail"]
-    assert len(tools) == 41
+    assert len(tools) == 42
     for name in tools:
         args = required.get(name, {})
         res = call(name, limit=10**9, **args)
@@ -1412,6 +1412,30 @@ def test_protocols_say_whether_they_have_expired(seed_colony):
     assert one["row_count"] == 1 and list(one["rows"][0])[-1] == "is_expired"
 
 
+def test_project_locks(seed):
+    import psycopg
+
+    with psycopg.connect(dbname=TEST_DB, autocommit=True) as conn:
+        def q(sql, *params):
+            return conn.execute(sql, params).fetchone()[0]
+
+        name = f"locked {uuid.uuid4().hex[:8]}"
+        pid = str(q("INSERT INTO lab.project (name) VALUES (%s) RETURNING project_id", name))
+        assert call("get_project_locks", project_id=pid)["row_count"] == 0
+        q("SELECT lab.fn_lock_project(%s, 'first')", pid)
+        q("SELECT lab.fn_unlock_project(%s)", pid)
+        assert call("get_project_locks", project_id=pid)["row_count"] == 0
+        q("SELECT lab.fn_lock_project(%s, 'published')", pid)
+        now = call("get_project_locks", project_id=pid)["rows"]
+        assert [(r["project_id"], r["note"]) for r in now] == [(pid, "published")]
+        assert now[0]["locked_login"] and now[0]["locked_at"]
+        log = call("get_project_locks", project_id=pid, current_only=False)["rows"]
+        assert [(r["op"], r["note"]) for r in log] == [
+            ("lock", "first"), ("unlock", None), ("lock", "published")]
+        assert log[-1]["lock_id"] == now[0]["lock_id"]
+        q("SELECT lab.fn_unlock_project(%s)", pid)
+
+
 def test_protocol_assignments_current_and_history(seed_colony):
     c = seed_colony
     now = call("get_protocol_assignments", subject_id=c["pup1"])["rows"]
@@ -1541,7 +1565,7 @@ def test_over_stdio_a_lab_ro_login_gets_exact_text_and_read_only_tools(seed_exac
 
     tools, result = _over_stdio(["--require-read-only-role", "--conninfo", f"dbname={TEST_DB}"],
                                 steps)
-    assert len(tools) == 42
+    assert len(tools) == 43
     assert all(t.annotations and t.annotations.readOnlyHint is True
                and t.annotations.destructiveHint is False for t in tools)
     assert not result.isError

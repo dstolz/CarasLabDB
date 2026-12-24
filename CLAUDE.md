@@ -70,7 +70,7 @@ data. This repository has these parts (the clients and the app are elsewhere):
   colony and protocol tables (`breeder_pair`, `litter`, `protocol`,
   `protocol_species_limit`, `protocol_assignment`,
   `protocol_assignment_withdrawal`), the lists of names `virus` and `rig`
-  (nothing refers to them), `colony_entry` and `project_badge`; `design_docs/tagging.md`, `design_docs/variables.md`,
+  (nothing refers to them), `colony_entry`, `project_badge` and `project_lock`; `design_docs/tagging.md`, `design_docs/variables.md`,
   `design_docs/forms.md` and `design_docs/nas-import.md` are the user-facing
   guides.
 - **`web/lab-dashboard.html`** — a standalone HTML/JS dashboard that
@@ -154,7 +154,10 @@ data. This repository has these parts (the clients and the app are elsewhere):
   results (`projectBadges`, `projectBadge`: an `img` from a `data:`
   URL of the stored SVG text, never markup); the demo's four are the texts
   the database drew for its synthetic projects, embedded, never drawn in the
-  page. Lineage follows
+  page. **A locked project** (`projectLocks`, `projectLock`) has a padlock after
+  its name wherever `projectLink` or a badge names it, with who, when and why as
+  its tooltip; one that is not locked has no icon and no word about it: never
+  show "unlocked". Lineage follows
   `fn_artifact_lineage`: every node the end of its correction chain,
   retracted ones included and marked. **Server activity**
   (`#page=activity`, the "server activity page" section of the app script,
@@ -212,7 +215,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   artifact with its file's latest `verification`, the tag vocabulary as
   `tagNamespaces`/`tags` and the whole tag log as `tagAssignments`, the
   variable definitions as `variables`, the project badges as
-  `projectBadges` (`svg` as stored), the whole value log as
+  `projectBadges` (`svg` as stored), the projects locked now as `projectLocks`
+  (`lab.project_locked`), the whole value log as
   `variableValues` (values as text, exactly as stored), `retractions`,
   `dispositions` and `subjectForms` (`lab.subject_form` with the template's
   label: a subject's association with a project other than its own), and
@@ -262,7 +266,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `forms.js` / `forms.css` and a JSON API over the SQL write paths
   (`lab.fn_publish_form`, `fn_add_subject_form`, `fn_record_observation`,
   `fn_set_entry_note`, `fn_set_entry_tags`, `fn_register_tag`,
-  `fn_retract`, `fn_set_variable` for a subject's baseline weight, and for
+  `fn_retract`, `fn_lock_project`, `fn_unlock_project`, `fn_set_variable` for a
+  subject's baseline weight, and for
   the colony `fn_assign_protocol`, `fn_withdraw_protocol_assignment` and
   plain INSERT / UPDATE of `lab.breeder_pair`, `lab.litter`, `lab.protocol`
   and `lab.protocol_species_limit`, which `lab_rw` may write).
@@ -463,6 +468,11 @@ data. This repository has these parts (the clients and the app are elsewhere):
   numbers only, and the four other POSTs (`colony_writes`) are answered `409`
   `CLB11` before anything else is judged; the triggers decide, the page and the
   server only say it.
+  **Locked projects** (`forms.md` §2.5; `POST api/project/lock`, `project_lock` in
+  `api/projects` / `subject` / `context`, the "locked projects" section of
+  `forms.js`): the database decides, the page only says it, and draws no form
+  again for it; an unlock names the `lock_id` shown (409 `lock_changed`, nothing
+  done, when it is another); no outbox; nothing says "unlocked" of a project.
   **Weight against the baseline** (`forms.md` §2.3; `latest_weight` in
   `api/subject` / `api/context`, the "weight against baseline" section of
   `forms.js`): the subject's card is orange below 85% of the current
@@ -495,7 +505,7 @@ data. This repository has these parts (the clients and the app are elsewhere):
   filters on the entity tools, and the NAS-search tools `get_scan_directories`,
   `get_scan_runs`, `get_scan_files` in `tools/scans.py`, over
   `lab.scan_directory_status`, `scan_run` + `scan_run_result`, `scan_file` and
-  `scan_file_latest`, and `get_breeder_pairs`, `get_litters` (`tools/breeding.py`),
+  `scan_file_latest`, `get_project_locks`, and `get_breeder_pairs`, `get_litters` (`tools/breeding.py`),
   `get_protocols`, `get_protocol_assignments`, `get_protocol_usage`
   (`tools/protocols.py`)). Its one hard invariant is that it cannot write: no write
   tools, every query inside a rolled-back `SET TRANSACTION READ ONLY`
@@ -717,7 +727,7 @@ records:
   `artifact`, `event_input`, and the logs `artifact_verification`,
   `maintenance_log`, `row_history`, `schema_version`, `tag_assignment`,
   `variable_value`, `retraction`, `artifact_disposition`, `artifact_copy`,
-  `form_version`, the NAS-search logs `scan_run`, `scan_run_result` and `scan_file`, and the
+  `project_lock`, `form_version`, the NAS-search logs `scan_run`, `scan_run_result` and `scan_file`, and the
   protocol log `protocol_assignment` with `protocol_assignment_withdrawal`.
   Corrections are made
   by inserting a new row whose `supersedes` column points at the row it
@@ -1352,6 +1362,22 @@ records:
   image (`<img src="data:image/svg+xml,...">`), never as markup inserted into
   the page. The dashboards and the forms page show them (above, and
   `web/forms/`), and the MATLAB app (CarasLabDB-app).
+- **A locked project** (`database-design.md` §3.2). `project_lock` is an
+  append-only log of `lock` / `unlock` rows, `project_locked` the projects whose
+  latest row is a `lock`; written by `lab.fn_lock_project` / `fn_unlock_project`,
+  by any member (`trg_project_lock_policy` draws ids and times). **`lab.fn_project_lock_guard`
+  is the one refusal** (SQLSTATE `CLB13`, beginning `the project is locked, nothing
+  in it can be changed: `, on which clients may rely), the owner held too, on a
+  `trg_<table>_project_lock` trigger of every table that holds something of a
+  project; `lab.fn_entity_projects` is the one definition of which projects an
+  entity belongs to (a form entry: its subject's and its subject form's). Rules a
+  change must keep: a new table with rows of a subject, session, event, file or
+  project gets the trigger (`schema_test.sql` fails for one that has neither it nor
+  a line in its list of those not held); checks of files, the scan logs, an input of
+  another project's event, an UPDATE that changes nothing and a record sent again
+  (`existing`) are never held; writers take the project's lock shared, a lock or
+  unlock and a subject's change of project exclusive. The NAS search holds a locked
+  project's group unread (`project_locked`).
 - `lab.fn_check_integrity()` has 20 checks (see `database-design.md` §4.2);
   a new invariant that a constraint cannot enforce gets a check there.
 
@@ -1388,7 +1414,7 @@ the clients must follow (a pull request there). Write paths (functions):
 a new place, on a copy or a move), `fn_retract`, `fn_add_litter_pups`,
 `fn_assign_protocol`,
 `fn_withdraw_protocol_assignment`, `fn_record_observation` (forms entries),
-`fn_assign_project_badge` (owner only), `fn_rename_subject` (delegated
+`fn_lock_project`, `fn_unlock_project`, `fn_assign_project_badge` (owner only), `fn_rename_subject` (delegated
 administrators only). Pure helpers they call: `fn_normalized_path`,
 `fn_canonical_tag`, `fn_canonical_variable`, `fn_tag_match`,
 `fn_tag_filter_problems`, `fn_find_by_tags`, `fn_artifact_lineage`,
@@ -1400,7 +1426,7 @@ text)` (the next pups' ids; it reserves nothing). Views:
 `artifact_present`, `artifact_disposition_latest`,
 `artifact_verification_latest`, `artifact_verification_history`,
 `tag_current`, `variable_current`,
-`subject_current`, `provenance_edge`, `protocol_assignment_current`,
+`subject_current`, `provenance_edge`, `project_locked`, `protocol_assignment_current`,
 `protocol_assignment_history`, `protocol_usage`, `scan_directory_status`,
 `scan_file_latest`. Tables read or inserted directly: `event` and the nine
 detail tables, `artifact`, `event_input`, `artifact_verification`,
@@ -1415,7 +1441,7 @@ tables (`species`, `probe`, `pipeline`, `event_type`, `artifact_role`,
 `scan_run_result`, `scan_file`, `schema_version` (checked at connect time),
 and `row_history`. The mutable tables' column privileges are in `grants.sql`.
 No client reads `colony_entry` yet; any may (`entered_in`), and each passes on
-the refusal `CLB11` with the database's message.
+the refusals `CLB11` and `CLB13` (a locked project) with the database's message.
 
 ## Running things
 

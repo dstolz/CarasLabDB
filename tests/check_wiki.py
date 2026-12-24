@@ -59,6 +59,7 @@ NAS_DOC = "design_docs/nas-import.md"
 
 DASH_PY = "web/live/server.py"
 BUILD_LIVE = "web/live/build_live_page.py"
+SCHEMA = "design_docs/schema.sql"
 
 # The web pages' help links: (name, the file with the table, the files that use
 # topics, the topics that are all the page's own, the server's file).
@@ -101,6 +102,12 @@ LABELS = [
     ("This browser has signed in again since this page did", FORMS_PY,
      "This browser has signed in again since this page did"),
     ("may read but not record data", FORMS_PY, "may read but not record data."),
+    ("Projects…", FORMS_HTML, 'id="btn-projects"'),
+    ("Lock…", FORMS_JS, 'lock ? "Unlock…" : "Lock…"'),
+    ("Unlock…", FORMS_JS, 'lock ? "Unlock…" : "Lock…"'),
+    ("Lock", FORMS_JS, 'lock ? "Unlock" : "Lock"'),
+    ("Unlock", FORMS_JS, 'lock ? "Unlock" : "Lock"'),
+    ("the project is locked, nothing in it can be changed", SCHEMA, "'the project is locked, nothing in it can be changed: %s'"),
     ("waiting", FORMS_JS, 'it.attempts ? "waiting ("'),
     ("refused", FORMS_JS, '"refused: "'),
     ("set aside", FORMS_JS, 'class: "chip warn", text: "set aside"'),

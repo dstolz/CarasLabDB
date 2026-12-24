@@ -6,8 +6,8 @@
 -- `window.LAB_DATA` contract the dashboard's render code expects:
 --
 --   people, probes, pipelines, storageRoots, species, projects,
---   projectMembers, projectArtifacts, projectBadges, subjects, sessions, events,
---   artifacts, eventInputs, eventTypeMeta, roleMeta, tagNamespaces, tags,
+--   projectMembers, projectArtifacts, projectBadges, projectLocks, subjects,
+--   sessions, events, artifacts, eventInputs, eventTypeMeta, roleMeta, tagNamespaces, tags,
 --   tagAssignments, variables, variableValues, retractions, dispositions,
 --   subjectForms, bodyWeightFields, breederPairs, litters, protocols,
 --   protocolLimits, protocolAssignments, protocolUsage, colonyEntry, NOW
@@ -160,6 +160,15 @@ project_badges AS (
         'project_id', project_id, 'design_no', design_no, 'svg', svg
     ) ORDER BY project_id), '[]'::json) AS j
     FROM lab.project_badge
+),
+-- The projects that are locked now, and no other (lab.project_locked).
+project_locks AS (
+    SELECT coalesce(json_agg(json_build_object(
+        'project_id', project_id, 'note', note,
+        'locked_at', to_char(locked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'locked_by', locked_by, 'locked_login', locked_login
+    ) ORDER BY project_id), '[]'::json) AS j
+    FROM lab.project_locked
 ),
 project_artifacts AS (
     SELECT coalesce(json_agg(json_build_object(
@@ -450,6 +459,7 @@ SELECT json_build_object(
     'projectMembers',   project_members.j,
     'projectArtifacts', project_artifacts.j,
     'projectBadges',    project_badges.j,
+    'projectLocks',     project_locks.j,
     'subjects',         subjects.j,
     'sessions',         sessions.j,
     'events',           events.j,
@@ -475,7 +485,7 @@ SELECT json_build_object(
     'colonyEntry',      (SELECT entered_in FROM lab.colony_entry)
 ) AS lab_data
 FROM people, probes, pipelines, storage_roots, species, projects,
-     project_members, project_artifacts, project_badges, subjects, sessions, events,
+     project_members, project_artifacts, project_badges, project_locks, subjects, sessions, events,
      artifacts, event_inputs, event_type_meta, role_meta, tag_namespaces,
      tags, tag_assignments, variables, variable_values, retractions, dispositions,
      subject_forms, body_weight_fields, breeder_pairs, litters, protocols, protocol_limits,

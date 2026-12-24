@@ -1052,6 +1052,143 @@ owner.close()
 colony.close()
 
 # ---------------------------------------------------------------------------
+# A locked project (lab.project_lock): a lock waits for the writes to the
+# project that are not committed, a write that comes while a lock is being set
+# waits for it and is refused, and a subject that moves takes its writes along.
+# ---------------------------------------------------------------------------
+LOCK, UNLOCK = "SELECT lab.fn_lock_project(%s)", "SELECT lab.fn_unlock_project(%s)"
+shut, open_ = [one("INSERT INTO lab.project (name) VALUES (%s) RETURNING project_id::text", (n + tag,))
+               for n in ("lock ", "stays open ")]
+pl_animal = "PLA-" + tag
+s.execute("INSERT INTO lab.subject (subject_id, project_id) VALUES (%s, %s)", (pl_animal, shut))
+WEIGH = ("WITH e AS (INSERT INTO lab.event (event_type, subject_id, occurred_at) "
+         "VALUES ('endpoint', %s, now()) RETURNING event_id) SELECT event_id::text FROM e")
+MOVE = "UPDATE lab.subject SET project_id = %s WHERE subject_id = %s"
+
+
+def is_locked(project_id):
+    return one("SELECT EXISTS (SELECT 1 FROM lab.project_locked WHERE project_id = %s)", (project_id,))
+
+
+def locked_out(second, what):
+    check(second.error is not None and second.error.sqlstate == "CLB13"
+          and str(second.error).startswith("the project is locked, nothing in it can be changed: lock "),
+          "%s: %r" % (what, second.error))
+
+
+first.execute(WEIGH, (pl_animal,))
+s.execute(WEIGH, (pl_animal,))                  # two writers do not hold each other up
+second = Second(LOCK, (shut,))
+second.waits("a write to a project, then its lock")
+check(not is_locked(shut), "a project was locked while a write to it was not committed")
+first.commit()
+check(second.finish().error is None and is_locked(shut), "the lock after a write: %r" % second.error)
+
+first.execute(UNLOCK, (shut,))
+second = Second(WEIGH, (pl_animal,))
+second.waits("an unlock, then a write")
+first.commit()
+check(second.finish().error is None, "a write that waited for the unlock: %r" % second.error)
+
+first.execute(LOCK, (shut,))
+second = Second(WEIGH, (pl_animal,))
+second.waits("a lock, then a write")
+first.commit()
+locked_out(second.finish(), "a write that waited for the lock")
+second = Second(LOCK, (shut,))
+second.start()
+refused(second.finish(), "is locked already", "a second lock")
+s.execute(UNLOCK, (shut,))
+
+first.execute(LOCK, (shut,))                    # two at once: one lock, not two
+second = Second(LOCK, (shut,))
+second.waits("two locks at once")
+first.commit()
+refused(second.finish(), "is locked already", "two locks at once")
+s.execute(UNLOCK, (shut,))
+
+# A write that waited while its subject moved is judged by the project the
+# subject is in now, whose lock came first.
+s.execute(MOVE, (open_, pl_animal))
+first.execute(MOVE, (shut, pl_animal))
+second = Second(WEIGH, (pl_animal,))
+second.waits("a subject moves, then a write about it")
+first.execute(LOCK, (shut,))
+first.commit()
+locked_out(second.finish(), "a write about a subject that moved into a locked project")
+s.execute(UNLOCK, (shut,))
+# ... and a move waits for the writes about the subject.
+first.execute(WEIGH, (pl_animal,))
+second = Second(MOVE, (open_, pl_animal))
+second.waits("a write about a subject, then its move")
+first.commit()
+check(second.finish().error is None, "a move after a write: %r" % second.error)
+
+# Many writers while the lock comes and goes: no circle, and no row was written
+# between a lock and its unlock (both times are taken under the lock).
+s.execute(MOVE, (shut, pl_animal))
+pl_events = [one(WEIGH, (pl_animal,)) for _ in range(3)]
+for e in pl_events:
+    s.execute("INSERT INTO lab.endpoint_event (event_id) VALUES (%s)", (e,))
+deadlocks, unexpected, done = [], [], Counter()
+stop_at = time.monotonic() + 4.0
+
+
+def project_writer(seed):
+    rng = random.Random(seed)
+    conn = connect()
+    while time.monotonic() < stop_at:
+        what, sql, params = rng.choice([
+            ("event", WEIGH, (pl_animal,)),
+            ("subject", "UPDATE lab.subject SET notes = %s WHERE subject_id = %s",
+             (str(rng.random()), pl_animal)),
+            ("project", "UPDATE lab.project SET description = %s WHERE project_id = %s",
+             (str(rng.random()), shut)),
+            ("correct", CORRECT, (rng.choice(pl_events),)),
+            ("value", "SELECT lab.fn_set_variable('subject', %s, 'marking', p_text => %s)",
+             (pl_animal, str(rng.random())))])
+        try:
+            conn.execute(sql, params)
+            if one("SELECT EXISTS (SELECT 1 FROM lab.project_locked WHERE project_id = %s)", (shut,)):
+                unexpected.append((what, "written while the project is locked"))
+            conn.commit()
+            done[what] += 1
+        except psycopg.errors.DeadlockDetected as exc:
+            conn.rollback()
+            deadlocks.append((what, str(exc)))
+        except psycopg.Error as exc:
+            conn.rollback()
+            if exc.sqlstate == "CLB13":
+                done["refused"] += 1
+            elif exc.sqlstate != "23505":
+                unexpected.append((what, exc.sqlstate, str(exc)))
+    conn.close()
+
+
+writers = [threading.Thread(target=project_writer, args=(k,), daemon=True) for k in range(4)]
+for w in writers:
+    w.start()
+flips = 0
+while time.monotonic() < stop_at:
+    first.execute((LOCK, UNLOCK)[flips % 2], (shut,))
+    first.commit()
+    flips += 1
+    time.sleep(0.03)
+for w in writers:
+    w.join(WAIT_S * 6)
+    check(not w.is_alive(), "a writer to a locked project never finished")
+check(not deadlocks, "writers and a project's lock waited in a circle: %r" % deadlocks[:2])
+check(not unexpected, "a writer to a project failed: %r" % unexpected[:2])
+check(flips > 10 and all(done[w] for w in ("event", "subject", "project", "correct", "value", "refused")),
+      "a kind of write never succeeded, or none was refused: %d changes, %r" % (flips, done))
+check(one("SELECT bool_and(op = CASE n %% 2 WHEN 1 THEN 'lock' ELSE 'unlock' END) FROM (SELECT op, "
+          "row_number() OVER (ORDER BY lock_id) AS n FROM lab.project_lock WHERE project_id = %s) x",
+          (shut,)),
+      "a lock and an unlock do not alternate")
+if is_locked(shut):
+    s.execute(UNLOCK, (shut,))
+
+# ---------------------------------------------------------------------------
 # A rule decided under a lock cannot be decided on a snapshot taken before
 # the lock: a write in a REPEATABLE READ or SERIALIZABLE transaction is
 # refused, never let through unchecked. (Before this was refused, the second
@@ -1073,6 +1210,9 @@ for level in (psycopg.IsolationLevel.REPEATABLE_READ, psycopg.IsolationLevel.SER
             ("an input edge", edge, (weighing(), copies[0])),
             ("a retraction", retract, ("event", weighing())),
             ("a colony record", ADD_LITTER, ("cq-r " + tag,)),
+            ("a lock", LOCK, (project,)),
+            ("a change of a project", "UPDATE lab.project SET description = 'x' WHERE project_id = %s",
+             (project,)),
             ("a correction", correct, (weighing(),))):
         try:
             late.execute(sql, params)

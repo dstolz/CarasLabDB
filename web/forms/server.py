@@ -501,11 +501,20 @@ JOIN lab.subject_current sc ON sc.subject_id = s.subject_id
 WHERE %s = '' OR s.subject_id ILIKE '%%' || %s || '%%'
 ORDER BY sc.is_endpointed, s.subject_id LIMIT %s
 """
+# The lock of project p (lab.project_locked), or NULL while it is not locked.
+PROJECT_LOCK = """
+       (SELECT jsonb_build_object('lock_id', l.lock_id, 'locked_at', l.locked_at,
+                                  'locked_by', lp.full_name, 'locked_login', l.locked_login,
+                                  'note', l.note)
+        FROM lab.project_locked l LEFT JOIN lab.person lp ON lp.person_id = l.locked_by
+        WHERE l.project_id = p.project_id) AS project_lock"""
 SQL_PROJECTS = """
-SELECT project_id, name, is_active FROM lab.project ORDER BY NOT is_active, lower(name)
+SELECT p.project_id, p.name, p.is_active, """ + PROJECT_LOCK + """
+FROM lab.project p ORDER BY NOT p.is_active, lower(p.name)
 """
 SQL_SUBJECT = """
 SELECT s.subject_id, s.project_id, p.name AS project, pb.svg AS project_badge,
+""" + PROJECT_LOCK + """,
        s.species_code, sp.common_name AS species,
        s.sex, s.strain, s.genotype, s.source, s.date_of_birth, s.notes,
        sc.latest_weight_g, sc.latest_weight_at, sc.is_endpointed, sc.endpoint_at
@@ -518,7 +527,7 @@ WHERE s.subject_id = %s
 """
 SQL_SUBJECT_FORMS = """
 SELECT sf.subject_form_id, sf.subject_id, sf.project_id, p.name AS project,
-       pb.svg AS project_badge, sf.form_name,
+       pb.svg AS project_badge, """ + PROJECT_LOCK + """, sf.form_name,
        f.label AS form_label, sf.form_version,
        (SELECT max(v.version) FROM lab.form_version v WHERE v.form_name = sf.form_name)
            AS latest_version,
@@ -536,7 +545,7 @@ ORDER BY sf.retired_at IS NOT NULL, lower(p.name), sf.created_at, sf.form_name
 """
 SQL_SUBJECT_FORM = """
 SELECT sf.subject_form_id, sf.subject_id, sf.project_id, p.name AS project,
-       pb.svg AS project_badge,
+       pb.svg AS project_badge, """ + PROJECT_LOCK + """,
        p.description AS project_description, p.started_on AS project_started_on,
        sf.form_name, f.label AS form_label, f.description AS form_description,
        sf.form_version, sf.retired_at,
@@ -1917,6 +1926,32 @@ def make_handler(app):
     def r_projects(h, s, body, extra):
         return {"projects": app.rows(s.conn, SQL_PROJECTS)}
 
+    @writes
+    def r_project_lock(h, s, body, extra):
+        """Lock a project, or remove its lock (forms.md §2.5), through
+        lab.fn_lock_project / fn_unlock_project. A removal names the lock the page
+        showed (expect_lock_id): when the project has been unlocked and locked
+        again since, nothing is written (409), since nobody has seen that lock.
+        Compared after the function has the project's lock, before the commit."""
+        pid = as_uuid(need(body, "project_id"), "project_id")
+        locked = body.get("locked")
+        if not isinstance(locked, bool):
+            raise ApiError(400, "locked must be true or false.")
+        expect = None if locked else need(body, "expect_lock_id", int)
+        note = opt(body, "note")
+        with s.conn.transaction():
+            lock_id = app.one(s.conn, "SELECT lab.%s(%%s::uuid, %%s) AS id"
+                              % ("fn_lock_project" if locked else "fn_unlock_project"),
+                              [pid, note])["id"]
+            if not locked:
+                was = app.one(s.conn, "SELECT max(lock_id) AS id FROM lab.project_lock "
+                                      "WHERE project_id = %s AND lock_id < %s", [pid, lock_id])
+                if was["id"] != expect:
+                    raise ApiError(409, "The project was unlocked and locked again since this page "
+                                        "read it, so the lock was not removed. Look at the lock as "
+                                        "it is now first.", code="lock_changed")
+        return {"projects": app.rows(s.conn, SQL_PROJECTS)}
+
     @with_conn
     def r_subject(h, s, body, extra):
         sid = need(body, "subject")
@@ -2690,6 +2725,7 @@ def make_handler(app):
         ("GET", "/api/series"): r_series,
         ("GET", "/api/note-history"): r_note_history,
         ("GET", "/api/baseline"): r_baseline,
+        ("POST", "/api/project/lock"): r_project_lock,
         ("POST", "/api/form/validate"): r_form_validate,
         ("POST", "/api/form/publish"): r_form_publish,
         ("POST", "/api/form/retire"): r_form_retire,
@@ -2725,6 +2761,9 @@ def db_error(exc):
         except ValueError:
             pass
         return 422, {"error": message, "problems": problems, "code": state}
+    if state == "CLB13":        # the project is locked: with who locked it, when and why
+        return 409, {"error": ". ".join(filter(None, [message, diag.message_detail])),
+                     "hint": hint, "code": state}
     if state in ("CLB01", "CLB03", "CLB10", "CLB11", "CLB12"):
         return 409, {"error": message, "hint": hint, "code": state}
     if state == "42501":
