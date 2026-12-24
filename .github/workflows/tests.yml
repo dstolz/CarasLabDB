@@ -1,8 +1,8 @@
 # The checks that need no database, once (job `static`: lint, code version, NAS
 # file interpretation, the generated live dashboard page); schema, privilege,
 # migration, schema-drift, live-dashboard, verifier, integrity report, backup
-# and restore, NAS importer, forms server and MCP server checks against every supported
-# PostgreSQL major version (job `tests`, which also runs the point-in-time
+# and restore, NAS importer, forms server and MCP server checks against PostgreSQL 17
+# and every newer major version (job `tests`, which also runs the point-in-time
 # recovery drill once); the forms page in a headless browser (`forms-page`);
 # and the server's Python tools, the recovery drill and the forms page on
 # Windows, the production platform (`windows`). The clients (MATLAB, Python, R) and the app are in
@@ -72,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        postgres: ["14", "15", "16", "17"]
+        postgres: ["17", "18"]   # 17 and newer
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
@@ -98,10 +98,16 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install the psql client and Python dependencies
+      # The server's own major version, from PostgreSQL's repository (the
+      # runner's Ubuntu may have another), first on the PATH: the drift,
+      # backup and recovery checks below run its programs here too.
+      - name: Install PostgreSQL's programs and Python dependencies
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q postgresql-client
+          sudo apt-get install -y -q postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -q "postgresql-${{ matrix.postgres }}"
+          echo "/usr/lib/postgresql/${{ matrix.postgres }}/bin" >> "$GITHUB_PATH"
           python -m pip install --upgrade pip
           python -m pip install -e "mcp-server[test]" "cryptography>=42"
 
@@ -255,17 +261,12 @@ jobs:
       # Point-in-time recovery (tools/pitr_lab.py): a cluster of its own,
       # archiving through the helper, a base backup, a restore to a moment and
       # to the end of the archive, and the check failing on broken archiving.
-      # It needs the server's own files, so it uses the runner's PostgreSQL
-      # programs (tests/check_pitr.py takes the newest complete
-      # /usr/lib/postgresql/<v>/bin), not the service: one version whatever
-      # the matrix says, so it runs in the first entry only.
+      # It needs the server's own files, so it uses the programs installed
+      # above, not the service. In the first entry only.
       - name: Point-in-time recovery drill
         if: strategy.job-index == 0
         run: |
-          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
-            sudo apt-get install -y -q postgresql
-          fi
-          python tests/check_pitr.py
+          python tests/check_pitr.py --pg-bin "/usr/lib/postgresql/${{ matrix.postgres }}/bin"
 
   # The forms page (web/forms/) used as a person uses it, in a headless
   # browser: tests/check_forms_server.py, in the `tests` job, checks the
@@ -280,7 +281,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env:
           POSTGRES_PASSWORD: postgres
         ports: ["5432:5432"]

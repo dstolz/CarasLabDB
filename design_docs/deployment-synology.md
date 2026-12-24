@@ -106,7 +106,7 @@ UI (**Container Manager → Project → Create**), or you can SSH in and run
 ```yaml
 services:
   postgres:
-    image: postgres:16
+    image: postgres:17
     restart: unless-stopped
     environment:
       # Only used to initialise the data directory; replace with a long
@@ -120,7 +120,7 @@ services:
       - "5432:5432"
 ```
 
-Pin the major version (`postgres:16`, not `latest`): a new major version
+Pin the major version (`postgres:17`, not `latest`): a new major version
 cannot read the old data directory and needs a dump and restore (§5).
 Mounting `design_docs/` read-only into `/schema` gives you a path to apply
 `schema.sql` from inside the container.
@@ -381,9 +381,9 @@ Synology or in Docker). Continuous WAL archiving and weekly base backups
 (`tools/pitr_lab.py`, [deployment-windows.md](deployment-windows.md) §4.5
 and §5.1) work on the files of the cluster, so the tool runs **inside** the
 container, where those paths are its own (it has no `--pg-exec`); the server
-itself runs the archive helper as its `archive_command`. The `postgres:16`
+itself runs the archive helper as its `archive_command`. The `postgres:17`
 image has no Python, so the container needs an image of your own built on it,
-e.g. a Dockerfile `FROM postgres:16` with `RUN apt-get update && apt-get
+e.g. a Dockerfile `FROM postgres:17` with `RUN apt-get update && apt-get
 install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*`,
 with `tools/` mounted read-only (say at `/app/tools`) and two more folders
 mounted for the archive and the base backups (`/wal-archive`,

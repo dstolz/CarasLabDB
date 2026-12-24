@@ -2340,8 +2340,7 @@ ROLLBACK TO SAVEPOINT present_sequences;
 -- A file is looked up by its path (exactly, by prefix, and without case, with
 -- its storage root) and listed newest first by index. The rows are right
 -- either way, so this reads the plans, with the alternatives a table this
--- small would prefer priced out. PostgreSQL 14 has no index support for
--- starts_with.
+-- small would prefer priced out.
 SAVEPOINT artifact_indexes;
 SET LOCAL enable_seqscan = off;
 SET LOCAL enable_sort = off;
@@ -2351,17 +2350,16 @@ DECLARE
 BEGIN
     FOR v IN
         SELECT * FROM (VALUES
-            ('ix_artifact_path', 140000, 'relative_path = lab.fn_normalized_path(''G3\s1\raw.dat'') '
+            ('ix_artifact_path', 'relative_path = lab.fn_normalized_path(''G3\s1\raw.dat'') '
                                  'AND storage_root_id = 1'),
-            ('ix_artifact_path', 150000, 'starts_with(relative_path, ''G3/s1/'') AND storage_root_id = 1'),
-            ('ix_artifact_path_lower', 140000, 'lower(relative_path) = lower(''G3/S1/raw.dat'') '
+            ('ix_artifact_path', 'starts_with(relative_path, ''G3/s1/'') AND storage_root_id = 1'),
+            ('ix_artifact_path_lower', 'lower(relative_path) = lower(''G3/S1/raw.dat'') '
                                  'AND storage_root_id = 1'),
-            ('ix_artifact_path_lower', 150000, 'starts_with(lower(relative_path), lower(''G3/S1/'')) '
+            ('ix_artifact_path_lower', 'starts_with(lower(relative_path), lower(''G3/S1/'')) '
                                  'AND storage_root_id = 1'),
-            ('ix_artifact_created', 140000, 'true ORDER BY created_at DESC, artifact_id LIMIT 5'))
-            AS t(index_name, since, condition)
+            ('ix_artifact_created', 'true ORDER BY created_at DESC, artifact_id LIMIT 5'))
+            AS t(index_name, condition)
     LOOP
-        CONTINUE WHEN current_setting('server_version_num')::integer < v.since;
         v_plan := '';
         FOR v_line IN EXECUTE 'EXPLAIN (COSTS OFF) SELECT * FROM lab.artifact WHERE ' || v.condition LOOP
             v_plan := v_plan || v_line || E'\n';

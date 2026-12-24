@@ -6,7 +6,7 @@ event log, artifact index, and provenance DAG described in
 an ER overview, a table-by-table rationale, and the recursive lineage query. The
 complete runnable DDL lives alongside it in [schema.sql](schema.sql).
 
-- **Target:** PostgreSQL 14+ (schema named `lab`).
+- **Target:** PostgreSQL 17+ (schema named `lab`).
 - **Portability:** the schema degrades cleanly to SQLite for single-writer use;
   the deltas are listed in [Portability](#portability-notes).
 
@@ -498,7 +498,7 @@ as given).
 `ix_artifact_path_lower` and `ix_scan_file_path_prefix` are
 `text_pattern_ops` indexes. `starts_with(relative_path, <prefix>)` is the
 answer of a prefix search, but the planner turns it into an index range only
-from PostgreSQL 15 on, and only for a prefix it knows when planning. Beside it
+for a prefix it knows when planning. Beside it
 a search therefore gives the range itself:
 `relative_path ~>=~ <prefix> AND relative_path ~<~ (<prefix> || chr(127))`.
 It drops no row, a stored path being printable ASCII (below), and it is for
@@ -1208,7 +1208,7 @@ overload a member planted in a schema on the caller's search path before the
 built-in it meant. So every function in schema `lab`, trigger or not, is
 declared `SET search_path = pg_catalog, pg_temp` and refers to `lab` objects
 by qualified name, and `grants.sql` takes CREATE on schema `public` from
-PUBLIC (PostgreSQL 14 grants it; 15 and later do not);
+PUBLIC (a new cluster does not grant it; one upgraded from PostgreSQL 14 does);
 `tests/roles_test.sql` asserts all three. For the same reason the schema
 should be owned by a dedicated non-superuser role, not by `postgres`.
 
@@ -1626,8 +1626,7 @@ colony and protocol functions (`fn_add_litter_pups()`, `fn_next_pup_ids()`,
 `fn_retract()` and `fn_check_integrity()`;
 and the seed vocabulary
 (including the starting tag namespaces). It
-targets PostgreSQL 14+ (`gen_random_uuid()` is in core since PG 13; a
-`pgcrypto` fallback line is included for older servers).
+targets PostgreSQL 17+ (`gen_random_uuid()` is in core).
 
 The seed `INSERT`s use `ON CONFLICT DO NOTHING`, so re-applying the file to a
 database that already has the vocabulary is not a hard failure. The `CREATE

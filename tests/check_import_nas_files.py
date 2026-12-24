@@ -4080,7 +4080,7 @@ def run_and_check_write_their_status_files_and_a_run_by_hand_writes_none():
 @named
 def the_tools_searches_under_a_directory_are_index_ranges():
     """memory() and present_under(): what lies under the directory, found by the path
-    indexes also in a generic plan, where starts_with alone is not (nor on PostgreSQL 14)."""
+    indexes also in a generic plan, where starts_with alone is not."""
     sent = []
 
     class Recording(database.Database):

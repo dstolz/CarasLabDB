@@ -320,9 +320,8 @@ with the old definitions; on 2026-12-20 the same had not finished after 3
 minutes on a database just loaded (without statistics, which may be why; it
 was not reproduced). `lab.fn_record_observation` was not measured here.
 
-`ix_artifact_path` serves the prefix search (`PathPrefix=`) from PostgreSQL 15
-on; on 14 that search reads the whole artifact table unless it gives the index
-its range too (`database-design.md`, "A prefix search and its index")
+`ix_artifact_path` serves the prefix search (`PathPrefix=`;
+`database-design.md`, "A prefix search and its index")
 (**measured** on 16
 without the index: 40 ms at 157,000 files).
 

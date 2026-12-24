@@ -53,7 +53,7 @@ CarasLabDB-app use the same scheme, each with a version of its own.
 A metadata/provenance system for the Caras Lab's extracellular electrophysiology
 data. This repository has these parts (the clients and the app are elsewhere):
 
-- **`design_docs/schema.sql`** — the canonical PostgreSQL 14+ DDL (schema `lab`).
+- **`design_docs/schema.sql`** — the canonical PostgreSQL 17+ DDL (schema `lab`).
   This is the single source of truth for the data model; nothing else should
   redefine it. It installs the current schema version, and
   `design_docs/grants.sql` holds the roles and privileges every deployment
@@ -889,8 +889,8 @@ records:
   superuser, the owner) calls `fn_check_integrity` and the others; an
   unpinned function would resolve names with the caller's search path, where
   a member could have planted a better-matching overload of a built-in.
-  `grants.sql` also takes CREATE on schema `public` from PUBLIC (granted by
-  PostgreSQL 14). Any new function must pin it (`tests/roles_test.sql`
+  `grants.sql` also takes CREATE on schema `public` from PUBLIC (a
+  cluster upgraded from 14 grants it). Any new function must pin it (`tests/roles_test.sql`
   asserts both). **A `SECURITY DEFINER` function is REVOKEd from PUBLIC**
   in `schema.sql` (`roles_test.sql` asserts it for every one in schema
   `lab`), a trigger function too: PostgreSQL checks EXECUTE on a trigger
@@ -1351,8 +1351,9 @@ the refusal `CLB11` with the database's message.
 
 ## Running things
 
-CI (`.github/workflows/tests.yml`) runs on PostgreSQL 14, 15, 16 and 17 (the
-lint, code version, NAS parsing and live dashboard page checks once, without a
+CI (`.github/workflows/tests.yml`) runs on PostgreSQL 17 and 18: **17 is the
+minimum, and only 17 and newer are tested**, here and by hand, and a new major version is added to the
+matrix (the lint, code version, NAS parsing and live dashboard page checks once, without a
 database, in the `static` job). It applies the schema, runs `tests/schema_test.sql` and, on a database of its
 own, `tests/check_schema_concurrency.py` (two writers at once: the policy
 triggers' locks), applies `grants.sql` twice
@@ -1380,7 +1381,7 @@ runs the forms server end to end against its own database
 logins), runs the MCP server's pytest suite (a skipped test fails the
 step). The `forms-page` job drives the forms page in
 a headless browser (`tests/check_forms_page.py`, Playwright's Chromium)
-against a PostgreSQL 16 service, and the dashboards' help links
+against a PostgreSQL 17 service, and the dashboards' help links
 (`tests/check_dashboard_page.py`). The `windows` job runs the NAS importer,
 master log sync, verifier, integrity report, backup and restore, drift, forms server and forms page checks and the
 point-in-time recovery drill on Windows with the runner image's PostgreSQL (not
@@ -1433,8 +1434,7 @@ code:
   tests/check_schema_drift.py [--pg-exec CMD]` (they create and drop their
   own databases; the last also throw-away roles). The tool: `python
   tools/check_schema_drift.py -d lab [--expected-grants F] [--report-dir D]
-  [--status-dir D]` as `postgres`, or the schema owner given `CREATEDB` (not
-  on PostgreSQL 14).
+  [--status-dir D]` as `postgres`, or the schema owner given `CREATEDB`.
 - **NAS importer**: `python tests/check_nas_import_parsing.py` (standard
   library only; prints `check_nas_import_parsing: OK`). End to end:
   `createdb lab_nas && psql -X -q -v ON_ERROR_STOP=1 -d lab_nas -f

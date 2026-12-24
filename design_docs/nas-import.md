@@ -1339,7 +1339,7 @@ in `engine.is_data_file` (the copy rule, §6.4).
   modification times on Windows have not been exercised there. The
   scheduled-task definitions are not verified either.
 - **PostgreSQL.** The schema, the grants and the tool's end-to-end check run
-  in CI on PostgreSQL 14, 15, 16 and 17, and on nothing else.
+  in CI on PostgreSQL 17 and 18, and on nothing else.
 - **`apply` on a real tree.** The reviewed path is checked end to end on
   fixture trees in CI (`tests/check_import_nas_files.py` drives `run`,
   `check`, `scan` and `apply`); it has not been used on the lab's data.
