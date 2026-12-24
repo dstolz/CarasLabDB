@@ -135,7 +135,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `occurred_at`, a file by `artifactWhen`; the viewer's calendar day, both ends
   included), and everything is chosen until somebody says otherwise; every
   choice, table left out and undated session left out is stated in the *About*
-  table and the report; the offline demo's files say that they are synthetic;
+  table and the report; so is the lock of a locked project (its columns in *Project*
+  are empty for another, which is never called unlocked); the offline demo's files say that they are synthetic;
   the workbook, the zip and the report are written by the page itself (no
   library, no request); what a format cannot hold is refused with the reason,
   never cut short; only a number of the payload or a count is a number cell; the

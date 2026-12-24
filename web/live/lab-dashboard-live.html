@@ -2450,8 +2450,10 @@ window.__initDashboard = function(){
       add(key,title,Object.keys(make(rows[0]||{})).concat(w.cols),made);
     };
     const p=projectById.get(O.pid)||{};
+    const lock=lockByProject.get(O.pid)||{};         // the lock in force; the cells are empty when there is none
     if(want('project')) table('project','Project',[p],p=>({
       project_id:p.project_id, name:p.name, description:p.description, started_on:p.started_on, status:p.is_active?'active':'inactive',
+      locked_at:lock.locked_at, locked_local:localStamp(lock.locked_at), locked_by:personText(lock.locked_by), locked_login:lock.locked_login, lock_note:lock.note,
       created_by:personText(p.created_by), tags:tagList('project',p.project_id)}), wide('project',[p],p=>p.project_id));
     if(want('members')) table('members','Members',membersByProject.get(O.pid)||[],m=>{ const x=personById.get(m.person_id)||{};
       return {name:x.full_name||m.person_id, project_role:m.role, email:x.email, lab_role:x.role}; });
@@ -2554,11 +2556,12 @@ window.__initDashboard = function(){
   const EXPORT_DEMO = !document.getElementById('live-status');
   function exportAbout(O, X, S, tables){
     const p=projectById.get(O.pid)||{}, now=new Date().toISOString();
-    const rows=[['Project',p.name],
+    const lock=lockByProject.get(O.pid);
+    const rows=[['Project',p.name]].concat(lock?[['Project lock',lockText(lock)]]:[], [
       ['Source',EXPORT_DEMO?'SYNTHETIC SAMPLE DATA of the demo page: no real animals or records':'the lab’s live database'],
       ['Data as of',localStamp(new Date(NOW).toISOString())], ['Exported at',localStamp(now)],
-      ['Time zone',`${VIEW_TZ}, for the days chosen and the columns ending in _local (whole seconds, a fraction left out); every other time is as stored, in UTC (Z)`]]
-      .concat(exportChoiceRows(O,X,S).map(([k,v])=>['Chosen: '+k.toLowerCase(),v]),
+      ['Time zone',`${VIEW_TZ}, for the days chosen and the columns ending in _local (whole seconds, a fraction left out); every other time is as stored, in UTC (Z)`]],
+      exportChoiceRows(O,X,S).map(([k,v])=>['Chosen: '+k.toLowerCase(),v]),
         EXPORT_TABLES.filter(t=>!exportWants(O,t[0])).map(t=>['Table not chosen',t[1]]),
         tables.map(t=>['Table: '+t.title,plural(t.rows.length,'row','rows')]), [
         ['Note','The project’s own subjects with all of their data, and the subjects of other projects with a form in this one, with the entries on those forms only. An event or file that names no subject belongs to no project and is not here.'],
@@ -2566,6 +2569,7 @@ window.__initDashboard = function(){
         ['Note','A subject’s status, protocol, weights and baseline are the current ones, whatever the days chosen.'],
         ['Note','Variables and tags are the current ones. An empty cell is a value that is not recorded.'],
         ['Note','Values are as stored: a measurement is text with every digit it was entered with (70.10 stays 70.10).']]
+        .concat(exportWants(O,'project')?[['Note','In the table Project, the lock columns are filled only while the project is locked, as of the time of the data.']]:[])
         .concat(O.format==='xlsx'?[]:[['Note','In CSV, a text a spreadsheet would run as a formula has one \' in front.']]));
     return {key:'about', title:'About', cols:['item','value'], rows:rows.map(([item,value])=>({item,value}))};
   }
@@ -2687,7 +2691,7 @@ window.__initDashboard = function(){
   // checksums and logins are left to the other formats, and the report says so.
   function xmlEsc(v){ return String(v==null?'':v).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
   function exportReport(O, X, S){
-    const p=projectById.get(O.pid)||{}, x=xmlEsc, want=k=>exportWants(O,k), secs=[];
+    const p=projectById.get(O.pid)||{}, lock=lockByProject.get(O.pid), x=xmlEsc, want=k=>exportWants(O,k), secs=[];
     const when=iso=>iso?x(fmtDateTime(iso)):'', sess=id=>x((sessionById.get(id)||{}).label||'');
     const pairs=list=>list.map(([k,v])=>`<span class="kvp"><span class="k">${x(k)}</span> ${x(v)}</span>`).join(' ');
     const vars=(kind,id)=>want('variables')?pairs(S.vars(kind,id).map(v=>[varLabel(v.name),varValueText(v.name,v.current)])):'';
@@ -2780,7 +2784,7 @@ window.__initDashboard = function(){
   @media screen{body{max-width:1250px;margin:24px auto;padding:0 20px}}
 </style></head><body>
 <header>${badge?`<img alt="" src="${x('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(badge))}">`:''}<div><h1>${x(p.name||'Project')}</h1>
-<div class="meta">${p.is_active?'Active':'Inactive'} project${p.started_on?` · started ${x(p.started_on)}`:''} · data as of ${x(fmtDateTime(new Date(NOW).toISOString()))} · times in ${x(VIEW_TZ)}</div></div></header>
+<div class="meta">${p.is_active?'Active':'Inactive'} project${p.started_on?` · started ${x(p.started_on)}`:''} · data as of ${x(fmtDateTime(new Date(NOW).toISOString()))} · times in ${x(VIEW_TZ)}</div>${lock?`<div class="meta" id="lock">Locked${lock.locked_by?` by ${x(personText(lock.locked_by))}`:''}, ${x(fmtDateTime(lock.locked_at))}${lock.note?`: ${x(lock.note)}`:''}</div>`:''}</div></header>
 ${EXPORT_DEMO?'<div class="demo">Synthetic sample data of the demo page: no real animals or records.</div>':''}
 ${want('project')&&p.description?`<div class="desc">${x(p.description)}</div>`:''}
 <div class="tiles">${tile(fmtNum(S.subjects.length),'Subjects',`${fmtNum(S.subjects.filter(m=>!(subjectCurrent.get(m.s.subject_id)||{}).is_endpointed).length)} active now`)}${tile(fmtNum(S.sessions.length),'Sessions')}${tile(fmtNum(actE.length),'Events',span)}${tile(fmtNum(actF.length),'Files',fmtBytes(totalBytes(actF)))}</div>

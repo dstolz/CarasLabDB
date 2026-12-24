@@ -14,7 +14,7 @@ links its help. A subject whose newest entry is on a form version without a
 body-weight field is said to be, where its older weight is judged; two variables
 of one label are told apart in "Variables over time"; and the demo's daily check
 is on two versions. A locked project has a padlock, with who locked it and why,
-beside its name; a project that is not locked has nothing. The Backups page and its line on the Overview: a good word
+beside its name; a project that is not locked has nothing; so in its export. The Backups page and its line on the Overview: a good word
 only for a backup task whose latest run ended ok in time; a failed or overdue
 one is named and loses its word; details of another run are said to be; a set
 with fewer rows is shown as that; what a detail file says is shown as text,
@@ -167,6 +167,10 @@ def check_export(browser, open_page, api, data):
             eid = after[eid]
         return by_id[eid]["occurred_at"]
 
+    # this project is locked, late in the evening by the viewer's clock, and no other
+    who = data["people"][0]
+    data["projectLocks"] = [{"project_id": pid, "note": '=1+1 <i id=planted>"final"</i>', "locked_at": "2026-06-02T03:04:05.000006Z",
+                             "locked_by": who["person_id"], "locked_login": "a_login"}]
     api.update(status=200, body=json.dumps(data).encode("utf-8"))
     ctx, p = open_page(browser, "/live", timezone_id=ZONE)
     p.locator("#live-status.ok").wait_for()
@@ -199,6 +203,12 @@ def check_export(browser, open_page, api, data):
     check(ids(book["Subjects"], "subject_id") == sorted(set(own) | guests), "the subjects are not the project's")
     about = {r["item"]: r["value"] for r in book["About"]}
     check(about["Source"] == "the lab\u2019s live database" and about["Chosen: dates"] == "all", "About says %r" % about)
+    lock, = data["projectLocks"]
+    row, = book["Project"]
+    check(row["locked_at"] == lock["locked_at"] and row["locked_local"][:19] == "2026-06-01 22:04:05" and row["locked_by"] == who["full_name"]
+          and row["locked_login"] == "a_login" and row["lock_note"] == lock["note"], "the lock is written as %r" % row)
+    check(about["Project lock"].startswith("Locked by " + who["full_name"]) and about["Project lock"].endswith(": " + lock["note"]),
+          "About does not say the lock: %r" % about)
     rows = {r["event_id"]: r for r in book["Events"]}
     for e in events:
         r = rows[e["event_id"]]
@@ -250,6 +260,8 @@ def check_export(browser, open_page, api, data):
             check(flat[e["event_id"]]["notes"] == want, "a note is %r in the CSV, not %r" % (flat[e["event_id"]]["notes"], want))
         husbandry = {r["event_id"]: r for r in read_csv(z.read("events_husbandry.csv").decode("utf-8-sig"))}
         check(husbandry[weighed["event_id"]]["weight_g"] == "70.10", "a weight is changed in the CSV")
+        row, = read_csv(z.read("project.csv").decode("utf-8-sig"))
+        check(row["locked_at"] == lock["locked_at"] and row["lock_note"] == "'" + lock["note"], "the lock is %r in the CSV" % row)
     raw, name = save("csv")
     text = raw.decode("utf-8-sig")
     check("# Events (%d)\r\n" % len(events) in text and "# Files (%d)\r\n" % len(files) in text, "the one CSV lacks a table")
@@ -336,6 +348,17 @@ def check_export(browser, open_page, api, data):
     expect(r.locator("#s-files + table tbody tr")).to_have_count(len(files))
     expect(r.locator("#s-events + table")).to_contain_text("70.10")
     check(r.locator(".demo").count() == 0, "the live data are called synthetic")
+    expect(r.locator("#lock")).to_contain_text("Locked by " + who["full_name"])
+    expect(r.locator("#lock")).to_contain_text(lock["note"])
+    check("a_login" not in r.locator("#lock").inner_text(), "the report holds a login")
+    # another project, which is not locked: the same columns, empty, and nothing is said of it
+    other = next(q for q in data["projects"] if q["project_id"] != pid)
+    p.locator("#ex-project").select_option(other["project_id"])
+    book = read_xlsx(save("xlsx")[0])
+    row, = book["Project"]
+    check(row["name"] == other["name"] and all(row[k] == "" for k in ("locked_at", "locked_local", "locked_by", "locked_login", "lock_note")),
+          "a project that is not locked is written as %r" % row)
+    check("Project lock" not in {q["item"] for q in book["About"]}, "About speaks of a lock that is not there")
     ctx.close()
 
 

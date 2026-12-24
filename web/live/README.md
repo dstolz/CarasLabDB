@@ -238,7 +238,10 @@ MCP server and here:
   an event by `occurred_at`, a file by its event. Event details are one table
   per event type and per form, with a column per field and per variable. The
   first table, *About*, states the source, the time of the data, every choice,
-  the tables left out and the row counts. Values are written as stored: a
+  the tables left out and the row counts. A locked project's lock (when, who,
+  login, note) is in *About*, in the *Project* table and, without the login,
+  in the report; for one that is not locked those columns are empty. Values are
+  written as stored: a
   measurement is a text cell in Excel too, and only counts, a session's
   duration and file sizes are number cells. Times are as stored (UTC), with a
   `_local` column (whole seconds, with its offset) beside the main ones. What Excel cannot

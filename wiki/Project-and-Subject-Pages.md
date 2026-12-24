@@ -76,6 +76,8 @@ to know:
 - Values are as stored. In Excel a measurement is therefore text, so that `70.10`
   stays `70.10`: convert the column to numbers before you calculate.
 - Times are in UTC; the column beside them that ends in `_local` has your time.
+- For a [locked](Locked-Projects) project, the export says who locked it, when and
+  why. The lock columns of the project's table are empty when it is not locked.
 - The PDF has no ids, checksums or logins. Take Excel or CSV for those.
 - In a CSV a text that a spreadsheet would run as a formula gets one `'` in front.
 - An event or file that names no animal belongs to no project and is not in it.
