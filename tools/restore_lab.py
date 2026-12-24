@@ -2,6 +2,7 @@
 """Restore a backup_lab.py set into a NEW database, and report what arrived.
 
     python tools/restore_lab.py [options] DUMP_FILE TARGET_DB
+    python tools/restore_lab.py --drill BACKUP_DIR [-d DBNAME] [options]
 
     DUMP_FILE   <db>_<stamp>.dump; the .globals.sql and .manifest of the same
                 set are expected next to it
@@ -20,8 +21,22 @@ What it does, in order:
    With --use-existing none of these are applied.
 3. The dump, in one transaction, stopping on the first error: either the
    whole database is restored or TARGET_DB is removed again.
-4. A report: schema version, row counts compared with <set>.manifest, object
-   owners, grants per role, and lab.fn_check_integrity().
+4. A report: schema version, and every table's row count and content digest
+   compared with <set>.manifest (the digest is of every row as text, so the
+   same count with one value changed is a difference; a set made before the
+   manifest had digests is compared by its counts, and the report says so),
+   object owners, grants per role, and lab.fn_check_integrity().
+
+--drill BACKUP_DIR is the restore drill as a scheduled task: the newest
+complete set of -d DBNAME (default lab) in BACKUP_DIR is restored into a new
+database <DBNAME>_drill_<UTC time>, compared with its manifest as above, and
+the database is dropped again whatever the comparison said. It first compares
+the set's .dump and .globals.sql with the SHA-256 in the manifest, when it has
+them. Point it at the copy on other storage and it is also a full read of
+that copy. Exit 0 only when the restored database is the manifest's. With
+--status-dir DIR it writes DIR/restore_drill.json (and .detail.json) when it
+ends, whatever the outcome: see tools/task_status.py. --keep-drill leaves the
+database for a look (drop it by hand).
 
 Options: --no-roles (roles are managed elsewhere, or you are not a superuser;
 every role the dump names must already exist) and --use-existing (restore
@@ -36,12 +51,14 @@ major version the dump came from, or a newer one. Standard library only;
 To bring a restored copy into service under the original name, stop the
 clients and rename it; see "Restore runbook" in the deployment guides.
 
-Exit status: 0 restored and the row counts match the manifest; 1 failure
-(nothing usable was restored); 2 usage error; 3 restored, but the row counts
-differ from the manifest or there is no manifest.
+Exit status: 0 restored and the row counts and content digests match the
+manifest; 1 failure (nothing usable was restored); 2 usage error; 3 restored,
+but the restored database differs from the manifest or there is no manifest.
 """
 
 import argparse
+import datetime
+import hashlib
 import os
 import re
 import shlex
@@ -49,18 +66,41 @@ import shutil
 import subprocess
 import sys
 
+import task_status
+
 PROG = "restore_lab"
 
 # Must stay identical to MANIFEST_SQL in backup_lab.py
 # (tests/check_backup_restore.py compares them).
 MANIFEST_SQL = """\
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL TimeZone = 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL IntervalStyle = 'postgres';
+SET LOCAL extra_float_digits = 1;
+SET LOCAL bytea_output = 'hex';
 SELECT 'schema_version|' || max(version) FROM lab.schema_version;
 SELECT format('SELECT %L || count(*) FROM %I.%I',
               'rows.' || c.relname || '|', n.nspname, c.relname)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'lab' AND c.relkind = 'r'
 ORDER BY c.relname \\gexec
+SELECT format('SELECT %L || coalesce(sum((''x'' || substr(h, 1, 15))::bit(60)::bigint), 0)'
+              ' || ''.'' || coalesce(sum((''x'' || substr(h, 16, 15))::bit(60)::bigint), 0)'
+              ' FROM (SELECT encode(sha256(convert_to(t::text, ''UTF8'')), ''hex'') AS h'
+              ' FROM %I.%I t) s',
+              'digest.' || c.relname || '|', n.nspname, c.relname)
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'lab' AND c.relkind = 'r'
+ORDER BY c.relname \\gexec
+SELECT 'append_only|' || c.relname
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'lab' AND c.relkind = 'r'
+  AND EXISTS (SELECT 1 FROM pg_trigger g JOIN pg_proc p ON p.oid = g.tgfoid
+              JOIN pg_namespace pn ON pn.oid = p.pronamespace
+              WHERE g.tgrelid = c.oid AND NOT g.tgisinternal
+                AND pn.nspname = 'lab' AND p.proname = 'fn_forbid_mutation')
+ORDER BY c.relname;
 COMMIT;
 """
 
@@ -230,7 +270,16 @@ def parse_manifest(text):
     return dict(line.split("|", 1) for line in text.splitlines() if "|" in line)
 
 
-def restore(pg, args):
+def compared(values):
+    """The members of a manifest that a restore is compared by."""
+    return {key: value for key, value in values.items()
+            if key == "schema_version" or key.startswith(("rows.", "digest."))}
+
+
+def restore(pg, args, outcome=None):
+    """Restore; returns the exit code. OUTCOME (a dict) is told what happened,
+    for the drill: target_q once the database was created, and the report."""
+    outcome = {} if outcome is None else outcome
     dump, target = args.dump_file, args.target_db
     stem = dump[:-len(".dump")] if dump.endswith(".dump") else dump
     globals_file, manifest_file = stem + ".globals.sql", stem + ".manifest"
@@ -295,6 +344,7 @@ def restore(pg, args):
         except Fail as failure:
             raise Fail("%s (if its locale does not exist on this server, create the database "
                        "yourself from template0 and use --use-existing)" % failure)
+        outcome["target_q"] = target_q
 
     loaded = pg.read_archive(["--single-transaction", "--exit-on-error", "--no-password",
                               "--dbname=" + target], dump)
@@ -303,6 +353,7 @@ def restore(pg, args):
             raise Fail("pg_restore failed; database %s was left as it was (the restore is one "
                        "transaction): %s" % (target, stderr_of(loaded)))
         pg.sql("postgres", "DROP DATABASE %s;" % target_q, what="removing the failed restore")
+        outcome.pop("target_q", None)
         raise Fail("pg_restore failed; database %s was removed again. If a role is missing, "
                    "restore roles (omit --no-roles) or create it first: %s"
                    % (target, stderr_of(loaded)))
@@ -315,52 +366,170 @@ def restore(pg, args):
 
     # 3. Report.
     now = pg.sql(target, MANIFEST_SQL, what="counting rows in %s" % target)
-    counts = parse_manifest(now)
+    counts = compared(parse_manifest(now))
+    tables = sorted(key for key in counts if key.startswith("rows."))
+    outcome.update(schema_version=counts.get("schema_version"), tables=len(tables),
+                   rows=sum(int(counts[key]) for key in tables))
     print("== restored %s into database %s" % (dump, target))
     print("== schema version: %s" % counts.get("schema_version", "?"))
     print("== row counts (table|rows):")
-    for key in sorted(counts):
-        if key.startswith("rows."):
-            print("%s|%s" % (key[len("rows."):], counts[key]))
+    for key in tables:
+        print("%s|%s" % (key[len("rows."):], counts[key]))
     print("== database owner: %s" % pg.sql(
         "postgres", "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = :'t';",
         [("t", target)]))
     for title, query in REPORT_QUERIES:
         answer = pg.sql(target, query, what=title)
+        if title.startswith("lab.fn_check_integrity()"):
+            outcome["integrity"] = [line for line in answer.splitlines() if line]
         print("== %s:%s" % (title, ("\n" + answer) if "\n" in answer or "|" in answer
                             else " " + answer))
 
     if not os.path.isfile(manifest_file):
         print("%s: WARNING: no manifest %s; the row counts above were not compared"
               % (PROG, manifest_file), file=sys.stderr)
+        outcome["problem"] = "the set has no manifest, so nothing was compared"
         return 3
     with open(manifest_file, encoding="utf-8", errors="surrogateescape") as src:
         expected = parse_manifest(src.read())
-    # The files --also-copy added to the set are listed there too: not rows.
-    expected = {key: value for key, value in expected.items()
-                if key == "schema_version" or key.startswith("rows.")}
-    if expected == counts:
-        print("== manifest: schema version and every row count match %s" % manifest_file)
+    # The manifest says more (the set's files, the --also-copy files): not rows.
+    expected = compared(expected)
+    # A set of an earlier backup_lab.py has no content digests: by its counts.
+    digests = any(key.startswith("digest.") for key in expected)
+    if not digests:
+        counts = {key: value for key, value in counts.items() if not key.startswith("digest.")}
+    outcome["digests_compared"] = digests
+    differences = ["%s: %s -> %s" % (key, expected.get(key, "absent"), counts.get(key, "absent"))
+                   for key in sorted(set(expected) | set(counts))
+                   if expected.get(key) != counts.get(key)]
+    outcome["differences"] = differences
+    if not differences:
+        if digests:
+            print("== manifest: schema version, every row count and every table's content "
+                  "digest match %s" % manifest_file)
+        else:
+            print("== manifest: schema version and every row count match %s (it lists no "
+                  "content digests, a set of an earlier backup_lab.py: the rows' content was "
+                  "not compared)" % manifest_file)
         print("%s: OK" % PROG)
         return 0
     print("== manifest: DIFFERENCES (item: backup manifest -> restored database):",
           file=sys.stderr)
-    for key in sorted(set(expected) | set(counts)):
-        if expected.get(key) != counts.get(key):
-            print("%s: %s -> %s" % (key, expected.get(key, "absent"), counts.get(key, "absent")),
-                  file=sys.stderr)
+    for line in differences:
+        print(line, file=sys.stderr)
     print("%s: WARNING: the restored database does not match the manifest, which "
           "backup_lab.py reads in the snapshot the dump is taken in: this needs "
-          "investigating." % PROG, file=sys.stderr)
+          "investigating. (A digest that differs while its count is the same says that a "
+          "row's content differs; restored into a newer PostgreSQL major version, look first "
+          "whether that version writes a type of the table differently.)" % PROG,
+          file=sys.stderr)
     return 3
 
 
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as src:
+        for block in iter(lambda: src.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def drill(pg, args, run):
+    """--drill: the newest set of BACKUP_DIR into a new database, compared,
+    dropped again. Returns the exit code."""
+    directory, db = args.drill, args.dbname
+    if not os.path.isdir(directory):
+        raise Fail("backup directory %s does not exist or cannot be reached" % directory)
+    pattern = re.compile(r"^%s_\d{8}_\d{6}\.dump$" % re.escape(db))
+    dumps = sorted(name for name in os.listdir(directory) if pattern.match(name))
+    if not dumps:
+        raise Fail("%s holds no %s_*.dump" % (directory, db))
+    dump = os.path.join(directory, dumps[-1])
+    base = dumps[-1][:-len(".dump")]
+    target = "%s_drill_%s" % (db, datetime.datetime.now(datetime.timezone.utc)
+                              .strftime("%Y%m%d_%H%M%S"))
+    if not re.match(r"^[A-Za-z_][A-Za-z0-9_$]*$", target):
+        raise Fail("the drill's database would be named %r: restore this set by hand, with "
+                   "DUMP_FILE TARGET_DB" % target)
+    facts = {"set": base, "directory": os.path.abspath(directory), "target": target,
+             "dump_bytes": os.path.getsize(dump), "sha256_compared": False,
+             "restored": False, "dropped": False}
+    run.detail = facts
+
+    # The set's two files are the ones the backup read back.
+    listed = {}
+    try:
+        with open(os.path.join(directory, base + ".manifest"), encoding="utf-8",
+                  errors="surrogateescape") as src:
+            for line in src:
+                parts = line.rstrip("\n").split("|")
+                if len(parts) == 3 and parts[0] == "sha256":
+                    listed[parts[2]] = parts[1]
+    except FileNotFoundError:
+        pass
+    for name in (base + ".dump", base + ".globals.sql"):
+        if name in listed:
+            facts["sha256_compared"] = True
+            path = os.path.join(directory, name)
+            if not os.path.isfile(path) or sha256_of(path) != listed[name]:
+                raise Fail("%s does not have the SHA-256 its manifest lists; nothing was "
+                           "restored" % path)
+
+    args.dump_file, args.target_db = dump, target
+    outcome = {}
+    try:
+        code = restore(pg, args, outcome)
+    finally:
+        facts["restored"] = "rows" in outcome
+        if "target_q" in outcome and not args.keep_drill:
+            pg.sql("postgres", "DROP DATABASE %s;" % outcome["target_q"],
+                   what="dropping the drill's database %s" % target)
+            facts["dropped"] = True
+    integrity = outcome.get("integrity") or []
+    facts.update(
+        schema_version=outcome.get("schema_version"), rows=outcome.get("rows"),
+        tables=outcome.get("tables"), digests_compared=outcome.get("digests_compared"),
+        matches=code == 0, differences=(outcome.get("differences") or [])[:20],
+        integrity_errors=sum(int(line.rsplit("|", 1)[1]) for line in integrity
+                             if line.startswith("error|")),
+        integrity_warnings=sum(int(line.rsplit("|", 1)[1]) for line in integrity
+                               if line.startswith("warning|")))
+    kept = "" if facts["dropped"] else "; the database %s was kept" % target
+    if code == 0:
+        run.summary = ("%s restored into %s%s: schema version %s, %d rows in %d lab tables, "
+                       "every row count%s as in its manifest%s"
+                       % (dump, target, " and dropped again" if facts["dropped"] else "",
+                          facts["schema_version"], facts["rows"], facts["tables"],
+                          " and content digest" if facts["digests_compared"] else
+                          " (the manifest lists no content digests)", kept))
+    else:
+        run.summary = ("ERROR: %s restored into %s, which is not what its manifest says: %s%s"
+                       % (dump, target, outcome.get("problem")
+                          or "; ".join(facts["differences"][:5]) or "see the output", kept))
+    return code
+
+
 def main(argv=None):
+    """Run the tool; returns its exit code."""
+    given = sys.argv[1:] if argv is None else list(argv)
+    is_drill = any(a == "--drill" or a.startswith("--drill=") for a in given)
+    return task_status.run_task("restore_drill" if is_drill else None, _main, given)
+
+
+def _main(run, argv):
     parser = argparse.ArgumentParser(
         prog=PROG, description="Restore a backup_lab.py set into a new database.",
-        epilog="See the module docstring (top of this file) for details.")
-    parser.add_argument("dump_file", metavar="DUMP_FILE")
-    parser.add_argument("target_db", metavar="TARGET_DB")
+        epilog="See the module docstring (top of this file) for details.", allow_abbrev=False)
+    parser.add_argument("dump_file", metavar="DUMP_FILE", nargs="?")
+    parser.add_argument("target_db", metavar="TARGET_DB", nargs="?")
+    parser.add_argument("--drill", metavar="BACKUP_DIR",
+                        help="in place of DUMP_FILE TARGET_DB: restore the newest set of "
+                             "BACKUP_DIR into a new database, compare it, drop it again")
+    parser.add_argument("-d", "--dbname", default="lab",
+                        help="with --drill: the database whose sets BACKUP_DIR holds "
+                             "(default lab)")
+    parser.add_argument("--keep-drill", action="store_true",
+                        help="with --drill: do not drop the restored database")
     parser.add_argument("--no-roles", action="store_true",
                         help="do not restore roles; every role the dump names must exist")
     parser.add_argument("--use-existing", action="store_true",
@@ -371,15 +540,32 @@ def main(argv=None):
     parser.add_argument("-U", "--username", help="database login (default: $PGUSER)")
     parser.add_argument("--host", help="database host (default: $PGHOST)")
     parser.add_argument("--port", help="database port (default: $PGPORT)")
-    args = parser.parse_args(argv)
-    if not re.match(r"^[A-Za-z_][A-Za-z0-9_$]*$", args.target_db):
-        parser.error("target database name %r: use letters, digits and underscores"
-                     % args.target_db)
+    task_status.add_arguments(parser)
+    args = run.parse_args(parser, argv)
+    if args.drill is not None:
+        run.task = "restore_drill"
+        if args.dump_file is not None or args.use_existing:
+            parser.error("--drill takes BACKUP_DIR only: no DUMP_FILE, TARGET_DB or "
+                         "--use-existing")
+        if not re.match(r"^[A-Za-z0-9_.-]+$", args.dbname):
+            parser.error("database name %r cannot be used in a file name" % args.dbname)
+    else:
+        run.task = None
+        if args.dump_file is None or args.target_db is None:
+            parser.error("DUMP_FILE and TARGET_DB are required (or --drill BACKUP_DIR)")
+        if args.keep_drill:
+            parser.error("--keep-drill goes with --drill")
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_$]*$", args.target_db):
+            parser.error("target database name %r: use letters, digits and underscores"
+                         % args.target_db)
 
     try:
+        if args.drill is not None:
+            return drill(Pg(args), args, run)
         return restore(Pg(args), args)
     except (Fail, OSError) as failure:
         print("%s: ERROR: %s" % (PROG, failure), file=sys.stderr)
+        run.summary = "ERROR: %s" % failure
         return 1
 
 

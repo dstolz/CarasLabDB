@@ -153,6 +153,29 @@ every transaction takes advisory locks for each file it writes, from a table all
 share, so at the default of 64 a correction of about 1,200 files or a record of about 3,000
 fails with `out of shared memory` and can make another member's small write fail meanwhile.
 
+**Data checksums** *(the commands are not verified on Windows in this
+repository's testing)*. With them the server notices a page of the database
+that the disk gave back damaged; without them it reads the page as it is,
+and the dump and the base backup copy it. PostgreSQL 18 turns them on when a
+cluster is made, 17 does not. Look:
+
+```powershell
+psql -X -U postgres -h localhost -d postgres -c "SHOW data_checksums;"
+```
+
+If it says `off`, turn them on before anything is stored, with the service
+stopped (elevated; it rewrites every page, which takes seconds on a new
+cluster):
+
+```powershell
+Stop-Service postgresql-x64-17
+& "C:\Program Files\PostgreSQL\17\bin\pg_checksums.exe" --enable -D "C:\Program Files\PostgreSQL\17\data"
+Start-Service postgresql-x64-17
+```
+
+The dashboard's Backups page shows the setting, and the WAL archive check
+(§4.5) notes it when it is off.
+
 ### 1.2 Create the owner role and the database
 
 As `postgres`, once (you are prompted for its password):
@@ -714,8 +737,10 @@ non-zero on failure. Task Scheduler does not tell anybody: §4.8 does.
 |---|---|---|
 | Backup | daily 02:30 | `tools\backup_lab.py` (§4.1) |
 | Backup check | daily 08:00 | `tools\backup_lab.py --check 26` (§4.1) |
+| Backup check, second copy | daily 08:10 | `tools\backup_lab.py --check 26 --second-copy` on the `--copy-to` share (§4.1) |
+| Restore drill | weekly, Saturday 05:00 | `tools\restore_lab.py --drill` as `postgres` (§5): the newest set of the share restored into a database of its own, compared, dropped |
 | Base backup | weekly, Sunday 04:15 | `tools\pitr_lab.py base-backup` as `postgres` (§4.5) |
-| WAL archive check | daily 08:05 | `tools\pitr_lab.py check` as `postgres` (§4.5) |
+| WAL archive check | every hour | `tools\pitr_lab.py check` as `postgres` (§4.5) |
 | File verification | weekly | `tools\verify_artifacts.py` (§4.2) |
 | Integrity report | daily | `tools\check_integrity.py` (§4.3) |
 | NAS search | every 15 minutes, do not start a new instance | `tools\import_nas_files.py run` as `lab_scanner` (§4.4) |
@@ -724,6 +749,10 @@ non-zero on failure. Task Scheduler does not tell anybody: §4.8 does.
 | Schema drift check | daily 07:30 | `tools\check_schema_drift.py` as `postgres` (§4.7): `lab` still has the repository's schema and privileges |
 | Master log sync | daily 06:45, during the transition only | `tools\sync_master_log.py sync` as `lab_master_log` (§4.9): brings the colony in line with the Google Sheet |
 | Status check | daily 09:00 | `tools\task_status.py check` (§4.8): tells somebody which job failed or did not run |
+| Status report | weekly, Monday 09:05 | `tools\task_status.py check --mail-always` (§4.8): a report although nothing is wrong, so that its absence says the check or the mail stopped |
+
+One more belongs on **another computer**, under another account: the backup
+pull (§4.1, *A copy the server cannot change*).
 
 **Registering them.** Each job is a launcher of your own,
 `C:\src\CarasLabDB\deploy\<name>.cmd`, holding the command of its section (in
@@ -744,14 +773,18 @@ function Register-LabJob($Name, $Launcher, $Trigger, $LimitHours) {
         -User $cred.UserName -Password $cred.GetNetworkCredential().Password -RunLevel Limited
 }
 $daily = { param($at) New-ScheduledTaskTrigger -Daily -At $at }
-$weekly = { param($at) New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At $at }
+$weekly = { param($at, $day = "Sunday") New-ScheduledTaskTrigger -Weekly -DaysOfWeek $day -At $at }
 $every15 = New-ScheduledTaskTrigger -Once -At (Get-Date) `
     -RepetitionInterval (New-TimeSpan -Minutes 15) -RepetitionDuration (New-TimeSpan -Days 3650)
+$hourly = New-ScheduledTaskTrigger -Once -At (Get-Date) `
+    -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration (New-TimeSpan -Days 3650)
 
 Register-LabJob "backup"             run-backup.cmd         (& $daily 2:30am)  6
 Register-LabJob "backup check"       check-backup.cmd       (& $daily 8:00am)  6
+Register-LabJob "backup copy check"  check-backup-copy.cmd  (& $daily 8:10am)  6
+Register-LabJob "restore drill"      restore-drill.cmd      (& $weekly 5:00am Saturday) 6
 Register-LabJob "base backup"        base-backup.cmd        (& $weekly 4:15am) 12
-Register-LabJob "WAL check"          check-wal.cmd          (& $daily 8:05am)  6
+Register-LabJob "WAL check"          check-wal.cmd          $hourly            1
 Register-LabJob "file verification"  verify-files.cmd       (& $weekly 6:00pm) 36
 Register-LabJob "integrity report"   check-integrity.cmd    (& $daily 6:45am)  4
 Register-LabJob "NAS search"         run-nas-search.cmd     $every15           72
@@ -759,6 +792,7 @@ Register-LabJob "NAS search check"   check-nas-search.cmd   (& $daily 8:15am)  1
 Register-LabJob "forms CSV rebuild"  rebuild-forms-csv.cmd  (& $daily 3:30am)  4
 Register-LabJob "schema drift check" check-schema-drift.cmd (& $daily 7:30am)  2
 Register-LabJob "status check"       check-status.cmd       (& $daily 9:00am)  1
+Register-LabJob "status report"      report-status.cmd      (& $weekly 9:05am Monday) 1
 ```
 
 A job the limit stops writes no status file and is reported as stale, so
@@ -768,14 +802,29 @@ raise the limit of one that comes close to it.
 
 `tools\backup_lab.py` writes a set of three files to a backup directory: the
 database (`pg_dump`, custom format), every role with its password hash and
-memberships (`.globals.sql`) and a manifest of the schema version and row
-counts, counted in the snapshot the dump is taken in (so the two agree
-whatever is written meanwhile). It reads the dump back to its end (every
-data block, not only its table of contents) before moving the set into
-place, copies it to `--copy-to` and verifies the copy, and prunes sets
-older than `--keep-days` (default 30) only after all of that succeeded. It runs as the
-`postgres` superuser, because only a superuser can read the role password
-hashes. Standard library only.
+memberships (`.globals.sql`) and a manifest: the schema version and, for
+every table, its row count and a digest of its content, taken in the
+snapshot the dump is taken in (so the two agree whatever is written
+meanwhile); when that snapshot was taken; the code version and commit of the
+checkout; and the SHA-256 of the dump and of the roles file. It reads the
+dump back to its end (every data block, not only its table of contents)
+before moving the set into place, copies it to `--copy-to` and verifies the
+copy, and prunes only after all of that succeeded. It runs as the `postgres`
+superuser, because only a superuser can read the role password hashes.
+Standard library only.
+
+- **Retention.** A set older than `--keep-days` (default 30) is pruned,
+  except the first set of each of the last `--keep-monthly` months (default
+  12; `0` for none): damage nobody notices for a month is still recoverable
+  from a set taken before it. The sets are small, so a larger number costs
+  little.
+- **Fewer rows.** The append-only tables (events, files, the logs) only grow.
+  When one of them has fewer rows than in the newest set before, the backup
+  still writes and copies the set, but prunes nothing and **fails** (exit 1),
+  naming each table, and it fails again the next night against the same
+  earlier set: the older sets stay until somebody has looked. The one good
+  reason is a restore to an earlier moment (§5, §5.1); after it, run the
+  backup once by hand with `--accept-fewer-rows`.
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\backup_lab.py `
@@ -796,8 +845,9 @@ hashes. Standard library only.
   `.globals.sql` file holds the password hashes of every login.
 
 The monitoring task succeeds only if the directory holds a readable dump of
-`lab` newer than the given number of hours; it reads that dump to its end,
-as the backup does, so a file cut short or damaged since fails it:
+`lab` newer than the given number of hours. It compares the dump and the
+roles file with the SHA-256 in the manifest (one changed byte fails it) and
+reads the dump to its end, as the backup does:
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\backup_lab.py `
@@ -805,8 +855,53 @@ as the backup does, so a file cut short or damaged since fails it:
     --status-dir C:\ProgramData\CarasLabDB\status D:\CarasLabDB\backups
 ```
 
-Run a second check against the `--copy-to` directory if you want the
-off-machine copy monitored too.
+**The second copy is checked the same way, as a task of its own**: the copy
+is compared with its source when it is written, and nothing else would notice
+that it was damaged or removed afterwards.
+
+```powershell
+& "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\backup_lab.py `
+    --pg-bin "C:\Program Files\PostgreSQL\17\bin" --check 26 --second-copy -d lab `
+    --status-dir C:\ProgramData\CarasLabDB\status \\fileserver\labshare\caraslabdb-backups
+```
+
+It writes `backup_copy_check.json`. On a computer without the PostgreSQL
+programs, `--digest-only` compares the SHA-256 alone.
+
+**A copy the server cannot change.** *(Not verified in this repository's
+testing beyond the tool itself, which CI runs.)* The service account writes
+the backup directory, the share, the WAL archive and the base backups (§4.5),
+so whoever holds that account, or a program that encrypts what it can reach,
+can spoil every copy at once. Keep one that the server's accounts cannot
+write. Either or both of:
+
+- **Pull the sets from another computer**, as another account that may read
+  the share and write a folder of its own, which no account of the server may
+  write:
+
+  ```powershell
+  & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\backup_lab.py `
+      --pull-from \\fileserver\labshare\caraslabdb-backups -d lab `
+      --status-dir \\labserver\caraslabdb-status `
+      --log-file E:\caraslabdb-pulled\pull.log E:\caraslabdb-pulled
+  ```
+
+  It copies every complete set the folder does not have yet, compares each
+  file with the SHA-256 in the set's manifest, and never replaces or removes
+  a set because the source changed or lost it (a source set that is no longer
+  the one pulled is reported, exit 1). It needs Python and a checkout of this
+  repository, no PostgreSQL and no database login, keeps sets by its own
+  `--keep-days` and `--keep-monthly`, and fails when its newest set is older
+  than `--pull-max-age` hours (26). Schedule it daily after the backup
+  (03:30). Its status file is `backup_pull.json`: writing it needs a status
+  folder that account may write (its own, read by the status check of §4.8
+  on that computer), and the dashboard lists the task when it is named with
+  `--expect`.
+- **Snapshots or versioning of the share**, kept by the file server where the
+  server's accounts cannot delete them. Whether the share has them, how long
+  they are kept and who may remove them: **confirm with IT** (§9). The WAL
+  archive and the base backups have no pull of their own: this is what
+  protects them.
 
 **The server's own files.** No dump holds what it takes to rebuild the
 server (§5.2). Give the backup task `--also-copy PATH` for each of them; a
@@ -824,7 +919,6 @@ with its SHA-256 in the manifest, copied to `--copy-to`, verified by
     --also-copy C:\ProgramData\CarasLabDB\expected-grants.txt `
     --also-copy C:\ProgramData\CarasLabDB\tasks `
     --also-copy C:\inetpub\wwwroot\web.config `
-    --also-copy C:\Users\svc-caraslabdb\AppData\Roaming\postgresql\pgpass.conf `
 ```
 
 These are lines to add to the command above, before the backup directory.
@@ -848,8 +942,17 @@ Get-ScheduledTask -TaskName "CarasLabDB*" | ForEach-Object {
   (elevated; *not verified in this repository's testing*). A renewed
   certificate or key may need the grant again, which the backup then says.
 - The files are copied as they are. The backup folders now hold the private
-  key and the service passwords besides the password hashes, so their
-  permissions (above) are what protects them.
+  key besides the password hashes, so their permissions (above) are what
+  protects them.
+- **The service account's password file (`pgpass.conf`) is left out on
+  purpose**: it holds the `postgres` password and the service logins'
+  passwords in clear, and a copy on the share would give the database to
+  whoever can read the share. A rebuilt server does not need it: the logins
+  come back from `.globals.sql` with their passwords, the administrator knows
+  the `postgres` password (§5.2 step 5), and a service login whose password is
+  recorded nowhere else is given a new one (`ALTER ROLE ... PASSWORD`, §1.4).
+  Whether the TLS key should be in the set at all, or be issued again for a
+  new server, is the same question: **confirm with IT**.
 
 ### 4.2 File verification
 
@@ -1165,13 +1268,16 @@ two weeks; the daily dumps reach back 30 days. Plain format and not tar,
 because `pg_verifybackup` of PostgreSQL 17 checks only a plain backup,
 and a restore uses the folder as it is.
 
-**The check task**, daily, also as `postgres` (it reads settings only a
-superuser reads):
+**The check task**, every hour, also as `postgres` (it reads settings only a
+superuser reads). Archiving that stopped is the one failure that takes away
+the "last 5 minutes": a check once a day would leave it unnoticed for up to a
+day.
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\pitr_lab.py check `
     --pg-bin "C:\Program Files\PostgreSQL\17\bin" -U postgres --host localhost `
     --archive-dir \\fileserver\labshare\caraslabdb-wal `
+    --verify-base-every 20 --status-stale-hours 3 `
     --log-file C:\ProgramData\CarasLabDB\wal-check.log `
     --status-dir C:\ProgramData\CarasLabDB\status `
     \\fileserver\labshare\caraslabdb-base
@@ -1184,19 +1290,28 @@ archiving failure since the last success; no WAL waiting longer than 60
 minutes for the archive (an idle server archives nothing, which is fine: what
 counts is that everything written is archived, or that something was
 archived within the hour); the server's last archived file is in the folder;
-no segment missing after the oldest base backup; and the newest base backup
-no older than `--max-base-age` (192 hours) and passing `pg_verifybackup`
-again. Exit 2 is a usage error.
+no segment missing after the oldest base backup, and each one there, by its
+header, the segment its name says, of this server, and whole; and the newest
+base backup no older than `--max-base-age` (192 hours) and passing
+`pg_verifybackup` again. That last step reads the whole base backup, so
+`--verify-base-every 20` does it once a day (when the last reading that passed
+is more than 20 hours old; the time is in the backup's folder,
+`verified.json`), and a reading that failed is repeated at every check.
+`--status-stale-hours 3` makes the dashboard call the task overdue after
+three hours without a run, not 26. When data checksums are off (§1.1) the
+check says so, as a note. Exit 2 is a usage error.
 
 Register both with the function at the start of §4.
 
 ### 4.6 Status files for the dashboard
 
-The backup, backup check, file verification, integrity report, NAS search,
-NAS search check, base-backup and WAL check tasks above are given
+The backup, backup check, second-copy check, restore drill, file
+verification, integrity report, NAS search, NAS search check, base-backup and
+WAL check tasks above are given
 `--status-dir C:\ProgramData\CarasLabDB\status`, and each writes one file
 there when it finishes, whatever the outcome: `backup.json`,
-`backup_check.json`, `verify_artifacts.json`, `integrity_check.json`,
+`backup_check.json`, `backup_copy_check.json`, `restore_drill.json`,
+`verify_artifacts.json`, `integrity_check.json`,
 `nas_search.json`, `nas_search_check.json`, `base_backup.json` and
 `wal_check.json`. Each is a small JSON object (format
 `caraslabdb-task-status/1`: the task, the host, when it started and finished
@@ -1212,9 +1327,16 @@ describes the format.
   there. Other tasks of the system write their own files to the same folder
   (`forms_csv_rebuild.json`, `schema_drift.json`, and during the transition
   `master_log_sync.json`, §4.9).
-- **The folder holds no secrets**: the summaries name files, sizes, counts and
-  errors, never a password. Only the service account and Administrators need
-  to write it.
+- **The backup tasks also leave `<task>.detail.json`** (format
+  `caraslabdb-task-detail/1`): the set and its size, rows and SHA-256, the
+  sets kept, the base backups, what the restore drill compared. The
+  dashboard's **Backups** page (`#page=backups`, key `b`, and the one line
+  under *Needs attention* on the Overview) shows them as written, beside each
+  task's state. A run that fails before it has anything to tell leaves the
+  earlier file, and the page says which run the details are of.
+- **The folder holds no secrets**: the summaries and details name files,
+  folders, sizes, counts and errors, never a password. Only the service
+  account and Administrators need to write it.
 - A file is replaced in one step (written beside it, then renamed), so the
   dashboard never reads half of one. A status file that cannot be written is
   a warning in the task's output and never changes its exit code; the file
@@ -1306,6 +1428,11 @@ Standard library only:
     --mail-to lab-admin@example.edu --smtp smtp.example.edu:25
 ```
 
+A check that writes only when something is wrong cannot say that it has
+stopped itself, or that its mail no longer arrives. Once a week, run the same
+command with `--mail-always`: it sends the report although every task is ok,
+and a Monday without that mail is the sign.
+
 Run it daily on a **second machine** that reads the status folder over a
 read-only share (`\\labserver\caraslabdb-status`; a server that is off or
 stopped cannot report itself), and on the server too (with the local folder)
@@ -1314,8 +1441,8 @@ TASK ...` names fewer, say while a job is not set up yet). A deployment
 without the NAS search, for instance:
 
 ```powershell
-    --expect backup backup_check verify_artifacts base_backup wal_check `
-        forms_csv_rebuild schema_drift integrity_check
+    --expect backup backup_check backup_copy_check restore_drill verify_artifacts `
+        base_backup wal_check forms_csv_rebuild schema_drift integrity_check
 ```
 
 What it covers of the integrity report and the NAS search: a report with an
@@ -1369,11 +1496,17 @@ never overwrites one. It creates the roles from the set's `.globals.sql` that
 do not exist on this server (existing roles are left exactly as they are,
 so a drill on the live server cannot re-enable a disabled login), creates
 the database with its original owner and privileges, restores the dump in
-one transaction, and prints a report: schema version, row counts compared
-with the manifest, owners, grants and `fn_check_integrity()`. Exit code 0
-means the row counts match the manifest; 3 means restored but they differ,
-which needs investigating (the manifest was counted in the dump's own
-snapshot). Run it as `postgres`.
+one transaction, and prints a report: schema version, every table's row
+count and content digest compared with the manifest, owners, grants and
+`fn_check_integrity()`. Exit code 0 means that the restored database is the
+manifest's, table by table, in count and in content (the digest is of every
+row as text: the same number of rows with one value changed is a difference);
+3 means restored but different, which needs investigating (the manifest was
+taken in the dump's own snapshot). A set made before the manifest had digests
+is compared by its counts, and the report says so. Restored into a newer
+PostgreSQL major version, a digest that differs while its count is the same
+may come from a type written differently there: look at that first. Run it as
+`postgres`.
 
 **The password.** The tool calls `psql` with `-w` and never prompts, and only
 the service account has a password file. Either give the administrator's own
@@ -1387,8 +1520,34 @@ $env:PGPASSWORD = (Get-Credential postgres).GetNetworkCredential().Password
 Remove-Item Env:PGPASSWORD
 ```
 
-**A restore drill** (after setup, then every few months), on the server or a
-spare machine with the same PostgreSQL major version or newer:
+**The scheduled drill**, weekly, as `postgres`: the newest set of the folder
+is restored into a new database `lab_drill_<UTC time>`, compared as above,
+and the database is dropped again, whatever the comparison said. It first
+compares the set's files with the SHA-256 in its manifest. Pointed at the
+share, it is also a full read of the copy that matters when the server is
+gone:
+
+```powershell
+& "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\restore_lab.py `
+    --pg-bin "C:\Program Files\PostgreSQL\17\bin" -U postgres --host localhost `
+    --drill \\fileserver\labshare\caraslabdb-backups -d lab --no-roles `
+    --status-dir C:\ProgramData\CarasLabDB\status >> C:\ProgramData\CarasLabDB\restore-drill.log 2>&1
+```
+
+- `--no-roles`: every role the dump names is on this server already, and a
+  drill must not bring back one that was removed on purpose. A drill on
+  another machine leaves it out, to create them.
+- It exits 0 only when the restored database is the manifest's, and writes
+  `restore_drill.json` (stale after 192 hours). The dashboard's Backups page
+  shows what it compared.
+- The database is as large as `lab` for the minutes the drill takes, and its
+  rows pass through the WAL archive once (§4.5): on a small database neither
+  matters. `--keep-drill` leaves the database for a look.
+
+A scheduled drill shows that a set can be restored; it does not show that a
+person can do it. **A restore drill by hand** (after setup, then every few
+months), on the server or a spare machine with the same PostgreSQL major
+version or newer:
 
 ```powershell
 & "C:\Program Files\Python312\python.exe" C:\src\CarasLabDB\tools\restore_lab.py `
@@ -1414,8 +1573,12 @@ psql -U postgres -d postgres -c "DROP DATABASE lab_restored;"
 
 4. Re-run `grants.sql` as `lab_admin` (it re-grants `CONNECT`), restart the
    dashboard task, and tell the lab. Entries made after the backup was taken
-   are not in it and must be re-entered.
-5. Keep `lab_broken` until you are sure; then drop it.
+   (the manifest's `snapshot_at` line says when) are not in it and must be
+   re-entered.
+5. Run the backup once by hand with `--accept-fewer-rows` (§4.1): the
+   database now has fewer rows than the newest set, and the nightly backup
+   would fail until somebody says that this is meant.
+6. Keep `lab_broken` until you are sure; then drop it.
 
 On a new server, follow §5.2.
 
@@ -1539,14 +1702,17 @@ archive (§4.5).
        major version** for a point-in-time recovery; a restore of the dump
        alone also takes a newer one.
 3. [ ] Check out this repository to `C:\src\CarasLabDB` at the commit the lost
-       server ran (the schema drift check compares against it).
+       server ran: the set's manifest names it (`code_commit|...`, with
+       `code_version|...`). The schema drift check compares against it.
 4. [ ] Put back the copied files from the newest `config_lab_<stamp>` (the
        manifest's `copied_from|<n>|<path>` lines say where folder `<n>` came
        from): `postgresql.conf`, `postgresql.auto.conf` and `pg_hba.conf`,
        then the certificate and key, into the new data directory; `deploy\`,
-       `expected-grants.txt`, the overrides file, `web.config` and
-       `pgpass.conf`. Read them before use: paths, subnets and names of the old
-       machine may not hold. Restart the PostgreSQL service.
+       `expected-grants.txt`, the overrides file and `web.config`. Read them
+       before use: paths, subnets and names of the old machine may not hold.
+       Restart the PostgreSQL service. The service account's `pgpass.conf` is
+       not in the set (§4.1): write it again (§3.2), with a new password for a
+       service login whose password is recorded nowhere.
 5. [ ] Set the `postgres` password in your password file (§5, *The
        password*).
 6. [ ] Bring the data back. **Do not** rename anything: there is no `lab` on a
@@ -1563,13 +1729,18 @@ archive (§4.5).
 
        Keep the role step (no `--no-roles`): the `.globals.sql` brings back
        every login with its password. It must end with `restore_lab: OK`.
-7. [ ] Redo what a new machine does not have: network access and firewall
+7. [ ] If the sets on the share cannot be trusted (the server was taken over,
+       not only lost), restore from the copy the server could not change
+       (§4.1): the pulled folder, or a snapshot of the share.
+8. [ ] Redo what a new machine does not have: network access and firewall
        (§1.5), TLS (§1.6), continuous archiving with a **new, empty** archive
        folder and a base backup at once (§4.5), the dashboard and forms tasks
        (§3.3, §3.6), IIS (§3.4, §3.6) and the scheduled jobs (§4; the exported
        XML in `tasks\` shows what each was).
-8. [ ] Go through §8, run the backup, its check and §4.8 once by hand, and
-       tell the lab what was entered after the recovered moment.
+9. [ ] Go through §8, run the backup (with `--accept-fewer-rows` when the
+       recovered moment is earlier than the newest set), its checks and §4.8
+       once by hand, and tell the lab what was entered after the recovered
+       moment.
 
 **Drill it before launch**: run steps 2 to 6 on a spare machine or virtual
 machine from the copies on the share alone, as if the server did not exist.
@@ -1708,8 +1879,16 @@ text) FROM jdoe;`.
       is kept, and it is sent once the task runs again and the member signs
       in.
 - [ ] The backup task has produced a set in the backup directory and in the
-      `--copy-to` directory, and the check task succeeds.
-- [ ] A restore drill (§5) ended with `restore_lab: OK`.
+      `--copy-to` directory, and the check task and the second-copy check
+      succeed (§4.1).
+- [ ] A copy of the sets exists that no account of the server can write: the
+      pull task ran on the other computer, or IT has confirmed the share's
+      snapshots (§4.1).
+- [ ] A restore drill by hand (§5) ended with `restore_lab: OK`, and the
+      scheduled drill ran and exits 0.
+- [ ] `SHOW data_checksums;` says `on` (§1.1).
+- [ ] The dashboard's Backups page (`#page=backups`) shows every backup task
+      `ok`, with the set, the sets kept and the base backups.
 - [ ] `pg_stat_archiver` shows segments archived into the archive folder, the
       WAL check task exits 0, and a point-in-time drill (§5.1) paused at its
       target with the rows expected.
@@ -1720,8 +1899,9 @@ text) FROM jdoe;`.
 - [ ] `SHOW max_locks_per_transaction;` says 1024 (§1.1).
 - [ ] The backup set has its `config_lab_<stamp>` folder (§4.1), and the
       server-loss drill of §5.2 was run.
-- [ ] The status check (§4.8) exits 0, and a report of a failure arrives (try
-      it once with `--expect no_such_task`).
+- [ ] The status check (§4.8) exits 0, a report of a failure arrives (try
+      it once with `--expect no_such_task`), and the weekly report with
+      `--mail-always` arrives.
 - [ ] The NAS search task ran and logged, its runs ended `ok`
       (`lab.scan_directory_status.last_run_outcome`), and the check task
       exits 0. A login that is only in `lab_rw` is refused by `run` at start
@@ -1779,9 +1959,15 @@ can be sure of it; where it says **confirm with IT**, the answer is yours.
   PostgreSQL service's account (with the EDB installer, `NetworkService`: the
   computer account on the network) must be able to write. Where the
   off-machine copies should live and whether they are themselves backed up:
-  **confirm with IT**.
-- **Credentials** on the machine: the `postgres` password (backup jobs and
-  the schema drift check), and
+  **confirm with IT**. Everything the server's accounts can write, they can
+  also spoil, so the lab needs **one copy those accounts cannot change**:
+  snapshots or versioning of the share that only the file server's
+  administrators can remove, or a folder on another computer into which
+  another account pulls the sets (§4.1). Which of the two, the retention of
+  the snapshots, and a second computer with Python for the pull and the
+  status check (§4.8): **confirm with IT**.
+- **Credentials** on the machine: the `postgres` password (backup jobs, the
+  restore drill and the schema drift check), and
   the dashboard and verifier passwords, in the service account's password
   file with an ACL restricted to that account and Administrators (§3.2).
   The `lab_admin` password is held by the lab's administrator. Where IT

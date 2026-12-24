@@ -121,7 +121,7 @@ VERIFICATION_KEYS = {"status", "verified_at", "verified_artifact_id"}
 INTEGRITY_KEYS = {"computed_at", "example_limit", "checks"}
 CHECK_KEYS = {"severity", "check_name", "count", "examples"}
 # The System status panel (server.py status_json, lab_status.sql, read_task_status)
-DB_STATUS_KEYS = {"computed_at", "archive", "scan_directories"}
+DB_STATUS_KEYS = {"computed_at", "cluster", "archive", "scan_directories"}
 ARCHIVE_KEYS = {"mode", "timeout", "archived_count", "last_archived_wal", "last_archived_time",
                 "failed_count", "last_failed_wal", "last_failed_time", "stats_reset"}
 SCAN_KEYS = {"scan_directory_id", "storage_root", "relative_path", "layout", "rig", "mode",
@@ -130,8 +130,9 @@ SCAN_KEYS = {"scan_directory_id", "storage_root", "relative_path", "layout", "ri
              "last_ok_finished_at", "due_at", "is_due", "is_overdue", "is_running",
              "n_pending", "n_held"}
 SCAN_TIMES = ("last_run_started_at", "last_run_finished_at", "last_ok_finished_at", "due_at")
-TASKS_KEYS = {"configured", "read_at", "problem", "expected", "files"}
+TASKS_KEYS = {"configured", "read_at", "problem", "expected", "files", "details"}
 TASK_FILE_KEYS = {"task", "file", "expected", "problem", "status", "modified_at"}
+TASK_DETAIL_KEYS = {"task", "file", "problem", "detail"}
 LINK_KEYS = {"kind", "label", "href", "description"}
 TS_STATUS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$")
 ENTITY_KINDS = ("event", "artifact", "subject", "session", "project")
@@ -457,6 +458,10 @@ def check_status(status, bad):
         bad("status.database keys differ: %s" % sorted(db))
     if not TS.match(str(db["computed_at"])):
         bad("status.database.computed_at is %r" % db["computed_at"])
+    c = db["cluster"]
+    if not isinstance(c, dict) or set(c) != {"server_version", "data_checksums"} \
+            or c["data_checksums"] not in ("on", "off") or not isinstance(c["server_version"], str):
+        bad("status.database.cluster is %r" % (c,))
     a = db["archive"]
     if not isinstance(a, dict) or set(a) != ARCHIVE_KEYS:
         bad("status.database.archive is %r" % (a,))
@@ -491,7 +496,7 @@ def check_status(status, bad):
     if t["expected"] != list(server.STATUS_TASKS):
         bad("status.tasks.expected is %r" % (t["expected"],))
     if not t["configured"]:
-        if t["files"] or t["read_at"] is not None:
+        if t["files"] or t["details"] or t["read_at"] is not None:
             bad("an unconfigured status folder lists files or a read time")
         return
     if not TS_STATUS.match(str(t["read_at"])):
@@ -508,6 +513,16 @@ def check_status(status, bad):
             if server.status_problems(f["status"], f["task"]):
                 bad("status file %s is passed on although %s" % (
                     f["file"], server.status_problems(f["status"], f["task"])))
+    for d in t["details"]:
+        if not isinstance(d, dict) or set(d) != TASK_DETAIL_KEYS:
+            bad("detail file entry %r has other keys" % (d,))
+        if (d["problem"] is None) == (d["detail"] is None):
+            bad("detail file %s has both or neither of a problem and a detail" % d["file"])
+        if d["detail"] is not None and server.detail_problems(d["detail"], d["task"]):
+            bad("detail file %s is passed on although %s" % (
+                d["file"], server.detail_problems(d["detail"], d["task"])))
+        if d["file"].endswith(".json") and any(f["file"] == d["file"] for f in files):
+            bad("the detail file %s is listed as a status file" % d["file"])
 
 
 # --------------------------------------------------------------------------
@@ -718,6 +733,13 @@ def fx_status(task, **changes):
     return obj
 
 
+def fx_detail(task):
+    return {"format": server.DETAIL_FORMAT, "task": task, "host": "check-host",
+            "started_at": "2020-01-06T03:00:00.000001+00:00", "written_at": FX_TASK_TIME,
+            "facts": {"set": "lab_20200106_030000", "dump_bytes": 123456789012, "copy_to": None,
+                      "read_back": True, "sets": [{"set": "<b>as written</b>", "dump_bytes": 1}]}}
+
+
 def write_status_folder(folder):
     """A good file, a failed one, a malformed one, one of another format, one
     the dashboard does not expect, one that is not JSON; the rest absent."""
@@ -729,6 +751,13 @@ def write_status_folder(folder):
         "extra_task.json": json.dumps(fx_status("extra_task")),
         "forms_csv_rebuild.json": '{"format": "caraslabdb-task-status/1",',
         "notes.txt": "not a status file",
+        # detail files: one as the tools write it, one with a fraction, one of
+        # another task; none is a status file
+        "backup.detail.json": json.dumps(fx_detail("backup")),
+        "base_backup.detail.json": '{"format": "caraslabdb-task-detail/1", "task": "base_backup", '
+                                   '"host": "h", "started_at": "%s", "written_at": "%s", '
+                                   '"facts": {"gb": 3.4}}' % (FX_TASK_TIME, FX_TASK_TIME),
+        "wal_check.detail.json": json.dumps(fx_detail("backup")),
     }
     for name, text in files.items():
         with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
@@ -947,6 +976,18 @@ def check_fixture(data, integrity_counts, stored_badges):
         bad("a file that is not JSON came back as %r" % problems["forms_csv_rebuild.json"])
     if by_file["extra_task.json"]["expected"] or by_file["extra_task.json"]["problem"]:
         bad("the unexpected task's file came back as %r" % (by_file["extra_task.json"],))
+    # the detail files: as written when they keep their contract, else why not
+    details = {d["file"]: d for d in t["details"]}
+    if list(details) != ["backup.detail.json", "base_backup.detail.json", "wal_check.detail.json"]:
+        bad("the detail files listed are %r" % list(details))
+    if details["backup.detail.json"] != {"task": "backup", "file": "backup.detail.json",
+                                         "problem": None, "detail": fx_detail("backup")}:
+        bad("backup.detail.json came back as %r" % (details["backup.detail.json"],))
+    if "fraction" not in str(details["base_backup.detail.json"]["problem"]) \
+            or details["base_backup.detail.json"]["detail"] is not None:
+        bad("a detail file with a fraction came back as %r" % (details["base_backup.detail.json"],))
+    if "task is \"backup\", not \"wal_check\"" not in str(details["wal_check.detail.json"]["problem"]):
+        bad("a detail file of another task came back as %r" % (details["wal_check.detail.json"],))
     check_expected_tasks(bad)
     if [x["href"] for x in data["links"]] != ["forms/", "https://example.edu/wiki"]:
         bad("the links came back as %r" % data["links"])

@@ -13,7 +13,12 @@ base is used and "" hides every link; the live page's "could not load" notice
 links its help. A subject whose newest entry is on a form version without a
 body-weight field is said to be, where its older weight is judged; two variables
 of one label are told apart in "Variables over time"; and the demo's daily check
-is on two versions. Nothing leaves the computer.
+is on two versions. The Backups page and its line on the Overview: a good word
+only for a backup task whose latest run ended ok in time; a failed or overdue
+one is named and loses its word; details of another run are said to be; a set
+with fewer rows is shown as that; what a detail file says is shown as text,
+never as markup; without the status the line says so. Nothing leaves the
+computer.
 
 --page FILE and --live FILE serve FILE in place of the offline and the live
 page (a negative control: the file before a change).
@@ -149,18 +154,117 @@ def main():
             pid = p.evaluate("() => window.LAB_DATA.projects[0].project_id")
             for page_id, topic in (("subject:%s" % sid, "dashboard.subject-page"),
                                    ("project:%s" % pid, "dashboard.project-page"),
-                                   ("activity", "dashboard.activity")):
+                                   ("activity", "dashboard.activity"),
+                                   ("backups", "dashboard.backups")):
                 p.evaluate("h => { location.hash = h; }", "page=" + page_id)
                 expect(top).to_have_attribute("href", url(topic))
                 expect(p.locator(".pg-kind a.help-link")).to_have_attribute("href", url(topic))
                 f1(ctx, p, url(topic))
-                if topic != "dashboard.activity":
+                if topic not in ("dashboard.activity", "dashboard.backups"):
                     expect(p.locator("#pg-sec-plot a.help-link")).to_have_attribute("href", url("dashboard.plot"))
                 if topic == "dashboard.project-page":
                     expect(p.locator('.pg-export a[data-help="dashboard.export"]')).to_have_attribute(
                         "href", url("dashboard.export"))
             data = json.loads(p.evaluate("() => JSON.stringify(window.LAB_DATA)"))
+
+            # the Backups page, and its line on the Overview (the demo: every
+            # backup task ok)
+            p.evaluate("() => { location.hash = ''; }")
+            strip = p.locator("#backup-strip")
+            expect(strip).to_have_class("card bk-strip good")
+            for said in ("Last backup ", "read back to its end", "second copy checked ",
+                         "restore tested ", "changes archived continuously"):
+                expect(strip).to_contain_text(said)
+            expect(strip.locator("a")).to_have_attribute("href", "#page=backups")
+            p.keyboard.press("b")
+            check(p.evaluate("() => location.hash") == "#page=backups", "b did not open the Backups page")
+            expect(p.locator("#entity-page h2")).to_have_text("Backups")
+            expect(p.locator("#entity-page .bk-verdict")).to_contain_text("Every backup task")
+            for sec in ("reported", "sets", "pitr", "notin", "tasks"):
+                expect(p.locator("#pg-sec-" + sec)).to_have_count(1)
+            newest = next(d for d in data["status"]["tasks"]["details"] if d["task"] == "backup")["detail"]["facts"]
+            expect(p.locator("#pg-sec-reported")).to_contain_text(newest["set"])
+            expect(p.locator("#pg-sec-sets tbody tr")).to_have_count(len(newest["sets"]))
+            expect(p.locator("#pg-sec-pitr tbody tr")).to_have_count(2)
+            check(not p.locator(".filters").is_visible(), "the filters show on the Backups page")
+            p.go_back()
+            expect(strip).to_be_visible()
             ctx.close()
+
+            def with_status(change):
+                """The demo's data with CHANGE made to (a copy of) its status."""
+                body = json.loads(json.dumps(data))
+                change(body)
+                api.update(status=200, body=json.dumps(body).encode("utf-8"))
+                ctx, p = open_page(browser, "/live")
+                p.locator("#live-status.ok").wait_for()
+                return ctx, p
+
+            def task_file(body, task):
+                return next(f for f in body["status"]["tasks"]["files"] if f["task"] == task)
+
+            def task_detail(body, task):
+                return next(d for d in body["status"]["tasks"]["details"] if d["task"] == task)["detail"]
+
+            def failed(body):          # the backup failed: an append-only table has fewer rows
+                st = task_file(body, "backup")["status"]
+                st.update(exit_code=1, ok=False, summary="ERROR: fewer rows than in lab_x")
+                task_detail(body, "backup")["facts"].update(
+                    compared_with="lab_20260701_033100",
+                    fewer_rows=[{"table": "event", "before": 120, "now": 3}])
+            ctx, p = with_status(failed)
+            strip = p.locator("#backup-strip")
+            expect(strip).to_have_class("card bk-strip bad")
+            expect(strip).to_contain_text("1 item needs attention")
+            expect(strip).to_contain_text("Database backup")
+            check("Last backup" not in strip.inner_text(), "a failed backup is still called the last backup")
+            expect(strip).to_contain_text("restore tested ")
+            p.locator("#backup-strip a").click()
+            expect(p.locator("#entity-page .bk-verdict")).to_contain_text("1 item needs attention")
+            expect(p.locator("#pg-sec-reported .bk-warn")).to_contain_text("lab.event 120 → 3")
+            ctx.close()
+
+            def overdue(body):         # the restore drill last ran long ago
+                st = task_file(body, "restore_drill")["status"]
+                st.update(started_at="2026-01-01T05:00:00.000000+00:00", finished_at="2026-01-01T05:02:00.000000+00:00")
+            ctx, p = with_status(overdue)
+            strip = p.locator("#backup-strip")
+            expect(strip).to_have_class("card bk-strip warn")
+            check("restore tested" not in strip.inner_text(), "an overdue restore drill is still called tested")
+            expect(strip).to_contain_text("Last backup ")
+            p.keyboard.press("b")
+            expect(p.locator("#pg-sec-reported")).to_contain_text("These details are of the run that wrote them")
+            ctx.close()
+
+            def markup(body):          # what a file says is text
+                task_detail(body, "backup")["facts"]["set"] = "<img src=x id=planted>"
+                task_file(body, "backup")["status"]["summary"] = "<b id=planted2>as written</b>"
+            ctx, p = with_status(markup)
+            p.keyboard.press("b")
+            expect(p.locator("#pg-sec-reported")).to_contain_text("<img src=x id=planted>")
+            expect(p.locator("#pg-sec-tasks")).to_contain_text("<b id=planted2>as written</b>")
+            check(p.locator("#planted, #planted2").count() == 0, "a detail file's text became markup")
+            ctx.close()
+
+            def no_details(body):      # tasks that left no detail files
+                body["status"]["tasks"]["details"] = []
+            ctx, p = with_status(no_details)
+            expect(p.locator("#backup-strip")).to_have_class("card bk-strip good")
+            p.keyboard.press("b")
+            expect(p.locator("#pg-sec-sets")).to_contain_text("has left no details")
+            ctx.close()
+
+            for change, said in ((lambda body: body.pop("status"), "not part of this data"),
+                                 (lambda body: body["status"]["tasks"].update(configured=False, files=[], details=[]),
+                                  "not configured")):
+                ctx, p = with_status(change)
+                strip = p.locator("#backup-strip")
+                expect(strip).to_have_class("card bk-strip")
+                expect(strip).to_contain_text(said)
+                check("Last backup" not in strip.inner_text(), "a good word without a status")
+                p.keyboard.press("b")
+                expect(p.locator("#entity-page .bk-verdict")).to_contain_text(said)
+                ctx.close()
 
             # a form changed during a project: the demo has two versions of the daily check
             entries = [e for e in data["events"] if e["event_type"] == "observation"

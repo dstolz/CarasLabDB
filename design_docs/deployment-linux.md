@@ -401,10 +401,14 @@ Open 443 (not 8778) to the lab subnets in the firewall, as in §1.5.
 The event log is append-only and correction history is meaningful, so back up
 the whole database, with its roles, using `tools/backup_lab.py`. It writes a
 dump, the roles (`.globals.sql`: every login, its password hash and its
-memberships) and a manifest of row counts, counted in the dump's own
-snapshot; reads the dump back to its end before keeping it; copies and
-verifies the set with `--copy-to`; and prunes sets
-older than `--keep-days` (default 30) only after all of that succeeded. It
+memberships) and a manifest of every table's row count and content digest,
+taken in the dump's own snapshot, with the SHA-256 of the two files; reads
+the dump back to its end before keeping it; copies and verifies the set with
+`--copy-to`; and prunes sets older than `--keep-days` (default 30, keeping
+the first set of each of the last `--keep-monthly` 12 months) only after all
+of that succeeded. A set in which an append-only table has fewer rows than in
+the set before fails the run and prunes nothing
+([deployment-windows.md](deployment-windows.md) §4.1). It
 runs as the `postgres` superuser (peer authentication as the `postgres` OS
 user) into a directory that user can write:
 
@@ -414,6 +418,7 @@ sudo -u postgres python3 /srv/CarasLabDB/tools/backup_lab.py -d lab \
     --copy-to /mnt/offsite/caraslabdb --log-file /var/backups/caraslabdb/backup.log \
     /var/backups/caraslabdb
 sudo -u postgres python3 /srv/CarasLabDB/tools/backup_lab.py --check 26 -d lab /var/backups/caraslabdb
+sudo -u postgres python3 /srv/CarasLabDB/tools/backup_lab.py --check 26 --second-copy -d lab /mnt/offsite/caraslabdb
 ```
 
 Add `--also-copy /etc/postgresql/17/main` (and the TLS certificate and key,
@@ -423,12 +428,18 @@ also holds what rebuilds the server: files the `postgres` user can read,
 listed with their SHA-256 in the manifest and checked by `--check`. A path
 that is not there fails the backup
 ([deployment-windows.md](deployment-windows.md) §4.1). The copies include
-keys and passwords as they are: the folder's permissions protect them.
+keys as they are: the folder's permissions protect them. Leave a password
+file (`.pgpass`) out, as that section says.
 
 `--copy-to` must be storage off the machine (an NFS or SMB mount the
 `postgres` user can write). `--check HOURS` takes no backup and succeeds only
-if a dump newer than that exists and reads to its end: use it for
-monitoring.
+if a dump newer than that exists, has the SHA-256 its manifest lists and
+reads to its end: use it for monitoring, of the backup directory and, with
+`--second-copy`, of the copy. What the `postgres` user can write it can also
+spoil: keep one copy it cannot change, by snapshots of the mount or by
+`backup_lab.py --pull-from` run on another machine as another account
+([deployment-windows.md](deployment-windows.md) §4.1, *A copy the server
+cannot change*).
 
 Schedule them with cron *(not verified in this repository's testing)*. As the
 `postgres` user (`sudo -u postgres crontab -e`):
@@ -436,6 +447,8 @@ Schedule them with cron *(not verified in this repository's testing)*. As the
 ```cron
 30 2 * * * python3 /srv/CarasLabDB/tools/backup_lab.py -d lab --copy-to /mnt/offsite/caraslabdb --log-file /var/backups/caraslabdb/backup.log /var/backups/caraslabdb
 0  8 * * * python3 /srv/CarasLabDB/tools/backup_lab.py --check 26 -d lab /var/backups/caraslabdb || echo "CarasLabDB backup is stale" | mail -s "CarasLabDB backup" admin@example.edu
+10 8 * * * python3 /srv/CarasLabDB/tools/backup_lab.py --check 26 --second-copy -d lab /mnt/offsite/caraslabdb || echo "CarasLabDB second copy is stale" | mail -s "CarasLabDB backup copy" admin@example.edu
+0  5 * * 6 python3 /srv/CarasLabDB/tools/restore_lab.py --drill /mnt/offsite/caraslabdb -d lab --no-roles >> /var/backups/caraslabdb/restore-drill.log 2>&1 || echo "CarasLabDB restore drill failed" | mail -s "CarasLabDB restore drill" admin@example.edu
 ```
 
 (`mail` stands for whatever alerting you use.)
@@ -443,14 +456,16 @@ Schedule them with cron *(not verified in this repository's testing)*. As the
 **Restore** with `tools/restore_lab.py`, as `postgres`, into a **new**
 database; it creates the roles from the set that do not exist yet (existing
 ones are left as they are), restores the dump in one transaction and reports
-row counts against the manifest:
+every table's row count and content digest against the manifest:
 
 ```bash
 sudo -u postgres python3 /srv/CarasLabDB/tools/restore_lab.py \
     /var/backups/caraslabdb/lab_20261113_023000.dump lab_restored
 ```
 
-Exit 0 means the counts match. To put a restored copy into service, stop the
+Exit 0 means the counts and the content match. `--drill BACKUP_DIR` (the
+weekly cron line above) restores the newest set into a database of its own,
+compares it and drops it again. To put a restored copy into service, stop the
 clients and swap names (`ALTER DATABASE lab RENAME TO lab_broken; ALTER
 DATABASE lab_restored RENAME TO lab;`), then re-run `grants.sql`; the full
 runbook is [deployment-windows.md](deployment-windows.md) §5. Test a restore
@@ -484,11 +499,11 @@ archive_command = '/usr/bin/python3 /srv/CarasLabDB/tools/pitr_lab.py archive-wa
 ```
 
 then `sudo systemctl restart postgresql`. Base backups weekly and the check
-daily, from the `postgres` crontab:
+every hour, from the `postgres` crontab:
 
 ```cron
 15 4 * * 0 python3 /srv/CarasLabDB/tools/pitr_lab.py base-backup --pg-bin /usr/lib/postgresql/17/bin --archive-dir /mnt/offsite/caraslabdb-wal --log-file /var/backups/caraslabdb/base-backup.log /mnt/offsite/caraslabdb-base
-5  8 * * * python3 /srv/CarasLabDB/tools/pitr_lab.py check --pg-bin /usr/lib/postgresql/17/bin --archive-dir /mnt/offsite/caraslabdb-wal /mnt/offsite/caraslabdb-base || echo "CarasLabDB WAL archive needs attention" | mail -s "CarasLabDB WAL archive" admin@example.edu
+5  * * * * python3 /srv/CarasLabDB/tools/pitr_lab.py check --pg-bin /usr/lib/postgresql/17/bin --archive-dir /mnt/offsite/caraslabdb-wal --verify-base-every 20 --status-stale-hours 3 /mnt/offsite/caraslabdb-base || echo "CarasLabDB WAL archive needs attention" | mail -s "CarasLabDB WAL archive" admin@example.edu
 ```
 
 To recover to a moment, build a new data directory and start it on another
@@ -513,7 +528,8 @@ other setting is PostgreSQL's default. A setting raised in `/etc`
 `postgresql.conf` before it starts, or replay may stop with "insufficient
 parameter settings".
 
-**Status files for the dashboard.** Give the backup, backup check, verifier,
+**Status files for the dashboard.** Give the backup, backup check,
+second-copy check, restore drill, verifier,
 integrity report, NAS search, NAS search check, base-backup and WAL check
 jobs `--status-dir /var/lib/caraslabdb/status` (a folder that exists,
 writable by the accounts that run them and readable by the dashboard's);

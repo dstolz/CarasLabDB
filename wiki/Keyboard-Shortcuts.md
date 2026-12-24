@@ -34,6 +34,7 @@ the view shown. F1 and the links open a new tab.
 | `1` to `8` | Switch tabs, Overview to Colony |
 | `g` | Go to a subject or project |
 | `a` | Needs attention |
+| `b` | The Backups page |
 | `s` | Show or hide the summary figures |
 | `e` | Open the forms page |
 | `/` | The tab's search box |

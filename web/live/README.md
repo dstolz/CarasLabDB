@@ -136,6 +136,11 @@ MCP server and here:
     System status items that are not ok, and the checks
     `lab.fn_check_integrity()` reported, with links to their rows. It is
     lab-wide, whatever the filters.
+  - **Backups**, one line: a good word for each backup task whose latest
+    run ended ok in time (the last backup and that it was read back, the
+    second copy checked, the restore tested, the changes archived), or
+    which of them need attention; its link (`b`) opens the Backups page
+    (below).
   - **Projects** (links to their pages) and **Lab web tools**: the data-entry
     forms page (`e`) and any other tool the server is given (below).
   - **Recently active**: the latest subjects (by their latest event),
@@ -346,10 +351,12 @@ and its text as written; what is not ok is also in Needs attention.
   microseconds and `+00:00`), `exit_code` (a whole number), `ok` (true
   exactly when `exit_code` is 0), `summary` (one line, at most 500
   characters) and `stale_after_hours` (a whole number). The expected tasks
-  are `backup`, `backup_check`, `verify_artifacts`, `base_backup`,
+  are `backup`, `backup_check`, `backup_copy_check`, `restore_drill`,
+  `verify_artifacts`, `base_backup`,
   `wal_check`, `forms_csv_rebuild`, `schema_drift`, `nas_search`,
   `nas_search_check` and `integrity_check` (or those of `--expect`, which also
-  names `master_log_sync` while the master log is still kept); each is
+  names `master_log_sync` while the master log is still kept, and
+  `backup_pull` where another computer pulls the sets); each is
   listed whether its file is there or not. A task is *failed* when `exit_code` is not 0,
   *overdue* when it finished more than `stale_after_hours` before the files
   were read (exactly, to the microsecond), and *not reporting* when its file
@@ -357,10 +364,27 @@ and its text as written; what is not ok is also in Needs attention.
   many or too few, a value of the wrong kind, `ok` that disagrees with
   `exit_code`, or another `format`; the server says which (it never drops a
   file). Any other `*.json` in the folder is listed too, marked as not
-  expected. `server.py` reads the folder again once its last reading is 5
+  expected, except a task's detail file (`<task>.detail.json`, below).
+  `server.py` reads the folder again once its last reading is 5
   minutes old (`TASK_STATUS_CACHE_SECONDS`), before it answers, so the files
   shown are never older than that, however long nobody looked; the panel
   says when they were read.
+- **The Backups page** (`#page=backups`, key `b`). The backup tasks
+  (`backup`, `backup_check`, `backup_copy_check`, `backup_pull`,
+  `restore_drill`, `base_backup`, `wal_check`) also write
+  `DIR/<task>.detail.json`: one UTF-8 JSON object with exactly the keys
+  `format` (`"caraslabdb-task-detail/1"`), `task`, `host`, `started_at`,
+  `written_at` and `facts`, an object of text, whole numbers (never a
+  fraction), true, false, null, and lists and objects of the same. The
+  server passes each on as written when it keeps that (`status.tasks.details`:
+  `{task, file, problem, detail}`), else with what is wrong. The page shows,
+  per task, its state as the panel judges it, what its facts say (the set,
+  its size, rows and SHA-256, the sets kept and the retention, the base
+  backups and what the archive check found, what the restore drill
+  compared), and its summary as written; facts of another run than the
+  status file's (`started_at` differs) are said to be. It judges nothing
+  else, computes nothing from the facts, and changes nothing. `lab_status.sql`
+  adds `cluster` (`server_version`, `data_checksums`), shown there.
 - **WAL archiving**, from `lab_status.sql`: `archive_mode` and
   `pg_stat_archiver`, which the `lab_ro` login may read. *off* when
   `archive_mode` is off (the database can then be restored only to its last

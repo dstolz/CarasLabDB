@@ -68,6 +68,7 @@
     "dashboard.plot": {"page": "Project-and-Subject-Pages", "anchor": "variables-over-time", "label": "Help: Variables over time"},
     "dashboard.export": {"page": "Project-and-Subject-Pages", "anchor": "export-a-project", "label": "Help: exporting a project"},
     "dashboard.activity": {"page": "Server-Activity", "anchor": null, "label": "Help: Server activity"},
+    "dashboard.backups": {"page": "Backups-and-Restores", "anchor": "the-backups-page", "label": "Help: the Backups page"},
     "dashboard.messages": {"page": "Messages-and-What-to-Do", "anchor": "on-the-dashboard", "label": "Help: messages of the dashboard"},
     "dashboard.shortcuts": {"page": "Keyboard-Shortcuts", "anchor": "dashboard-shortcuts", "label": "Help: keyboard shortcuts"},
     "transition.members": {"page": "Master-Log-for-Members", "anchor": null, "label": "Help: the master log during the transition"},

@@ -190,6 +190,20 @@ def status_of(folder, task, code, stale, *texts):
     return doc
 
 
+def detail_of(folder, task):
+    """The facts of FOLDER/<task>.detail.json, its envelope checked."""
+    with open(os.path.join(folder, task + ".detail.json"), encoding="utf-8") as src:
+        doc = json.load(src)
+    if list(doc) != ["format", "task", "host", "started_at", "written_at", "facts"] \
+            or doc["format"] != "caraslabdb-task-detail/1" or doc["task"] != task \
+            or not isinstance(doc["facts"], dict):
+        fail("%s.detail.json is %s" % (task, doc))
+    with open(os.path.join(folder, task + ".json"), encoding="utf-8") as src:
+        if json.load(src)["started_at"] != doc["started_at"]:
+            fail("%s.detail.json is not of the run its status file is of" % task)
+    return doc["facts"]
+
+
 def sha(path):
     return pitr_lab.sha256_of(path)
 
@@ -447,6 +461,11 @@ try:
     if len(first) != 1 or os.listdir(base) != first:
         fail("the base backup folder holds %s" % os.listdir(base))
     status_of(status, "base_backup", 0, 192, first[0], "verified by pg_verifybackup")
+    facts = detail_of(status, "base_backup")
+    if facts["name"] != first[0] or facts["verified"] is not True \
+            or facts["archive_has_last_segment"] is not True \
+            or [b["name"] for b in facts["backups"]] != first:
+        fail("base_backup.detail.json says %s" % facts)
     # The backup has the permissions of the folder it is in: on Windows the
     # grants made there reach it (inherited entries), elsewhere it is private.
     made = os.path.join(base, first[0])
@@ -474,7 +493,48 @@ try:
     # -- The check: healthy (status file), and refused for another folder.
     expect(pitr("check", base, "--archive-dir", archive, *conn, "--status-dir", status), 0,
            "healthy", "check of a healthy archive")
-    status_of(status, "wal_check", 0, 26, "healthy", "verified again")
+    status_of(status, "wal_check", 0, 26, "healthy", "verified again",
+              "the header of each of them is its own")
+    facts = detail_of(status, "wal_check")
+    if facts["problems"] or facts["caught_up"] is not False or facts["segments"] < 1 \
+            or facts["segment_headers_checked"] != facts["segments"] \
+            or facts["segment_headers_wrong"] != 0 or facts["segments_missing"] != 0 \
+            or [b["name"] for b in facts["backups"]] != first \
+            or not facts["newest_base_verified_at"] \
+            or facts["recoverable_from"] != info1["finished_at"]:
+        fail("wal_check.detail.json says %s" % facts)
+
+    # An archived segment whose header is not its own (cut short, overwritten,
+    # another file under its name) is found by the check, not first by a
+    # recovery: here the base backup's first segment, in a copy of the archive.
+    archive_bad = os.path.join(work, "archive bad")
+    shutil.copytree(archive, archive_bad)
+    with open(os.path.join(archive_bad, info1["start_wal_file"]), "r+b") as fh:
+        fh.write(b"\0" * 64)
+    expect(pitr("check", base, "--archive-dir", archive_bad, *conn, "--status-dir", status), 1,
+           "not what their names say", "check of an archive with a damaged segment")
+    facts = detail_of(status, "wal_check")
+    if facts["segment_headers_wrong"] != 1 or len(facts["problems"]) != 1:
+        fail("wal_check.detail.json of a damaged archive says %s" % facts)
+    shutil.rmtree(archive_bad)
+
+    # --verify-base-every: the base backup is read again only when the last
+    # reading that passed is older; one that failed is read at every check.
+    record = os.path.join(base, first[0], pitr_lab.VERIFY_INFO)
+    with open(record, encoding="utf-8") as src:
+        if json.load(src)["problem"] is not None:
+            fail("%s does not say that the base backup verified" % record)
+    spoiled = os.path.join(work, "spoiled")
+    shutil.copytree(base, spoiled)
+    with open(os.path.join(spoiled, first[0], "data", "PG_VERSION"), "a") as fh:
+        fh.write("\n")
+    expect(pitr("check", spoiled, "--archive-dir", archive, *conn, "--verify-base-every", "24"),
+           0, "verified again at", "check within --verify-base-every of a reading that passed")
+    expect(pitr("check", spoiled, "--archive-dir", archive, *conn), 1, "does not verify",
+           "check of a base backup damaged since, read again")
+    expect(pitr("check", spoiled, "--archive-dir", archive, *conn, "--verify-base-every", "24"),
+           1, "does not verify", "check after a reading that failed, within --verify-base-every")
+    shutil.rmtree(spoiled)
     expect(pitr("check", base, "--archive-dir", scratch, *conn, "--status-dir", status,
                 "--status-stale-hours", "30"), 1, "has no .caraslabdb-wal-archive.json",
            "check against a folder that is not the archive")

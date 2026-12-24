@@ -387,13 +387,16 @@ dropdb -U postgres lab_test_restored
 
 **Pass:** the backup prints `backup_lab: OK: ...`; the check prints `... is
 recent and readable`; the restore ends with `restore_lab: OK` after a report
-whose row counts match the manifest. Add `--pg-bin "C:\Program
+whose row counts and content digests match the manifest. Add `--pg-bin "C:\Program
 Files\PostgreSQL\17\bin"` if the programs are not on the PATH.
 
 `tests/check_backup_restore.py` does the same end to end, and also checks
-that `--check` fails on a dump cut short, that rows written during a
-backup (just before and just after `pg_dump`) leave the restore matching
-its manifest, and the status files `--status-dir` writes (also for a failed
+that `--check` fails on a dump cut short or with one byte changed, that rows
+written during a backup (just before and just after `pg_dump`) leave the
+restore matching its manifest, that a manifest with another content digest
+gives exit 3, the monthly retention, the refusal to prune when an
+append-only table has fewer rows, `--pull-from`, the restore drill
+(`--drill`), and the status and detail files `--status-dir` writes (also for a failed
 run, a usage error and an unexpected exception). It commits those rows (two `lab.project` rows named
 `backup-check-*-<random>`), so run it on a scratch database with the grants,
 as a superuser; it needs `pip install "psycopg[binary]"` and the PostgreSQL

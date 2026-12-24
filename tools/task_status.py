@@ -24,6 +24,23 @@ new one, never part of one. DIR must exist (it is not created). A file that
 cannot be written is a warning on stderr; it never changes the exit code.
 The folder holds no secrets: the summaries name files, counts and errors.
 
+A task may also leave DIR/<task>.detail.json, what the dashboard's Backups
+page shows of it beyond the one line (set run.detail to a dict; it is written
+after the status file, the same way, and only by a run that set it, so the
+file is of the latest run that had something to tell: its started_at says
+which). One UTF-8 JSON object with exactly these keys:
+
+    format      "caraslabdb-task-detail/1"
+    task        the task's name
+    host        socket.gethostname()
+    started_at  the run's started_at, as in its status file
+    written_at  UTC, the same form
+    facts       an object: each value text, a whole number (within 2**53),
+                true, false, null, or a list or object of the same; never a
+                fraction (a size is its bytes, an age the two times)
+
+It judges nothing and holds no secrets either: names, sizes, counts, times.
+
 Use, in a tool run as `python tools/<tool>.py` (a sibling import):
 
     import task_status
@@ -35,6 +52,7 @@ Use, in a tool run as `python tools/<tool>.py` (a sibling import):
                                                # error becomes the summary
         ...
         run.summary = "what a person needs to know"
+        run.detail = {"set": "lab_20261224_023000", "rows": 1234}   # optional
         return 0                               # the exit code
 
     def main(argv=None):
@@ -50,14 +68,18 @@ Run as a program, it reads the files back and says which task needs somebody
 folder, since a server that is down reports nothing):
 
     python tools/task_status.py check --status-dir DIR [--expect TASK ...]
-        [--mail-to ADDR --smtp HOST[:PORT] [--mail-from ADDR] [--starttls]]
+        [--mail-to ADDR --smtp HOST[:PORT] [--mail-from ADDR] [--starttls]
+         [--mail-always]]
 
 One line per task expected (--expect, naming the tasks this deployment runs;
 without it every task of DEFAULT_STALE_HOURS): ok, failed (with its exit code and summary), stale (no
 new file for stale_after_hours), missing, or unreadable. With --mail-to the
 report is sent by plain SMTP, without authentication, only when something is
-wrong. Exit status 0: every expected task is ok; 1: one is not (or the report
-could not be sent, said on stderr); 2: usage error. It writes no status file.
+wrong; with --mail-always also when every task is ok (run that one weekly:
+a report that stops coming says that the check itself, or the mail, no longer
+works, which a check that writes only about failures never can). Exit status
+0: every expected task is ok; 1: one is not, or a report with --mail-always
+could not be sent (said on stderr); 2: usage error. It writes no status file.
 The dashboard and forms servers write none either, so this cannot see that
 they are down.
 """
@@ -76,12 +98,18 @@ from email.message import EmailMessage
 
 FORMAT = "caraslabdb-task-status/1"
 SUMMARY_MAX = 500
+DETAIL_FORMAT = "caraslabdb-task-detail/1"
+DETAIL_MAX_BYTES = 262144         # what the dashboard server reads of one
 
 # Task names and after how many hours without a new status file each counts
 # as stale. Shared with the dashboard and the other tools: add, never rename.
 DEFAULT_STALE_HOURS = {
     "backup": 26,
     "backup_check": 26,
+    # backup_lab.py --check --second-copy: the copy on other storage.
+    "backup_copy_check": 26,
+    # restore_lab.py --drill, weekly: a set restored and compared.
+    "restore_drill": 192,
     "verify_artifacts": 192,
     "base_backup": 192,
     "wal_check": 26,
@@ -100,6 +128,9 @@ OPTIONAL_STALE_HOURS = {
     # tools/sync_master_log.py, while the master log is still kept (the
     # transition of design_docs/master-log-sync.md).
     "master_log_sync": 26,
+    # backup_lab.py --pull-from, on another computer under another account:
+    # a copy of the sets that the server cannot change.
+    "backup_pull": 26,
 }
 
 _TASK_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -207,8 +238,45 @@ def write_status(status_dir, task, started_at, exit_code, summary, stale_after_h
         print("task_status: WARNING: no status file written: %s" % exc, file=sys.stderr)
         return None
     final = os.path.join(status_dir, task + ".json")
-    temp = os.path.join(status_dir, ".%s.json.%d.tmp" % (task, os.getpid()))
     data = (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    try:
+        return _replace_atomically(status_dir, task + ".json", data)
+    except OSError as exc:
+        print("task_status: WARNING: could not write the status file %s: %s" % (final, exc),
+              file=sys.stderr)
+        return None
+
+
+def detail_problem(value, where="facts", top=True):
+    """Why VALUE cannot be a detail file's facts, or None."""
+    if top and not isinstance(value, dict):
+        return "%s is not an object" % where
+    if value is None or isinstance(value, (bool, str)):
+        return None
+    if isinstance(value, int):
+        return None if abs(value) < 2 ** 53 else "%s is beyond 2**53" % where
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            problem = detail_problem(item, "%s[%d]" % (where, index), False)
+            if problem:
+                return problem
+        return None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                return "%s has a key that is not text" % where
+            problem = detail_problem(item, "%s.%s" % (where, key), False)
+            if problem:
+                return problem
+        return None
+    return "%s is a %s (text, whole numbers, true, false and null only)" % (
+        where, type(value).__name__)
+
+
+def _replace_atomically(status_dir, name, data):
+    """Write DATA as STATUS_DIR/NAME through a temporary file; the path."""
+    final = os.path.join(status_dir, name)
+    temp = os.path.join(status_dir, ".%s.%d.tmp" % (name, os.getpid()))
     try:
         if not os.path.isdir(status_dir):
             raise OSError("%s is not a folder (it is not created)" % status_dir)
@@ -228,12 +296,37 @@ def write_status(status_dir, task, started_at, exit_code, summary, stale_after_h
                 time.sleep(0.2)
         _fsync_directory(status_dir)
         return final
-    except OSError as exc:
+    except OSError:
         try:
             os.remove(temp)
         except OSError:
             pass
-        print("task_status: WARNING: could not write the status file %s: %s" % (final, exc),
+        raise
+
+
+def write_detail(status_dir, task, started_at, facts):
+    """Write STATUS_DIR/<task>.detail.json atomically. Returns its path, or
+    None when STATUS_DIR is None or the file could not be written (a warning
+    on stderr then). Never raises."""
+    if not status_dir:
+        return None
+    final = os.path.join(status_dir, "%s.detail.json" % task)
+    try:
+        if not _TASK_NAME.match(task or ""):
+            raise ValueError("task name %r: use lower-case letters, digits and _" % task)
+        problem = detail_problem(facts)
+        if problem:
+            raise ValueError(problem)
+        document = {"format": DETAIL_FORMAT, "task": task, "host": socket.gethostname(),
+                    "started_at": iso_utc(started_at), "written_at": iso_utc(utc_now()),
+                    "facts": facts}
+        data = (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode(
+            "utf-8", "backslashreplace")
+        if len(data) > DETAIL_MAX_BYTES:
+            raise ValueError("it would be %d bytes, more than %d" % (len(data), DETAIL_MAX_BYTES))
+        return _replace_atomically(status_dir, "%s.detail.json" % task, data)
+    except (TypeError, ValueError, OSError) as exc:
+        print("task_status: WARNING: could not write the detail file %s: %s" % (final, exc),
               file=sys.stderr)
         return None
 
@@ -253,6 +346,7 @@ class Run:
         self.task = task              # may be changed once the arguments are read
         self.started_at = utc_now()
         self.summary = ""
+        self.detail = None            # facts for <task>.detail.json, when the run has some
         self.status_dir = None
         self.stale_after_hours = None
 
@@ -283,8 +377,11 @@ class Run:
         if self.task is None:
             return None
         text = self.summary or summary or "exited with code %d" % exit_code
-        return write_status(self.status_dir, self.task, self.started_at, exit_code, text,
-                            self.stale_after_hours)
+        written = write_status(self.status_dir, self.task, self.started_at, exit_code, text,
+                               self.stale_after_hours)
+        if self.detail is not None:
+            write_detail(self.status_dir, self.task, self.started_at, self.detail)
+        return written
 
 
 def _with_subparsers(parser):
@@ -433,9 +530,14 @@ def main(argv=None):
                        help="the sender (default: caraslabdb@<this computer>)")
     check.add_argument("--starttls", action="store_true",
                        help="encrypt the connection to the mail server, verifying it")
+    check.add_argument("--mail-always", action="store_true",
+                       help="send the report when every task is ok too (a weekly sign that "
+                            "the check and the mail work)")
     args = parser.parse_args(argv)
     if bool(args.mail_to) != bool(args.smtp):
         check.error("--mail-to and --smtp go together")
+    if args.mail_always and not args.mail_to:
+        check.error("--mail-always needs --mail-to and --smtp")
     tasks = list(dict.fromkeys(args.expect or DEFAULT_STALE_HOURS))
     for task in tasks:
         if not _TASK_NAME.match(task):
@@ -446,21 +548,24 @@ def main(argv=None):
     for _ok, line in judged:
         print(line)
     wrong = sum(1 for ok, _line in judged if not ok)
-    if not wrong:
-        return 0
-    if args.mail_to:
+    sent = True
+    if args.mail_to and (wrong or args.mail_always):
         host = socket.gethostname()
+        subject = ("CarasLabDB: %d scheduled task(s) need attention" % wrong if wrong else
+                   "CarasLabDB: all %d scheduled task(s) are ok" % len(judged))
+        lead = ("%d of %d task(s) are not ok" % (wrong, len(judged)) if wrong else
+                "All %d task(s) are ok" % len(judged))
         try:
             send_mail(args.smtp, args.starttls, args.mail_from or "caraslabdb@" + host,
-                      args.mail_to,
-                      "CarasLabDB: %d scheduled task(s) need attention" % wrong,
-                      "%d of %d task(s) are not ok (status folder %s, read on %s):\n\n%s\n"
-                      % (wrong, len(judged), args.status_dir, host,
+                      args.mail_to, subject,
+                      "%s (status folder %s, read on %s):\n\n%s\n"
+                      % (lead, args.status_dir, host,
                          "\n".join(line for _ok, line in judged)))
         except (OSError, smtplib.SMTPException, ValueError) as exc:
+            sent = False
             print("task_status: ERROR: the report could not be sent to %s: %s"
                   % (", ".join(args.mail_to), one_line(exc)), file=sys.stderr)
-    return 1
+    return 1 if wrong or not sent else 0
 
 
 if __name__ == "__main__":
