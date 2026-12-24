@@ -67,7 +67,8 @@ MCP server and here:
   husbandry weights and the values of its active form entries in the field
   their template version marks `"body_weight": true`. It is therefore not
   `lab.subject_current.latest_weight_g`, which reads husbandry weights only.
-  `occurred_at` is exported with its microseconds for that order.
+  Every timestamp is exported with its microseconds, for that order and
+  so that the project export writes it as stored.
 - **Verification** is each artifact's row in `lab.artifact_verification_latest`:
   the latest check of the *file*, so a corrected artifact row keeps its file's
   state instead of reading "unverified".
@@ -171,7 +172,7 @@ MCP server and here:
   linked to its page; a subject's page links every project it is associated
   with. The project's sessions, events and files are those of its own
   subjects, plus the form entries made on its subject forms; the project
-  export (CSV / Excel / PDF) has the same rows and a *Forms* sheet. The
+  export (below) has the same rows. The
   dashboard's filters do not apply on a page, except *Active only*. Links
   are real links: a plain click navigates in place and Back returns to the
   dashboard as it was; with a modifier they open in a new tab.
@@ -221,8 +222,27 @@ MCP server and here:
   description, how many entities hold a value); a row, or any variable chip
   in a table, opens all current values of that variable across entities,
   with a CSV download. Tables get a *Variables* column for the kinds that
-  have any, and the project export (CSV / Excel / PDF) has a *Variables*
-  sheet with the current values on the project and everything in it.
+  have any, and the project export has the current values on the project and
+  everything in it, one per row and as a column of each table.
+- **Export of a project** (*Export data…* on its page and in its dialog,
+  *Export a project…* on the Projects tab): a dialog that narrows the rows by
+  day, subject, event type, file role, variable and tag, with or without the
+  corrected and withdrawn ones, chooses the tables, and writes an Excel
+  workbook (`.xlsx`, a sheet per table), a zip of one CSV per table, one CSV
+  with the tables under each other, or a report to print or save as PDF. It
+  is made in the browser from the payload, with no library and no request.
+  A day is the viewer's calendar day and both ends count; a session is judged
+  by its start (one without a start is left out by a date, and that is said),
+  an event by `occurred_at`, a file by its event. Event details are one table
+  per event type and per form, with a column per field and per variable. The
+  first table, *About*, states the source, the time of the data, every choice,
+  the tables left out and the row counts. Values are written as stored: a
+  measurement is a text cell in Excel too, and only counts, a session's
+  duration and file sizes are number cells. Times are as stored (UTC), with a
+  `_local` column (whole seconds, with its offset) beside the main ones. What Excel cannot
+  hold (a cell of more than 32,767 characters, more rows than a sheet has) is
+  refused with the reason, never cut short. The report lists the same rows
+  without ids, checksums and logins, and says so.
 - **Integrity** on the overview: present files by their file's latest check
   (ok / mismatch / missing / never verified; a tile lists exactly the rows
   it counts), then every
