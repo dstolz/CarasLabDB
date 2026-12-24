@@ -238,7 +238,8 @@ def export_deadline():
 # judges: failed when exit_code is not 0, overdue when read_at - finished_at
 # is more than stale_after_hours, not reporting when there is a problem.
 # --------------------------------------------------------------------------
-STATUS_TASKS = ("backup", "backup_check", "verify_artifacts", "base_backup",
+STATUS_TASKS = ("backup", "backup_check", "backup_copy_check", "restore_drill",
+                "verify_artifacts", "base_backup",
                 "wal_check", "forms_csv_rebuild", "schema_drift", "nas_search",
                 "nas_search_check", "integrity_check")
 # The tasks this deployment runs (--expect); without it, all of them.
@@ -248,6 +249,16 @@ STATUS_FORMAT = "caraslabdb-task-status/1"
 STATUS_KEYS = ("format", "task", "host", "started_at", "finished_at", "exit_code", "ok",
                "summary", "stale_after_hours")
 STATUS_FILE_MAX_BYTES = 65536
+# A task's detail file, <task>.detail.json (tools/task_status.py): what the
+# Backups page shows of a task beyond its one line. One UTF-8 JSON object
+# with exactly the keys DETAIL_KEYS; facts is an object whose values are
+# text, whole numbers within 2**53, true, false, null, or lists and objects
+# of the same. It is passed on as written when it keeps that, else with what
+# is wrong; nothing in it is judged here.
+DETAIL_SUFFIX = ".detail.json"
+DETAIL_FORMAT = "caraslabdb-task-detail/1"
+DETAIL_KEYS = ("format", "task", "host", "started_at", "written_at", "facts")
+DETAIL_FILE_MAX_BYTES = 262144
 STATUS_SUMMARY_MAX = 500
 STATUS_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$")
 # where str.splitlines() splits: a summary with any of these is not one line
@@ -403,6 +414,93 @@ def read_status_file(path, name, task, expected):
     return entry
 
 
+def _facts_problem(value, where="facts", top=True):
+    """Why VALUE is not what a detail file's facts may hold, or None."""
+    if top and not isinstance(value, dict):
+        return "facts is not an object"
+    if value is None or isinstance(value, (bool, str)):
+        return None
+    if isinstance(value, int):
+        return None if _whole(value) else "%s is not within 2**53" % where
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            problem = _facts_problem(item, "%s[%d]" % (where, index), False)
+            if problem:
+                return problem
+        return None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            problem = _facts_problem(item, "%s.%s" % (where, key), False)
+            if problem:
+                return problem
+        return None
+    return "%s is %s, not text, a whole number, true, false or null" % (where, _shown(value))
+
+
+def detail_problems(obj, task):
+    """What keeps OBJ (the parsed detail file of TASK) from its contract."""
+    if not isinstance(obj, dict):
+        return ["the file holds JSON but not one object"]
+    if obj.get("format") != DETAIL_FORMAT:
+        return ["the file is of another format, %s (this dashboard reads %s)"
+                % (_shown(obj.get("format")), DETAIL_FORMAT)]
+    out = []
+    missing = [k for k in DETAIL_KEYS if k not in obj]
+    extra = sorted(k for k in obj if k not in DETAIL_KEYS)
+    if missing:
+        out.append("keys missing: " + ", ".join(missing))
+    if extra:
+        out.append("keys the format does not have: " + ", ".join(_shown(k) for k in extra))
+    if "task" in obj and obj["task"] != task:
+        out.append("task is %s, not %s (the file's name)" % (_shown(obj["task"]), _shown(task)))
+    if "host" in obj and not isinstance(obj["host"], str):
+        out.append("host is %s, not text" % _shown(obj["host"]))
+    for key in ("started_at", "written_at"):
+        if key in obj:
+            problem = _status_time_problem(key, obj[key])
+            if problem:
+                out.append(problem)
+    if "facts" in obj:
+        problem = _facts_problem(obj["facts"])
+        if problem:
+            out.append(problem)
+    return out
+
+
+def read_detail_file(path, name, task):
+    """One entry of read_task_status's details: the file NAME (at PATH) of TASK."""
+    entry = {"task": task, "file": name, "problem": None, "detail": None}
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(DETAIL_FILE_MAX_BYTES + 1)
+    except OSError as err:
+        sys.stderr.write("detail file %s could not be read: %s\n" % (path, err))
+        entry["problem"] = "the file could not be read (%s)" % _os_reason(err)
+        return entry
+    if len(data) > DETAIL_FILE_MAX_BYTES:
+        entry["problem"] = "the file is larger than %d bytes" % DETAIL_FILE_MAX_BYTES
+        return entry
+    try:
+        obj = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object,
+                         parse_constant=_no_constant, parse_float=_no_fraction)
+    except UnicodeDecodeError:
+        entry["problem"] = "the file is not UTF-8 text"
+        return entry
+    except ValueError as err:
+        entry["problem"] = "the file is not valid JSON: %s" % err
+        return entry
+    problems = detail_problems(obj, task)
+    if problems:
+        entry["problem"] = "; ".join(problems)
+    else:
+        entry["detail"] = {k: obj[k] for k in DETAIL_KEYS}
+    return entry
+
+
+def _no_fraction(text):
+    raise ValueError("%s is a fraction; a detail file holds whole numbers" % text)
+
+
 def read_task_status(status_dir):
     """The ``tasks`` part of the status panel, read now.
 
@@ -414,9 +512,12 @@ def read_task_status(status_dir):
                 in the folder, by name: {task, file, expected, problem,
                 status, modified_at}; status is the file's object when it
                 keeps the contract (problem null), else null
+    details     one entry per <task>.detail.json in the folder, by name:
+                {task, file, problem, detail}; detail is the file's object
+                when it keeps its contract (problem null), else null
     """
     out = {"configured": status_dir is not None, "read_at": None, "problem": None,
-           "expected": list(EXPECTED_TASKS), "files": []}
+           "expected": list(EXPECTED_TASKS), "files": [], "details": []}
     if status_dir is None:
         return out
     out["read_at"] = utc_now_text()
@@ -434,10 +535,15 @@ def read_task_status(status_dir):
         name = task + ".json"
         out["files"].append(read_status_file(os.path.join(status_dir, name), name, task, True))
     others = sorted(n for n in names
-                    if n.lower().endswith(".json") and os.path.normcase(n) not in own)
+                    if n.lower().endswith(".json") and not n.lower().endswith(DETAIL_SUFFIX)
+                    and os.path.normcase(n) not in own)
     for name in others:
         out["files"].append(read_status_file(os.path.join(status_dir, name), name,
                                               name[:-len(".json")], False))
+    for name in sorted(n for n in names if n.lower().endswith(DETAIL_SUFFIX)):
+        task = name[:-len(DETAIL_SUFFIX)]
+        if TASK_NAME.match(task):
+            out["details"].append(read_detail_file(os.path.join(status_dir, name), name, task))
     return out
 
 

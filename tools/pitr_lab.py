@@ -63,10 +63,16 @@ check           For monitoring: archive_mode on, archive_command set,
                 recently (an idle server legitimately archives nothing);
                 the server's last archived file is in the folder; no
                 segment is missing from the archive after the oldest base
-                backup; the newest base backup is complete, no older than
-                --max-base-age hours (default 192) and passes
-                pg_verifybackup again. Exit 0 healthy; 1 a problem (every
-                problem found is listed); 2 usage.
+                backup, and each one there is, by its header, the segment
+                its name says, of this server, and whole; the newest base
+                backup is complete, no older than --max-base-age hours
+                (default 192) and passes pg_verifybackup again. That last
+                step reads the whole base backup: --verify-base-every HOURS
+                does it only when the last one that passed is older (the
+                time is kept in the backup's folder, verified.json), so
+                that the check can run every hour; one that failed is
+                verified again at every run. Exit 0 healthy; 1 a problem
+                (every problem found is listed); 2 usage.
 prepare-restore Builds a NEW data directory from a base backup and the
                 archive, recovered to --target-time (a time with a UTC
                 offset, never guessed) or to the end of the archive: the
@@ -103,7 +109,8 @@ server's disk (off the machine, or at least another disk): a base backup
 whose archive was on the lost disk recovers nothing.
 
 --status-dir DIR writes DIR/base_backup.json (base-backup) or
-DIR/wal_check.json (check) when the run ends, whatever the outcome: see
+DIR/wal_check.json (check) when the run ends, whatever the outcome, and
+beside it <task>.detail.json for the dashboard's Backups page: see
 tools/task_status.py. --log-file appends one OK or ERROR line per run.
 
 Exit status (base-backup, check, prepare-restore, init-archive): 0 success;
@@ -133,6 +140,8 @@ MARKER = ".caraslabdb-wal-archive.json"
 MARKER_FORMAT = "caraslabdb-wal-archive/1"
 BACKUP_FORMAT = "caraslabdb-base-backup/1"
 BACKUP_INFO = "backup.json"
+VERIFY_INFO = "verified.json"
+VERIFY_FORMAT = "caraslabdb-base-verify/1"
 BACKUP_NAME = re.compile(r"^base_\d{8}_\d{6}$")
 WORK_PREFIX = ".pitr_lab."
 # restore-wal: PostgreSQL stops recovery with an error on an exit status
@@ -224,6 +233,7 @@ SELECT json_build_object(
     'archive_timeout', (SELECT setting::int FROM pg_settings WHERE name = 'archive_timeout'),
     'wal_segment_size', (SELECT setting::bigint FROM pg_settings WHERE name = 'wal_segment_size'),
     'data_directory', current_setting('data_directory'),
+    'data_checksums', current_setting('data_checksums'),
     'tablespaces', (SELECT coalesce(json_agg(spcname ORDER BY spcname), '[]'::json)
                     FROM pg_tablespace WHERE spcname NOT IN ('pg_default', 'pg_global')),
     'now', %(now)s,
@@ -572,7 +582,7 @@ def describe_missing(numbers, timeline, seg_size):
     return ", ".join(names) + more
 
 
-def init_archive(pg, args):
+def init_archive(pg, args, run=None):
     archive = args.archive_dir
     if not os.path.isdir(archive):
         raise Fail("%s does not exist; create the folder, with its permissions, first"
@@ -710,6 +720,40 @@ def backups_of(base_dir, system):
     return mine, other, foreign
 
 
+def verified_at(backup, hours):
+    """When pg_verifybackup last passed BACKUP, if that is recorded and less
+    than HOURS ago; else None (verify it)."""
+    if hours <= 0:
+        return None
+    try:
+        with open(os.path.join(backup.path, VERIFY_INFO), encoding="utf-8") as src:
+            info = json.load(src)
+        if info.get("format") != VERIFY_FORMAT or info.get("problem") is not None:
+            return None
+        moment = parse_utc(info["verified_at"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    age = (datetime.datetime.now(UTC) - moment).total_seconds()
+    return moment if 0 <= age < hours * 3600 else None
+
+
+def note_verified(backup, problem):
+    """Record in BACKUP's folder how pg_verifybackup ended just now. A folder
+    that cannot be written only means the next check verifies again."""
+    path = os.path.join(backup.path, VERIFY_INFO)
+    temp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(temp, "w", encoding="utf-8", newline="\n") as out:
+            json.dump({"format": VERIFY_FORMAT, "verified_at": iso(datetime.datetime.now(UTC)),
+                       "problem": problem}, out, indent=2)
+            out.write("\n")
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, path)
+    except OSError:
+        remove_quietly(temp)
+
+
 def verify_problem(pg, data_dir):
     """Why pg_verifybackup refuses the base backup in DATA_DIR, or None."""
     result = pg.run("pg_verifybackup", ["--quiet", data_dir])
@@ -800,7 +844,13 @@ def wait_for_segment(archive_dir, number, seg_size, seconds):
         time.sleep(1)
 
 
-def base_backup(pg, args):
+def backup_facts(backup):
+    return {"name": backup.name, "finished_at": backup.info.get("finished_at"),
+            "bytes": backup.info.get("bytes"),
+            "start_wal_file": backup.info.get("start_wal_file")}
+
+
+def base_backup(pg, args, run=None):
     base_dir, archive = args.base_dir, args.archive_dir
     if not os.path.isdir(base_dir) or not os.access(base_dir, os.W_OK):
         raise Fail("base backup folder %s is missing or not writable by this account" % base_dir)
@@ -878,18 +928,36 @@ def base_backup(pg, args):
         shutil.rmtree(work, ignore_errors=True)
         raise
 
+    facts = {"name": name, "base_dir": os.path.abspath(base_dir),
+             "archive_dir": os.path.abspath(archive), "bytes": info["bytes"],
+             "start_wal_file": start_file, "timeline": timeline,
+             "started_at": info["started_at"], "finished_at": info["finished_at"],
+             "verified": True, "archive_has_last_segment": None, "keep": args.keep,
+             "removed": 0, "removed_wal": 0}
+
+    def note():
+        mine = backups_of(base_dir, system)[0]
+        facts["backups"] = [backup_facts(b) for b in reversed(mine)]
+        if run is not None:
+            run.detail = facts
+
     # The backup recovers to later moments only with the WAL after it: nothing
     # is pruned until the archive holds the segment its WAL ends in (the
     # server switched to a new segment when the backup stopped).
     if info["end_lsn"]:
         last = (lsn_value(info["end_lsn"]) - 1) // seg_size
-        if not wait_for_segment(archive, last, seg_size, args.archive_wait):
+        facts["archive_has_last_segment"] = wait_for_segment(archive, last, seg_size,
+                                                             args.archive_wait)
+        if not facts["archive_has_last_segment"]:
+            note()
             raise Fail("%s is complete and verified, but the archive %s still lacks its last "
                        "WAL segment %s after %d s, so nothing was pruned: is archiving failing?"
                        % (final, archive, segment_name(timeline, last, seg_size),
                           args.archive_wait))
     removed, removed_wal = prune(base_dir, archive, system, args.keep, seg_size)
     kept = len(backups_of(base_dir, system)[0])
+    facts.update(removed=removed, removed_wal=removed_wal)
+    note()
     for warning in warnings:
         print("%s: WARNING: %s" % (PROG, warning), file=sys.stderr)
     message = ("%s (%d bytes, from WAL segment %s, timeline %d), verified by "
@@ -903,14 +971,18 @@ def base_backup(pg, args):
 # Monitoring
 
 
-def check(pg, args):
+def check(pg, args, run=None):
     base_dir, archive = args.base_dir, args.archive_dir
     problems, notes = [], []
+    facts = {"base_dir": os.path.abspath(base_dir), "archive_dir": os.path.abspath(archive),
+             "problems": problems}
+    if run is not None:
+        run.detail = facts
     if not os.path.isdir(base_dir):
         raise Fail("base backup folder %s does not exist" % base_dir)
-    facts = server_facts(pg)
-    system, seg_size = facts["system_identifier"], int(facts["wal_segment_size"])
-    stats = facts["archiver"]
+    server = server_facts(pg)
+    system, seg_size = server["system_identifier"], int(server["wal_segment_size"])
+    stats = server["archiver"]
     try:
         marker = read_marker(archive)
     except Fail as failure:
@@ -918,16 +990,16 @@ def check(pg, args):
         problems.append(str(failure))
 
     # The server's settings.
-    if facts["in_recovery"]:
+    if server["in_recovery"]:
         problems.append("the server is in recovery: check the primary")
-    if facts["archive_mode"] not in ("on", "always"):
-        problems.append("archive_mode is %s" % facts["archive_mode"])
-    if not facts["archive_command"]:
+    if server["archive_mode"] not in ("on", "always"):
+        problems.append("archive_mode is %s" % server["archive_mode"])
+    if not server["archive_command"]:
         problems.append("archive_command is empty")
-    if facts.get("archive_library"):
+    if server.get("archive_library"):
         problems.append("archive_library is set (%s); this tool expects archive_command"
-                        % facts["archive_library"])
-    timeout = int(facts["archive_timeout"])
+                        % server["archive_library"])
+    timeout = int(server["archive_timeout"])
     if timeout == 0:
         problems.append("archive_timeout is 0: WAL written in a quiet hour waits for its "
                         "segment to fill, and is lost with the disk until then")
@@ -937,6 +1009,14 @@ def check(pg, args):
     if marker and marker["system_identifier"] != system:
         problems.append("%s is the archive of database system %s, not of this server (%s)"
                         % (archive, marker["system_identifier"], system))
+    # Not a failure of archiving, so a note: without them a damaged page of
+    # the cluster is copied into every base backup unnoticed.
+    if server.get("data_checksums") != "on":
+        notes.append("data checksums are off (pg_checksums --enable, with the server "
+                     "stopped, turns them on)")
+    facts.update(checked_at=server["now"], archive_mode=server["archive_mode"],
+                 archive_timeout_s=timeout, data_checksums=server.get("data_checksums"),
+                 max_wal_wait_min=args.max_wal_wait, max_base_age_hours=args.max_base_age)
 
     # The archiver.
     if stats["failed_since_archived"]:
@@ -944,7 +1024,7 @@ def check(pg, args):
                         "counted; the server log says why)"
                         % (stats["last_failed_wal"], stats["last_failed_time"],
                            stats["failed_count"]))
-    current = facts["current_wal"]
+    current = server["current_wal"]
     caught_up = bool(current) and os.path.isfile(os.path.join(archive, current))
     minutes = stats["minutes_since_archived"]
     if caught_up:
@@ -962,6 +1042,9 @@ def check(pg, args):
     if marker and last and not os.path.isfile(os.path.join(archive, last)):
         problems.append("the server's last archived file %s is not in %s: does "
                         "archive_command write to another folder?" % (last, archive))
+    facts.update(current_wal=current, caught_up=caught_up, last_archived_wal=last,
+                 last_archived_at=stats["last_archived_time"],
+                 failed_since_archived=bool(stats["failed_since_archived"]))
 
     # The base backups, and the archive after them.
     backups, other, foreign = backups_of(base_dir, system)
@@ -969,24 +1052,37 @@ def check(pg, args):
         notes.append("%s is not used: %s" % (name, why))
     if foreign:
         notes.append("not of this server, left alone: %s" % ", ".join(foreign))
+    facts["backups"] = [backup_facts(b) for b in reversed(backups)]
     if not backups:
         problems.append("%s holds no complete base backup of this server" % base_dir)
     else:
         newest = backups[-1]
-        age = (parse_utc(facts["now"]) - newest.finished).total_seconds() / 3600
+        age = (parse_utc(server["now"]) - newest.finished).total_seconds() / 3600
         if age > args.max_base_age:
             problems.append("the newest base backup %s is %.1f h old (--max-base-age %d)"
                             % (newest.name, age, args.max_base_age))
-        problem = verify_problem(pg, newest.data)
-        if problem:
-            problems.append("the newest base backup %s does not verify: %s"
-                            % (newest.name, problem))
+        passed = verified_at(newest, args.verify_base_every)
+        if passed:
+            facts["newest_base_verified_at"] = iso(passed)
+            notes.append("newest base backup %s, %.1f h old, verified again at %s"
+                         % (newest.name, age, iso(passed)))
         else:
-            notes.append("newest base backup %s, %.1f h old, verified again"
-                         % (newest.name, age))
+            problem = verify_problem(pg, newest.data)
+            note_verified(newest, problem)
+            if problem:
+                facts["newest_base_verified_at"] = None
+                problems.append("the newest base backup %s does not verify: %s"
+                                % (newest.name, problem))
+            else:
+                facts["newest_base_verified_at"] = iso(datetime.datetime.now(UTC))
+                notes.append("newest base backup %s, %.1f h old, verified again"
+                             % (newest.name, age))
         if marker:
             oldest = backups[0]
             later, missing = missing_segments(archive, oldest.info["start_wal_file"], seg_size)
+            facts.update(continuous_from=oldest.info["start_wal_file"],
+                         recoverable_from=oldest.info.get("finished_at"),
+                         segments=len(later), segments_missing=len(missing))
             if missing:
                 problems.append("the archive lacks %d WAL segment(s) after base backup %s's "
                                 "first (%s): recovery cannot pass them"
@@ -996,6 +1092,24 @@ def check(pg, args):
             else:
                 notes.append("archive continuous from %s (%d segments), %d base backup(s)"
                              % (oldest.info["start_wal_file"], len(later), len(backups)))
+            # Each segment there is, by its header, the one its name says.
+            present, wrong = archived_segments(archive, seg_size), []
+            for number in sorted(later):
+                name = present[number]
+                try:
+                    problem = segment_problem(os.path.join(archive, name), name, int(system))
+                except OSError as exc:
+                    problem = "it cannot be read (%s)" % (exc.strerror or type(exc).__name__)
+                if problem:
+                    wrong.append("%s: %s" % (name, problem))
+            facts.update(segment_headers_checked=len(later), segment_headers_wrong=len(wrong))
+            if wrong:
+                problems.append("%d archived WAL segment(s) are not what their names say, so "
+                                "recovery cannot pass them (%s%s)"
+                                % (len(wrong), "; ".join(wrong[:3]),
+                                   " and %d more" % (len(wrong) - 3) if len(wrong) > 3 else ""))
+            elif later:
+                notes.append("the header of each of them is its own")
     if problems:
         raise Fail("; ".join(problems))
     message = "WAL archive and base backups are healthy: " + "; ".join(notes)
@@ -1043,7 +1157,7 @@ def sets_data_directory(conf_path):
         return any(re.match(r"\s*data_directory\s*=?", line) for line in src)
 
 
-def prepare_restore(pg, args):
+def prepare_restore(pg, args, run=None):
     target, archive, base_dir = args.target_dir, args.archive_dir, args.base_dir
     to_end = args.end_of_archive
     moment = args.target_time
@@ -1242,6 +1356,9 @@ def build_parser():
                      help="longest WAL may wait for the archive (default 60)")
     sub.add_argument("--max-base-age", type=int, default=192, metavar="HOURS",
                      help="oldest the newest base backup may be (default 192)")
+    sub.add_argument("--verify-base-every", type=int, default=0, metavar="HOURS",
+                     help="run pg_verifybackup on the newest base backup only when the last "
+                          "run that passed is older than this (default 0: at every check)")
     connection(sub)
     sub.add_argument("--log-file", metavar="FILE",
                      help="append one line per run (OK or ERROR) to FILE")
@@ -1291,13 +1408,15 @@ def _main(run, argv):
     for option in ("max_wal_wait", "max_base_age", "archive_wait"):
         if getattr(args, option, 1) < 1:
             parser.error("--%s must be at least 1" % option.replace("_", "-"))
+    if getattr(args, "verify_base_every", 0) < 0:
+        parser.error("--verify-base-every must be 0 or more")
     if args.command == "prepare-restore" and not 0 < args.new_port < 65536:
         parser.error("--new-port must be a TCP port")
     handler = {"init-archive": init_archive, "base-backup": base_backup, "check": check,
                "prepare-restore": prepare_restore}[args.command]
     log_file = getattr(args, "log_file", None)
     try:
-        message, run.summary = handler(Pg(args), args)
+        message, run.summary = handler(Pg(args), args, run)
     except (Fail, OSError) as failure:
         print("%s: ERROR: %s" % (PROG, failure), file=sys.stderr)
         run.summary = "ERROR: %s" % failure

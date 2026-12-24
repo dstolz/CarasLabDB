@@ -20,7 +20,7 @@ Type part of the id or name in **Go to a subject or project…** (`g`) and press
 
 | Tab | Shows |
 |---|---|
-| **Overview** | What needs attention, the projects, links to the lab's other pages, what was recorded lately, System status, Integrity, Tags, and folded at the end **Summary figures** (`s`) |
+| **Overview** | What needs attention, one line on [the backups](Backups-and-Restores#the-backups-page) (`b`), the projects, links to the lab's other pages, what was recorded lately, System status, Integrity, Tags, and folded at the end **Summary figures** (`s`) |
 | **Projects** | A table, or a tree down to the files (**Table** / **Tree**) |
 | **Subjects** | Every animal with its latest weight, sessions and status |
 | **Sessions** | Recording sessions, with their folders |

@@ -159,12 +159,18 @@ privileges above are then applied by a second file, `design_docs/grants.sql`.
   separate from the server, retained for at least 30 days. The database is
   small, so full nightly dumps are practical indefinitely. We supply
   `tools/backup_lab.py`, which takes the dump together with the logins and a
-  manifest, verifies it, copies it to a second location (`--copy-to`) and
-  prunes old sets only after a new one succeeded, plus a `--check` mode for
-  monitoring; `tools/restore_lab.py` restores a set into a new database and
-  checks it against the manifest. Both are Python 3, standard library only,
-  and run as the PostgreSQL superuser on the server. If IT's own backup
-  system takes the dumps instead, that is equally fine.
+  manifest (row counts, content digests and SHA-256), verifies it, copies it
+  to a second location (`--copy-to`) and prunes old sets only after a new one
+  succeeded, keeping one set a month for a year, plus a `--check` mode for
+  monitoring the directory and the copy; `tools/restore_lab.py` restores a
+  set into a new database and checks it against the manifest, by hand or as
+  a weekly drill. Both are Python 3, standard library only, and run as the
+  PostgreSQL superuser on the server. If IT's own backup system takes the
+  dumps instead, that is equally fine.
+- **One copy the server's own accounts cannot change**: snapshots or
+  versioning of the share the copies are on, or a folder on another machine
+  into which another account pulls them (`backup_lab.py --pull-from`). A
+  server that is taken over can otherwise spoil every copy it writes.
 - File-level snapshots of a running PostgreSQL data directory are **not** a
   reliable backup on their own; the dump is what we need.
 - A test restore into a scratch database once after setup, and periodically

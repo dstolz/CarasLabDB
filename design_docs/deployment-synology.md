@@ -346,11 +346,16 @@ copied beside the dump and checked with it, keys as they are, and a path that
 is not there fails the backup
 ([deployment-windows.md](deployment-windows.md) §4.1).
 
-It writes the dump, the roles and a manifest (counted in the dump's own
-snapshot), reads the dump back to its end before keeping it, and prunes sets
-older than 30 days only after a new one is in place. A second daily task
-monitors it; it fails when there is no dump newer than 26 hours that reads
-to its end, and Task Scheduler can e-mail on failure:
+It writes the dump, the roles and a manifest (every table's row count and
+content digest, taken in the dump's own snapshot, and the SHA-256 of the two
+files), reads the dump back to its end before keeping it, and prunes sets
+older than 30 days, keeping the first of each of the last 12 months, only
+after a new one is in place; a set in which an append-only table has fewer
+rows than in the set before fails the run and prunes nothing
+([deployment-windows.md](deployment-windows.md) §4.1). A second daily task
+monitors it; it fails when there is no dump newer than 26 hours that has the
+SHA-256 its manifest lists and reads to its end, and Task Scheduler can
+e-mail on failure:
 
 ```bash
 python3 /volume1/docker/caraslabdb/app/tools/backup_lab.py \
@@ -361,7 +366,23 @@ python3 /volume1/docker/caraslabdb/app/tools/backup_lab.py \
 **Off-machine copy.** Either add `--copy-to /volume1/<mounted remote share>`
 to the backup task (the copy is verified), or point **Hyper Backup** at the
 `docker/caraslabdb/backups` folder. The `.globals.sql` files hold every
-login's password hash: keep the folder and its copies restricted.
+login's password hash: keep the folder and its copies restricted. With
+`--copy-to`, a third daily task checks the copy, as the one above with
+`--check 26 --second-copy` and the share's folder (`--digest-only` where the
+programs are not at hand). `root` on the NAS can spoil both: a copy it cannot
+change is a versioned Hyper Backup target elsewhere, or `backup_lab.py
+--pull-from` on another machine
+([deployment-windows.md](deployment-windows.md) §4.1).
+
+**Restore drill**, weekly, the same way: the newest set restored into a
+database of its own, compared with its manifest and dropped again
+(*not verified on a Synology*):
+
+```bash
+python3 /volume1/docker/caraslabdb/app/tools/restore_lab.py \
+    --pg-exec "docker exec -i -e PGUSER=postgres caraslabdb-postgres-1" \
+    --drill /volume1/docker/caraslabdb/backups -d lab --no-roles
+```
 
 **Restore** with `tools/restore_lab.py` into a new database, the same way:
 
@@ -371,7 +392,8 @@ python3 /volume1/docker/caraslabdb/app/tools/restore_lab.py \
     /volume1/docker/caraslabdb/backups/lab_20261113_023000.dump lab_restored
 ```
 
-It reports row counts against the manifest and `fn_check_integrity()`. To
+It reports every table's row count and content digest against the manifest,
+and `fn_check_integrity()`. To
 bring a restored copy into service, and for schema upgrades, follow
 [deployment-windows.md](deployment-windows.md) §5 and §6 with
 `docker exec ... psql` in place of `psql`.
@@ -392,7 +414,8 @@ mounted for the archive and the base backups (`/wal-archive`,
 `docker exec -u postgres caraslabdb-postgres-1 python3
 /app/tools/pitr_lab.py init-archive /wal-archive`, the lines it prints at the
 end of `pgdata/postgresql.conf`, and a restart of the container. The base
-backup (weekly) and the check (daily) are Task Scheduler scripts of the same
+backup (weekly) and the check (every hour, with `--verify-base-every 20
+--status-stale-hours 3`) are Task Scheduler scripts of the same
 form: `docker exec -u postgres caraslabdb-postgres-1 python3
 /app/tools/pitr_lab.py base-backup --archive-dir /wal-archive /base-backups`,
 and `check` with the same arguments. `prepare-restore` likewise writes a new
@@ -401,7 +424,8 @@ image can then run on another port. Whether the helper's hard links work on
 the mounted folders, and the whole procedure, must be tried with a drill on
 the NAS.
 
-**Status files.** The backup, its check, the base backup and the WAL check
+**Status files.** The backup, its check, the check of the second copy, the
+restore drill, the base backup and the WAL check
 (and the integrity report, the file verification and the NAS search below)
 take `--status-dir DIR` and write `DIR/<task>.json` when they end, for the
 dashboard ([deployment-windows.md](deployment-windows.md) §4.6); for the

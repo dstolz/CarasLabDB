@@ -32,6 +32,18 @@ match its manifest (both are of one snapshot) and hold neither row. Those
 rows stay: two lab.project rows named backup-check-*-<random>, committed, so
 use a throw-away database. The restored databases are dropped again.
 
+The manifest lists the SHA-256 of the .dump and the .globals.sql, when the
+snapshot was taken and the code version; --check fails on a dump with one
+byte changed (same size) and on a changed .globals.sql, --digest-only runs no
+PostgreSQL program, and a set without the lines is still checked by reading
+it. A restore compares every table's content digest: a manifest that says
+another digest gives exit 3. Retention keeps the first set of each month. An
+append-only table with fewer rows than in the set before fails the backup,
+keeps the set and prunes nothing, until --accept-fewer-rows. --pull-from
+copies new sets by their SHA-256, never replaces or removes one, and reports
+a source set that changed. --drill restores the newest set into a database of
+its own, compares it and drops it.
+
 The status files (--status-dir, tools/task_status.py): the backup's and the
 check's content; a failing check, a usage error and an unexpected exception
 still write one, with the exit code the tool exits with; --status-stale-hours
@@ -113,6 +125,366 @@ def status(directory, task, code, stale, *texts):
     if [name for name in os.listdir(directory) if name.endswith(".tmp")]:
         fail("a temporary status file was left in %s" % directory)
     return doc
+
+
+def detail(directory, task):
+    """The facts of DIRECTORY/<task>.detail.json, its envelope checked."""
+    with open(os.path.join(directory, task + ".detail.json"), encoding="utf-8") as src:
+        doc = json.load(src)
+    if list(doc) != ["format", "task", "host", "started_at", "written_at", "facts"] \
+            or doc["format"] != "caraslabdb-task-detail/1" or doc["task"] != task \
+            or not isinstance(doc["facts"], dict):
+        fail("%s.detail.json is %s" % (task, doc))
+    return doc["facts"]
+
+
+def manifest_lines(path):
+    with open(path, encoding="utf-8") as src:
+        return src.read().splitlines()
+
+
+def rewrite(path, change):
+    """Rewrite the manifest at PATH with CHANGE(lines)."""
+    lines = change(manifest_lines(path))
+    with open(path, "w", encoding="utf-8", newline="\n") as out_file:
+        out_file.write("\n".join(lines) + "\n")
+
+
+def copy_set(files, directory):
+    """Copy the set FILES ({extension: path}) into the new folder DIRECTORY."""
+    shutil.rmtree(directory, ignore_errors=True)
+    os.mkdir(directory)
+    copied = {}
+    for ext, path in files.items():
+        copied[ext] = os.path.join(directory, os.path.basename(path))
+        shutil.copyfile(path, copied[ext])
+    return copied
+
+
+def check_digests(work, files, states):
+    """The manifest's lines about the set itself, and what --check makes of them."""
+    lines = manifest_lines(files["manifest"])
+    for ext in ("dump", "globals.sql"):
+        with open(files[ext], "rb") as src:
+            want = "sha256|%s|%s" % (hashlib.sha256(src.read()).hexdigest(),
+                                     os.path.basename(files[ext]))
+        if want not in lines:
+            fail("the manifest does not list %s: %s" % (want, lines))
+    rows = [line for line in lines if line.startswith("rows.")]
+    digests = [line for line in lines if re.fullmatch(r"digest\.[a-z_]+\|\d+\.\d+", line)]
+    if not rows or len(rows) != len(digests) or "append_only|event" not in lines \
+            or "append_only|project" in lines \
+            or not any(re.fullmatch(r"snapshot_at\|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", line)
+                       for line in lines) \
+            or not any(re.fullmatch(r"code_version\|\d\d[A-Z]", line) for line in lines):
+        fail("the manifest is %s" % lines)
+    facts = detail(states, "backup")
+    if facts["set"] + ".dump" != os.path.basename(files["dump"]) \
+            or facts["dump_bytes"] != os.path.getsize(files["dump"]) \
+            or "sha256|%s|%s.dump" % (facts["dump_sha256"], facts["set"]) not in lines \
+            or facts["tables"] != len(rows) or facts["content_digests"] != len(rows) \
+            or facts["n_sets"] != 1 or [x["set"] for x in facts["sets"]] != [facts["set"]] \
+            or facts["fewer_rows"] or facts["read_back"] is not True:
+        fail("backup.detail.json says %s" % facts)
+
+    # One byte of the dump changed, its size the same; then the roles file.
+    spoiled = os.path.join(work, "spoiled")
+    copied = copy_set(files, spoiled)
+    with open(copied["dump"], "r+b") as fh:
+        fh.seek(os.path.getsize(copied["dump"]) // 2)
+        byte = fh.read(1)
+        fh.seek(-1, os.SEEK_CUR)
+        fh.write(bytes([byte[0] ^ 0x01]))
+    code, out = tool("backup_lab", *pg_exec, "--check", "1", "-d", db, spoiled)
+    if code != 1 or "does not have the SHA-256 its manifest lists" not in out:
+        fail("--check of a dump with one byte changed gave exit %d: %s" % (code, out))
+    copied = copy_set(files, spoiled)
+    with open(copied["globals.sql"], "ab") as fh:
+        fh.write(b"-- more\n")
+    code, out = tool("backup_lab", *pg_exec, "--check", "1", "-d", db, spoiled)
+    if code != 1 or "globals.sql does not have the SHA-256" not in out:
+        fail("--check of a changed .globals.sql gave exit %d: %s" % (code, out))
+
+    # --second-copy: the same check, under its own task. --digest-only runs
+    # no PostgreSQL program (there is none in the folder it is given).
+    copied = copy_set(files, spoiled)
+    code, out = tool("backup_lab", "--check", "1", "--second-copy", "--digest-only", "--pg-bin",
+                     os.path.join(work, "no-programs"), "-d", db, spoiled, "--status-dir", states)
+    if code != 0:
+        fail("--check --second-copy --digest-only gave exit %d: %s" % (code, out))
+    status(states, "backup_copy_check", 0, 26, "have the SHA-256 of its manifest")
+    facts = detail(states, "backup_copy_check")
+    if facts["sha256_compared"] is not True or facts["read_to_end"] is not False:
+        fail("backup_copy_check.detail.json says %s" % facts)
+    # A set of an earlier backup_lab.py, without the lines: read, not compared.
+    rewrite(copied["manifest"], lambda ls: [x for x in ls if not x.startswith("sha256|")])
+    code, out = tool("backup_lab", *pg_exec, "--check", "1", "-d", db, spoiled,
+                     "--status-dir", states)
+    if code != 0:
+        fail("--check of a set without SHA-256 lines gave exit %d: %s" % (code, out))
+    status(states, "backup_check", 0, 26, "read to its end", "its manifest lists no SHA-256")
+    code, out = tool("backup_lab", "--check", "1", "--digest-only", "-d", db, spoiled)
+    if code != 1 or "lists no SHA-256" not in out:
+        fail("--digest-only of a set without SHA-256 lines gave exit %d: %s" % (code, out))
+    code, out = tool("backup_lab", "--second-copy", "-d", db, spoiled)
+    if code != 2:
+        fail("--second-copy without --check gave exit %d: %s" % (code, out))
+    shutil.rmtree(spoiled)
+
+
+def check_content_digests(work, files):
+    """A restore is compared by every table's content, not only its row count."""
+    other = os.path.join(work, "other-digest")
+    copied = copy_set(files, other)
+
+    def changed(lines):
+        at = [i for i, x in enumerate(lines) if x.startswith("digest.project|")][0]
+        lines[at] = lines[at][:-1] + ("1" if lines[at][-1] != "1" else "2")
+        return lines
+
+    rewrite(copied["manifest"], changed)
+    target = restored + "_digest"
+    code, out = tool("restore_lab", *pg_exec, "--no-roles", copied["dump"], target)
+    if code != 3 or "digest.project: " not in out or "rows.project" in out.split("DIFFERENCES")[1]:
+        fail("a restore whose manifest gives another content digest gave exit %d: %s"
+             % (code, out))
+    with psycopg.connect(dbname="postgres", autocommit=True) as conn:
+        conn.execute("DROP DATABASE IF EXISTS %s" % target)
+    rewrite(copied["manifest"], lambda ls: [x for x in ls if not x.startswith("digest.")])
+    code, out = tool("restore_lab", *pg_exec, "--no-roles", copied["dump"], target)
+    if code != 0 or "lists no content digests" not in out:
+        fail("a restore of a set without content digests gave exit %d: %s" % (code, out))
+    with psycopg.connect(dbname="postgres", autocommit=True) as conn:
+        conn.execute("DROP DATABASE IF EXISTS %s" % target)
+    shutil.rmtree(other)
+
+
+def check_retention(work):
+    """The first set of each of the last --keep-monthly months outlives --keep-days."""
+    folder = os.path.join(work, "retention")
+    os.mkdir(folder)
+    today = datetime.date.today()
+    this_month = today.year * 12 + today.month - 1
+
+    def stamp(months_ago, day):
+        month = this_month - months_ago
+        return "%04d%02d%02d_023000" % (month // 12, month % 12 + 1, day)
+
+    old = time.time() - 400 * 86400
+    stamps = [stamp(m, d) for m in (14, 12, 11, 3, 1) for d in (2, 3, 20)]
+    for each in stamps:
+        for ext in backup_lab.SET_EXTENSIONS:
+            path = os.path.join(folder, "retdb_%s.%s" % (each, ext))
+            with open(path, "w") as fh:
+                fh.write("x")
+            os.utime(path, (old, old))
+        os.mkdir(os.path.join(folder, "config_retdb_%s" % each))
+    fresh = os.path.join(folder, "retdb_%s.dump" % stamp(0, 1))
+    with open(fresh, "w") as fh:
+        fh.write("x")
+    kept = backup_lab.monthly_stamps(stamps, 12)
+    if kept != {stamp(m, 2) for m in (11, 3, 1)}:
+        fail("of %s the monthly rule keeps %s" % (stamps, sorted(kept)))
+    backup_lab.prune(folder, "retdb", 30, 12)
+    left = sorted(os.listdir(folder))
+    want = sorted(["retdb_%s.%s" % (stamp(m, 2), ext) for m in (11, 3, 1)
+                   for ext in backup_lab.SET_EXTENSIONS]
+                  + ["config_retdb_%s" % stamp(m, 2) for m in (11, 3, 1)]
+                  + [os.path.basename(fresh)])
+    if left != want:
+        fail("pruning with --keep-monthly 12 left %s, not %s" % (left, want))
+    backup_lab.prune(folder, "retdb", 30, 0)
+    if os.listdir(folder) != [os.path.basename(fresh)]:
+        fail("pruning with --keep-monthly 0 left %s" % sorted(os.listdir(folder)))
+    shutil.rmtree(folder)
+
+
+def check_fewer_rows(work, states):
+    """An append-only table with fewer rows than in the set before."""
+    folder = os.path.join(work, "fewer")
+    os.mkdir(folder)
+    code, out = tool("backup_lab", *pg_exec, "-d", db, folder)
+    if code != 0:
+        fail("the first backup of the fewer-rows check gave exit %d: %s" % (code, out))
+    first = {ext: path for path, ext in backup_lab.set_files(folder, db)}
+    old = time.time() - 40 * 86400
+
+    def more_events(lines):
+        at = [i for i, x in enumerate(lines) if x.startswith("rows.event|")][0]
+        lines[at] = "rows.event|%d" % (int(lines[at].split("|")[1]) + 5)
+        # a table that may lose rows: never a finding
+        at = [i for i, x in enumerate(lines) if x.startswith("rows.project|")][0]
+        lines[at] = "rows.project|%d" % (int(lines[at].split("|")[1]) + 5)
+        return lines
+
+    rewrite(first["manifest"], more_events)
+    for path in first.values():
+        os.utime(path, (old, old))
+    base = os.path.basename(first["dump"])[:-len(".dump")]
+    for attempt in (1, 2):            # the second compares with the first set again
+        time.sleep(1.1)
+        code, out = tool("backup_lab", *pg_exec, "-d", db, folder, "--keep-monthly", "0",
+                         "--status-dir", states)
+        if code != 1 or "fewer rows than in %s (lab.event " % base not in out \
+                or "nothing was pruned" not in out:
+            fail("backup %d with fewer rows gave exit %d: %s" % (attempt, code, out))
+        if "lab.project " in out:
+            fail("a table that is not append-only was reported: %s" % out)
+        dumps = sorted(glob.glob(os.path.join(folder, "*.dump")))
+        if len(dumps) != attempt + 1 or not os.path.exists(first["dump"]):
+            fail("after backup %d with fewer rows the folder holds %s" % (attempt, dumps))
+        marked = [x for x in manifest_lines(dumps[-1][:-len("dump")] + "manifest")
+                  if x.startswith("fewer_rows")]
+        if len(marked) != 1 or not re.fullmatch(r"fewer_rows\|event\|\d+\|\d+\|" + base, marked[0]):
+            fail("the manifest of the set with fewer rows says %s" % marked)
+        status(states, "backup", 1, 26, "ERROR", "fewer rows than in")
+        facts = detail(states, "backup")
+        if [x["table"] for x in facts["fewer_rows"]] != ["event"] or facts["fewer_rows_accepted"] \
+                or facts["compared_with"] != base or facts["pruned"] != 0 \
+                or facts["n_sets"] != attempt + 1:
+            fail("backup.detail.json of a set with fewer rows says %s" % facts)
+    time.sleep(1.1)
+    code, out = tool("backup_lab", *pg_exec, "-d", db, folder, "--accept-fewer-rows",
+                     "--status-dir", states)
+    if code != 0 or "accepted (lab.event " not in out:
+        fail("--accept-fewer-rows gave exit %d: %s" % (code, out))
+    newest = sorted(glob.glob(os.path.join(folder, "*.manifest")))[-1]
+    if not [x for x in manifest_lines(newest) if x.startswith("fewer_rows_accepted|event|")]:
+        fail("the accepted set's manifest does not say so: %s" % manifest_lines(newest))
+    time.sleep(1.1)
+    code, out = tool("backup_lab", *pg_exec, "-d", db, folder)
+    if code != 0:
+        fail("the backup after an accepted one gave exit %d: %s" % (code, out))
+    shutil.rmtree(folder)
+
+
+def check_pull(work, source, states):
+    """--pull-from: new sets by their SHA-256; never replaced, never removed."""
+    here = os.path.join(work, "pulled")
+    os.mkdir(here)
+    no_programs = ["--pg-bin", os.path.join(work, "no-programs")]
+    [dump] = glob.glob(os.path.join(source, "*.dump"))
+    base = os.path.basename(dump)[:-len(".dump")]
+    code, out = tool("backup_lab", "--pull-from", source, "-d", db, here, *no_programs,
+                     "--status-dir", states)
+    if code != 0 or "1 new set(s) pulled" not in out:
+        fail("--pull-from gave exit %d: %s" % (code, out))
+    status(states, "backup_pull", 0, 26, "1 new set(s) pulled", "SHA-256")
+    facts = detail(states, "backup_pull")
+    if facts["pulled"] != [base] or facts["set"] != base or facts["n_sets"] != 1 \
+            or facts["problems"]:
+        fail("backup_pull.detail.json says %s" % facts)
+
+    def tree(folder):
+        found = {}
+        for at, _dirs, names in os.walk(folder):
+            for name in names:
+                path = os.path.join(at, name)
+                with open(path, "rb") as src:
+                    found[os.path.relpath(path, folder)] = hashlib.sha256(src.read()).hexdigest()
+        return found
+
+    pulled = tree(here)
+    if pulled != tree(source) or len(pulled) != 7:
+        fail("the pulled folder holds %s, the source %s" % (sorted(pulled), sorted(tree(source))))
+    if abs(os.path.getmtime(os.path.join(here, base + ".dump")) - os.path.getmtime(dump)) > 2:
+        fail("the pulled dump does not have its source's modification time")
+    code, out = tool("backup_lab", *pg_exec, "--check", "1", "--second-copy", "-d", db, here)
+    if code != 0:
+        fail("--check of the pulled set gave exit %d: %s" % (code, out))
+    code, out = tool("backup_lab", "--pull-from", source, "-d", db, here, *no_programs)
+    if code != 0 or "0 new set(s) pulled" not in out or tree(here) != pulled:
+        fail("a second --pull-from gave exit %d: %s" % (code, out))
+
+    # The source's set changed after it was pulled: said, and the copy kept.
+    rewrite(os.path.join(source, base + ".manifest"), lambda ls: ls + ["changed|later"])
+    code, out = tool("backup_lab", "--pull-from", source, "-d", db, here, *no_programs,
+                     "--status-dir", states)
+    if code != 1 or "no longer the one pulled" not in out or tree(here) != pulled:
+        fail("--pull-from of a source set that changed gave exit %d: %s" % (code, out))
+    status(states, "backup_pull", 1, 26, "ERROR", "no longer the one pulled")
+    # The source lost the set: the copy stays, and that is no failure.
+    lost = os.path.join(work, "pull-source-lost")
+    os.mkdir(lost)
+    code, out = tool("backup_lab", "--pull-from", lost, "-d", db, here, *no_programs)
+    if code != 0 or tree(here) != pulled:
+        fail("--pull-from of a source without the set gave exit %d: %s" % (code, out))
+    # A source set that is not what its manifest lists is not pulled.
+    damaged, empty = os.path.join(work, "pull-source-damaged"), os.path.join(work, "pulled2")
+    shutil.copytree(here, damaged)
+    os.mkdir(empty)
+    with open(os.path.join(damaged, base + ".dump"), "ab") as fh:
+        fh.write(b"x")
+    code, out = tool("backup_lab", "--pull-from", damaged, "-d", db, empty, *no_programs)
+    if code != 1 or "was not pulled" not in out or os.listdir(empty):
+        fail("--pull-from of a damaged source set gave exit %d (%s): %s"
+             % (code, os.listdir(empty), out))
+    code, out = tool("backup_lab", "--pull-from", here, "-d", db, here)
+    if code != 1 or "is the backup directory itself" not in out:
+        fail("--pull-from of the folder itself gave exit %d: %s" % (code, out))
+    for folder in (here, lost, damaged, empty):
+        shutil.rmtree(folder)
+
+
+def drill_databases():
+    with psycopg.connect(dbname="postgres", autocommit=True) as conn:
+        return [row[0] for row in conn.execute(
+            "SELECT datname FROM pg_database WHERE starts_with(datname, %s)", (db + "_drill_",))]
+
+
+def check_drill(work, files, states):
+    """--drill: the newest set restored, compared and dropped again."""
+    folder = os.path.join(work, "drill")
+    copied = copy_set(files, folder)
+    code, out = tool("restore_lab", *pg_exec, "--drill", folder, "-d", db, "--no-roles",
+                     "--status-dir", states)
+    if code != 0 or "restore_lab: OK" not in out or drill_databases():
+        fail("the drill gave exit %d and left %s: %s" % (code, drill_databases(), out))
+    status(states, "restore_drill", 0, 192, copied["dump"], "and dropped again",
+           "every row count and content digest as in its manifest")
+    facts = detail(states, "restore_drill")
+    # What lab.fn_check_integrity() said of the restored copy, as the report
+    # printed it (the database under test may hold findings of its own).
+    found = {"error": 0, "warning": 0}
+    for line in out.splitlines():
+        parts = line.split("|")
+        if len(parts) == 3 and parts[0] in found and parts[2].isdigit():
+            found[parts[0]] += int(parts[2])
+    if facts["matches"] is not True or facts["dropped"] is not True \
+            or facts["sha256_compared"] is not True or facts["digests_compared"] is not True \
+            or facts["differences"] or facts["integrity_errors"] != found["error"] \
+            or facts["integrity_warnings"] != found["warning"] \
+            or facts["set"] + ".dump" != os.path.basename(copied["dump"]):
+        fail("restore_drill.detail.json says %s (the report: %s)" % (facts, found))
+
+    def changed(lines):
+        at = [i for i, x in enumerate(lines) if x.startswith("rows.project|")][0]
+        lines[at] = "rows.project|%d" % (int(lines[at].split("|")[1]) + 1)
+        return lines
+
+    rewrite(copied["manifest"], changed)
+    code, out = tool("restore_lab", *pg_exec, "--drill", folder, "-d", db, "--no-roles",
+                     "--status-dir", states)
+    if code != 3 or drill_databases():
+        fail("a drill that differs gave exit %d and left %s: %s" % (code, drill_databases(), out))
+    status(states, "restore_drill", 3, 192, "ERROR", "rows.project: ")
+    if detail(states, "restore_drill")["matches"] is not False:
+        fail("restore_drill.detail.json of a drill that differs: %s"
+             % detail(states, "restore_drill"))
+    with open(copied["dump"], "ab") as fh:
+        fh.write(b"x")
+    code, out = tool("restore_lab", *pg_exec, "--drill", folder, "-d", db, "--no-roles",
+                     "--status-dir", states)
+    if code != 1 or "nothing was restored" not in out or drill_databases():
+        fail("a drill of a changed dump gave exit %d: %s" % (code, out))
+    status(states, "restore_drill", 1, 192, "ERROR", "does not have the SHA-256")
+    code, out = tool("restore_lab", "--drill", folder, copied["dump"], "x")
+    if code != 2:
+        fail("--drill with DUMP_FILE gave exit %d: %s" % (code, out))
+    code, out = tool("restore_lab", copied["dump"])
+    if code != 2:
+        fail("a restore without TARGET_DB gave exit %d: %s" % (code, out))
+    shutil.rmtree(folder)
 
 
 def backup_folders():
@@ -198,8 +570,8 @@ def check_prune(work):
         os.utime(os.path.join(backups_dir, name), (old, old))
     old_names = set(os.listdir(backups_dir))
     time.sleep(1.1)
-    code, out = tool("backup_lab", *pg_exec, "-d", db, backups_dir, "--also-copy",
-                     os.path.join(work, "sources", "server.key"))
+    code, out = tool("backup_lab", *pg_exec, "-d", db, backups_dir, "--keep-monthly", "0",
+                     "--also-copy", os.path.join(work, "sources", "server.key"))
     left = set(os.listdir(backups_dir))
     if code != 0 or old_names & left or len([n for n in left if n.startswith("config_")]) != 1:
         fail("pruning with config folders (exit %d): %s; left %s" % (code, out, sorted(left)))
@@ -317,7 +689,7 @@ try:
     status(states, "backup_check", 2, 26, "usage error", "--status-stale-hours")
     real_check = backup_lab.check
 
-    def broken_check(pg, check_args):
+    def broken_check(*_args):
         raise RuntimeError("a fault no one foresaw")
 
     backup_lab.check = broken_check
@@ -340,6 +712,9 @@ try:
     for keep in (size // 2, size - 1):
         for ext, path in files.items():
             shutil.copyfile(path, os.path.join(cut, os.path.basename(path)))
+        # Without the SHA-256 lines (which would tell first): the reading must.
+        rewrite(os.path.join(cut, os.path.basename(files["manifest"])),
+                lambda ls: [x for x in ls if not x.startswith("sha256|")])
         with open(files["dump"], "rb") as src, \
                 open(os.path.join(cut, os.path.basename(files["dump"])), "wb") as out_file:
             out_file.write(src.read(keep))
@@ -350,7 +725,9 @@ try:
                  % (keep, size, code, out))
         status(states, "backup_check", 1, 26, "ERROR", "not a readable CarasLabDB dump")
 
+    check_digests(work, files, states)
     check_dump = check_also_copy(work, states)
+    check_pull(work, os.path.join(work, "also_copy_to"), states)
 
     # The restore: a new database, every row count as in the manifest.
     code, out = tool("restore_lab", *pg_exec, "--no-roles", files["dump"], restored)
@@ -371,6 +748,10 @@ try:
         fail("the restore of a set with copied files gave exit %d: %s" % (code, out))
     check_password_hint()
     check_prune(work)
+    check_content_digests(work, files)
+    check_retention(work)
+    check_fewer_rows(work, states)
+    check_drill(work, files, states)
 
     # Rows written while the backup runs (as a scheduled NAS search or a member
     # may at any moment), just before pg_dump starts and just after it ends:
@@ -423,7 +804,8 @@ try:
 finally:
     shutil.rmtree(work, ignore_errors=True)
     with psycopg.connect(dbname="postgres", autocommit=True) as conn:
-        for target in (restored, restored_between, restored + "_also"):
+        for target in (restored, restored_between, restored + "_also", restored + "_digest",
+                       *drill_databases()):
             conn.execute("DROP DATABASE IF EXISTS %s" % target)
     with psycopg.connect(dbname=db, autocommit=True) as conn:
         conn.execute("ALTER ROLE %s IN DATABASE %s RESET ALL"

@@ -5,12 +5,18 @@
 -- Emits a SINGLE row / SINGLE column of JSON:
 --
 --   { "computed_at": "...Z",
+--     "cluster": { "server_version", "data_checksums": "on"|"off" },
 --     "archive": { "mode": "off"|"on"|"always", "timeout": "<archive_timeout>",
 --                  "archived_count", "last_archived_wal", "last_archived_time",
 --                  "failed_count", "last_failed_wal", "last_failed_time",
 --                  "stats_reset" },
 --     "scan_directories": [ one row of lab.scan_directory_status per
 --                           directory, the columns the panel shows ] }
+--
+-- cluster is two preset settings any login reads: the server's version and
+-- whether the cluster has data checksums (without them a damaged page is
+-- read, dumped and copied into a base backup unnoticed). The Backups page
+-- shows both as they are.
 --
 -- archive is current_setting('archive_mode') and current_setting(
 -- 'archive_timeout') with the one row of pg_stat_archiver: both are readable
@@ -38,6 +44,9 @@
 
 SELECT json_build_object(
     'computed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+    'cluster', json_build_object(
+        'server_version', current_setting('server_version'),
+        'data_checksums', current_setting('data_checksums')),
     'archive', (
         SELECT json_build_object(
             'mode',               current_setting('archive_mode'),

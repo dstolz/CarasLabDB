@@ -5,9 +5,11 @@
 | Task on the dashboard | How often | If it fails | Procedure |
 |---|---|---|---|
 | Database backup | daily | Yesterday's work exists once only | [§4.1](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#41-backups) |
-| Backup check | daily | The newest backup is too old or cannot be read | [§4.1](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#41-backups) |
+| Backup check | daily | The newest backup is too old, changed, or cannot be read | [§4.1](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#41-backups) |
+| Backup check, second copy | daily | The copy on other storage is too old, changed, or cannot be read | [§4.1](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#41-backups) |
+| Restore drill | weekly | The newest backup did not restore to what it said it held | [§5](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#5-restore-runbook) |
 | Base backup (point-in-time recovery) | weekly | Recovery to a moment starts from an older base | [§4.5](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#45-continuous-archiving-and-base-backups-point-in-time-recovery) |
-| WAL archive check | daily | The hours since the last backup may not be recoverable | [§4.5](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#45-continuous-archiving-and-base-backups-point-in-time-recovery) |
+| WAL archive check | every hour | The hours since the last backup may not be recoverable | [§4.5](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#45-continuous-archiving-and-base-backups-point-in-time-recovery) |
 | File verification | weekly | A file is missing or changed, or could not be read | [§4.2](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#42-file-verification) |
 | Integrity report | daily | Records contradict each other | [§4.3](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#43-integrity-report) |
 | NAS search run | every 15 minutes | New recordings are not registered | [§4.4](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#44-searching-the-nas-for-new-files) |
@@ -22,7 +24,8 @@ The times, and how to register them:
 ## When a task fails
 
 1. Read its line under *System status* on the dashboard. The summary is the
-   task's own.
+   task's own. For a backup task, [the Backups page](Backups-and-Restores#the-backups-page)
+   shows more.
 2. Open its log on the server for the details; the section above says where it is.
 3. Fix the cause and run the task once by hand. The dashboard reads the results
    every 5 minutes.
@@ -33,7 +36,9 @@ in Task Scheduler.
 ## The status check
 
 Task Scheduler tells nobody. `task_status.py check` does: it reads every task's
-result once a day and, given an address, sends an e-mail when one is not ok. Run it on a second
+result once a day and, given an address, sends an e-mail when one is not ok. Once
+a week it sends its report although nothing is wrong, so that a week without
+that e-mail says the check itself has stopped. Run it on a second
 computer, since a server that is off cannot report itself. A task the lab does
 not run has to be left out of its list, and of the dashboard's:
 [§4.8](https://github.com/dstolz/CarasLabDB/blob/master/design_docs/deployment-windows.md#48-somebody-is-told-when-a-job-fails).

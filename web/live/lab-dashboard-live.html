@@ -481,6 +481,31 @@ try{
      logs, searched, filtered and sorted in the page. The dashboard's filters
      do not apply there, so the whole filter bar is hidden. */
   body.on-activity .filters{display:none;}
+  /* The Backups page (#page=backups) and its line on the Overview: what the
+     backup tasks reported, lab-wide; the dashboard's filters do not apply. */
+  body.on-backups .filters{display:none;}
+  .bk-strip{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin-bottom:var(--gap);padding:10px 16px;font-size:13px;border-left:4px solid var(--border-strong);}
+  .bk-strip.good{border-left-color:var(--positive);}
+  .bk-strip.warn{border-left-color:var(--warn);}
+  .bk-strip.bad{border-left-color:var(--negative);}
+  .bk-strip .bk-mark{font-weight:700;}
+  .bk-strip.good .bk-mark{color:var(--positive);}
+  .bk-strip .bk-facts{flex:1 1 320px;min-width:0;overflow-wrap:anywhere;}
+  .bk-strip .bk-need{font-weight:600;}
+  .bk-verdict{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;margin-top:10px;font-size:14px;}
+  .bk-item{display:grid;grid-template-columns:minmax(150px,220px) minmax(0,1fr);gap:4px 16px;padding:10px 0;border-top:1px solid var(--hairline);font-size:13px;}
+  .bk-item:first-child{border-top:none;}
+  .bk-item .bk-what{font-weight:650;}
+  .bk-item .bk-said{overflow-wrap:anywhere;min-width:0;}
+  .bk-item .bk-said p{margin:0 0 4px;}
+  .bk-warn{margin:8px 0;padding:8px 12px;border-radius:8px;border:1px solid rgba(220,53,69,.5);background:rgba(220,53,69,.08);font-size:13px;overflow-wrap:anywhere;}
+  .bk-kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;font-size:13px;margin:4px 0 10px;}
+  .bk-kv dt{color:var(--text-secondary);}
+  .bk-kv dd{margin:0;overflow-wrap:anywhere;}
+  .bk-sets{max-height:340px;box-shadow:none;}
+  .bk-list{margin:0 0 8px 18px;font-size:13px;}
+  .bk-list li{margin-bottom:6px;}
+  @media (max-width:640px){ .bk-item{grid-template-columns:1fr;} }
   .act-controls{display:flex;gap:10px 14px;flex-wrap:wrap;align-items:flex-end;margin:2px 0 12px;}
   .act-field{display:flex;flex-direction:column;gap:4px;font-size:10.5px;text-transform:uppercase;letter-spacing:.6px;color:var(--text-secondary);font-weight:650;}
   .act-field input,.act-field select{padding:6px 10px;border:1px solid var(--border-strong);border-radius:7px;font-size:13px;background:var(--bg-card);
@@ -816,6 +841,7 @@ try{
       <div class="attn-head"><h3 id="attention-title">Needs attention</h3><a class="help-link" data-help="dashboard.needs-attention" target="_blank" rel="noopener noreferrer" title="Help on the lab’s wiki (opens in a new tab)" hidden>Help</a><span class="muted attn-sub" id="attention-sub"></span></div>
       <div id="attention-body"></div>
     </div>
+    <div class="card bk-strip" id="backup-strip" aria-label="Backups"></div>
     <div class="ov-grid">
       <div class="card proj-card">
         <a class="help-link card-help" data-help="dashboard.find" target="_blank" rel="noopener noreferrer" title="Help on the lab’s wiki (opens in a new tab)" hidden>Help: finding</a>
@@ -1035,6 +1061,7 @@ window.LabHelp = (function(){
     'dashboard.plot': 'Project-and-Subject-Pages#variables-over-time',
     'dashboard.export': 'Project-and-Subject-Pages#export-a-project',
     'dashboard.activity': 'Server-Activity',
+    'dashboard.backups': 'Backups-and-Restores#the-backups-page',
     'dashboard.messages': 'Messages-and-What-to-Do#on-the-dashboard',
     'dashboard.shortcuts': 'Keyboard-Shortcuts#dashboard-shortcuts',
     'transition.members': 'Master-Log-for-Members',
@@ -3269,6 +3296,7 @@ window.__initDashboard = function(){
       ['c','Copy a link to the open record (the URL also always holds the tab, filters and open record)'],
       ['1 – 8','Switch tabs (Overview → Colony); on a project or subject page, leave it for that tab'],
       ['a','Go to Needs attention on the Overview (weights at or below 80% of baseline, system status, integrity)'],
+      ['b','Open the Backups page (what the backup tasks reported)'],
       ['s','Show or hide the summary figures (KPIs and charts) at the end of the Overview'],
       ['e','Open the data-entry forms page (where the server links one)'],
       ['g','Go to the page of a subject or project: type part of its ID or name, ↑ ↓, Enter'],
@@ -3290,7 +3318,8 @@ window.__initDashboard = function(){
   /* --------------------------------------------------------------------- help */
   // The topic of the page or tab shown (the header's link; F1).
   function viewHelpTopic(){
-    if(currentPage) return currentPage.kind==='project' ? 'dashboard.project-page' : currentPage.kind==='activity' ? 'dashboard.activity' : 'dashboard.subject-page';
+    if(currentPage) return currentPage.kind==='project' ? 'dashboard.project-page' : currentPage.kind==='activity' ? 'dashboard.activity'
+      : currentPage.kind==='backups' ? 'dashboard.backups' : 'dashboard.subject-page';
     return currentView==='overview' ? 'dashboard' : currentView==='colony' ? 'dashboard.colony' : 'dashboard.tabs';
   }
   function paintHelp(){ LabHelp.point(document.getElementById('help-top'), viewHelpTopic()); }
@@ -3320,6 +3349,7 @@ window.__initDashboard = function(){
     if(e.key==='#'){ e.preventDefault(); if(currentPage) leavePage(); document.getElementById('f-tags').focus(); return; }
     if(e.key==='g'){ e.preventDefault(); document.getElementById('goto').focus(); return; }
     if(e.key==='a'){ e.preventDefault(); goOverviewCard('attention-card'); return; }
+    if(e.key==='b'){ e.preventDefault(); goPage('backups',''); return; }
     if(e.key==='s'){ e.preventDefault(); toggleSummaryFigures(); return; }
     if(e.key==='e'){ const f=formsLink(); if(f){ e.preventDefault(); location.href=f.href; } return; }
     if(e.key==='p' && currentPage){ const c=document.getElementById('pg-sec-plot'), v=document.getElementById('pg-plot-var');
@@ -3607,8 +3637,8 @@ window.__initDashboard = function(){
   }
 
   // ---- links to pages ---------------------------------------------------------
-  let currentPage = null;               // {kind:'project'|'subject', id} or {kind:'activity', id:''} while a page is shown
-  const pageHref = (kind,id) => kind==='activity' ? '#page=activity' : '#'+new URLSearchParams({page:kind+':'+id}).toString();
+  let currentPage = null;               // {kind:'project'|'subject', id}, {kind:'activity', id:''} or {kind:'backups', id:''} while a page is shown
+  const pageHref = (kind,id) => kind==='activity' || kind==='backups' ? '#page='+kind : '#'+new URLSearchParams({page:kind+':'+id}).toString();
   const pageLink = (kind,id,html,title) =>
     `<a class="link" href="${esc(pageHref(kind,id))}" data-page-kind="${esc(kind)}" data-page-id="${esc(id)}"${title?` title="${esc(title)}"`:''}>${html}</a>`;
   const subjectLink = (sid,html) => pageLink('subject', sid, html==null?`<span class="mono">${esc(sid)}</span>`:html, `Open the page of subject ${sid}`);
@@ -4778,12 +4808,14 @@ window.__initDashboard = function(){
     destroyPageCharts(); lastPlot=null;
     paintHelp();
     document.body.classList.toggle('on-activity', !!currentPage && currentPage.kind==='activity');
+    document.body.classList.toggle('on-backups', !!currentPage && currentPage.kind==='backups');
     if(!currentPage){ document.body.classList.remove('on-page'); root.innerHTML=''; document.title=ORIG_TITLE; return; }
     document.body.classList.add('on-page');
     PG.tables={};
     const y=window.scrollY;
     if(currentPage.kind==='project') renderProjectPage(root,currentPage.id);
     else if(currentPage.kind==='activity') renderActivityPage(root);
+    else if(currentPage.kind==='backups') renderBackupsPage(root);
     else renderSubjectPage(root,currentPage.id);
     Object.values(PG.tables).forEach(f=>f());
     const toc=document.getElementById('pg-toc');
@@ -4952,7 +4984,8 @@ window.__initDashboard = function(){
   const STATE = {ok:['st-ok','ok'], failed:['st-failed','failed'], overdue:['st-overdue','overdue'], notrep:['st-notrep','not reporting'],
     off:['st-off','off'], running:['st-running','running'], warning:['st-warning','warnings'], info:['st-info','no search yet'], none:['st-info','none listed']};
   const stPill = (state, text) => { const s=STATE[state]||STATE.info; return `<span class="pill ${s[0]}">${esc(text||s[1])}</span>`; };
-  const TASK_LABELS = {backup:'Database backup', backup_check:'Backup check', verify_artifacts:'File verification',
+  const TASK_LABELS = {backup:'Database backup', backup_check:'Backup check', backup_copy_check:'Backup check, second copy',
+    restore_drill:'Restore drill', backup_pull:'Backup pull', verify_artifacts:'File verification',
     base_backup:'Base backup (point-in-time recovery)', wal_check:'WAL archive check', forms_csv_rebuild:'Forms CSV rebuild', schema_drift:'Schema drift check',
     nas_search:'NAS search run', nas_search_check:'NAS search monitor', integrity_check:'Integrity report', master_log_sync:'Master log sync'};
   // a UTC ISO-8601 text ('…Z' or '…+00:00', up to microseconds) as exact
@@ -5014,7 +5047,7 @@ window.__initDashboard = function(){
         if(age!=null && age<0n) notes.push('finished after the files were read: the two computers’ clocks differ');
         if(unexpected) notes.push('not one of the tasks this dashboard expects');
         out.tasks.push({key, group:'task', task:f.task, file:f.file, label, unexpected, state:failed?'failed':overdue?'overdue':'ok',
-          time:s.finished_at, exit:s.exit_code, host:s.host, stale:s.stale_after_hours, summary:s.summary, notes, attention:failed||overdue});
+          time:s.finished_at, started:s.started_at, exit:s.exit_code, host:s.host, stale:s.stale_after_hours, summary:s.summary, notes, attention:failed||overdue});
       });
     }
     // the database
@@ -5084,6 +5117,7 @@ window.__initDashboard = function(){
     // the scheduled tasks
     h+=`<div class="status-group"><h4>Scheduled tasks</h4>`;
     if(M.tasks.some(t=>t.state==='failed')) h+=`<div class="small">${LabHelp.html('admin.tasks.failed','Help: when a task fails')}</div>`;
+    if(M.tasks.some(t=>t.task && BACKUP_TASKS.includes(t.task))) h+=`<div class="small" style="margin-bottom:6px">${backupLink('Backups: what each backup task reported, the sets kept, the last restore test →')}</div>`;
     if(M.tasksNote) h+=`<div class="lineage-empty">${esc(M.tasksNote)}</div>`;
     const rows=M.tasks.filter(t=>t.key!=='tasks-folder' || !M.tasksNote);
     if(rows.length) h+=`<div class="table-wrap status-table"><table class="data"><thead><tr><th>State</th><th>Task</th><th>Finished</th><th class="num">Exit</th><th>Summary, as written</th><th>Host</th></tr></thead><tbody>`+
@@ -5109,6 +5143,193 @@ window.__initDashboard = function(){
         `<td class="sum">${esc(s.summary)}${notesText(s)}</td><td data-l="Next due">${r.mode==='off'?'—':r.due_at?esc(fmtDateTime(r.due_at)):'—'}${r.is_due?' <span class="muted">(due)</span>':''}</td><td class="num" data-l="Pending · held">${fmtNum(r.n_pending)} · ${fmtNum(r.n_held)}</td></tr>`; }).join('')+`</tbody></table></div>`;
     h+=`</div>`;
     body.innerHTML=h;
+  }
+
+  // ---- Backups ------------------------------------------------------------------
+  // What the backup tasks reported: their status files, judged as the System
+  // status panel judges them (statusModel), and their detail files
+  // (status.tasks.details, <task>.detail.json), shown as written. One model
+  // for the Overview's line and the Backups page (#page=backups). Rules a
+  // change must keep: nothing is said that a status file or a detail file does
+  // not say; a good word is said of a task only while its latest run ended ok
+  // in time; facts of another run than the status file's are marked as such;
+  // lab-wide, whatever the filters; the page changes nothing.
+  const BACKUP_TASKS = ['backup','backup_check','backup_copy_check','backup_pull','restore_drill','base_backup','wal_check'];
+  const isObj = v => !!v && typeof v==='object' && !Array.isArray(v);
+  let backupMemo=null;
+  function backupModel(){
+    if(backupMemo) return backupMemo;
+    const M=statusModel();
+    const S = isObj(D.status) ? D.status : null, T = S && isObj(S.tasks) ? S.tasks : null;
+    const details=new Map();
+    (T && Array.isArray(T.details) ? T.details : []).forEach(d=>{ if(isObj(d) && typeof d.task==='string') details.set(d.task, d); });
+    const items=new Map();
+    M.tasks.forEach(t=>{ if(t.task && BACKUP_TASKS.includes(t.task)) items.set(t.task, t); });
+    // a task's facts: {f, at, sameRun}, {f:null, problem} for a file that cannot be used, or null
+    const facts = task => {
+      const d=details.get(task), it=items.get(task);
+      if(!d) return null;
+      if(!isObj(d.detail) || !isObj(d.detail.facts)) return {f:null, problem:d.problem!=null?String(d.problem):'not readable', file:d.file};
+      return {f:d.detail.facts, at:d.detail.written_at, file:d.file, sameRun:!!(it && it.started && it.started===d.detail.started_at)};
+    };
+    const listed = BACKUP_TASKS.map(t=>items.get(t)).filter(Boolean);
+    const need = listed.filter(t=>t.attention).concat(M.archive && M.archive.attention ? [M.archive] : []);
+    const out={present:M.present, configured:!!(T && T.configured), note:M.tasksNote, readAt:M.readAt, items, facts, listed, need, archive:M.archive,
+      cluster: S && isObj(S.database) && isObj(S.database.cluster) ? S.database.cluster : null,
+      ok: task => { const it=items.get(task); return it && it.state==='ok' ? it : null; }};
+    out.state = !M.present || !out.configured || !listed.length ? 'none'
+      : need.some(t=>t.state==='failed' || t.state==='notrep') ? 'bad' : need.length ? 'warn' : 'good';
+    backupMemo=out; return out;
+  }
+  // The good words: one per task whose latest run ended ok in time, saying
+  // only what an exit code of 0 of that task means.
+  function backupGood(B){
+    const out=[]; let it;
+    if((it=B.ok('backup'))){ const x=B.facts('backup');
+      out.push(`Last backup ${fmtDateTime(x && x.f && x.sameRun && typeof x.f.snapshot_at==='string' ? x.f.snapshot_at : it.time)}, read back to its end`); }
+    if((it=B.ok('backup_copy_check'))) out.push(`second copy checked ${fmtDateTime(it.time)}`);
+    if((it=B.ok('backup_pull'))) out.push(`pulled copy current ${fmtDateTime(it.time)}`);
+    if((it=B.ok('restore_drill'))) out.push(`restore tested ${fmtDateTime(it.time)}`);
+    if((it=B.ok('wal_check')) && B.archive && B.archive.state==='ok') out.push(`changes archived continuously, checked ${fmtDateTime(it.time)}`);
+    return out;
+  }
+  const backupLink = text => `<a class="link" href="#page=backups" data-page-kind="backups" data-page-id="" title="What each backup task reported, the sets kept and the last restore test (b)">${text}</a>`;
+  function renderBackupStrip(){
+    const box=document.getElementById('backup-strip'); if(!box) return;
+    const B=backupModel();
+    box.classList.remove('good','warn','bad');
+    if(B.state==='none'){
+      box.innerHTML=`<b>Backups</b> <span class="bk-facts muted">${esc(!B.present ? 'The backup status is not part of this data.' : B.note || 'No backup task reports to this dashboard.')}</span> ${backupLink('Backup status →')}`;
+      return;
+    }
+    box.classList.add(B.state);
+    const good=backupGood(B).map(esc).join(' · ');
+    box.innerHTML = B.state==='good'
+      ? `<span class="bk-mark" aria-hidden="true">✓</span> <b>Backups</b> ${stPill('ok')} <span class="bk-facts">${good}</span> ${backupLink('Backup status →')}`
+      : `<b>Backups</b> <span class="bk-need">${plural(B.need.length,'item needs','items need')} attention:</span> <span>${B.need.map(t=>`${esc(t.label)} ${stPill(t.state)}`).join(' · ')}</span> <span class="bk-facts muted">${good}</span> ${backupLink('Backup status →')}`;
+  }
+
+  // ---- the Backups page (#page=backups) ----
+  const bytesText = n => Number.isSafeInteger(n) && n>=0 ? `${fmtBytes(n)} (${fmtNum(n)} bytes)` : '—';
+  const bkCount = n => Number.isSafeInteger(n) ? fmtNum(n) : '—';
+  const bkShown = v => v==null || v==='' ? '—' : esc(String(v));
+  const monoText = v => v==null || v==='' ? '—' : `<span class="mono">${esc(String(v))}</span>`;
+  const whenText = v => typeof v==='string' && v ? esc(fmtDateTime(v)) : '—';
+  function renderBackupsPage(root){
+    const B=backupModel(); SECTIONS.length=0;
+    let h=crumbs([{html:'Backups'}]);
+    const verdict = B.state==='none' ? `<span class="muted">${esc(!B.present ? 'The backup status is not part of this data: web/live/server.py adds it.' : B.note || 'No backup task reports to this dashboard.')}</span>`
+      : B.state==='good' ? `${stPill('ok')} <span>Every backup task this dashboard expects ended ok in time, and WAL archiving is ok.</span>`
+      : `${stPill(B.need.some(t=>t.state==='failed')?'failed':B.need.some(t=>t.state==='notrep')?'notrep':'overdue', B.need.length===1?'1 item needs attention':`${fmtNum(B.need.length)} items need attention`)} <span>${B.need.map(t=>`${esc(t.label)} (${esc((STATE[t.state]||STATE.info)[1])})`).join(' · ')}</span>`;
+    h+=`<div class="card pg-head"><div class="pg-kind">System${LabHelp.html('dashboard.backups')}</div><h2>Backups</h2>
+      <div class="pg-sub">The database’s backups, as the scheduled tasks reported them${B.readAt?` · task files read ${esc(fmtDateTime(B.readAt))}`:''} · times in ${esc(VIEW_TZ)}</div>
+      <p class="pg-desc">The lab server takes a dump of the database every night and reads it back, keeps a second copy on other storage, archives every change between two dumps, and restores a set into a database of its own to see that a backup can be used. This page shows what each of those tasks said at its latest run, as it was written. It judges a task as the Overview does: failed when it did not end with success, overdue when it has not run in time, not reporting when its file is absent or unreadable. The dashboard’s filters do not apply here.</p>
+      <div class="bk-verdict">${verdict}</div></div>`;
+    h+='<nav class="pg-toc" id="pg-toc"></nav>';
+
+    // one item: the task's state, and what its files say
+    const item = (task, title, say) => {
+      const it=B.items.get(task), x=B.facts(task);
+      if(!it) return `<div class="bk-item"><div><div class="bk-what">${esc(title)}</div><span class="muted small">not reported</span></div><div class="bk-said muted">This dashboard expects no status file of this task (<span class="mono">${esc(task)}</span>), and the status folder holds none.</div></div>`;
+      let body='';
+      if(x && x.f){
+        body += say(it, x.f, x.sameRun) || '';
+        if(!x.sameRun) body += `<p class="muted small">These details are of the run that wrote them ${whenText(x.at)}; the latest run left none.</p>`;
+      } else if(x) body += `<p class="muted small">${esc(x.file)}: ${esc(x.problem)}</p>`;
+      body += `<p class="muted small">Reported${it.host?` by ${esc(it.host)}`:''}: ${esc(it.summary)}${notesText(it)}</p>`;
+      return `<div class="bk-item"><div><div class="bk-what">${esc(title)}</div>${stPill(it.state)} <span class="muted small">${it.time?esc(fmtDateTime(it.time)):''}</span>${it.unexpected?' <span class="pill">not expected</span>':''}</div><div class="bk-said">${body}</div></div>`;
+    };
+    const fewer = f => Array.isArray(f.fewer_rows) ? f.fewer_rows.filter(isObj) : [];
+    const fewerText = f => fewer(f).map(r=>`lab.${esc(String(r.table))} ${bkCount(r.before)} → ${bkCount(r.now)}`).join(', ');
+    const sayBackup = (it, f, same) => {
+      let t='';
+      if(fewer(f).length && !f.fewer_rows_accepted)
+        t+=`<div class="bk-warn"><b>Append-only tables have fewer rows than in the set before</b> (${monoText(f.compared_with)}): ${fewerText(f)}. These tables only grow, so the database has lost rows. The set was written, and nothing was pruned.</div>`;
+      if(it.state==='failed' && !same) return t;
+      t+=`<p>${it.state==='ok'?'The database was dumped':'This run dumped the database'} at ${whenText(f.snapshot_at)} into ${monoText(f.set)}, ${bytesText(f.dump_bytes)}${f.read_back===true?'; the dump was read back to its end':''}.</p>`;
+      t+=`<p>${bkCount(f.rows)} rows in ${bkCount(f.tables)} tables, schema version ${bkShown(f.schema_version)}${f.code_version?`, code version ${bkShown(f.code_version)}`:''}. The set’s manifest lists each table’s row count${Number.isSafeInteger(f.content_digests)&&f.content_digests>0?' and content digest':''}, and the SHA-256 of the dump (${monoText(typeof f.dump_sha256==='string'?f.dump_sha256.slice(0,16)+'…':null)}).</p>`;
+      t+= f.copy_to ? `<p>${f.copy_verified===true?'Copied to':'A copy was to go to'} ${monoText(f.copy_to)}${f.copy_verified===true?' and compared byte for byte':''}.</p>` : `<p class="muted">This run wrote no second copy (no <span class="mono">--copy-to</span>).</p>`;
+      if(Number.isSafeInteger(f.copied_files) && f.copied_files>0) t+=`<p>${plural(f.copied_files,'file','files')} of the server (configuration, launchers) ${f.copied_files===1?'is':'are'} in the set, each with its SHA-256.</p>`;
+      if(fewer(f).length && f.fewer_rows_accepted) t+=`<p>Fewer rows than in ${monoText(f.compared_with)}, accepted by whoever ran it: ${fewerText(f)}.</p>`;
+      return t;
+    };
+    const sayCheck = (it, f) => it.state==='failed' ? '' :
+      `<p>The newest set in ${monoText(f.directory)}, ${monoText(f.set)}, ${bytesText(f.dump_bytes)}, written ${whenText(f.modified_at)}${f.sha256_compared===true?', has the SHA-256 its manifest lists':''}${f.read_to_end===true?(f.sha256_compared===true?' and':',')+' reads to its end':''}.${f.sha256_compared===false?' Its manifest lists no SHA-256.':''} ${bkCount(f.n_sets)} set${f.n_sets===1?'':'s'} there.</p>`;
+    const sayPull = (it, f) => {
+      const probs=Array.isArray(f.problems)?f.problems.filter(v=>typeof v==='string'):[];
+      return `<p>A copy of the sets in a folder the server cannot change: ${monoText(f.directory)}, pulled from ${monoText(f.source)}. ${bkCount(f.n_sets)} set${f.n_sets===1?'':'s'} there, the newest ${monoText(f.set)}; ${Array.isArray(f.pulled)?plural(f.pulled.length,'new set','new sets'):'—'} at this run, each with the SHA-256 of its manifest.</p>`+
+        (probs.length?`<div class="bk-warn">${probs.map(esc).join('<br>')}</div>`:'');
+    };
+    const sayDrill = (it, f) => {
+      let t=`<p>${monoText(f.set)} ${f.restored===true?`was restored into a database of its own (${monoText(f.target)})`:'was to be restored'}${f.sha256_compared===true?', after its files were compared with the SHA-256 in its manifest':''}.</p>`;
+      if(f.restored===true) t+=`<p>${bkCount(f.rows)} rows in ${bkCount(f.tables)} tables, schema version ${bkShown(f.schema_version)}: ${f.matches===true ? (f.digests_compared===true?'every row count and every table’s content digest are as in the manifest':'every row count is as in the manifest (which lists no content digests)') : 'the restored database is <b>not</b> what the manifest says'}. <span class="mono">lab.fn_check_integrity()</span> on the restored copy: ${bkCount(f.integrity_errors)} error rows, ${bkCount(f.integrity_warnings)} warning rows.${f.dropped===true?' The copy was dropped again.':f.dropped===false&&f.restored===true?' The copy was kept.':''}</p>`;
+      const diff=Array.isArray(f.differences)?f.differences.filter(v=>typeof v==='string'):[];
+      if(diff.length) t+=`<div class="bk-warn"><b>Differences</b> (item: manifest → restored): ${diff.map(esc).join('; ')}</div>`;
+      return t;
+    };
+    const backupsOf = f => Array.isArray(f.backups) ? f.backups.filter(isObj) : [];
+    const sayBase = (it, f) => `<p>Base backup ${monoText(f.name)}, ${bytesText(f.bytes)}, ended ${whenText(f.finished_at)}${f.verified===true?'; every file was read back with pg_verifybackup':''}. ${f.archive_has_last_segment===true?'The archive holds the WAL it ends in. ':f.archive_has_last_segment===false?'<b>The archive did not receive the WAL it ends in</b>, so nothing was pruned. ':''}${plural(backupsOf(f).length,'base backup','base backups')} kept.</p>`;
+    const sayWal = (it, f) => {
+      const probs=Array.isArray(f.problems)?f.problems.filter(v=>typeof v==='string'):[];
+      let t=`<p>At the check of ${whenText(f.checked_at)}: ${f.caught_up===true?'every WAL segment written was in the archive':`the last segment archived was ${monoText(f.last_archived_wal)}, at ${whenText(f.last_archived_at)}`}.`+
+        (Number.isSafeInteger(f.segments)?` The archive holds ${bkCount(f.segments)} segment${f.segments===1?'':'s'} from ${monoText(f.continuous_from)} on, ${f.segments_missing===0?'none missing':`<b>${bkCount(f.segments_missing)} missing</b>`}${Number.isSafeInteger(f.segment_headers_checked)?`; ${f.segment_headers_wrong===0?'the header of each is its own':`<b>${bkCount(f.segment_headers_wrong)} are not what their names say</b>`}`:''}.`:'')+`</p>`;
+      if(it.state==='ok' && f.recoverable_from && f.segments_missing===0) t+=`<p>A base backup that ended ${whenText(f.recoverable_from)} and every segment after it are what a recovery to any moment since then needs.${f.newest_base_verified_at?` The newest base backup was read back again ${whenText(f.newest_base_verified_at)}.`:''}</p>`;
+      if(probs.length) t+=`<div class="bk-warn">${probs.map(esc).join('<br>')}</div>`;
+      return t;
+    };
+    let rep = item('backup','Nightly backup',sayBackup) + item('backup_check','Backup check',sayCheck) + item('backup_copy_check','Second copy',sayCheck);
+    if(B.items.has('backup_pull')) rep += item('backup_pull','Pulled copy',sayPull);
+    rep += item('restore_drill','Restore test',sayDrill);
+    if(B.archive) rep += `<div class="bk-item"><div><div class="bk-what">WAL archiving</div>${stPill(B.archive.state)} <span class="muted small">${B.archive.time?esc(fmtDateTime(B.archive.time)):''}</span></div><div class="bk-said"><p>${esc(B.archive.summary)}${notesText(B.archive)}</p></div></div>`;
+    rep += item('wal_check','WAL archive check',sayWal) + item('base_backup','Base backup',sayBase);
+    h+=section('reported','What was reported','Each backup task’s latest run: its state, what its files say, and its summary as written', rep);
+
+    // the sets kept
+    const xb=B.facts('backup'), fb=xb && xb.f, sets = fb && Array.isArray(fb.sets) ? fb.sets.filter(isObj) : null;
+    let st='';
+    if(!fb) st=`<div class="lineage-empty">${xb?`${esc(xb.file)}: ${esc(xb.problem)}`:'The backup task has left no details (backup.detail.json) in the status folder.'}</div>`;
+    else {
+      const other = (task, label) => { const x=B.facts(task); return x && x.f && Number.isSafeInteger(x.f.n_sets) ? `<dt>${label}</dt><dd>${plural(x.f.n_sets,'set','sets')} in ${monoText(x.f.directory)}, the newest ${monoText(x.f.set)} <span class="muted">(${whenText(x.at)})</span></dd>` : ''; };
+      st+=`<dl class="bk-kv"><dt>Kept by the server</dt><dd>${bkCount(fb.n_sets)} set${fb.n_sets===1?'':'s'} in ${monoText(fb.directory)}${xb.sameRun?'':` <span class="muted">(as of ${whenText(xb.at)})</span>`}</dd>`+
+        `<dt>Retention</dt><dd>A set older than ${bkCount(fb.keep_days)} days is pruned${Number.isSafeInteger(fb.keep_monthly)&&fb.keep_monthly>0?`, except the first set of each of the last ${bkCount(fb.keep_monthly)} months`:''}; ${bkCount(fb.pruned)} file${fb.pruned===1?' was':'s were'} pruned at this run.</dd>`+
+        other('backup_copy_check','Second copy')+other('backup_pull','Pulled copy')+`</dl>`;
+      if(sets && sets.length) st+=`<div class="table-wrap pg-table bk-sets"><table class="data"><thead><tr><th>Set</th><th>Written</th><th class="num">Dump</th></tr></thead><tbody>`+
+        sets.map(r=>`<tr><td class="mono">${bkShown(r.set)}</td><td data-l="Written">${whenText(r.modified_at)}</td><td class="num" data-l="Dump">${bytesText(r.dump_bytes)}</td></tr>`).join('')+`</tbody></table></div>`+
+        (Number.isSafeInteger(fb.n_sets) && fb.n_sets>sets.length?`<div class="muted small">The newest ${fmtNum(sets.length)} of ${fmtNum(fb.n_sets)} are listed.</div>`:'');
+    }
+    h+=section('sets','Backup sets kept','The nightly sets the server holds, as the backup task listed them at its latest run', st);
+
+    // point-in-time recovery
+    const xw=B.facts('wal_check'), xbb=B.facts('base_backup'), fw=xw && xw.f, fbb=xbb && xbb.f;
+    const bbs = fw && backupsOf(fw).length ? backupsOf(fw) : fbb ? backupsOf(fbb) : [];
+    let pt='';
+    const checksums = B.cluster && typeof B.cluster.data_checksums==='string' ? B.cluster.data_checksums : fw && typeof fw.data_checksums==='string' ? fw.data_checksums : null;
+    pt+=`<dl class="bk-kv">`+
+      (B.archive?`<dt>WAL archiving</dt><dd>${stPill(B.archive.state)} ${esc(B.archive.summary)}</dd>`:'')+
+      (fw?`<dt>Archive</dt><dd>${monoText(fw.archive_dir)}${Number.isSafeInteger(fw.archive_timeout_s)?`; a segment is archived at the latest ${bkCount(fw.archive_timeout_s)} s after something was written (archive_timeout)`:''}</dd>`:'')+
+      (fw && fw.recoverable_from?`<dt>Reaches back to</dt><dd>${whenText(fw.recoverable_from)}, the end of the oldest base backup kept <span class="muted">(at the check of ${whenText(fw.checked_at)})</span></dd>`:'')+
+      (checksums?`<dt>Data checksums</dt><dd>${esc(checksums)}${checksums==='off'?' <span class="muted">— without them a damaged page of the database is read and copied unnoticed (design_docs/deployment-windows.md §1.1)</span>':''}</dd>`:'')+
+      (B.cluster && B.cluster.server_version?`<dt>PostgreSQL</dt><dd>${bkShown(B.cluster.server_version)}</dd>`:'')+`</dl>`;
+    if(bbs.length) pt+=`<div class="table-wrap pg-table bk-sets"><table class="data"><thead><tr><th>Base backup</th><th>Ended</th><th class="num">Size</th><th>First WAL segment</th></tr></thead><tbody>`+
+      bbs.map(r=>`<tr><td class="mono">${bkShown(r.name)}</td><td data-l="Ended">${whenText(r.finished_at)}</td><td class="num" data-l="Size">${bytesText(r.bytes)}</td><td class="mono" data-l="First WAL segment">${bkShown(r.start_wal_file)}</td></tr>`).join('')+`</tbody></table></div>`;
+    else pt+=`<div class="lineage-empty">Neither the WAL archive check nor the base backup task has left a list of base backups (their detail files) in the status folder.</div>`;
+    h+=section('pitr','Point-in-time recovery','Between two nightly dumps a change is only in the write-ahead log (WAL); archived, with a base backup, it brings the database back to any moment', pt);
+
+    h+=section('notin','What these backups do not hold','',
+      `<ul class="bk-list"><li><b>The files on the NAS</b> (recordings, behavior files, analysis outputs). The database holds each one’s path and checksum, and the File verification task reads them again; their backup is the NAS’s own.</li>
+       <li><b>An entry still waiting in a browser.</b> The forms page keeps an entry in the browser until the server has confirmed it (its Unsent list); until then it is in no backup.</li>
+       <li><b>What is entered after the moment restored to.</b> A restore brings back the database as it was at that moment; later entries are entered again.</li></ul>
+       <div class="small">${LabHelp.html('admin.tasks.failed','Help: when a task fails')}</div>`);
+
+    const rows=B.listed;
+    h+=section('tasks','The tasks, as written','The status file of each backup task, as on the Overview’s System status',
+      rows.length ? `<div class="table-wrap status-table"><table class="data"><thead><tr><th>State</th><th>Task</th><th>Finished</th><th class="num">Exit</th><th>Summary, as written</th><th>Host</th></tr></thead><tbody>`+
+        rows.map(t=>`<tr><td>${stPill(t.state)}</td><td><b>${esc(t.label)}</b>${t.task&&t.label!==t.task?` <span class="muted mono">${esc(t.task)}</span>`:''}${t.unexpected?' <span class="pill">not expected</span>':''}</td>`+
+          `<td data-l="Finished">${t.time?esc(fmtDateTime(t.time)):'—'}${t.stale?`<div class="muted small">expected every ${esc(t.stale)} h at most</div>`:''}</td><td class="num" data-l="Exit code">${t.exit==null?'—':esc(t.exit)}</td>`+
+          `<td class="sum">${esc(t.summary)}${notesText(t)}</td><td class="mono small" data-l="Host">${esc(t.host||'')}</td></tr>`).join('')+`</tbody></table></div>`
+        : `<div class="lineage-empty">${esc(B.note || (B.present?'No backup task reports to this dashboard.':'The status is not part of this data.'))}</div>`);
+    root.innerHTML=h;
+    document.title=`Backups — ${ORIG_TITLE}`;
   }
 
   // ---- Needs attention ------------------------------------------------------------
@@ -5441,6 +5662,7 @@ window.__initDashboard = function(){
     }
     if(currentView==='projects' && treeMode==='tree') p.set('mode','tree');
     if(currentPage && currentPage.kind==='activity'){ p.set('page','activity'); actHashParams(p); }
+    else if(currentPage && currentPage.kind==='backups') p.set('page','backups');
     else if(currentPage){
       p.set('page',currentPage.kind+':'+currentPage.id);
       const pl=PG.plot;
@@ -5487,11 +5709,12 @@ window.__initDashboard = function(){
       if((view==='projects' && p.get('mode')==='tree') !== (treeMode==='tree')) setProjectsMode(view==='projects' && p.get('mode')==='tree'?'tree':'table');
       // the page, if the link names one, and its plot
       const pg=p.get('page')||'', j=pg.indexOf(':'), pk=pg.slice(0,j);
-      const nextPage = pg==='activity' ? {kind:'activity', id:''}
+      const nextPage = pg==='activity' ? {kind:'activity', id:''} : pg==='backups' ? {kind:'backups', id:''}
         : j>0 && (pk==='project' || pk==='subject') ? {kind:pk, id:pg.slice(j+1)} : null;
       if(!nextPage || !currentPage || nextPage.kind!==currentPage.kind || nextPage.id!==currentPage.id) resetPageState();
       currentPage = nextPage;
       if(currentPage && currentPage.kind==='activity') actFromHash(p);
+      else if(currentPage && currentPage.kind==='backups'){ /* the page has no state of its own */ }
       else if(currentPage) Object.assign(PG.plot, {opt:p.get('plot')||null, axis:p.get('x')==='date'?'date':'n',
         all:p.get('all')==='1', mean:p.get('mean')==='1', wide:p.get('wide')==='1', hl:p.get('hl')||''});
       renderAll(); renderVariables(); renderColony();
@@ -5531,7 +5754,7 @@ window.__initDashboard = function(){
   populateFilters();
   document.getElementById('tc-variables').textContent=D.variables.length;
   document.getElementById('tc-colony').textContent=D.protocols.length+D.breederPairs.length+D.litters.length;
-  renderVariables(); renderColony(); renderIntegrity(); renderAttention(); renderStatus(); renderTools();
+  renderVariables(); renderColony(); renderIntegrity(); renderAttention(); renderBackupStrip(); renderStatus(); renderTools();
   // the charts are loaded when the Summary figures are opened (drawSummaryFigures)
   LabHelp.paint(); paintHelp();
   if(location.hash.length>1) applyHash(); else renderAll();

@@ -97,12 +97,13 @@ all_tasks = list(task_status.DEFAULT_STALE_HOURS)
 
 # The names are shared with the tools and the dashboard: add, never rename.
 if list(task_status.DEFAULT_STALE_HOURS.items()) != [
-        ("backup", 26), ("backup_check", 26), ("verify_artifacts", 192), ("base_backup", 192),
+        ("backup", 26), ("backup_check", 26), ("backup_copy_check", 26), ("restore_drill", 192),
+        ("verify_artifacts", 192), ("base_backup", 192),
         ("wal_check", 26), ("forms_csv_rebuild", 26), ("schema_drift", 26), ("nas_search", 26),
         ("nas_search_check", 26), ("integrity_check", 26)]:
     fail("the tasks and their defaults are %s" % task_status.DEFAULT_STALE_HOURS)
 # Known, and expected only where a deployment names it.
-if task_status.OPTIONAL_STALE_HOURS != {"master_log_sync": 26}:
+if task_status.OPTIONAL_STALE_HOURS != {"master_log_sync": 26, "backup_pull": 26}:
     fail("the tasks run for a time only are %s" % task_status.OPTIONAL_STALE_HOURS)
 
 with tempfile.TemporaryDirectory() as folder:
@@ -115,6 +116,59 @@ with tempfile.TemporaryDirectory() as folder:
     for task in all_tasks:
         if not line_of(out, task).startswith(task + ": ok"):
             fail("an ok task is reported as: " + line_of(out, task))
+
+    # --mail-always: the report is sent although nothing is wrong, so that its
+    # absence says the check or the mail stopped working.
+    code, out, err = run("check", "--status-dir", folder, *mail, "--mail-always")
+    if code != 0 or len(received) != 1 or err:
+        fail("--mail-always with all tasks ok gave exit %d, %d mail(s): %s%s"
+             % (code, len(received), out, err))
+    recipients, message = received.pop()
+    if "all %d scheduled task(s) are ok" % len(all_tasks) not in message["Subject"] \
+            or "backup: ok" not in message.get_content():
+        fail("the mail of --mail-always is %s" % message)
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        gone = closed.getsockname()[1]
+    code, out, err = run("check", "--status-dir", folder, "--mail-to", "admin@example.edu",
+                         "--smtp", "127.0.0.1:%d" % gone, "--mail-always")
+    if code != 1 or "could not be sent" not in err:
+        fail("--mail-always to a server that is not there gave exit %d: %s%s" % (code, out, err))
+    code, out, err = run("check", "--status-dir", folder, "--mail-always")
+    if code != 2:
+        fail("--mail-always without --mail-to gave exit %d: %s%s" % (code, out, err))
+
+    # A task's detail file: beside its status file, of the same run, and no
+    # task of its own for the check.
+    def body(this_run, _argv):
+        this_run.status_dir = folder
+        this_run.summary = "fine"
+        this_run.detail = {"set": "lab_20261224_023000", "rows": 12, "sets": [{"n": 1}],
+                           "copy_to": None, "read_back": True}
+        return 0
+
+    if task_status.run_task("backup", body, []) != 0:
+        fail("a task with a detail did not return its exit code")
+    with open(os.path.join(folder, "backup.detail.json"), encoding="utf-8") as src:
+        detail = json.load(src)
+    with open(os.path.join(folder, "backup.json"), encoding="utf-8") as src:
+        status_doc = json.load(src)
+    if list(detail) != ["format", "task", "host", "started_at", "written_at", "facts"] \
+            or detail["format"] != "caraslabdb-task-detail/1" or detail["task"] != "backup" \
+            or detail["started_at"] != status_doc["started_at"] \
+            or detail["facts"]["sets"] != [{"n": 1}] or detail["facts"]["copy_to"] is not None:
+        fail("backup.detail.json is %s" % detail)
+    for bad in ({"hours": 1.5}, {"n": 2 ** 53}, ["a list"], {"x": {1: "key"}}, {"x": b"bytes"}):
+        if task_status.write_detail(folder, "backup", task_status.utc_now(), bad) is not None:
+            fail("a detail of %r was written" % (bad,))
+    with open(os.path.join(folder, "backup.detail.json"), encoding="utf-8") as src:
+        if json.load(src) != detail:
+            fail("a detail that was refused replaced the file")
+    if [name for name in os.listdir(folder) if name.endswith(".tmp")]:
+        fail("a temporary file was left in %s" % folder)
+    code, out, err = run("check", "--status-dir", folder)
+    if code != 0 or "detail" in out:
+        fail("a detail file changed the check (exit %d): %s%s" % (code, out, err))
 
     if "master_log_sync" in out:
         fail("a task run for a time only is expected by default: " + out)

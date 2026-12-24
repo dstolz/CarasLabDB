@@ -57,7 +57,7 @@ A failed task does not touch what you entered. What it can mean for you:
 
 | Task | For a lab member | For the administrator |
 |---|---|---|
-| Database backup, Backup check, Base backup, WAL archive check, WAL archiving | Nothing to do | Act today: [Backups and restores](Backups-and-Restores) |
+| Database backup, Backup check, Backup check second copy, Restore drill, Base backup, WAL archive check, WAL archiving | Nothing to do | Act today: [Backups and restores](Backups-and-Restores). [The Backups page](Backups-and-Restores#the-backups-page) (`b`) shows what each reported |
 | Forms CSV rebuild | A CSV file may lack a change made outside the forms page | [Scheduled tasks](Scheduled-Tasks) |
 | NAS search run, NAS search monitor, and each directory | New recordings may not be registered yet | [Files on the NAS](Files-on-the-NAS#the-search) |
 | File verification | A file is missing or changed; it may be yours | [Files on the NAS](Files-on-the-NAS#verification) |

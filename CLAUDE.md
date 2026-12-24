@@ -88,7 +88,8 @@ data. This repository has these parts (the clients and the app are elsewhere):
   tab, page or dialog gets a topic. Timestamps are shown in the
   viewer's time zone (`fmtDate` / `fmtDateTime` / `localDay`).
   **The Overview** leads with what a person acts on: *Needs attention* (`a`;
-  lab-wide), the projects, *Lab web tools*, *Recently active*, *System
+  lab-wide), one line on the backups (`#backup-strip`, below), the projects,
+  *Lab web tools*, *Recently active*, *System
   status*; the KPIs and charts come last in *Summary figures* (`s`), folded
   by default (the choice in `localStorage`, charts built only when it
   opens). **Weight alert**: one implementation, `weightStatus()`, the forms
@@ -156,6 +157,21 @@ data. This repository has these parts (the clients and the app are elsewhere):
   being superseded or retracted; a sort by user or login keeps each user's
   rows newest first and puts a row without one last in both directions; at
   most `ACT_PAGE` rows are drawn at a time and the count is said.
+  **Backups** (`#page=backups`, key `b`, the "Backups" section of the app
+  script, linked from the Overview's line and from *System status*): what
+  the backup tasks reported (`BACKUP_TASKS`: their status files, judged by
+  `statusModel` as the panel judges them, and their detail files,
+  `status.tasks.details`), the sets kept, the base backups and the last
+  restore drill. `backupModel` is the one model for the page and the
+  Overview's line. Rules a change must keep: nothing is said that a status
+  file or a detail file does not say, and nothing is computed from the facts
+  (a size is shown as its bytes beside `fmtBytes`); a good word
+  (`backupGood`) is said of a task only while its latest run ended ok in
+  time, and says only what an exit code of 0 of that task means; facts of
+  another run than the status file's (`started_at` differs) are said to be;
+  every value goes through `esc`; the dashboard's filters do not apply and
+  the page changes nothing. The demo's backup tasks are all ok, drawn
+  without the PRNG where they were added.
   **Colony** (the tab `colony`, key 8, the "colony tab" section of the app
   script): the IACUC protocols with their use per species, the protocol
   assignments (current, or the whole log), the breeder pairs and the
@@ -202,12 +218,18 @@ data. This repository has these parts (the clients and the app are elsewhere):
   but never more than an hour old, `INTEGRITY_MAX_AGE_SECONDS`: past that
   the export waits for the refresh; `server.py --dump` prints the
   full payload). So is `status`: `database` from `web/live/lab_status.sql`
-  (`archive_mode` + `pg_stat_archiver`, `lab.scan_directory_status`; 1-minute
+  (`archive_mode` + `pg_stat_archiver`, `lab.scan_directory_status`, and
+  `cluster`: `server_version` and `data_checksums`; 1-minute
   cache) and `tasks`, the scheduled tools' status files in `--status-dir`
   (`<task>.json`, format `caraslabdb-task-status/1`, a contract shared with
   `tools/`: do not change it; read on a 5-minute cache, every expected task
   listed -- `STATUS_TASKS`, the names of `DEFAULT_STALE_HOURS`, or those of
-  `--expect` -- and a bad file reported with its problem, never dropped). The status
+  `--expect` -- and a bad file reported with its problem, never dropped; a
+  task's `<task>.detail.json`, format `caraslabdb-task-detail/1`, is passed on
+  as written in `tasks.details` when it keeps its contract -- exactly its six
+  keys, `facts` of text, whole numbers, true, false, null and lists and
+  objects of them, never a fraction -- else with its problem, and is never
+  listed as a status file). The status
   files and the database status are cheap to read, so an expired reading is
   read again before the answer is sent, never shipped stale (a backup that
   failed on Saturday is failed on Monday's first load); and `links`
@@ -492,10 +514,27 @@ data. This repository has these parts (the clients and the app are elsewhere):
   `backup_lab.py` (database + roles +
   manifest; a psql session that reads no table exports a snapshot and holds
   it open while `pg_dump --snapshot` dumps it and the manifest is counted in
-  it, so both have the same rows; the dump is verified by reading it to its
+  it, so both have the same rows; the manifest holds, per table, its row
+  count and a content digest (`MANIFEST_QUERIES`, the same text in
+  `restore_lab.py`: two sums of 60 bits of the SHA-256 of each row as text,
+  with the settings that decide that text fixed in the transaction), the
+  append-only tables (those under `lab.fn_forbid_mutation`), `snapshot_at`,
+  the code version and commit, and the SHA-256 of the `.dump` and the
+  `.globals.sql`; the dump is verified by reading it to its
   end, never `pg_restore --list` alone;
-  prunes only after success, `--check HOURS` for monitoring, which reads
-  the newest dump to its end too, `--copy-to` for an off-machine copy,
+  prunes only after success, and never the first set of each of the last
+  `--keep-monthly` months (12); an append-only table with fewer rows than in
+  the newest earlier set that is not itself marked `fewer_rows|` fails the
+  run, exit 1, with the set written and copied and nothing pruned, until one
+  run with `--accept-fewer-rows`, whose set is the next reference;
+  `--check HOURS` for monitoring, which compares the two files with the
+  manifest's SHA-256 and reads
+  the newest dump to its end too (`--second-copy`: the same of the copy,
+  task `backup_copy_check`; `--digest-only`: no PostgreSQL program);
+  `--pull-from SOURCE` is run on another computer as another account, copies
+  the sets its folder lacks by their SHA-256, never replaces or removes one
+  because of the source, reports a source set that is no longer the one
+  pulled, and connects to nothing (task `backup_pull`); `--copy-to` for an off-machine copy,
   `--also-copy PATH` for the server's own files -- configuration, TLS key,
   launchers -- into the set's `config_<db>_<stamp>` folder, listed with their
   SHA-256 in the manifest and checked by `--check`, a path that is not there
@@ -504,7 +543,13 @@ data. This repository has these parts (the clients and the app are elsewhere):
   a dump made through it is written through a pipe, never given the file),
   `restore_lab.py` (roles +
   database into a NEW database, a role's settings in that database included,
-  checked against the manifest),
+  checked against the manifest: every table's row count and content digest,
+  exit 3 when one differs, by the counts alone for a set whose manifest has
+  no digests, and said; `--drill BACKUP_DIR` is the scheduled restore drill,
+  task `restore_drill`: the newest set, its files first compared with the
+  manifest's SHA-256, restored into `<db>_drill_<UTC time>`, compared, and
+  that database dropped again whatever the comparison said -- only a database
+  this run created),
   `check_schema_drift.py` (the deployed database's `pg_dump --schema-only`,
   privileges included, against `schema.sql` + `grants.sql` installed in a
   scratch database it creates and drops, never one that existed; line
@@ -543,7 +588,11 @@ data. This repository has these parts (the clients and the app are elsewhere):
   recovery, for anything else; `base-backup` is `pg_basebackup` plain with
   a SHA-256 manifest, `pg_verifybackup`, and prunes base backups and older
   WAL only once the archive holds the new backup's last segment; `check`
-  for monitoring; `prepare-restore` builds a NEW data directory recovered
+  for monitoring (also: each archived segment after the oldest base backup
+  is, by its header, the one its name says; `--verify-base-every HOURS`
+  reads the newest base backup again only when the last reading that passed,
+  recorded in its folder's `verified.json`, is older, and one that failed at
+  every run, so that the check can run hourly); `prepare-restore` builds a NEW data directory recovered
   to a zoned time or the end of the archive, pausing at the target, never in
   a non-empty folder; no `--pg-exec`: it runs where the cluster's files
   are), `task_status.py` (the status files of the scheduled tasks,
@@ -552,9 +601,15 @@ data. This repository has these parts (the clients and the app are elsewhere):
   write one never changes the exit code; run as `task_status.py check
   --status-dir DIR` it reads them and exits 1 for a task that failed, is
   stale, missing or unreadable, with `--mail-to` mailing that report;
+  `--mail-always` sends it when every task is ok too, the weekly sign that
+  the check and the mail still work;
   `finished_at` is never earlier than
   `started_at` (the writer clamps it: the wall clock can step back during a
-  task); `run_task(task, body, argv)` and
+  task); a run that sets `run.detail` also leaves `DIR/<task>.detail.json`,
+  format `caraslabdb-task-detail/1`, for the dashboard's Backups page: facts
+  only -- text, whole numbers, true, false, null -- never a judgement, a
+  fraction or a secret, written after the status file and never by a run
+  that had none (`write_detail`); `run_task(task, body, argv)` and
   `write_status(...)` are its API, `DEFAULT_STALE_HOURS` the task names,
   `OPTIONAL_STALE_HOURS` those known but expected only with `--expect`),
   `import_nas_files.py` with its package `tools/nas_import/` (searches the
@@ -1408,13 +1463,20 @@ code:
 - **Status check**: `python tests/check_task_status.py` (no database, no
   network; prints `check_task_status: OK`).
 - **Backup / restore**: as a PostgreSQL superuser, `python
-  tools/backup_lab.py -d lab <dir>` (`--check 26` to test freshness,
-  `--copy-to <dir>` for a second copy, `--also-copy PATH` for server files), then `python tools/restore_lab.py
+  tools/backup_lab.py -d lab <dir>` (`--check 26` to test freshness, with
+  `--second-copy` for the copy,
+  `--copy-to <dir>` for a second copy, `--also-copy PATH` for server files,
+  `--pull-from <dir>` on another computer), then `python tools/restore_lab.py
   <dir>/lab_<stamp>.dump lab_restored` (never overwrites; exit 0 when the row
-  counts match the manifest). End to end: `PGDATABASE=<scratch db with
+  counts and content digests match the manifest), or `python
+  tools/restore_lab.py --drill <dir> -d lab --no-roles` (restores the newest
+  set into a database of its own, compares, drops it). End to end: `PGDATABASE=<scratch db with
   schema.sql and grants.sql> python tests/check_backup_restore.py
   [--pg-exec CMD]` as a superuser (needs psycopg; commits two `lab.project`
-  rows; prints `check_backup_restore: OK`).
+  rows; prints `check_backup_restore: OK`). A change to what a backup task
+  reports is a change to its detail file's facts, which the dashboard's
+  Backups page reads by name (`web/lab-dashboard.html`, `renderBackupsPage`):
+  add a fact, never rename one.
 - **Point-in-time recovery**: `python tests/check_pitr.py [--pg-bin DIR]`
   as an account that is not root, with the PostgreSQL server programs
   installed (`initdb`, `pg_ctl`, `pg_basebackup`, `pg_verifybackup`, ...);
@@ -1486,7 +1548,7 @@ code:
   change>` is the negative control: the new check must fail with it.
   Layout, and what only MATLAB shows, stay with the manual checklist,
   `design_docs/testing-locally.md` §4.1.
-- **Dashboards' help links, in a browser**: `python
+- **Dashboards' help links and Backups page, in a browser**: `python
   tests/check_dashboard_page.py [--channel msedge] [--page F] [--live F]` (no
   database; needs Playwright; `--page` / `--live` serve an earlier file as the
   negative control; prints `check_dashboard_page: OK`).
