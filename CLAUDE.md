@@ -1351,8 +1351,9 @@ the refusal `CLB11` with the database's message.
 
 ## Running things
 
-CI (`.github/workflows/tests.yml`) runs on PostgreSQL 14, 15, 16 and 17 (the
-lint, code version, NAS parsing and live dashboard page checks once, without a
+CI (`.github/workflows/tests.yml`) runs on PostgreSQL 17 and 18: **only 17 and
+newer are tested**, here and by hand, and a new major version is added to the
+matrix (the lint, code version, NAS parsing and live dashboard page checks once, without a
 database, in the `static` job). It applies the schema, runs `tests/schema_test.sql` and, on a database of its
 own, `tests/check_schema_concurrency.py` (two writers at once: the policy
 triggers' locks), applies `grants.sql` twice
@@ -1380,7 +1381,7 @@ runs the forms server end to end against its own database
 logins), runs the MCP server's pytest suite (a skipped test fails the
 step). The `forms-page` job drives the forms page in
 a headless browser (`tests/check_forms_page.py`, Playwright's Chromium)
-against a PostgreSQL 16 service, and the dashboards' help links
+against a PostgreSQL 17 service, and the dashboards' help links
 (`tests/check_dashboard_page.py`). The `windows` job runs the NAS importer,
 master log sync, verifier, integrity report, backup and restore, drift, forms server and forms page checks and the
 point-in-time recovery drill on Windows with the runner image's PostgreSQL (not

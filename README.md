@@ -152,8 +152,8 @@ Playwright),
 `tests/check_import_nas_files.py` (`run`, `check`, `scan` and `apply` end to
 end) the NAS importer, `tests/check_master_log_sync.py` the sync of the master
 log, and
-`mcp-server/tests/` the MCP server. CI runs them on PostgreSQL 14, 15, 16
-and 17 (`.github/workflows/tests.yml`). The clients' and the app's tests are
+`mcp-server/tests/` the MCP server. CI runs them on PostgreSQL 17
+and 18 (`.github/workflows/tests.yml`). The clients' and the app's tests are
 in their own repositories.
 
 ```sh

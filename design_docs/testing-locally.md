@@ -14,7 +14,7 @@ automated tests (`tests/schema_test.sql`, `tests/roles_test.sql`,
 `tests/check_backup_restore.py`,
 `tests/check_lab_data.py`, `tests/check_nas_import_parsing.py`,
 `tests/check_import_nas_files.py`, `mcp-server/tests/`), which CI (`.github/workflows/tests.yml`) runs on
-PostgreSQL 14, 15, 16 and 17; its `windows` job also runs the tools' checks
+PostgreSQL 17 and 18; its `windows` job also runs the tools' checks
 (not the schema, role or MCP ones) on Windows. The
 clients and the MATLAB app are tested in their own repositories.
 
