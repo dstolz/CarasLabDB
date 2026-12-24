@@ -443,11 +443,19 @@ def check_drill(work, files, states):
     status(states, "restore_drill", 0, 192, copied["dump"], "and dropped again",
            "every row count and content digest as in its manifest")
     facts = detail(states, "restore_drill")
+    # What lab.fn_check_integrity() said of the restored copy, as the report
+    # printed it (the database under test may hold findings of its own).
+    found = {"error": 0, "warning": 0}
+    for line in out.splitlines():
+        parts = line.split("|")
+        if len(parts) == 3 and parts[0] in found and parts[2].isdigit():
+            found[parts[0]] += int(parts[2])
     if facts["matches"] is not True or facts["dropped"] is not True \
             or facts["sha256_compared"] is not True or facts["digests_compared"] is not True \
-            or facts["differences"] or facts["integrity_errors"] != 0 \
+            or facts["differences"] or facts["integrity_errors"] != found["error"] \
+            or facts["integrity_warnings"] != found["warning"] \
             or facts["set"] + ".dump" != os.path.basename(copied["dump"]):
-        fail("restore_drill.detail.json says %s" % facts)
+        fail("restore_drill.detail.json says %s (the report: %s)" % (facts, found))
 
     def changed(lines):
         at = [i for i, x in enumerate(lines) if x.startswith("rows.project|")][0]
