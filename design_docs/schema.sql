@@ -9006,9 +9006,6 @@ BEGIN
                     ERRCODE = 'CLB14',
                     MESSAGE = format('the work is recorded already as event %s, and this '
                                      'record cannot join it: %s', v_known, v_problem_text),
-                    DETAIL  = jsonb_build_array(jsonb_build_object(
-                                  'field', 'work_key', 'problem', v_problem_text,
-                                  'event_id', v_known))::text,
                     HINT    = 'Nothing was written. A person decides: correct that event, '
                               'or discard this record.';
             END IF;

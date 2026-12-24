@@ -5989,16 +5989,12 @@ SELECT pg_temp.assert(lab.fn_record_event('{
 -- CLB14: the record names another subject, or another session.
 INSERT INTO lab.session (session_id, subject_id, label, storage_root_id, relative_path)
 VALUES ('00000000-0000-0000-0000-0000000e5e02', 'RE1', 's2', (SELECT id FROM re_root), 'RE1/s2');
-SELECT pg_temp.assert(pg_temp.expect_detail(format($q$
+SELECT pg_temp.expect_state(format($q$
     SELECT lab.fn_record_event(%L, %L)$q$,
     pg_temp.second_record('{"session_id": "00000000-0000-0000-0000-0000000e5e02"}'), repeat('e', 64)),
     'CLB14', '^the work is recorded already as event ec000000-0000-0000-0000-0000000000d1, and this '
              'record cannot join it: that event is of session 00000000-0000-0000-0000-0000000e5e01, '
-             'this record of session 00000000-0000-0000-0000-0000000e5e02$')
-    = '[{"field": "work_key", "problem": "that event is of session '
-      '00000000-0000-0000-0000-0000000e5e01, this record of session '
-      '00000000-0000-0000-0000-0000000e5e02", "event_id": "ec000000-0000-0000-0000-0000000000d1"}]',
-    'a second record of a work that names another session is refused, CLB14, with the reason');
+             'this record of session 00000000-0000-0000-0000-0000000e5e02$');
 SELECT pg_temp.expect_state(format($q$
     SELECT lab.fn_record_event(%L, %L)$q$,
     (pg_temp.second_record() - 'session_id') || '{"subject_id": "RE2"}', repeat('e', 64)),
