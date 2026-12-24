@@ -543,6 +543,49 @@ check(one("SELECT count(*) FROM lab.artifact WHERE relative_path IN (%s, %s)",
       "record_event: a file was registered twice")
 
 
+# One piece of work recorded by two senders at once, each under an id of its
+# own (work_key): the second waits for the first, writes nothing and is told
+# the first one's event. The two name the files in opposite order.
+def work_record(event_id, files, key):
+    made = json.loads(record(event_id, files))
+    made["work_key"] = key
+    return json.dumps(made)
+
+
+work = "cq-work:%s" % tag
+ev1, ev2 = str(uuid.uuid4()), str(uuid.uuid4())
+first.execute(rec, (work_record(ev1, "cf", work), "1" * 64))
+second = Second(rec, (work_record(ev2, "fc", work), "2" * 64))
+second.waits("one work recorded by two senders at once")
+first.commit()
+second.finish()
+check(second.error is None,
+      "record_event: the second record of one work was refused: %s" % second.error)
+out = json.loads(second.result[0])
+check(out["outcome"] == "same_work" and out["event_id"] == ev1
+      and all(o["unchanged"] and o["artifact_id"] for o in out["outputs"]),
+      "record_event: the second record of one work is not told same_work and the first one's "
+      "event: %r" % (out,))
+check(one("SELECT count(*) FROM lab.event WHERE attributes->>'work_key' = %s", (work,)) == 1
+      and one("SELECT count(*) FROM lab.event WHERE event_id = %s", (ev2,)) == 0
+      and one("SELECT count(*) FROM lab.artifact WHERE produced_by_event_id = %s", (ev1,)) == 2
+      and one("SELECT count(*) FROM lab.artifact WHERE relative_path IN (%s, %s)",
+              ("cq/%s/c" % tag, "cq/%s/f" % tag)) == 2,
+      "record_event: one work recorded twice at once did not leave one event with its two files")
+# The first sender rolls back: the second is then the work's record.
+ev1, ev2 = str(uuid.uuid4()), str(uuid.uuid4())
+first.execute(rec, (work_record(ev1, "12", work + ":2"), "3" * 64))
+second = Second(rec, (work_record(ev2, "12", work + ":2"), "4" * 64))
+second.waits("one work recorded by two senders at once, the first rolling back")
+first.rollback()
+second.finish()
+check(second.error is None and json.loads(second.result[0])["outcome"] == "inserted"
+      and one("SELECT event_id::text FROM lab.event WHERE attributes->>'work_key' = %s",
+              (work + ":2",)) == ev2,
+      "record_event: after the first sender of a work rolled back, the second did not record it: "
+      "%r %r" % (second.result, second.error))
+
+
 # ---------------------------------------------------------------------------
 # Copies: two writers cannot each record half of a cycle (a copy of b while
 # b is recorded a copy of a), nor two sources for one file.

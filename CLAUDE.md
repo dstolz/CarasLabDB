@@ -816,11 +816,24 @@ records:
   reported together, before anything is locked or written): a time without
   its offset or outside 1990-2200, a fraction in a whole-number column, a member that is not in
   the fixed lists, a reserved `attributes` key, a duplicate input or output.
-  A file only withdrawn rows describe is `CLB04`, never reused. The three
+  A file only withdrawn rows describe is `CLB04`, never reused. **One piece
+  of work is one event**: a record may name its work (`work_key`, 1 to 200
+  printable ASCII characters without a space, compared byte for byte; kept in
+  `attributes.work_key`, one event that is no correction per event type and
+  key, `uq_event_work_key_original`). A record under a new id whose work an
+  event of its type records already is a second record of that work, from
+  another sender: nothing is written, the outcome is `same_work` and
+  `event_id` that event's version in force, with what the record names that
+  the database lacks reported as `existing` reports it (an output no active
+  row describes has `artifact_id` null). The first record stands and the two
+  are not compared, except that a retracted event, or a record that names
+  another session or subject than the event's, is `CLB14`, nothing written.
+  A record without `work_key` is treated as before there was one. The four
   messages begin exactly `the record cannot be stored: `, `event <uuid> is in
-  the database already as a different record` and `outputs[N]: no active row
-  describes the file `, and no other error the function raises begins like
-  one: the R client has no SQLSTATE and tells them apart by those beginnings
+  the database already as a different record`, `outputs[N]: no active row
+  describes the file ` and `the work is recorded already as event <uuid>, and
+  this record cannot join it: `, and no other error the function raises
+  begins like one: the R client has no SQLSTATE and tells them apart by those beginnings
   (`schema_test.sql` asserts each with its SQLSTATE). Detail columns come
   from a fixed list per event type inside the function (static `INSERT`s;
   never a caller's key used as a name), numbers are read from the JSON text
@@ -832,7 +845,9 @@ records:
   `skipped_replaces`, reported again by `existing`). It is `SECURITY
   INVOKER` (a `lab_ro` login is refused at the first `INSERT`). **Lock
   order**, so two senders never wait for each other in a circle: the
-  event's id, then when there are inputs the event's `lab.supersedes` lock
+  event's id, then for a new id that names its work the work's lock
+  (`lab.record_work:<type>:<key>`, which nothing else takes), then when there
+  are inputs the event's `lab.supersedes` lock
   (shared) and the provenance lock, as `trg_event_input_acyclic` takes them,
   then the file locks of `trg_artifact_unique_active` and
   `trg_artifact_disposition_policy` for every file the record names, sorted

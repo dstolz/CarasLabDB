@@ -730,11 +730,27 @@ CREATE TABLE lab.event (
     CONSTRAINT event_session_subject_fk FOREIGN KEY (session_id, subject_id)
         REFERENCES lab.session(session_id, subject_id),
     CONSTRAINT event_time_range_ck CHECK (
-        lab.fn_time_in_range(occurred_at) AND lab.fn_time_in_range(recorded_at))
+        lab.fn_time_in_range(occurred_at) AND lab.fn_time_in_range(recorded_at)),
+    -- attributes.work_key names the work an event records, as whatever did
+    -- the work names it (lab.fn_record_event sets it from a record's
+    -- work_key). It is compared byte for byte, never folded, so it is held to
+    -- characters that have one spelling: printable ASCII without a space.
+    CONSTRAINT event_work_key_ck CHECK (
+        NOT attributes ? 'work_key'
+        OR (jsonb_typeof(attributes->'work_key') = 'string'
+            AND attributes->>'work_key' ~ '^[\x21-\x7e]{1,200}$'))
 );
 -- Linear correction history: each row corrected by at most one successor.
 CREATE UNIQUE INDEX uq_event_supersedes
     ON lab.event (supersedes) WHERE supersedes IS NOT NULL;
+-- One piece of work is one event: among the events that are no correction, a
+-- work key names one event of a type. A correction keeps or drops the key
+-- with its attributes and is not counted (as uq_artifact_file_original counts
+-- original registrations only): the work stays that of the event it corrects,
+-- which lab.fn_record_event finds here and follows to its version in force.
+CREATE UNIQUE INDEX uq_event_work_key_original
+    ON lab.event (event_type, (attributes->>'work_key'))
+    WHERE supersedes IS NULL AND attributes ? 'work_key';
 
 -- ---------------------------------------------------------------------------
 -- Event detail tables (class-table inheritance)
@@ -8474,6 +8490,9 @@ $$;
 --   event_type    analysis | recording | behavior | husbandry (required)
 --   occurred_at   when it happened, a time that states its offset (required)
 --   recorded_at, subject_id, session_id, recorded_by, notes, attributes
+--   work_key      the work this is a record of, as whatever did the work names
+--                 it: 1 to 200 printable ASCII characters without a space, the
+--                 same from every sender that records that work (step 1b)
 --   detail        {column of lab.<type>_event: value}; the columns are the fixed
 --                 list of the type below, never a caller's key used as a name
 --   inputs        [{artifact_id, role}]
@@ -8483,9 +8502,11 @@ $$;
 -- p_digest is 32 to 128 hexadecimal digits, kept in lower case as
 -- attributes.client_digest: the same record always has the same digest and a
 -- different one another. The answer:
---   {event_id, outcome: inserted | existing,
+--   {event_id, outcome: inserted | existing | same_work,
 --    outputs: [{artifact_id, unchanged}] (in the order given),
 --    skipped_inputs: [uuid], skipped_replaces: [uuid]}
+-- A record without work_key is answered inserted or existing only, as before
+-- there was such a member.
 --
 -- In one transaction, all or nothing:
 --   1. The event's id is looked up under an advisory lock per id, so a second
@@ -8497,6 +8518,24 @@ $$;
 --      a version of the output's row), so a sender that lost the first answer
 --      can still add them. An event with another digest, or none, is another
 --      record under that id: CLB01, nothing written.
+--  1b. A record that names its work (work_key) and whose id the database does
+--      not have is looked up by that key, under an advisory lock per event
+--      type and key, among the events of its type. When one records that work
+--      already -- another sender's record of it, under an id of its own --
+--      this record is a second record of the same work: nothing is written,
+--      the outcome is 'same_work' and event_id is that event's version in
+--      force. outputs gives for each file the active row that describes it
+--      (unchanged: true), or null when none does (unchanged: false: the first
+--      record did not name the file, and this one did not register it);
+--      skipped_inputs and skipped_replaces say, as for 'existing', what this
+--      record names that the event does not have, so the sender can add it to
+--      that event. What the two records say beyond the work's key is not
+--      compared and the first stands, with two exceptions that are CLB14,
+--      nothing written: the event was retracted (a work entered in error is
+--      not entered again behind the retraction), or this record names a
+--      session or a subject that is not the event's. Otherwise the key is kept
+--      in attributes.work_key and uq_event_work_key_original holds it to one
+--      event that is no correction, also against a plain INSERT.
 --   2. Each output file is looked up by (storage root, path as
 --      lab.fn_normalized_path writes it, checksum). A file registered already
 --      with those bytes keeps its active row (unchanged: true; the event lists
@@ -8522,19 +8561,25 @@ $$;
 -- whole-number column, a member that is not one of the lists above, a
 -- reserved attributes key, a duplicate input or output: all of them reported
 -- together, before anything is locked or written); CLB04 an output's file is
--- registered only by withdrawn rows. The messages begin as follows, and that is
+-- registered only by withdrawn rows; CLB14 the work is recorded already, as
+-- an event this record cannot be a second record of. The messages begin as
+-- follows, and that is
 -- part of the interface (the R client has no SQLSTATE and tells them apart
 -- by it; no other error the function raises begins like one of these):
 --   CLB02 'the record cannot be stored: '
 --   CLB01 'event <uuid> is in the database already as a different record'
 --   CLB04 'outputs[N]: no active row describes the file '
+--   CLB14 'the work is recorded already as event <uuid>, and this record '
+--         'cannot join it: '
 -- Anything else is the constraint's or
 -- trigger's own error. Array members are named by their position from 0
 -- ('outputs[0].checksum').
 --
 -- Locks, always in this order, so two senders cannot wait for each other in a
 -- circle (and the writers that take the triggers' locks one at a time never
--- hold one while waiting for these): the event's id; when there are inputs,
+-- hold one while waiting for these): the event's id; when the record names its
+-- work and the id is new, the work's lock ('lab.record_work:<type>:<key>',
+-- which nothing else takes); when there are inputs,
 -- the event's row lock ('lab.supersedes:event:<id>', shared) and the
 -- provenance lock, in the order trg_event_input_acyclic takes them; then the file locks of
 -- trg_artifact_unique_active and trg_artifact_disposition_policy for every
@@ -8755,6 +8800,9 @@ DECLARE
     v_latest    text;
     v_present   boolean;
     v_problem_text text;
+    v_work      text;                      -- the record's work_key
+    v_known     uuid;                      -- the event this record is in the database as
+    v_outcome   text;
 BEGIN
     -- ---- the record's shape: everything is reported together ---------------
     SELECT m.o_clean, m.o_problems INTO v_top, v_probs
@@ -8763,7 +8811,8 @@ BEGIN
         ["occurred_at", "timestamptz", true], ["recorded_at", "timestamptz", false],
         ["subject_id", "text", false], ["session_id", "uuid", false],
         ["recorded_by", "uuid", false], ["notes", "text", false],
-        ["attributes", "object", false], ["detail", "object", false],
+        ["attributes", "object", false], ["work_key", "text", false],
+        ["detail", "object", false],
         ["inputs", "array", false], ["outputs", "array", false]]'::jsonb, '') m;
     v_problems := v_problems || v_probs;
 
@@ -8784,6 +8833,17 @@ BEGIN
         v_problems := v_problems || jsonb_build_array(jsonb_build_object(
             'field', 'attributes',
             'problem', 'client_digest and unchanged_outputs are set by the database, not given'));
+    END IF;
+    IF v_top ? 'attributes' AND v_top->'attributes' ? 'work_key' THEN
+        v_problems := v_problems || jsonb_build_array(jsonb_build_object(
+            'field', 'attributes',
+            'problem', 'work_key is a member of the record itself, not of attributes'));
+    END IF;
+    v_work := v_top->>'work_key';
+    IF v_work IS NOT NULL AND v_work !~ '^[\x21-\x7e]{1,200}$' THEN
+        v_problems := v_problems || jsonb_build_array(jsonb_build_object(
+            'field', 'work_key',
+            'problem', 'must be 1 to 200 printable ASCII characters without a space'));
     END IF;
 
     -- The detail columns of each type: the one list (name, kind).
@@ -8913,6 +8973,47 @@ BEGIN
                 HINT    = 'Nothing was written. A record changed after it was sent is a '
                           'correction: send it with a new event id.';
         END IF;
+        v_known := v_id;
+        v_outcome := 'existing';
+    ELSIF v_work IS NOT NULL THEN
+        -- ---- 1b. the same work, recorded before under another id ----------
+        -- One sender of a work at a time: the second waits for the first's
+        -- commit and finds its event.
+        PERFORM lab.fn_require_read_committed();
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.record_work', v_type, v_work), 0));
+        SELECT e.event_id INTO v_known
+        FROM lab.event e
+        WHERE e.supersedes IS NULL AND e.attributes ? 'work_key'
+          AND e.event_type = v_type AND e.attributes->>'work_key' = v_work;
+        IF FOUND THEN
+            v_known := lab.fn_event_current(v_known);
+            SELECT e.subject_id, e.session_id INTO v_subject, v_session
+            FROM lab.event e WHERE e.event_id = v_known;
+            v_problem_text := CASE
+                WHEN EXISTS (SELECT 1 FROM lab.retraction r WHERE r.event_id = v_known) THEN
+                    'that event was retracted'
+                WHEN v_top ? 'session_id'
+                     AND (v_top->>'session_id')::uuid IS DISTINCT FROM v_session THEN
+                    format('that event is of session %s, this record of session %s',
+                           coalesce(v_session::text, 'none'), v_top->>'session_id')
+                WHEN v_top ? 'subject_id' AND v_top->>'subject_id' IS DISTINCT FROM v_subject THEN
+                    format('that event is of subject %s, this record of subject %s',
+                           coalesce(v_subject, 'none'), v_top->>'subject_id')
+                END;
+            IF v_problem_text IS NOT NULL THEN
+                RAISE EXCEPTION USING
+                    ERRCODE = 'CLB14',
+                    MESSAGE = format('the work is recorded already as event %s, and this '
+                                     'record cannot join it: %s', v_known, v_problem_text),
+                    HINT    = 'Nothing was written. A person decides: correct that event, '
+                              'or discard this record.';
+            END IF;
+            v_outcome := 'same_work';
+        END IF;
+    END IF;
+    IF v_known IS NOT NULL THEN
+        -- Nothing is written: what the database has of what this record names.
         FOR v_i IN 0 .. v_n - 1 LOOP
             v_o := v_outs->v_i;
             SELECT s.o_artifact_id, s.o_state INTO v_aid, v_state
@@ -8921,9 +9022,13 @@ BEGIN
             IF v_state <> 'active' THEN
                 v_aid := NULL;
             END IF;
+            -- 'existing': the file was there before this record. 'same_work':
+            -- this record registered none, so a file that is there is unchanged.
             v_res := v_res || jsonb_build_array(jsonb_build_object(
                 'artifact_id', v_aid,
-                'unchanged', v_aid IS NOT NULL AND coalesce(v_unch ? v_aid::text, false)));
+                'unchanged', v_aid IS NOT NULL
+                             AND (v_outcome = 'same_work'
+                                  OR coalesce(v_unch ? v_aid::text, false))));
             -- a "replaces" row still not recorded as replaced by the output
             v_r := (v_o->>'replaces')::uuid;
             IF v_r IS NOT NULL AND v_r IS DISTINCT FROM v_aid
@@ -8938,12 +9043,12 @@ BEGIN
         -- an input the event still has no edge to
         FOR v_i IN 0 .. jsonb_array_length(v_ins) - 1 LOOP
             IF NOT EXISTS (SELECT 1 FROM lab.event_input ei
-                           WHERE ei.event_id = v_id
+                           WHERE ei.event_id = v_known
                              AND ei.artifact_id = (v_ins->v_i->>'artifact_id')::uuid) THEN
                 v_skip_in := v_skip_in || jsonb_build_array(v_ins->v_i->>'artifact_id');
             END IF;
         END LOOP;
-        RETURN jsonb_build_object('event_id', v_id, 'outcome', 'existing', 'outputs', v_res,
+        RETURN jsonb_build_object('event_id', v_known, 'outcome', v_outcome, 'outputs', v_res,
                                   'skipped_inputs', v_skip_in, 'skipped_replaces', v_skip_rep);
     END IF;
 
@@ -9006,6 +9111,9 @@ BEGIN
     -- ---- 3. the event and its detail row ----------------------------------
     v_attrs := coalesce(v_top->'attributes', '{}'::jsonb)
                || jsonb_build_object('client_digest', v_digest);
+    IF v_work IS NOT NULL THEN
+        v_attrs := v_attrs || jsonb_build_object('work_key', v_work);
+    END IF;
     IF true = ANY (v_same) THEN
         v_attrs := v_attrs || jsonb_build_object('unchanged_outputs',
             (SELECT jsonb_agg(to_jsonb(a.id::text) ORDER BY a.ord)
