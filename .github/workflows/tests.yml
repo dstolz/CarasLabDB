@@ -99,7 +99,7 @@ jobs:
           python-version: "3.12"
 
       # The server's own major version, from PostgreSQL's repository (the
-      # runner's Ubuntu ships an older one), first on the PATH: the drift,
+      # runner's Ubuntu may have another), first on the PATH: the drift,
       # backup and recovery checks below run its programs here too.
       - name: Install PostgreSQL's programs and Python dependencies
         run: |
