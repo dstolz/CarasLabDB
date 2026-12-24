@@ -160,6 +160,12 @@ td.note-cell { white-space: pre-wrap; max-width: 320px; }
 /* A project's badge (badgeImg): the database's picture, round. */
 .pbadge { width: 18px; height: 18px; border-radius: 50%; vertical-align: -4px; margin-right: 5px; }
 .pbadge.lg { width: 28px; height: 28px; vertical-align: middle; margin-right: 8px; }
+/* A locked project's padlock (lockIcon), beside its name. */
+.plock { width: 13px; height: 13px; vertical-align: -1.5px; margin: 0 4px; fill: var(--warn); }
+.plock .shackle { fill: none; stroke: var(--warn); stroke-width: 1.8; }
+.subject-bar .row { align-items: flex-end; }
+#btn-projects { margin-bottom: 10px; }
+.projects-table { max-height: 50vh; overflow: auto; }
 /* the subject's baseline weight (forms.js, "baseline weight") */
 .baseline-line { margin: 2px 0 4px; }
 /* its latest weight against the baseline (forms.js, "weight against

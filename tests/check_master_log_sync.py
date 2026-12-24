@@ -1880,6 +1880,27 @@ def the_lists(book):
     unwritten(before, "a sync over a retired and a renamed rig")
 
 
+
+def locked_project(book):
+    """A new animal of a locked project is refused with the database's reason and comes in
+    once the lock is removed; the rest of the log is synced meanwhile."""
+    for n, project in ((60, "Tract tracing II"), (61, "Tone detection")):
+        book.animals.append(dict(book.animal(34), id="SUBJ-ID-%d" % n, litter="LITTER-ID-9",
+                                 project=project))
+    as_member("SELECT lab.fn_lock_project(project_id, 'published') FROM lab.project "
+              "WHERE name = 'Tract tracing II'")
+    ran = sync(book)
+    refused = one(ran.of("refused"), "an animal of a locked project")
+    check(ran.code == 1 and (refused["key"], refused["sqlstate"]) == ("SUBJ-ID-60", "CLB13")
+          and "the project is locked" in refused["detail"] and "published" in refused["detail"]
+          and q("SELECT subject_id FROM lab.subject WHERE subject_id IN ('SUBJ-ID-60', 'SUBJ-ID-61')")
+          == [("SUBJ-ID-61",)], "a locked project: %s\n%s" % (refused, ran.text))
+    as_member("SELECT lab.fn_unlock_project(project_id) FROM lab.project_locked")
+    ran = sync(book)
+    check(ran.code == 0 and "SUBJ-ID-60" in {r["key"] for r in ran.of("added")},
+          "after the unlock: %s\n%s" % (ran.count(), ran.text))
+
+
 def never_destroys():
     """No statement of the tool deletes, retracts, withdraws or unsets."""
     sent = open(os.path.join(TOOLS, "master_log", "database.py"), encoding="utf-8").read()
@@ -1923,6 +1944,7 @@ try:
     identity(the_book)
     renamed(the_book)
     cells_held(the_book)
+    locked_project(the_book)
     unreadable_dates(the_book)
     interrupted(the_book)
     named_as_the_sync(the_book)

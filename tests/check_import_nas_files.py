@@ -3647,6 +3647,63 @@ def a_pairing_of_two_time_zones_fails_both_searches_and_check_tells_it():
 
 
 @named
+def files_of_a_locked_projects_subject_are_held_unread_until_the_lock_is_removed():
+    w = World("locked")
+    e, i = w.pair()
+    s = w.subject()
+    first = {**recording(w, s, "260306_101800", blocks=SHORT), **session(w, s, "260305T090000")}
+    w.ok(i, e, times=2)
+    check(set(w.artifacts()) == set(first), "before the lock: %s" % sorted(w.artifacts()))
+    # Listed before the lock, so that nothing but the lock stops the next run.
+    rec = recording(w, s, "260307_101800")
+    beh = session(w, s, "260307T101500")
+    w.ok(i, e)
+    code, out, plan = scan(w, i, e)
+    before = actions_of(plan)
+    check(code == 0 and "register" in {a for a, _n in before}, "planned before the lock: %s" % before)
+    conn.execute("SELECT lab.fn_lock_project(%s, 'published')", (w.project,))
+    code, out = apply(w, plan)
+    check(code == 1 and "is locked" in out and set(w.artifacts()) == set(first),
+          "a plan made before the lock: %d %s" % (code, out))
+    unread = "def read_file(*a, **k):\n    raise RuntimeError('read')\nengine.read_file = read_file\n"
+    w.ok(i, e, times=2, patch=unread)
+    mem = w.memory()
+    check(codes(w, rec) == ["project_locked"] and w.name in mem[min(rec)]["reason"]
+          and statuses(w, list(rec) + list(beh)) == ["held"] and statuses(w, first) == ["registered"]
+          and set(w.artifacts()) == set(first), "while locked: %s" % mem)
+    code, out, plan = scan(w, i, e)
+    check(code == 0 and {a for a, _n in actions_of(plan)} <= {"held", "wait", "none"},
+          "scan while locked: %s" % actions_of(plan))
+    check(any(g.get("reason_code") == "project_locked" for g in plan_of(plan) if g["type"] == "group"),
+          "scan does not name the lock")
+    conn.execute("SELECT lab.fn_unlock_project(%s)", (w.project,))
+    w.ok(i, e)
+    check(set(w.artifacts()) == set(first), "registered at the first sighting after the lock")
+    w.ok(i, e, times=3)
+    check(set(w.artifacts()) == set(first) | set(rec) | set(beh), "after the lock is removed: %s"
+          % sorted(w.artifacts()))
+    # A lock set between the listing and the write: the database refuses it, the run says so.
+    late = recording(w, s, "260309_101800", blocks=SHORT)
+    w.ok(i)
+    patch = ("real = engine.look_again\n"
+             "def look_again(*a):\n"
+             "    real(*a)\n"
+             "    import psycopg\n"
+             "    with psycopg.connect(autocommit=True) as c:\n"
+             "        _execute(c.cursor(), \"SELECT lab.fn_lock_project('%s')\")\n"   # (not audited)
+             "engine.look_again = look_again\n" % w.project)
+    code, out = w.run(i, patch=patch)
+    check(code == 1 and "the project is locked, nothing in it can be changed: " + w.name in out
+          and not set(late) & set(w.artifacts()), "a lock during the run: %d %s" % (code, out))
+    w.ok(i)
+    check(codes(w, late) == ["project_locked"], "the run after it: %s" % codes(w, late))
+    conn.execute("SELECT lab.fn_unlock_project(%s)", (w.project,))
+    w.ok(i, times=2)
+    check(set(late) <= set(w.artifacts()), "the recording after the second lock")
+    w.off()
+
+
+@named
 def text_copied_from_a_damaged_file_holds_that_file_never_its_directory():
     """A NUL in a MAT variable's name; a NUL and a lone surrogate in a structure.oebin."""
     w = World("damaged")

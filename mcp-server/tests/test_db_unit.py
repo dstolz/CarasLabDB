@@ -464,7 +464,7 @@ def test_every_tool_says_it_only_reads():
 
     from caraslabdb_mcp.server import app
     tools = asyncio.run(app.list_tools())
-    assert len(tools) == 42
+    assert len(tools) == 43
     for tool in tools:
         hints = tool.annotations
         assert hints is not None, tool.name

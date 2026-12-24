@@ -1614,6 +1614,75 @@ ok("POST", "/api/entry/submit", dict(dated, event_id=d3, **shown,
 check_csv(p1, "after the entries with dates")
 
 # --------------------------------------------------------------------------
+# Locked projects: locked and unlocked as the member; shown wherever the page
+# names the project; every write to one is a 409 that says who locked it, and
+# nothing of it is stored.
+# --------------------------------------------------------------------------
+def lock_of(pid):
+    return next(p["project_lock"] for p in ok("GET", "/api/projects")["projects"]
+                if p["project_id"] == str(pid))
+
+
+check(lock_of(p2) is None and ok("GET", "/api/context?subject_form=" + sf3)
+      ["subject_form"]["project_lock"] is None, "a project nobody locked is locked")
+for body, what in (({"project_id": str(p2)}, "no locked"),
+                   ({"project_id": str(p2), "locked": "yes"}, "a text for locked"),
+                   ({"project_id": "x", "locked": True}, "no project id"),
+                   ({"project_id": str(p2), "locked": True, "note": 3}, "a note that is not text"),
+                   ({"project_id": str(p2), "locked": False}, "a removal without expect_lock_id")):
+    status, out, _ = call("POST", "/api/project/lock", body)
+    check(status == 400, "a lock request with %s is accepted: %s %r" % (what, status, out))
+status, out, _ = call("POST", "/api/project/lock", {"project_id": str(uuid.uuid4()), "locked": True})
+check(status == 422 and "does not exist" in out["error"], "a lock of no project: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/project/lock",
+                      {"project_id": str(p2), "locked": False, "expect_lock_id": 1})
+check(status == 422 and "is not locked" in out["error"], "an unlock of an open project: %s %r" % (status, out))
+out = ok("POST", "/api/project/lock", {"project_id": str(p2), "locked": True, "note": "published"})
+lock = lock_of(p2)
+check(out["projects"] == ok("GET", "/api/projects")["projects"] and lock["note"] == "published"
+      and lock["locked_login"] == member and lock_of(p1) is None
+      and [str(lock["lock_id"]), str(person)] == [str(v) for v in sql(
+          "SELECT lock_id, locked_by FROM lab.project_locked WHERE project_id = %s", (p2,))[0]],
+      "the lock is not as set, under the member's login and person: %r" % lock)
+check(sql("SELECT %s::timestamptz = locked_at FROM lab.project_locked WHERE project_id = %s",
+          (lock["locked_at"], p2))[0][0], "the lock's time is another than the database's")
+status, out, _ = call("POST", "/api/project/lock", {"project_id": str(p2), "locked": True})
+check(status == 422 and "is locked already" in out["error"], "a second lock: %s %r" % (status, out))
+subject_json = ok("GET", "/api/subject?subject=" + subject)
+check(subject_json["subject"]["project_lock"] is None
+      and all((f["project_lock"] == lock) == (str(f["project_id"]) == str(p2))
+              for f in subject_json["subject_forms"])
+      and ok("GET", "/api/context?subject_form=" + sf3)["subject_form"]["project_lock"] == lock,
+      "the lock does not show beside the project: %r" % subject_json)
+held_entry = {"event_id": str(uuid.uuid4()), "subject_form_id": sf3, "session_label": "locked",
+              "occurred_at": "2026-11-20T09:30:00-05:00", "note": None, "supersedes": None,
+              "values": {depth: "1200", ok_var: "yes"}}
+status, out, _ = call("POST", "/api/entry/submit", held_entry)
+check(status == 409 and out["code"] == "CLB13"
+      and out["error"].startswith("the project is locked, nothing in it can be changed: ")
+      and ": published" in out["error"] and "fn_unlock_project" in out["hint"]
+      and not sql("SELECT 1 FROM lab.event WHERE event_id = %s", (held_entry["event_id"],)),
+      "an entry in a locked project: %s %r" % (status, out))
+status, out, _ = call("POST", "/api/subject-form/update", {"subject_form_id": sf3, "retired": True})
+check(status == 409 and out["code"] == "CLB13", "a subject form in a locked project: %s %r" % (status, out))
+# A lock someone set after the one that was shown is not removed unseen.
+sql("SELECT lab.fn_unlock_project(%s)", (p2,))
+sql("SELECT lab.fn_lock_project(%s, 'under review')", (p2,))
+status, out, _ = call("POST", "/api/project/lock",
+                      {"project_id": str(p2), "locked": False, "expect_lock_id": lock["lock_id"]})
+check(status == 409 and out["code"] == "lock_changed" and lock_of(p2)["note"] == "under review",
+      "a lock nobody saw was removed: %s %r" % (status, out))
+ok("POST", "/api/project/lock", {"project_id": str(p2), "locked": False, "note": " ",
+                                 "expect_lock_id": lock_of(p2)["lock_id"]})
+check(lock_of(p2) is None and sql(
+    "SELECT string_agg(op || ':' || coalesce(note, '-'), ',' ORDER BY lock_id) FROM lab.project_lock "
+    "WHERE project_id = %s", (p2,))[0][0] == "lock:published,unlock:-,lock:under review,unlock:-",
+    "the log of the locks")
+# The same entry, sent again once the lock is removed, is recorded.
+status, out, _ = call("POST", "/api/entry/submit", held_entry)
+check(status == 200 and out["outcome"] == "inserted", "the entry after the unlock: %s %r" % (status, out))
+
+# --------------------------------------------------------------------------
 # The subject's baseline weight: set through lab.fn_set_variable as the
 # member, the value as typed and held to the forms' number rule, and never
 # over a value the page did not show.
@@ -2451,6 +2520,6 @@ sql("DROP ROLE %s" % member2)
 sql("DROP ROLE %s" % reader)
 print("check_forms_server: OK (sign-in, templates, subject forms, entries, corrections, notes, "
       "a note changed by someone else meanwhile, "
-      "withdrawal, the CSV files, the plot's series, the tags, the baseline weight, the latest "
+      "withdrawal, the CSV files, the plot's series, the tags, the locked projects, the baseline weight, the latest "
       "weight, the colony, the formula rule, the service worker, the session's stated end, a login disabled during its session, the template "
       "version of an entry, a template changed during a project, the codebook and the rebuild's status file)")

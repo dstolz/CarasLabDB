@@ -459,6 +459,8 @@ try{
   .pbadge.pbadge-card{width:24px;height:24px;vertical-align:-7px;}
   .pbadge.pbadge-title{width:26px;height:26px;vertical-align:-6px;margin-right:8px;}
   .pbadge.pbadge-page{width:40px;height:40px;vertical-align:middle;margin-right:10px;}
+  .plock{display:inline-block;margin:0 2px 0 5px;color:var(--warn);}
+  .plock svg{width:.95em;height:.95em;vertical-align:-.1em;}
   .pg-export{border:none;margin:0;padding:0;}
   .pg-kpis{margin-bottom:12px;}
   .pg-toc{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12.5px;margin-bottom:var(--gap);position:sticky;top:0;z-index:20;
@@ -1161,7 +1163,7 @@ window.__initDashboard = function(){
   // the live variant). A single dropped key would blow up the first .map()
   // below and leave a white screen, so default every collection to empty.
   ['people','probes','pipelines','storageRoots','species','projects','projectMembers',
-   'projectArtifacts','projectBadges','subjects','sessions','events','artifacts','eventInputs',
+   'projectArtifacts','projectBadges','projectLocks','subjects','sessions','events','artifacts','eventInputs',
    'eventTypeMeta','roleMeta','tagNamespaces','tags','tagAssignments',
    'variables','variableValues','retractions','dispositions','subjectForms','bodyWeightFields',
    'breederPairs','litters','protocols','protocolLimits','protocolAssignments','protocolUsage'].forEach(k=>{ if(!Array.isArray(D[k])) D[k]=[]; });
@@ -1179,6 +1181,7 @@ window.__initDashboard = function(){
   const etLabel = new Map(D.eventTypeMeta.map(e=>[e.code,e.label]));
   const projectById = new Map((D.projects||[]).map(p=>[p.project_id,p]));
   const badgeByProject = new Map(D.projectBadges.map(b=>[b.project_id,b.svg]));
+  const lockByProject = new Map(D.projectLocks.map(l=>[l.project_id,l]));
 
   // project membership + documents, grouped for quick lookup
   const membersByProject = new Map();   // project_id -> [person_id]
@@ -2091,7 +2094,7 @@ window.__initDashboard = function(){
     const nSessions=subs.reduce((n,s)=>n+(sessionCountBySubject.get(s.subject_id)||0),0);
     const nFiles=D.artifacts.reduce((n,a)=>n+((a.subject_id&&shown.has(a.subject_id)&&isArtifactActive(a))?1:0),0);
     return treeNode({ rowHtml:
-      `<span class="tree-label click" data-open-project="${esc(pr.project_id)}">${esc(pr.name)}</span> `+
+      `<span class="tree-label click" data-open-project="${esc(pr.project_id)}">${esc(pr.name)}</span>${projectLock(pr.project_id)} `+
       `${pr.is_active?'':'<span class="pill superseded">inactive</span>'} `+
       `<span class="tree-meta">${subs.length} subj · ${nSessions} sess · ${nFiles} files</span>`,
       buildChildren: hasKids ? ()=>{
@@ -2261,7 +2264,7 @@ window.__initDashboard = function(){
     body+=listCapped(projArtifacts, 80,
       a=>`<div class="lineage-node"><span class="pill">${esc(a.role||'')}</span><span class="mono truncate" style="flex:1" title="${esc(a.relative_path)}">${esc(a.relative_path)}</span><span class="muted">${fmtBytes(a.size_bytes)}</span>${artifactOpenLinks(a)}</div>`);
 
-    openModal(projectBadge(pid,'pbadge-title')+esc(p.name), `${p.is_active?'active':'inactive'} project · ${subs.length} subject${subs.length!==1?'s':''} · ${projArtifacts.length} file${projArtifacts.length!==1?'s':''}`, body, {kind:'project', id:pid});
+    openModal(projectBadge(pid,'pbadge-title')+esc(p.name)+projectLock(pid), `${p.is_active?'active':'inactive'} project · ${subs.length} subject${subs.length!==1?'s':''} · ${projArtifacts.length} file${projArtifacts.length!==1?'s':''}`, body, {kind:'project', id:pid});
     document.getElementById('modal-body').querySelectorAll('[data-export]').forEach(el=>el.onclick=()=>{
       const fmt=el.dataset.export;
       if(fmt==='csv') exportProjectCSV(pid);
@@ -3643,7 +3646,13 @@ window.__initDashboard = function(){
     `<a class="link" href="${esc(pageHref(kind,id))}" data-page-kind="${esc(kind)}" data-page-id="${esc(id)}"${title?` title="${esc(title)}"`:''}>${html}</a>`;
   const subjectLink = (sid,html) => pageLink('subject', sid, html==null?`<span class="mono">${esc(sid)}</span>`:html, `Open the page of subject ${sid}`);
   const projectLink = (pid,html) => projectById.has(pid)
-    ? pageLink('project', pid, html==null?esc(projectName(pid)):html, `Open the page of project ${projectName(pid)}`) : esc(projectName(pid));
+    ? pageLink('project', pid, html==null?esc(projectName(pid)):html, `Open the page of project ${projectName(pid)}`)+projectLock(pid) : esc(projectName(pid));
+  // A padlock beside the name of a locked project (lab.project_locked), with who
+  // locked it, when and why. Nothing when it is not locked: no icon means that.
+  const lockText = l => `Locked by ${l.locked_by?personName(l.locked_by):l.locked_login||'an unknown login'}, ${fmtDateTime(l.locked_at)}${l.note?': '+l.note:''}`;
+  const projectLock = pid => { const l=lockByProject.get(pid); if(!l) return '';
+    const t=esc(lockText(l));
+    return `<span class="plock" role="img" aria-label="${t}" title="${t}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 7V5a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="7" width="10" height="7" rx="1.5" fill="currentColor"/></svg></span>`; };
   // A project's badge: the SVG text the database drew (lab.project_badge),
   // shown as an image from a data: URL, never as markup put into the page.
   // Nothing when the project has none.
@@ -4337,8 +4346,8 @@ window.__initDashboard = function(){
     const icon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>';
     SECTIONS.length=0;
     let h=crumbs([{view:'projects',label:'Projects'},{html:esc(p.name)}]);
-    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Project${LabHelp.html('dashboard.project-page')}</div><h2>${projectBadge(pid,'pbadge-page')}${esc(p.name)}</h2>
-      <div class="pg-sub">${p.is_active?'<span class="pill active">active</span>':'<span class="pill superseded">inactive</span>'} · started ${esc(fmtDate(p.started_on))}${p.created_by?' · created by '+esc(personName(p.created_by)):''}</div></div>
+    h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Project${LabHelp.html('dashboard.project-page')}</div><h2>${projectBadge(pid,'pbadge-page')}${esc(p.name)}${projectLock(pid)}</h2>
+      <div class="pg-sub">${p.is_active?'<span class="pill active">active</span>':'<span class="pill superseded">inactive</span>'} · started ${esc(fmtDate(p.started_on))}${p.created_by?' · created by '+esc(personName(p.created_by)):''}${lockByProject.has(pid)?' · '+esc(lockText(lockByProject.get(pid)).replace(/^L/,'l')):''}</div></div>
       <div class="export-bar pg-export"><span class="export-label">Export all data</span>
         <button class="btn-export" data-export="csv" title="Download every table of this project as one CSV file">${icon}CSV</button>
         <button class="btn-export" data-export="xls" title="Download a multi-sheet Excel workbook (one sheet per table)">${icon}Excel</button>
@@ -4913,7 +4922,7 @@ window.__initDashboard = function(){
       if(!q.trim()){ list.hidden=true; list.innerHTML=''; return; }
       sel=Math.min(sel,Math.max(0,Math.min(items.length,LIMIT)-1));
       list.innerHTML = items.length
-        ? items.slice(0,LIMIT).map((it,i)=>`<a class="finder-item${i===sel?' sel':''}" role="option" aria-selected="${i===sel}" href="${esc(pageHref(it.kind,it.id))}" data-page-kind="${esc(it.kind)}" data-page-id="${esc(it.id)}"><span class="pill">${it.kind}</span><span class="${it.kind==='subject'?'mono ':''}finder-label">${it.kind==='project'?projectBadge(it.id):''}${esc(it.label)}</span><span class="muted finder-sub">${esc(it.sub)}</span></a>`).join('')
+        ? items.slice(0,LIMIT).map((it,i)=>`<a class="finder-item${i===sel?' sel':''}" role="option" aria-selected="${i===sel}" href="${esc(pageHref(it.kind,it.id))}" data-page-kind="${esc(it.kind)}" data-page-id="${esc(it.id)}"><span class="pill">${it.kind}</span><span class="${it.kind==='subject'?'mono ':''}finder-label">${it.kind==='project'?projectBadge(it.id):''}${esc(it.label)}${it.kind==='project'?projectLock(it.id):''}</span><span class="muted finder-sub">${esc(it.sub)}</span></a>`).join('')
           + (items.length>LIMIT?`<div class="finder-more muted">${fmtNum(items.length-LIMIT)} more — keep typing to narrow it</div>`:'')
         : `<div class="finder-more muted">No subject or project matches “${esc(q.trim())}”.</div>`;
       list.hidden=false;

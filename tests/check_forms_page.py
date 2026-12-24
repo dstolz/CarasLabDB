@@ -37,7 +37,7 @@ every field type, and its CSV; the refusals (1e3, text a spreadsheet would
 run as a formula); tags, and that a typed tag is folded in A-Z only; a note
 changed by someone else before a queued change of it is sent; the hour the
 clocks pass twice and the hour they leave out, in the session time and in a
-date-and-time field; the baseline weight and a change made elsewhere
+date-and-time field; a project locked and unlocked; the baseline weight and a change made elsewhere
 meanwhile; the weight colours at 85% and 80%; the plot; the keyboard
 shortcuts; Discard and other writers of the outbox while a send is on its
 way; an answer that arrives after a later pick; a send that never answers
@@ -1254,6 +1254,73 @@ class Run:
             sent = save("J4", 4)
             check(sent["values"].get("fp moment") == "2026-03-08T01:30-05:00",
                   "01:30 was sent as %r" % sent["values"].get("fp moment"))
+        finally:
+            self.close(ctx)
+
+    def c_locked_project(self):
+        """Projects…: a project is locked with a note while a form of it is being
+        filled in; the page shows it, keeps what is typed, and the database
+        refuses the entry, which is saved once the lock is removed. An open
+        project has no icon and no word about locks."""
+        name = "FP locked " + self.tag
+        pid = self.sql("INSERT INTO lab.project (name) VALUES (%s) RETURNING project_id::text", (name,))[0][0]
+        sid = self.subjects["LK"] = "FPLK-" + self.tag
+        self.sql("INSERT INTO lab.subject (subject_id, project_id) VALUES (%s, %s)", (sid, pid))
+        self.api.ok("POST", "api/subject-form/add", {"subject_id": sid, "form_name": self.form("fp all"), "project_id": None})
+        ctx = self.context()
+        try:
+            p = self.page(ctx, "locked")
+            self.sign_in(p, self.A)
+            self.open_subject(p, "LK")
+            self.fill_in(p, "FP all types")
+            check(p.locator(".plock").count() == 0 and p.locator("#form-locked").is_hidden(), "an open project shows a lock")
+            volume = p.locator("#entry-panel .field", has_text="Volume").locator("input").first
+            volume.fill("4.5")
+            dlg, asked = p.locator("#dialog"), p.locator("dialog[open]").last
+            p.click("#btn-projects")
+            row = dlg.locator("tr", has_text=name)
+            expect(row.locator(".plock")).to_have_count(0)
+            check("ock" not in row.locator("td").nth(1).inner_text(), "an open project is said to be unlocked")
+            row.get_by_role("button", name="Lock…").click()
+            expect(asked).to_contain_text("While it is locked, nothing in the project can be added")
+            asked.get_by_role("button", name="Cancel").click()
+            check(not self.sql("SELECT 1 FROM lab.project_locked WHERE project_id = %s", (pid,)), "Cancel locked the project")
+            row.get_by_role("button", name="Lock…").click()
+            asked.locator("input").fill("published")
+            asked.get_by_role("button", name="Lock", exact=True).click()
+            self.wait_toast(p, name + " is locked.")
+            expect(row).to_contain_text("Locked by FP Alpha %s" % self.tag)
+            expect(row).to_contain_text(": published")
+            expect(dlg.locator("tr", has_text=self.project).locator(".plock")).to_have_count(0)
+            check(self.sql("SELECT note, locked_login FROM lab.project_locked WHERE project_id = %s", (pid,))
+                  == [("published", self.A)], "the lock as stored")
+            dlg.get_by_role("button", name="Close").click()
+            expect(p.locator("#form-locked")).to_contain_text("The project %s is locked" % name)
+            check(p.locator("#subject-card .plock").count() == 2, "the lock beside the subject's project and its form's")
+            check(volume.input_value() == "4.5", "what was typed is gone")
+            p.keyboard.press("Control+s")
+            self.wait_until(lambda: [i["state"] for i in self.outbox(p)] == ["attention"], "the refused entry is not kept", page=p)
+            check("the project is locked, nothing in it can be changed: " + name in self.outbox(p)[0]["last_error"]
+                  and not self.entries_of(sid), "the refusal: %r" % self.outbox(p))
+            # someone unlocks and locks it again: the lock now there is not the one shown
+            p.click("#btn-projects")
+            row.wait_for()
+            self.sql("SELECT lab.fn_unlock_project(%s)", (pid,))
+            self.sql("SELECT lab.fn_lock_project(%s, 'under review')", (pid,))
+            row.get_by_role("button", name="Unlock…").click()
+            asked.get_by_role("button", name="Unlock", exact=True).click()
+            expect(dlg.locator(".error.small")).to_contain_text("was unlocked and locked again since")
+            expect(row).to_contain_text("under review")
+            row.get_by_role("button", name="Unlock…").click()
+            expect(asked).to_contain_text("under review")
+            asked.get_by_role("button", name="Unlock", exact=True).click()
+            self.wait_toast(p, name + " is unlocked.")
+            expect(row.locator(".plock")).to_have_count(0)
+            dlg.get_by_role("button", name="Close").click()
+            expect(p.locator("#form-locked")).to_be_hidden()
+            check(p.locator(".plock").count() == 0 and volume.input_value() == "4.5", "the page after the unlock")
+            p.keyboard.press("Control+s")
+            self.wait_until(lambda: len(self.entries_of(sid)) == 1 and not self.outbox(p), "the entry after the unlock", page=p)
         finally:
             self.close(ctx)
 
@@ -4168,6 +4235,7 @@ class Run:
         ("repeated_hour", "c_repeated_hour"),
         ("repeated_hour_field", "c_repeated_hour_field"),
         ("skipped_hour", "c_skipped_hour"),
+        ("locked_project", "c_locked_project"),
         ("baseline_stale_409", "c_baseline_409"),
         ("colony", "c_colony"),
         ("colony_master_log", "c_colony_master_log"),

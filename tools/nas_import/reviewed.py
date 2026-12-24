@@ -426,6 +426,12 @@ def scan_group(db: Database, s, g: Group, by_key: dict, conflicts: set, planned:
         if hold is not None and hold[0] == "time_out_of_range":
             return _held_record(s, g, files + held_files() + unread(), *hold), None
 
+    # Nor is one read that a locked project would not take.
+    if todo or correcting:
+        hold = engine.lock_hold(s, g)
+        if hold is not None:
+            return _held_record(s, g, files + held_files() + unread(), *hold), None
+
     # Read what an action would write.
     readings, md5s = {}, {}
     try:

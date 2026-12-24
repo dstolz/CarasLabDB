@@ -128,6 +128,9 @@ DEFAULT_ORDER_BY = {
     "lab.project": "name",
     "lab.project_member": "project_id, person_id",
     "lab.project_artifact": "project_id, title, project_artifact_id",
+    # Unique: one row per project that is locked now, and the log in its order.
+    "lab.project_locked": "project_id",
+    "lab.project_lock": "lock_id",
     "lab.subject": ORDER_BY_SUBJECT,
     "lab.session": ORDER_BY_SESSION,
     "lab.subject_current": ORDER_BY_SUBJECT,

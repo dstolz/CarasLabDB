@@ -332,6 +332,7 @@ line each, with the cell in the Sheet.
 | Heading | Means | What to do |
 |---|---|---|
 | `refused` | the database does not take it; its own message is given, with its code when the record was sent | correct the cell in the Sheet |
+| `refused`, with `CLB13` | the record is of a project somebody locked (`database-design.md` §3.2) | nothing, or remove the lock: a later run sends it again |
 | `held` | the tool cannot take it as it is: a cell no rule reads, the log contradicts itself, an identity changed (§5) | correct the Sheet, or decide |
 | `waits` | it needs a record that is refused or held | nothing: it comes in by itself |
 | `reported` | the two differ and the tool may not decide (§5) | make them agree |

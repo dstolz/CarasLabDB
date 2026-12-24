@@ -1223,6 +1223,34 @@ SELECT pg_temp.assert(
         WHERE c.relnamespace = 'lab'::regnamespace AND a.grantee = 'lab_log_sync'::regrole),
     'lab_log_sync is a group role in lab_rw without a privilege of its own');
 
+-- Locking a project (lab.project_lock) is any member's, as is removing the lock;
+-- the row says which login did. A reader may do neither, and no member can edit
+-- or remove a row of the log, or get round the lock.
+INSERT INTO lab.project (project_id, name) VALUES ('d0200000-0000-0000-0000-0000000000b1', 'RT lock');
+INSERT INTO lab.subject (subject_id, project_id) VALUES ('RT-LOCK', 'd0200000-0000-0000-0000-0000000000b1');
+SET SESSION AUTHORIZATION rt_member;
+SELECT lab.fn_lock_project('d0200000-0000-0000-0000-0000000000b1', 'published') \g /dev/null
+SELECT pg_temp.expect_error($q$UPDATE lab.subject SET notes = 'x' WHERE subject_id = 'RT-LOCK'$q$,
+    'the project is locked, nothing in it can be changed: RT lock');
+SELECT pg_temp.expect_error($q$UPDATE lab.project_lock SET op = 'unlock'$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$DELETE FROM lab.project_lock$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$TRUNCATE lab.project_lock$q$, 'permission denied');
+SELECT pg_temp.expect_error($q$ALTER TABLE lab.subject DISABLE TRIGGER trg_subject_project_lock$q$,
+    'must be owner');
+SET SESSION AUTHORIZATION rt_reader;
+SELECT pg_temp.assert((SELECT note || ' ' || locked_login FROM lab.project_locked) = 'published rt_member',
+    'lab_ro reads what is locked, and the login that locked it');
+SELECT pg_temp.expect_error($q$SELECT lab.fn_unlock_project('d0200000-0000-0000-0000-0000000000b1')$q$,
+    'permission denied');
+RESET SESSION AUTHORIZATION;
+-- The owner is held as well, until the lock is removed.
+SELECT pg_temp.expect_error($q$UPDATE lab.subject SET notes = 'x' WHERE subject_id = 'RT-LOCK'$q$,
+    'the project is locked');
+SET SESSION AUTHORIZATION rt_member;
+SELECT lab.fn_unlock_project('d0200000-0000-0000-0000-0000000000b1') \g /dev/null
+UPDATE lab.subject SET notes = 'x' WHERE subject_id = 'RT-LOCK';
+RESET SESSION AUTHORIZATION;
+
 -- Where the colony is entered (lab.colony_entry) everyone reads, and only the
 -- owner says: no member, reader or sync may change, double or remove it.
 SET SESSION AUTHORIZATION rt_member;

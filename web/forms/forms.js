@@ -67,6 +67,20 @@
       src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg) });
   }
 
+  // A padlock beside the name of a locked project (LOCK: its project_lock, as
+  // api/projects, api/subject and api/context give it), with who locked it,
+  // when and why. Nothing when it is not locked, and nothing says so.
+  function lockIcon(lock) {
+    if (!lock) return null;
+    return svgEl("svg", { class: "plock", viewBox: "0 0 16 16", role: "img", "aria-label": lockText(lock) },
+      svgEl("title", { text: lockText(lock) }),
+      svgEl("path", { d: "M5 7V5a3 3 0 0 1 6 0v2", class: "shackle" }),
+      svgEl("rect", { x: 3, y: 7, width: 10, height: 7, rx: 1.5 }));
+  }
+  function lockText(lock) {
+    return `Locked by ${lock.locked_by || lock.locked_login || "an unknown login"}, ${fmtDateTime(lock.locked_at)}${lock.note ? ": " + lock.note : ""}`;
+  }
+
   // ------------------------------------------------- Markdown in a template
   // The texts of a template (an instruction; a heading and a help line, inline
   // only) are read as a small part of Markdown (design_docs/forms.md §3). It
@@ -396,7 +410,6 @@
     templates: [],
     builder: null,
     versions: null,      // the versions of one template, while they are shown (openVersions)
-    projects: null,
     typedWeight: null,   // {subject_id, read()}: the form's body-weight field, while it is open
     shownLogin: null,    // the login whose subject and form the page shows
     subjectAt: null,     // when S.subject was read (ms), and whether it is the kept copy
@@ -1097,6 +1110,7 @@
     "forms.enter.tags": "Entering-a-Session#tags-on-an-entry",
     "forms.enter.save": "Entering-a-Session#save-the-entry",
     "forms.enter.leave": "Entering-a-Session#leave-a-form",
+    "forms.projects": "Locked-Projects#lock-or-unlock-a-project",
     "forms.unsent": "Unsent-Entries",
     "forms.unsent.states": "Unsent-Entries#what-the-states-mean",
     "forms.unsent.offline": "Unsent-Entries#when-the-server-cannot-be-reached",
@@ -1182,7 +1196,7 @@
     enter: { forget() {
       ++pickSeq; ++sfSeq; ++searchSeq; ++P.seq;
       S.subject = null; S.subjectAt = null; S.ctx = null; S.ctxAt = null; S.sfId = null; S.edit = null; S.inst = null; S.typedWeight = null;
-      S.entries = []; S.entryColumns = []; S.entryVersions = {}; S.entriesMore = false; S.entriesFor = null; S.projects = null;
+      S.entries = []; S.entryColumns = []; S.entryVersions = {}; S.entriesMore = false; S.entriesFor = null;
       P.key = null; P.data = null; P.error = null; P.pending = null;
       T.tags = []; T.byTag = new Map(); T.namespaces = new Map(); T.at = 0;
       for (const id of ["subject-panel", "entry-panel", "plot-panel", "history-panel", "subject-results"]) { clear($(id)).hidden = true; }
@@ -1328,7 +1342,7 @@
     card.appendChild(el("div", { class: "row between gap" },
       el("h2", { text: s.subject_id }),
       el("span", { class: "muted" }, [s.species, s.sex !== "U" ? (s.sex === "F" ? "female" : "male") : "sex unknown"].filter(Boolean).join(" · ") + " · ",
-        badgeImg(s.project_badge, s.project), "project " + s.project)));
+        badgeImg(s.project_badge, s.project), "project " + s.project, lockIcon(s.project_lock))));
     if (S.subjectKept) card.appendChild(el("div", { class: "small muted kept-note", text: `As read in this browser at ${fmtDateTime(new Date(S.subjectAt))}: the server cannot be reached.` }));
     if (s.is_endpointed) card.appendChild(el("div", { class: "alert error", text: `This subject has an endpoint event (${fmtDateTime(s.endpoint_at)}). Check that you have the right animal.` }));
     if (S.subject.baseline) card.appendChild(baselineLine());
@@ -1341,7 +1355,7 @@
         const upgrade = f.latest_version > f.form_version && !f.retired_at;
         list.appendChild(el("div", { class: "sf" + (id === S.sfId ? " selected" : "") },
           el("div", { class: "title" }, badgeImg(f.project_badge, f.project, "lg"), f.form_label),
-          el("div", { class: "small muted", text: `${f.form_name} · v${f.form_version} · project ${f.project}` }),
+          el("div", { class: "small muted", text: `${f.form_name} · v${f.form_version} · project ${f.project}` }, lockIcon(f.project_lock)),
           el("div", { class: "small", text: `${f.n_entries} entr${f.n_entries === 1 ? "y" : "ies"}${f.last_entry_at ? ", last " + fmtDateTime(f.last_entry_at) : ""}` }),
           f.retired_at ? el("div", { class: "chip", text: "retired" }) : null,
           f.form_retired_at ? el("div", { class: "chip warn", text: "template retired" }) : null,
@@ -1370,12 +1384,11 @@
     let forms = [];
     const fill = async () => {
       try {
-        const [f, projects] = await Promise.all([api("GET", "api/forms"), S.projects ? { projects: S.projects } : api("GET", "api/projects")]);
-        S.projects = projects.projects;
+        const [f, projects] = await Promise.all([api("GET", "api/forms"), api("GET", "api/projects")]);
         forms = f.forms.filter((x) => !x.retired_at && x.latest_version);
         for (const x of forms) tplSel.appendChild(el("option", { value: x.name, text: `${x.label} (${x.name})` }));
         const home = String(S.subject.subject.project_id);
-        for (const pr of S.projects) projSel.appendChild(el("option", { value: String(pr.project_id), selected: String(pr.project_id) === home, text: pr.name + (String(pr.project_id) === home ? " (the subject's project)" : "") + (pr.is_active ? "" : " (inactive)") }));
+        for (const pr of projects.projects) projSel.appendChild(el("option", { value: String(pr.project_id), selected: String(pr.project_id) === home, text: pr.name + (String(pr.project_id) === home ? " (the subject's project)" : "") + (pr.is_active ? "" : " (inactive)") + (pr.project_lock ? " (locked)" : "") }));
       } catch (e) { /* offline: nothing to add */ }
     };
     // The version the subject gets: the one most of the project's subject
@@ -1494,6 +1507,69 @@
       await reloadSubject();
       if (!retired) toast(`In use again, on version ${f.form_version} of ${f.form_label}${f.latest_version > f.form_version ? ` (the newest is version ${f.latest_version})` : ""}.`);
     } catch (e) { toast(e.message, "error"); }
+  }
+
+  // ------------------------------------------------------ locked projects
+  // A project can be locked (forms.md §2.5): nothing in it can then be
+  // changed, from any program, until the lock is removed. The database refuses
+  // the writes (lab.fn_project_lock_guard); the page only shows a lock and sets
+  // or removes it, through lab.fn_lock_project / fn_unlock_project. It needs the
+  // server (no outbox). A removal names the lock that was shown, and is refused
+  // when there is another one by then.
+  // Show the locks of PROJECTS (an api/projects answer) on what is on the
+  // screen, without redrawing the form being filled in.
+  function applyLocks(projects) {
+    const of = new Map(projects.map((p) => [String(p.project_id), p.project_lock]));
+    const put = (r) => { if (of.has(String(r.project_id))) r.project_lock = of.get(String(r.project_id)); };
+    if (S.ctx) { put(S.ctx.subject_form); put(S.ctx.subject); if (S.inst && S.inst.sayLocked) S.inst.sayLocked(); }
+    if (S.subject) { put(S.subject.subject); S.subject.subject_forms.forEach(put); renderSubject(); }
+  }
+  async function projectsDialog() {
+    let projects;
+    try { projects = (await api("GET", "api/projects")).projects; } catch (e) {
+      toast(e instanceof NetError ? "The server cannot be reached; projects are locked and unlocked when it answers again." : e.message, "error");
+      return;
+    }
+    applyLocks(projects);
+    await openDialog((d, done) => {
+      const body = el("tbody"), msg = el("div", { class: "error small", role: "alert" });
+      const show = () => {
+        clear(body);
+        for (const p of projects) {
+          const lock = p.project_lock;
+          body.appendChild(el("tr", { dataset: { project: String(p.project_id) } },
+            el("td", null, p.name, lockIcon(lock), p.is_active ? null : el("span", { class: "small muted", text: " (inactive)" })),
+            el("td", { class: "small" }, lock ? lockText(lock) : ""),
+            el("td", null, el("button", { type: "button", text: lock ? "Unlock…" : "Lock…", onclick: () => change(p) }))));
+        }
+        if (!projects.length) body.appendChild(el("tr", null, el("td", { class: "muted", text: "There is no project." })));
+      };
+      const change = async (p) => {
+        const lock = p.project_lock;
+        msg.textContent = "";
+        const note = await inputDialog(lock ? `Unlock ${p.name}` : `Lock ${p.name}`,
+          lock ? `${sentence(lockText(lock))} Without the lock, the project can be changed again by every member. Note (optional): why it is unlocked.`
+            : "While it is locked, nothing in the project can be added, changed, corrected or withdrawn, by anyone and from any program: its subjects, sessions, entries, files, tags and values. Any member can remove the lock. Files are still checked for damage. Note (optional): why it is locked.",
+          "", false, lock ? "Unlock" : "Lock", "forms.projects");
+        if (note === null) return;
+        try {
+          projects = (await api("POST", "api/project/lock", { project_id: p.project_id, locked: !lock, note: note.trim() ? note : null, expect_lock_id: lock ? lock.lock_id : null })).projects;
+          toast(lock ? `${p.name} is unlocked.` : `${p.name} is locked.`);
+        } catch (e) {
+          msg.textContent = e instanceof NetError ? "The server did not answer, so it is not known whether this was done. The list shows it once the server answers: close this and open it again." : sentence(e.message);
+          try { projects = (await api("GET", "api/projects")).projects; } catch (x) { /* as last read */ }
+        }
+        applyLocks(projects);
+        show();
+      };
+      show();
+      d.appendChild(el("h2", { text: "Projects" }));
+      d.appendChild(el("p", { class: "muted", text: "Lock a project that must not change any more, such as one that is published." }));
+      d.appendChild(el("div", { class: "table-wrap projects-table" }, el("table", null,
+        el("thead", null, el("tr", null, el("th", { text: "Project" }), el("th", { text: "Lock" }), el("th"))), body)));
+      d.appendChild(msg);
+      d.appendChild(el("div", { class: "actions" }, el("button", { type: "button", text: "Close", onclick: () => done(null) })));
+    }, "forms.projects");
   }
 
   // ------------------------------------------------------ baseline weight
@@ -2115,6 +2191,15 @@
     card.appendChild(el("div", { class: "row between gap" },
       el("h2", null, badgeImg(sf.project_badge, sf.project, "lg"), title),
       el("span", { class: "muted small", text: `${sf.form_name} · version ${bundle.version} · project ${sf.project}` })));
+    const lockedMsg = el("div", { class: "alert error", id: "form-locked", hidden: true });
+    card.appendChild(lockedMsg);
+    inst.sayLocked = () => {
+      const held = [[sf.project, sf.project_lock], [c.subject.project, c.subject.project_lock]].find(([, lock]) => lock);
+      lockedMsg.hidden = !held;
+      clear(lockedMsg);
+      if (held) lockedMsg.append(lockIcon(held[1]), `The project ${held[0]} is locked: no entry can be saved, corrected or withdrawn here until the lock is removed. ${sentence(lockText(held[1]))}`);
+    };
+    inst.sayLocked();
     // The subject's form has been moved to version V while this form was open
     // (versionMoved); null: it has not, or not any more.
     const movedMsg = el("div", { class: "alert", id: "form-moved", hidden: true });
@@ -5219,6 +5304,7 @@
     $("btn-logout").addEventListener("click", doLogout);
     $("login-form").addEventListener("submit", doLogin);
     for (const t of document.querySelectorAll(".tab")) t.addEventListener("click", () => showView(t.dataset.view));
+    $("btn-projects").addEventListener("click", projectsDialog);
     const search = $("subject-search");
     search.addEventListener("input", debounce(searchSubjects, 200));
     search.addEventListener("keydown", searchKeys);

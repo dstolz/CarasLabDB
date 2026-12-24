@@ -147,7 +147,7 @@ ORDER BY 1, 2;
 - **Reference/lookup tables:** `person`, `storage_root`, `species`, `probe`,
   `pipeline`, `event_type`, `artifact_role`, `acquisition_system`.
 - **Project tables:** `project`, `project_member`, `project_artifact`,
-  `project_badge`.
+  `project_badge`, `project_lock`.
 - **Dimensions:** `subject`, `session`.
 - **The log:** the `event` base table plus the eight `*_event` detail tables
   (`birth_event` … `analysis_event`).
@@ -175,7 +175,7 @@ ORDER BY 1, 2;
   `fn_artifact_lineage`, the correction-chain helpers `fn_event_current` /
   `fn_artifact_current` / `fn_event_versions` / `fn_artifact_versions`,
   `fn_check_integrity`, `fn_current_person`,
-  `fn_retract`, the tag functions `fn_canonical_tag`, `fn_register_tag`,
+  `fn_retract`, `fn_lock_project`, `fn_unlock_project`, the tag functions `fn_canonical_tag`, `fn_register_tag`,
   `fn_tag`, `fn_tag_match`, `fn_find_by_tags`, `fn_tag_filter_problems`, and
   the variable functions `fn_canonical_variable`, `fn_define_variable`,
   `fn_set_variable`, `fn_unset_variable`, `fn_variable_number`,

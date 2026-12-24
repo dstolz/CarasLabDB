@@ -355,6 +355,28 @@ CREATE TABLE lab.project_badge (
     assigned_at       timestamptz NOT NULL DEFAULT now()
 );
 
+-- Whether a project is locked: an append-only log of 'lock' and 'unlock' rows.
+-- A project is locked while its latest row (by lock_id) is a 'lock'
+-- (lab.project_locked); one without a row never was. While it is locked nothing
+-- in it can be changed or added, by anyone, the owner included, until the lock
+-- is removed: lab.fn_project_lock_guard refuses the write and says what is held.
+-- Written through lab.fn_lock_project and lab.fn_unlock_project, by any member;
+-- the row says who and when.
+--   lock_id, set_at  the database's (trg_project_lock_policy, under the
+--                    project's lock), whatever the client sent.
+--   set_by, set_login  the person, and the login that was connected
+--                    (trg_project_lock_stamp_login).
+--   note             why, if the person says.
+CREATE TABLE lab.project_lock (
+    lock_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    project_id uuid NOT NULL REFERENCES lab.project(project_id),
+    op         text NOT NULL CONSTRAINT project_lock_op_ck CHECK (op IN ('lock', 'unlock')),
+    note       text,
+    set_at     timestamptz NOT NULL DEFAULT now(),
+    set_by     uuid REFERENCES lab.person(person_id),
+    set_login  text
+);
+
 -- ---------------------------------------------------------------------------
 -- Dimensions
 -- ---------------------------------------------------------------------------
@@ -1841,6 +1863,7 @@ CREATE INDEX ix_artifact_copy_source   ON lab.artifact_copy (source_artifact_id)
 CREATE INDEX ix_subject_project          ON lab.subject (project_id);
 CREATE INDEX ix_project_member_person    ON lab.project_member (person_id);
 CREATE INDEX ix_project_artifact_project ON lab.project_artifact (project_id);
+CREATE INDEX ix_project_lock_project     ON lab.project_lock (project_id, lock_id DESC);
 
 -- Tag assignments are read per entity ("this artifact's tags",
 -- lab.fn_tag_match) and per tag ("everything tagged qc:fail",
@@ -2003,7 +2026,7 @@ BEGIN
     IF TG_TABLE_NAME IN ('artifact_verification', 'maintenance_log',
                          'row_history', 'schema_version', 'tag_assignment',
                          'variable_value', 'retraction', 'artifact_disposition',
-                         'artifact_copy',
+                         'artifact_copy', 'project_lock',
                          'scan_run', 'scan_run_result', 'scan_file') THEN
         RAISE EXCEPTION
           '% on %.% is not allowed: this table is an append-only log.',
@@ -2054,7 +2077,7 @@ BEGIN
         'artifact','event_input',
         'artifact_verification','maintenance_log','row_history','schema_version',
         'tag_assignment','variable_value','retraction','artifact_disposition',
-        'artifact_copy',
+        'artifact_copy','project_lock',
         'form_version',
         'scan_run','scan_run_result','scan_file',
         'protocol_assignment','protocol_assignment_withdrawal'
@@ -3035,6 +3058,9 @@ BEGIN
     ELSIF TG_TABLE_NAME = 'protocol_assignment_withdrawal' THEN
         NEW.withdrawn_login := session_user;
         NEW.withdrawn_by := coalesce(NEW.withdrawn_by, lab.fn_current_person());
+    ELSIF TG_TABLE_NAME = 'project_lock' THEN
+        NEW.set_login := session_user;
+        NEW.set_by := coalesce(NEW.set_by, lab.fn_current_person());
     ELSE
         RAISE EXCEPTION 'lab.fn_stamp_login is not defined for table %', TG_TABLE_NAME;
     END IF;
@@ -3128,6 +3154,10 @@ CREATE TRIGGER trg_protocol_assignment_stamp_login
 
 CREATE TRIGGER trg_protocol_assignment_withdrawal_stamp_login
     BEFORE INSERT ON lab.protocol_assignment_withdrawal
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
+
+CREATE TRIGGER trg_project_lock_stamp_login
+    BEFORE INSERT ON lab.project_lock
     FOR EACH ROW EXECUTE FUNCTION lab.fn_stamp_login();
 
 -- The login that added a row is a fact about the insert, so no edit of the row
@@ -4567,6 +4597,289 @@ CREATE TRIGGER trg_colony_entry_no_truncate
     BEFORE TRUNCATE ON lab.colony_entry
     FOR EACH STATEMENT EXECUTE FUNCTION lab.fn_colony_entry_policy();
 
+-- ---------------------------------------------------------------------------
+-- Locked projects
+-- ---------------------------------------------------------------------------
+-- The projects an event, artifact, subject, session or project belongs to,
+-- without NULLs (empty when it belongs to none, or does not exist):
+--   * a project: itself;
+--   * a subject: its own project (lab.subject.project_id);
+--   * a session: its subject's;
+--   * an event: its subject's, and for a form entry also the project of its
+--     subject form, which may be another one;
+--   * an artifact: its subject's, and those of the event that produced it.
+-- An analysis run about no subject, and its files that name none, belong to no
+-- project. The dashboard's project page shows a project by the same rule.
+CREATE OR REPLACE FUNCTION lab.fn_entity_projects(p_kind text, p_id text) RETURNS uuid[]
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_out uuid[];
+BEGIN
+    IF p_kind = 'project' THEN
+        SELECT array_agg(p.project_id) INTO v_out
+        FROM lab.project p WHERE p.project_id = p_id::uuid;
+    ELSIF p_kind = 'subject' THEN
+        SELECT array_agg(s.project_id) INTO v_out
+        FROM lab.subject s WHERE s.subject_id = p_id;
+    ELSIF p_kind = 'session' THEN
+        SELECT array_agg(s.project_id) INTO v_out
+        FROM lab.session x JOIN lab.subject s ON s.subject_id = x.subject_id
+        WHERE x.session_id = p_id::uuid;
+    ELSIF p_kind = 'event' THEN
+        SELECT array_agg(DISTINCT x.project_id) INTO v_out
+        FROM (SELECT s.project_id
+              FROM lab.event e JOIN lab.subject s ON s.subject_id = e.subject_id
+              WHERE e.event_id = p_id::uuid
+              UNION ALL
+              SELECT sf.project_id
+              FROM lab.observation_event o
+              JOIN lab.subject_form sf ON sf.subject_form_id = o.subject_form_id
+              WHERE o.event_id = p_id::uuid) x;
+    ELSIF p_kind = 'artifact' THEN
+        SELECT array_agg(DISTINCT x.project_id) INTO v_out
+        FROM lab.artifact a
+        CROSS JOIN LATERAL (
+            SELECT unnest(lab.fn_entity_projects('subject', a.subject_id)
+                       || lab.fn_entity_projects('event', a.produced_by_event_id::text))) x(project_id)
+        WHERE a.artifact_id = p_id::uuid;
+    ELSE
+        RAISE EXCEPTION 'entity kind must be event, artifact, subject, session or project, got %',
+            p_kind;
+    END IF;
+    RETURN coalesce(v_out, '{}');
+END;
+$$;
+
+-- While a project is locked (lab.project_locked) no write changes anything in
+-- it, whoever makes it and with whatever client:
+--     the project is locked, nothing in it can be changed: <project name>
+-- (SQLSTATE CLB13; clients may rely on that beginning). A plain UPDATE, a
+-- function, a cascade and the owner are held alike, each by a trigger on its
+-- table (trg_*_project_lock). Held, for a row that belongs to a locked project
+-- by lab.fn_entity_projects:
+--   * lab.project: any change; lab.project_member, lab.project_artifact,
+--     lab.project_badge, lab.subject, lab.session, lab.subject_form: a new row,
+--     any change, a removal. A subject or session is held by the project it
+--     leaves and by the one it comes into;
+--   * a new event with its detail row, input edges and files; a correction or
+--     a retraction of one; a file's disposition or copy record;
+--   * a tag or variable set or cleared on any of these;
+--   * a protocol assignment of its subjects, and a withdrawal of one.
+-- Not held, because none of it changes the project: a check of a file
+-- (lab.artifact_verification and its repeats -- what is locked must still be
+-- found damaged), the memory of the NAS search (lab.scan_file), a file of the
+-- project used as the input of another project's event, and what belongs to no
+-- project (people, breeder pairs, litters, protocols, form templates, the
+-- vocabularies). An UPDATE that changes nothing is not refused, nor is a record
+-- sent again that is in the database already, since neither writes a row. A
+-- rename of a subject of another project is refused when it has a form in the
+-- locked one (the subject form's row would change), and followed where a birth
+-- in the locked one names it as dam or sire.
+--
+-- The state is read under one lock per project (key 'lab.project_lock:<id>'),
+-- shared here and exclusive in lab.fn_project_lock_policy, held to the end of
+-- the transaction: a lock waits for the writes to the project that are not
+-- committed, and a write that waited for a lock is refused. A subject that
+-- changes project takes the locks of both, exclusive, and every other write
+-- looks up the projects again once it has their locks, so no write meant for the
+-- project a subject has left lands in a locked one. Locks are asked for in the
+-- order of the ids; a lock or an unlock takes nothing after its own, so, as for
+-- lab.fn_require_colony_entry, writers that hold other locks cannot form a
+-- circle through one.
+--
+-- lab.event and lab.artifact are judged after trg_*_fill_subject, and
+-- lab.subject_form after trg_subject_form_defaults, which the triggers' names
+-- put first.
+CREATE OR REPLACE FUNCTION lab.fn_project_lock_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_rows jsonb[] := '{}';      -- the row as it was and as it would be
+    v_row  jsonb;
+    v_move boolean := false;     -- a subject changes project
+    v_held uuid[] := '{}';       -- the projects whose lock this call has asked for
+    v_now  uuid[];
+    v_id   uuid;
+    v_who  text;
+    v_lock record;
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        v_rows := v_rows || to_jsonb(OLD);
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        v_rows := v_rows || to_jsonb(NEW);
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+        IF v_rows[1] = v_rows[2] THEN
+            RETURN NEW;
+        END IF;
+        v_move := TG_TABLE_NAME = 'subject'
+                  AND v_rows[1] ->> 'project_id' IS DISTINCT FROM v_rows[2] ->> 'project_id';
+    END IF;
+
+    PERFORM lab.fn_require_read_committed();
+    LOOP
+        v_now := '{}';
+        FOREACH v_row IN ARRAY v_rows LOOP
+            IF TG_TABLE_NAME IN ('project', 'project_member', 'project_artifact',
+                                 'project_badge', 'subject') THEN
+                v_now := v_now || (v_row ->> 'project_id')::uuid;
+            ELSIF TG_TABLE_NAME = 'subject_form' THEN
+                v_now := v_now || (v_row ->> 'project_id')::uuid
+                      || lab.fn_entity_projects('subject', v_row ->> 'subject_id');
+            ELSIF TG_TABLE_NAME IN ('session', 'protocol_assignment') THEN
+                v_now := v_now || lab.fn_entity_projects('subject', v_row ->> 'subject_id');
+            ELSIF TG_TABLE_NAME = 'protocol_assignment_withdrawal' THEN
+                v_now := v_now || ARRAY(
+                    SELECT unnest(lab.fn_entity_projects('subject', a.subject_id))
+                    FROM lab.protocol_assignment a
+                    WHERE a.assignment_id = (v_row ->> 'assignment_id')::bigint);
+            ELSIF TG_TABLE_NAME = 'event' THEN
+                v_now := v_now || lab.fn_entity_projects('subject', v_row ->> 'subject_id')
+                      || lab.fn_entity_projects('event', v_row ->> 'supersedes');
+            ELSIF TG_TABLE_NAME = 'observation_event' THEN
+                v_now := v_now || lab.fn_entity_projects('event', v_row ->> 'event_id')
+                      || ARRAY(SELECT sf.project_id FROM lab.subject_form sf
+                               WHERE sf.subject_form_id = (v_row ->> 'subject_form_id')::uuid);
+            ELSIF TG_TABLE_NAME = 'artifact' THEN
+                v_now := v_now || lab.fn_entity_projects('subject', v_row ->> 'subject_id')
+                      || lab.fn_entity_projects('event', v_row ->> 'produced_by_event_id')
+                      || lab.fn_entity_projects('artifact', v_row ->> 'supersedes');
+            ELSIF TG_TABLE_NAME IN ('tag_assignment', 'variable_value', 'retraction') THEN
+                IF v_row ->> 'entity_kind' IN ('event', 'artifact', 'subject', 'session',
+                                               'project') THEN    -- else its CHECK reports it
+                    v_now := v_now || lab.fn_entity_projects(v_row ->> 'entity_kind',
+                                 v_row ->> ((v_row ->> 'entity_kind') || '_id'));
+                END IF;
+            ELSIF TG_TABLE_NAME IN ('artifact_disposition', 'artifact_copy') THEN
+                v_now := v_now || lab.fn_entity_projects('artifact', v_row ->> 'artifact_id');
+            ELSIF TG_TABLE_NAME = 'event_input' OR TG_TABLE_NAME LIKE '%\_event' THEN
+                v_now := v_now || lab.fn_entity_projects('event', v_row ->> 'event_id');
+            ELSE
+                RAISE EXCEPTION 'lab.fn_project_lock_guard is not defined for table %.%',
+                    TG_TABLE_SCHEMA, TG_TABLE_NAME;
+            END IF;
+        END LOOP;
+        v_now := ARRAY(SELECT DISTINCT x FROM unnest(v_now) x
+                       WHERE x IS NOT NULL AND x <> ALL (v_held) ORDER BY 1);
+        EXIT WHEN v_now = '{}';
+        FOREACH v_id IN ARRAY v_now LOOP
+            IF v_move THEN
+                PERFORM pg_advisory_xact_lock(hashtextextended(
+                    concat_ws(':', 'lab.project_lock', v_id), 0));
+            ELSE
+                PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+                    concat_ws(':', 'lab.project_lock', v_id), 0));
+            END IF;
+        END LOOP;
+        v_held := v_held || v_now;
+    END LOOP;
+
+    SELECT p.name, l.note, l.locked_at, coalesce(per.full_name, l.locked_login) AS who INTO v_lock
+    FROM lab.project_locked l
+    JOIN lab.project p ON p.project_id = l.project_id
+    LEFT JOIN lab.person per ON per.person_id = l.locked_by
+    WHERE l.project_id = ANY (v_held)
+    ORDER BY p.name LIMIT 1;
+    IF FOUND THEN
+        v_who := coalesce(v_lock.who, 'an unknown login');
+        RAISE EXCEPTION USING
+            ERRCODE = 'CLB13',
+            MESSAGE = format('the project is locked, nothing in it can be changed: %s',
+                             v_lock.name),
+            DETAIL  = format('Locked by %s on %s%s', v_who,
+                             to_char(v_lock.locked_at AT TIME ZONE 'America/New_York',
+                                     'YYYY-MM-DD'), coalesce(': ' || v_lock.note, '.')),
+            HINT    = 'Remove the lock first (lab.fn_unlock_project, or Projects on the forms '
+                      'page), if the project is meant to change.';
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DO $$
+DECLARE r record;
+BEGIN
+    FOR r IN SELECT * FROM (VALUES
+        ('project',                        'UPDATE OR DELETE'),
+        ('project_member',                 'INSERT OR UPDATE OR DELETE'),
+        ('project_artifact',               'INSERT OR UPDATE OR DELETE'),
+        ('project_badge',                  'INSERT OR UPDATE OR DELETE'),
+        ('subject',                        'INSERT OR UPDATE OR DELETE'),
+        ('session',                        'INSERT OR UPDATE OR DELETE'),
+        ('subject_form',                   'INSERT OR UPDATE OR DELETE'),
+        -- append-only: only an INSERT can pass trg_immutable_*
+        ('event',                          'INSERT'),
+        ('birth_event',                    'INSERT'),
+        ('surgery_event',                  'INSERT'),
+        ('recording_event',                'INSERT'),
+        ('behavior_event',                 'INSERT'),
+        ('husbandry_event',                'INSERT'),
+        ('endpoint_event',                 'INSERT'),
+        ('histology_event',                'INSERT'),
+        ('analysis_event',                 'INSERT'),
+        ('observation_event',              'INSERT'),
+        ('event_input',                    'INSERT'),
+        ('artifact',                       'INSERT'),
+        ('artifact_disposition',           'INSERT'),
+        ('artifact_copy',                  'INSERT'),
+        ('retraction',                     'INSERT'),
+        ('tag_assignment',                 'INSERT'),
+        ('variable_value',                 'INSERT'),
+        ('protocol_assignment',            'INSERT'),
+        ('protocol_assignment_withdrawal', 'INSERT')
+    ) AS v(tbl, ops) LOOP
+        EXECUTE format(
+          'CREATE TRIGGER trg_%1$s_project_lock
+             BEFORE %2$s ON lab.%1$s
+             FOR EACH ROW EXECUTE FUNCTION lab.fn_project_lock_guard();', r.tbl, r.ops);
+    END LOOP;
+END;
+$$;
+
+-- A project is locked when it is not, and unlocked when it is: a second lock
+-- would hide who locked it first and why. The project's lock, exclusive (see
+-- lab.fn_project_lock_guard), so a lock follows every write to the project made
+-- before it; lock_id is drawn and set_at set once it is held, whatever the
+-- client sent, since lab.project_locked takes the latest row by id.
+CREATE OR REPLACE FUNCTION lab.fn_project_lock_policy() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_name   text;
+    v_locked boolean;
+BEGIN
+    IF NEW.project_id IS NOT NULL THEN
+        PERFORM lab.fn_require_read_committed();
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+            concat_ws(':', 'lab.project_lock', NEW.project_id), 0));
+    END IF;
+    NEW.lock_id := nextval(pg_get_serial_sequence('lab.project_lock', 'lock_id'));
+    NEW.set_at := clock_timestamp();
+    IF btrim(NEW.note) = '' THEN
+        NEW.note := NULL;
+    END IF;
+    IF NEW.project_id IS NULL OR NEW.op IS NULL THEN
+        RETURN NEW;     -- the NOT NULL constraints report it
+    END IF;
+    SELECT p.name INTO v_name FROM lab.project p WHERE p.project_id = NEW.project_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'project % does not exist', NEW.project_id;
+    END IF;
+    v_locked := EXISTS (SELECT 1 FROM lab.project_locked l WHERE l.project_id = NEW.project_id);
+    IF NEW.op = 'lock' AND v_locked THEN
+        RAISE EXCEPTION 'project % is locked already', v_name;
+    ELSIF NEW.op = 'unlock' AND NOT v_locked THEN
+        RAISE EXCEPTION 'project % is not locked', v_name;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_project_lock_policy
+    BEFORE INSERT ON lab.project_lock
+    FOR EACH ROW EXECUTE FUNCTION lab.fn_project_lock_policy();
+
 -- Edit history for the mutable tables (see lab.row_history). SECURITY DEFINER
 -- so that clients need no INSERT privilege on row_history and cannot write
 -- forged history rows; the trigger arguments name the table's primary-key
@@ -5368,6 +5681,17 @@ CREATE VIEW lab.protocol_assignment_current AS
                       WHERE w.assignment_id = a.assignment_id)
     ORDER BY a.subject_id, a.assignment_id DESC;
 
+-- The projects that are locked now: the latest row of lab.project_lock, when it
+-- is a 'lock', with who locked it, when and why. A project that is not here is
+-- not locked. See lab.fn_project_lock_guard for what a lock holds.
+CREATE VIEW lab.project_locked AS
+    SELECT x.project_id, x.lock_id, x.note, x.set_at AS locked_at, x.set_by AS locked_by,
+           x.set_login AS locked_login
+    FROM (SELECT DISTINCT ON (l.project_id) l.*
+          FROM lab.project_lock l
+          ORDER BY l.project_id, l.lock_id DESC) x
+    WHERE x.op = 'lock';
+
 -- Every assignment, withdrawn or not, with what became of it: is_withdrawn
 -- and the withdrawal (reason, who, when), and is_current (it is its
 -- subject's protocol now). The full history, as lab.event_version is for
@@ -6043,6 +6367,34 @@ BEGIN
     RETURNING retraction_id INTO v_out;
     RETURN v_out;
 END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Locking a project
+-- ---------------------------------------------------------------------------
+-- Lock a project, so that nothing in it can be changed until the lock is
+-- removed (lab.fn_project_lock_guard), and remove the lock:
+--
+--     SELECT lab.fn_lock_project('<project_id>', 'published 2027-03');
+--     SELECT lab.fn_unlock_project('<project_id>', 'a file was missing');
+--
+-- The note is optional. Each returns the lock_id of the row it appended to
+-- lab.project_lock. A project that is locked already, or is not locked, is an
+-- error. Any member may do either.
+CREATE OR REPLACE FUNCTION lab.fn_lock_project(
+    p_project_id uuid, p_note text DEFAULT NULL, p_by uuid DEFAULT NULL
+) RETURNS bigint
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+    INSERT INTO lab.project_lock (project_id, op, note, set_by)
+    VALUES (p_project_id, 'lock', p_note, p_by) RETURNING lock_id;
+$$;
+
+CREATE OR REPLACE FUNCTION lab.fn_unlock_project(
+    p_project_id uuid, p_note text DEFAULT NULL, p_by uuid DEFAULT NULL
+) RETURNS bigint
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+    INSERT INTO lab.project_lock (project_id, op, note, set_by)
+    VALUES (p_project_id, 'unlock', p_note, p_by) RETURNING lock_id;
 $$;
 
 -- ---------------------------------------------------------------------------

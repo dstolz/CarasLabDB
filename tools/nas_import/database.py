@@ -374,6 +374,12 @@ class Database:
     def subjects(self) -> frozenset[str]:
         return frozenset(r[0] for r in self.all("SELECT subject_id FROM lab.subject"))
 
+    def locked_subjects(self) -> dict[str, str]:
+        """The subjects whose project is locked (lab.project_locked) -> the project's name."""
+        return dict(self.all("SELECT s.subject_id, p.name FROM lab.project_locked l "
+                             "JOIN lab.project p ON p.project_id = l.project_id "
+                             "JOIN lab.subject s ON s.project_id = l.project_id"))
+
     def missing_log_privileges(self) -> list[str]:
         """The scan logs the current role may not INSERT into."""
         return [t for t in SCAN_LOGS

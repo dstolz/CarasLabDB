@@ -24,7 +24,9 @@ warns when its weight is low. Below:
 The project's own animals and all their data, and also animals of other projects
 that have a form in this one, marked *via* the form. Sections: a weight alert
 when there is one, *Subjects*, *Variables over time*, *Subject variables*, *Forms
-in use*, *Sessions*, *Events*, *Files*, *About the project*.
+in use*, *Sessions*, *Events*, *Files*, *About the project*. A padlock beside the
+name means that the project is [locked](Locked-Projects); the line below says who
+locked it, when and why.
 
 ## Variables over time
 
