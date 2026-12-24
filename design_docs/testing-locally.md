@@ -802,8 +802,11 @@ after §4.1 has made entries (`python web/live/server.py`, `lab_test`):
       counted and the later ones move down one, as in the forms plot; with
       *Active only* off, the subject's *Form entries* table lists both
       old rows, marked.
-- [ ] The project's CSV export has the guest subjects (`in_project`), their
-      entries on its forms and a *Forms* section.
+- [ ] *Export data…* on the project's page: the workbook opens in Excel
+      without a repair message, its *Subjects* sheet has the guest subjects
+      (`in_project`) and each form has a sheet with their entries. The PDF
+      report prints with page numbers and repeated headings. (Which rows and
+      values the files hold is checked by `tests/check_dashboard_page.py`.)
 - [ ] Dark theme (`t`) and a phone-width window: nothing runs off the side.
 
 ---

@@ -48,13 +48,38 @@ rows is refused rather than drawn in part.
 
 ## Export a project
 
-On a project's page or dialog, *Export all data* has three buttons: **CSV** (one
-file, with the tables under each other), **Excel** (one sheet per table) and
-**PDF** (a page to print, or to save as PDF from the browser).
+**Export data…** on a project's page or dialog, or **Export a project…** on the
+Projects tab, opens *Export project data*. Everything is chosen at first; take
+away what you do not want:
 
-The export holds the history too: corrected and withdrawn rows are in it, with
-their state in a column of their own. Leave those out when you count.
+- **From** and **To**: days in your own time zone, both included. A session counts
+  by its start, an event by when it happened, a file by the event that made it.
+- **Subjects**, **Event types**, **File roles**, **Variables**: tick what you want.
+  **All** and **None** act on the lines shown, so type in *Find…* first.
+- **Tag filter**: for example `-qc:fail`, on the kind of record beside it.
+- **Include corrected and withdrawn rows**: they are marked in the column `state`.
+  Untick it, or leave them out when you count.
+- **Tables**: which ones the file has.
 
-For an animal's form entries as one table, use its
-[CSV file](CSV-Files). Values are as stored. In the CSV a text that a
-spreadsheet would run as a formula gets one `'` in front.
+The line at the bottom says how much is left. Then choose a format:
+
+| Format | Gives |
+|---|---|
+| **Excel workbook (.xlsx)** | One sheet per table |
+| **CSV files (.zip)** | One CSV per table, for MATLAB, R or Python |
+| **One CSV file (.csv)** | All tables under each other |
+| **PDF report** | A report to read. Choose *Save as PDF* in the print window |
+
+The first table, *About*, says what was chosen and what the columns mean. Things
+to know:
+
+- Values are as stored. In Excel a measurement is therefore text, so that `70.10`
+  stays `70.10`: convert the column to numbers before you calculate.
+- Times are in UTC; the column beside them that ends in `_local` has your time.
+- For a [locked](Locked-Projects) project, the export says who locked it, when and
+  why. The lock columns of the project's table are empty when it is not locked.
+- The PDF has no ids, checksums or logins. Take Excel or CSV for those.
+- In a CSV a text that a spreadsheet would run as a formula gets one `'` in front.
+- An event or file that names no animal belongs to no project and is not in it.
+
+For an animal's form entries as one table, use its [CSV file](CSV-Files).

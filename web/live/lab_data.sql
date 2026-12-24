@@ -42,12 +42,12 @@
 --     dashboard derives current tags from the log like lab.tag_current: the
 --     latest row per entity and tag by assignment_id, kept if it is an 'add'.
 --   * timestamptz values are rendered as UTC ISO-8601 ("...Z") strings and
---     `NOW` as epoch milliseconds, matching what the front-end parses.
---     event.occurred_at and tag_assignment.applied_at keep their microseconds:
---     the dashboard orders events by occurred_at (latest weight per subject,
---     like lab.subject_current), and two events in one second must not tie
---     there when they do not tie in the database. The other timestamps are
---     whole seconds. The timestamps inside `detail` objects carry the
+--     `NOW` as epoch milliseconds, matching what the front-end parses. Every
+--     one keeps its microseconds, all that PostgreSQL stores: the project
+--     export writes them as stored, and the dashboard orders events by
+--     occurred_at (latest weight per subject, like lab.subject_current),
+--     where two events in one second must not tie when they do not tie in the
+--     database. The timestamps inside `detail` objects carry the
 --     session zone's offset; server.py pins that zone to UTC, and PGTZ=UTC
 --     does the same for psql.
 --   * recorded_login / created_login / applied_login / set_login /
@@ -165,7 +165,7 @@ project_badges AS (
 project_locks AS (
     SELECT coalesce(json_agg(json_build_object(
         'project_id', project_id, 'note', note,
-        'locked_at', to_char(locked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'locked_at', to_char(locked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'locked_by', locked_by, 'locked_login', locked_login
     ) ORDER BY project_id), '[]'::json) AS j
     FROM lab.project_locked
@@ -176,7 +176,7 @@ project_artifacts AS (
         'title', title, 'kind', kind, 'content_type', content_type,
         'uri', uri, 'storage_root_id', storage_root_id,
         'relative_path', relative_path, 'description', description,
-        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'created_by', created_by
     )), '[]'::json) AS j
     FROM lab.project_artifact
@@ -187,7 +187,7 @@ subjects AS (
         'species_code', species_code, 'sex', sex, 'strain', strain,
         'genotype', genotype, 'source', source, 'date_of_birth', date_of_birth,
         'notes', notes,
-        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'created_by', created_by
     ) ORDER BY subject_id), '[]'::json) AS j
     FROM lab.subject
@@ -196,8 +196,8 @@ sessions AS (
     SELECT coalesce(json_agg(json_build_object(
         'session_id', session_id, 'subject_id', subject_id, 'label', label,
         'storage_root_id', storage_root_id, 'relative_path', relative_path,
-        'started_at', to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-        'ended_at',   to_char(ended_at   AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'started_at', to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'ended_at',   to_char(ended_at   AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'rig', rig, 'notes', notes, 'created_by', created_by
     )), '[]'::json) AS j
     FROM lab.session
@@ -207,7 +207,7 @@ events AS (
         'event_id', e.event_id, 'event_type', e.event_type,
         'subject_id', e.subject_id, 'session_id', e.session_id,
         'occurred_at', to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-        'recorded_at', to_char(e.recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'recorded_at', to_char(e.recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'recorded_by', e.recorded_by, 'recorded_login', e.recorded_login,
         'supersedes', e.supersedes, 'notes', e.notes,
         -- Every number of the detail row (numeric and integer columns) as
@@ -246,7 +246,7 @@ artifacts AS (
         'size_bytes', a.size_bytes, 'role', a.role, 'format', a.format,
         'subject_id', a.subject_id, 'session_id', a.session_id,
         'supersedes', a.supersedes,
-        'created_at', to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_at', to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'created_by', a.created_by, 'created_login', a.created_login,
         -- The view holds one row per artifact whose FILE (storage root, path,
         -- checksum) has ever been checked, whichever row of the correction
@@ -256,7 +256,7 @@ artifacts AS (
         'verification', coalesce((
             SELECT json_build_object(
                 'status', v.status,
-                'verified_at', to_char(v.verified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                'verified_at', to_char(v.verified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
                 'verified_artifact_id', v.verified_artifact_id
             )
             FROM lab.artifact_verification_latest v
@@ -287,7 +287,7 @@ tag_namespaces AS (
         'namespace', namespace, 'description', description,
         'mutability', mutability, 'cardinality', cardinality,
         'open_vocabulary', open_vocabulary, 'applies_to', applies_to,
-        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'created_by', created_by
     ) ORDER BY namespace), '[]'::json) AS j
     FROM lab.tag_namespace
@@ -296,8 +296,8 @@ tags AS (
     SELECT coalesce(json_agg(json_build_object(
         'tag', tag, 'namespace', namespace, 'value', value,
         'description', description,
-        'retired_at', to_char(retired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'retired_at', to_char(retired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'created_by', created_by
     ) ORDER BY tag), '[]'::json) AS j
     FROM lab.tag
@@ -317,8 +317,8 @@ variables AS (
     SELECT coalesce(json_agg(json_build_object(
         'name', name, 'label', label, 'description', description,
         'units', units, 'value_type', value_type, 'applies_to', applies_to,
-        'retired_at', to_char(retired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'retired_at', to_char(retired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'created_by', created_by
     ) ORDER BY name), '[]'::json) AS j
     FROM lab.variable
@@ -331,7 +331,7 @@ variable_values AS (
         'variable', vv.variable, 'op', vv.op,
         'value', coalesce(vv.value_text, vv.value_num::text),
         'value_type', v.value_type, 'note', vv.note,
-        'set_at', to_char(vv.set_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'set_at', to_char(vv.set_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'set_by', vv.set_by, 'set_login', vv.set_login
     ) ORDER BY vv.value_id), '[]'::json) AS j
     FROM lab.variable_value vv
@@ -342,7 +342,7 @@ retractions AS (
         'retraction_id', retraction_id, 'entity_kind', entity_kind,
         'entity_id', coalesce(event_id::text, artifact_id::text),
         'reason', reason,
-        'retracted_at', to_char(retracted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'retracted_at', to_char(retracted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'retracted_by', retracted_by, 'retracted_login', retracted_login
     ) ORDER BY retraction_id), '[]'::json) AS j
     FROM lab.retraction
@@ -351,8 +351,8 @@ dispositions AS (
     SELECT coalesce(json_agg(json_build_object(
         'disposition_id', disposition_id, 'artifact_id', artifact_id,
         'disposition', disposition, 'successor_artifact_id', successor_artifact_id,
-        'occurred_at', to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-        'recorded_at', to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'occurred_at', to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'recorded_at', to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'recorded_by', recorded_by, 'recorded_login', recorded_login, 'note', note
     ) ORDER BY disposition_id), '[]'::json) AS j
     FROM lab.artifact_disposition
@@ -362,8 +362,8 @@ subject_forms AS (
         'subject_form_id', sf.subject_form_id, 'subject_id', sf.subject_id,
         'project_id', sf.project_id, 'form_name', sf.form_name,
         'form_label', f.label, 'form_version', sf.form_version, 'notes', sf.notes,
-        'retired_at', to_char(sf.retired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-        'created_at', to_char(sf.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'retired_at', to_char(sf.retired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'created_at', to_char(sf.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'created_by', sf.created_by
     ) ORDER BY sf.subject_id, sf.form_name, sf.subject_form_id), '[]'::json) AS j
     FROM lab.subject_form sf
@@ -374,7 +374,7 @@ breeder_pairs AS (
         'pair_code', pair_code, 'dam_subject_id', dam_subject_id,
         'sire_subject_id', sire_subject_id, 'arrived_on', arrived_on,
         'retired_on', retired_on, 'notes', notes,
-        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'created_by', created_by
     ) ORDER BY pair_code), '[]'::json) AS j
     FROM lab.breeder_pair
@@ -384,7 +384,7 @@ litters AS (
         'litter_id', litter_id, 'pair_code', pair_code, 'litter_number', litter_number,
         'born_on', born_on, 'n_pups', n_pups, 'scheduled_wean_on', scheduled_wean_on,
         'claimed_by', claimed_by, 'notes', notes,
-        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'created_by', created_by
     ) ORDER BY pair_code, litter_number, litter_id), '[]'::json) AS j
     FROM lab.litter
@@ -394,7 +394,7 @@ protocols AS (
         'code', code, 'title', title, 'description', description,
         'approved_on', approved_on, 'expires_on', expires_on,
         'is_expired', lab.fn_protocol_expired(expires_on),
-        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'created_by', created_by
     ) ORDER BY code), '[]'::json) AS j
     FROM lab.protocol
@@ -403,7 +403,7 @@ protocol_limits AS (
     SELECT coalesce(json_agg(json_build_object(
         'protocol_code', protocol_code, 'species_code', species_code,
         'approved_n', approved_n, 'note', note,
-        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'created_at', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'created_by', created_by
     ) ORDER BY protocol_code, species_code), '[]'::json) AS j
     FROM lab.protocol_species_limit
@@ -413,11 +413,11 @@ protocol_assignments AS (
         'assignment_id', assignment_id, 'subject_id', subject_id,
         'protocol_code', protocol_code, 'assigned_on', assigned_on, 'note', note,
         'attributes', attributes::text,
-        'assigned_at', to_char(assigned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'assigned_at', to_char(assigned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'assigned_by', assigned_by, 'assigned_login', assigned_login,
         'is_current', is_current, 'is_withdrawn', is_withdrawn,
         'withdrawal_id', withdrawal_id, 'withdrawal_reason', withdrawal_reason,
-        'withdrawn_at', to_char(withdrawn_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+        'withdrawn_at', to_char(withdrawn_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
         'withdrawn_by', withdrawn_by, 'withdrawn_login', withdrawn_login
     ) ORDER BY assignment_id), '[]'::json) AS j
     FROM lab.protocol_assignment_history

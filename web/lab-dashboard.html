@@ -336,6 +336,33 @@ try{
   .btn-export:hover{background:var(--surface-hover);border-color:var(--accent);color:var(--accent);}
   .btn-export svg{width:14px;height:14px;flex:none;}
 
+  /* Export dialog */
+  .ex .act-controls{margin-bottom:4px;}
+  .ex .act-field select{max-width:240px;} .ex .act-field input[type="search"]{min-width:0;width:190px;}
+  .ex-hint{font-size:12px;margin-bottom:12px;}
+  .ex-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
+  .ex-pick{border:1px solid var(--border);border-radius:9px;padding:8px 12px 10px;min-width:0;}
+  .ex-pick legend{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-secondary);font-weight:700;padding:0 5px;}
+  .ex-pick-bar{display:flex;gap:6px;align-items:center;margin-bottom:6px;font-size:12px;}
+  .ex-pick-bar input{flex:1;min-width:0;padding:4px 8px;border:1px solid var(--border-strong);border-radius:6px;font:inherit;background:var(--bg-card);color:var(--text-primary);}
+  .ex-mini{padding:3px 9px;border:1px solid var(--border-strong);border-radius:6px;background:var(--bg-card);color:var(--text-primary);font:inherit;cursor:pointer;}
+  .ex-mini:hover{border-color:var(--accent);}
+  .ex-n{margin-left:auto;white-space:nowrap;}
+  .ex-list{max-height:148px;overflow:auto;font-size:13px;}
+  .ex-list label{display:flex;gap:7px;align-items:baseline;padding:2px 0;cursor:pointer;}
+  .ex-list label[hidden]{display:none;}
+  .ex-list label.off{opacity:.45;cursor:not-allowed;}
+  .ex-list .muted{font-size:12px;}
+  .ex-list input{accent-color:var(--accent);flex:none;}
+  .ex-history{margin:12px 2px;font-size:13px;}
+  .ex-tables .ex-list,.ex-formats .ex-list{max-height:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:0 14px;}
+  .ex-formats{margin-top:12px;} .ex-formats .ex-list{grid-template-columns:repeat(auto-fill,minmax(300px,1fr));}
+  .ex-foot{display:flex;gap:14px;align-items:center;justify-content:space-between;margin-top:14px;font-size:13px;}
+  .ex-foot .bad{color:var(--negative);font-weight:600;}
+  .ex-go{padding:9px 24px;border:none;border-radius:8px;background:var(--accent);color:#fff;font:inherit;font-weight:650;cursor:pointer;flex:none;}
+  .ex-go:disabled{opacity:.45;cursor:not-allowed;}
+  @media (max-width:640px){ .ex-grid{grid-template-columns:1fr;} }
+
   .kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px 22px;margin-bottom:18px;}
   .kv .k{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-secondary);font-weight:600;}
   .kv .v{font-size:14px;margin-top:1px;word-break:break-word;}
@@ -932,6 +959,7 @@ try{
         </select>
         <button class="btn-tree" id="tree-expand" title="Expand every branch (switch to Tree to use)" disabled>⊞ Expand all</button>
         <button class="btn-tree" id="tree-collapse" title="Collapse every branch (switch to Tree to use)" disabled>⊟ Collapse all</button>
+        <button class="btn-export" type="button" id="projects-export" title="Choose a project, dates, tables and a format: Excel, CSV or PDF">Export a project…</button>
       </div>
     </div>
     <div class="table-wrap" id="projects-table"></div>
@@ -2644,10 +2672,13 @@ window.LabHelp = (function(){
   function fmtDur(s){ if(s==null||s==='') return '—'; s=Number(s); if(!Number.isFinite(s)) return '—'; const t=Math.round(s/60), h=Math.floor(t/60), m=t-h*60; return h?`${h}h ${m}m`:`${m}m`; }
   // session.started_at/ended_at are both nullable, and fmtDur only guards null —
   // an open session would otherwise render "NaNm". Return null for "unknown".
+  // in seconds, to the microsecond: counted in whole microseconds (exact in a
+  // number for any date the database takes), since a Date has milliseconds only
   function sessionDur(s){
     if(!s || !s.started_at || !s.ended_at) return null;
-    const ms = Date.parse(s.ended_at) - Date.parse(s.started_at);
-    return Number.isFinite(ms) ? ms/1000 : null;
+    const us = t => { const k=tsKey(t), i=k.lastIndexOf('.'); return Date.parse(k.slice(0,i)+'Z')*1000 + Number(k.slice(i+1)); };
+    const d = us(s.ended_at) - us(s.started_at);
+    return Number.isFinite(d) ? d/1e6 : null;
   }
 
   // ---- artifact parent-folder links ----------------------------------------
@@ -3317,6 +3348,9 @@ window.LabHelp = (function(){
   }
   const pageButton = (kind,id,label) => `<a class="btn-export btn-page" href="${esc(pageHref(kind,id))}" data-page-kind="${esc(kind)}" data-page-id="${esc(id)}" title="Open the page with all of its data (o)">${esc(label)} →</a>`;
 
+  // opens the export dialog of a project; the click is handled once, for the whole document (wiring)
+  const exportButton = pid => `<button class="btn-export" type="button" data-export-project="${esc(pid)}" title="Choose dates, subjects, tables and a format: Excel, CSV or PDF"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>Export data…</button>`;
+
   function openProject(pid){
     const p=projectById.get(pid); if(!p) return;
     const mem=membersByProject.get(pid)||[];
@@ -3331,13 +3365,9 @@ window.LabHelp = (function(){
     const projBytes=totalBytes(projArtifacts);   // each file once
     const nGuest=subs.filter(m=>!m.home).length;
 
-    const icon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>';
     let body = `<div class="export-bar">
       ${pageButton('project',pid,'Open project page')}
-      <span class="export-label">Export all data</span>
-      <button class="btn-export" data-export="csv" title="Download every project table as one CSV file">${icon}CSV</button>
-      <button class="btn-export" data-export="xls" title="Download a multi-sheet Excel workbook (one sheet per table)">${icon}Excel</button>
-      <button class="btn-export" data-export="pdf" title="Open a print-ready report — use your browser's Save as PDF">${icon}PDF</button>${LabHelp.html('dashboard.export','Help: export')}
+      ${exportButton(pid)}${LabHelp.html('dashboard.export','Help: export')}
     </div>`;
     body += kv([
       ['Name',esc(p.name)],
@@ -3378,102 +3408,23 @@ window.LabHelp = (function(){
       a=>`<div class="lineage-node"><span class="pill">${esc(a.role||'')}</span><span class="mono truncate" style="flex:1" title="${esc(a.relative_path)}">${esc(a.relative_path)}</span><span class="muted">${fmtBytes(a.size_bytes)}</span>${artifactOpenLinks(a)}</div>`);
 
     openModal(projectBadge(pid,'pbadge-title')+esc(p.name)+projectLock(pid), `${p.is_active?'active':'inactive'} project · ${subs.length} subject${subs.length!==1?'s':''} · ${projArtifacts.length} file${projArtifacts.length!==1?'s':''}`, body, {kind:'project', id:pid});
-    document.getElementById('modal-body').querySelectorAll('[data-export]').forEach(el=>el.onclick=()=>{
-      const fmt=el.dataset.export;
-      if(fmt==='csv') exportProjectCSV(pid);
-      else if(fmt==='xls') exportProjectXLS(pid);
-      else exportProjectPDF(pid);
-    });
   }
 
   /* ------------------------------------------------------- project data export
-     Gather every table belonging to a project (project row, members, documents,
-     subjects, sessions, events, artifacts — full history, superseded rows
-     included with a `state` column) as arrays of flat row objects, then emit
-     them as a single CSV, a multi-sheet Excel workbook, or a print-ready PDF.
-     Stays fully offline/self-contained — no libraries, no network. */
+     One dialog (openExport) for a project's data: dates, subjects, event types,
+     file roles, variables, tags and history narrow the rows, a list chooses the
+     tables, and the result is an Excel workbook, CSV files or a report to print.
+       exportSelect   the project's rows (projectScope) that pass the choices
+       exportTables   those rows as tables: {key, title, cols, rows}
+       the writers    exportXlsx, exportCsvZip, exportCsvOne, exportReport
+     Rules: a value is written as the payload holds it (the database's text; a
+     number is a cell of numbers only where the payload has a number: a count or
+     a file's size); nothing is cut short -- what a format cannot hold is
+     refused with the reason; every choice that left rows out is stated in the
+     file itself (the About table). Self-contained: no library, no network. */
   function projectSlug(pid){
     const p=projectById.get(pid)||{};
     return (p.name||'project').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'')||'project';
-  }
-  function collectProjectExport(pid){
-    const p=projectById.get(pid);
-    const mem=membersByProject.get(pid)||[];
-    const docs=docsByProject.get(pid)||[];
-    // what the project's page shows (projectScope): its own subjects and all
-    // of their data, plus the subjects with a form in it and those entries
-    const sc=projectScope(pid);
-    const subs=sc.subjects.map(m=>m.s);
-    const assoc=new Map(sc.subjects.map(m=>[m.s.subject_id, m.home?'own project':'subject form: '+m.forms.map(f=>f.form_name).join(', ')]));
-    const sessions=sc.sessions.slice().sort((a,b)=>a.started_at<b.started_at?1:-1);
-    const events=sc.events.slice().sort((a,b)=>a.occurred_at<b.occurred_at?1:-1);
-    const artifacts=sc.artifacts.slice().sort((a,b)=>(b.size_bytes||0)-(a.size_bytes||0));
-    const rootName=id=>(rootById.get(id)||{}).name||'';
-    const sessLabel=id=>(sessionById.get(id)||{}).label||'';
-    return {
-      project: p?[{
-        project_id:p.project_id, name:p.name, description:p.description||'',
-        started_on:p.started_on||'', status:p.is_active?'active':'inactive',
-        created_by:personName(p.created_by)
-      }]:[],
-      members: mem.map(m=>{ const per=personById.get(m.person_id)||{};
-        return {role:m.role||'member', name:per.full_name||'', email:per.email||''}; }),
-      documents: docs.map(a=>({
-        title:a.title||'', kind:a.kind||'', content_type:a.content_type||'',
-        location: a.uri || `${rootName(a.storage_root_id)}:${a.relative_path||''}`,
-        description:a.description||'', created_at:a.created_at||'', created_by:personName(a.created_by) })),
-      subjects: subs.map(s=>{ const sc=subjectCurrent.get(s.subject_id)||{}, ws=weightStatus(s.subject_id), lw=ws.latest;
-        return {
-          subject_id:s.subject_id, in_project:assoc.get(s.subject_id), own_project:projectName(s.project_id),
-          species:speciesName(s.species_code), sex:s.sex,
-          strain:s.strain||'', genotype:s.genotype||'', source:s.source||'',
-          date_of_birth:s.date_of_birth||'',
-          // the forms page's latest weight (husbandry, or a form's body-weight field), as stored
-          latest_weight:lw?lw.value:'', latest_weight_units:lw&&lw.units||'',
-          latest_weight_at:lw?lw.e.occurred_at:'', latest_weight_source:lw?weightSource(lw):'',
-          baseline_weight:ws.base?ws.base.value:'', percent_of_baseline:ws.pct||'',
-          weight_not_compared:ws.why||'',
-          status:sc.is_endpointed?'endpointed':'active',
-          sessions:sessionCountBySubject.get(s.subject_id)||0,
-          events:eventCountBySubject.get(s.subject_id)||0,
-          notes:s.notes||'' }; }),
-      sessions: sessions.map(s=>{ const dur=sessionDur(s); return {
-        label:s.label, subject_id:s.subject_id, started_at:s.started_at||'', ended_at:s.ended_at||'',
-        duration_s:dur==null?'':Math.round(dur),
-        rig:s.rig||'', storage_root:rootName(s.storage_root_id),
-        relative_path:s.relative_path||'', notes:s.notes||'' }; }),
-      events: events.map(e=>({
-        event_id:e.event_id, occurred_at:e.occurred_at, recorded_at:e.recorded_at,
-        event_type:e.event_type, subject_id:e.subject_id||'', session:sessLabel(e.session_id),
-        recorded_by:personName(e.recorded_by), state:eventState(e),
-        retraction_reason:(retractionOf('event',e.event_id)||{}).reason||'',
-        summary:stripTags(eventSummary(e)).replace(/\s+/g,' ').trim(),
-        detail:JSON.stringify(e.detail||{}), notes:e.notes||'' })),
-      artifacts: artifacts.map(a=>({
-        relative_path:a.relative_path, role:a.role||'', format:a.format||'',
-        size_bytes:a.size_bytes||0, subject_id:a.subject_id||'', session:sessLabel(a.session_id),
-        storage_root:rootName(a.storage_root_id), folder:artifactFolderUri(a)||'',
-        checksum:`${a.checksum_algo||''}:${a.checksum||''}`,
-        created_at:a.created_at, created_by:personName(a.created_by),
-        verification:(a.verification||{}).status||'',
-        verified_at:(a.verification||{}).verified_at?fmtDate(a.verification.verified_at):'',
-        state:artifactState(a),
-        file:(dispositionOf(a)||{}).disposition||'present',
-        retraction_reason:(retractionOf('artifact',a.artifact_id)||{}).reason||'' })),
-      // the templates in use for a subject in this project (lab.subject_form)
-      forms: sc.forms.slice().sort((a,b)=>a.form_name.localeCompare(b.form_name)||a.subject_id.localeCompare(b.subject_id)).map(f=>({
-        subject_form_id:f.subject_form_id, form_name:f.form_name, form_label:f.form_label||'', subject_id:f.subject_id,
-        form_version:f.form_version, entries:sc.events.filter(e=>e.event_type==='observation' && isEventActive(e) && (e.detail||{}).subject_form_id===f.subject_form_id).length,
-        notes:f.notes||'', retired_at:f.retired_at||'', created_at:f.created_at||'', created_by:personName(f.created_by) })),
-      // the current value of every variable on the project and on each row
-      // above, one line per value (the value exactly as stored, as text)
-      variables: [['project',[pid]], ['subject',subs.map(x=>x.subject_id)], ['session',sessions.map(x=>x.session_id)],
-                  ['event',events.map(x=>x.event_id)], ['artifact',artifacts.map(x=>x.artifact_id)]]
-        .flatMap(([kind,ids])=>ids.flatMap(id=>currentVariables(kind,id).map(v=>({
-          entity_kind:kind, entity_id:id, entity:entityLabel(kind,id), variable:v.name, label:varLabel(v.name),
-          value:v.current.value, units:varUnits(v.name), set_at:v.current.set_at||'',
-          set_by:v.current.set_by?personName(v.current.set_by):'', note:v.current.note||'' }))))
-    };
   }
   const titleCase = s => s.charAt(0).toUpperCase()+s.slice(1);
   function downloadBlob(filename, mime, content){
@@ -3485,97 +3436,569 @@ window.LabHelp = (function(){
     setTimeout(()=>URL.revokeObjectURL(url), 2000);
   }
 
-  // ---- CSV: one file, tables stacked as titled sections ----
+  // The tables, in the order of the file: key, title, what it holds.
+  const EXPORT_TABLES = [
+    ['project','Project','The project’s record'],
+    ['members','Members','Who is on the project'],
+    ['documents','Documents','Protocols, manuscripts and links of the project'],
+    ['subjects','Subjects','Each animal, with its status and latest weight'],
+    ['sessions','Sessions','Start and end, rig and folder'],
+    ['events','Events','Every event with its times, who recorded it and its notes'],
+    ['details','Event details','One table per event type and per form, one column per field'],
+    ['files','Files','Path, size, checksum, latest check'],
+    ['inputs','Event inputs','Which files an event was made from'],
+    ['forms','Subject forms','Form templates in use in the project'],
+    ['protocols','Protocol assignments','The IACUC protocol of each subject'],
+    ['variables','Variables','Current values, one per row; also a column each in the tables above'],
+    ['definitions','Variable definitions','Name, units and description of each variable'],
+    ['tags','Tags','Current tags, one per row; also a column in the tables above'],
+    ['history','Variable history','Every value ever set or cleared']
+  ];
+  const EXPORT_FORMATS = [
+    ['xlsx','Excel workbook (.xlsx)','One sheet per table, with filters on the headings'],
+    ['zip','CSV files (.zip)','One CSV per table, for MATLAB, R or Python'],
+    ['csv','One CSV file (.csv)','All tables in one file, under each other'],
+    ['pdf','PDF report','To read or print; choose “Save as PDF” in the print window']
+  ];
+  // What is chosen, for the project of the dialog. `off` holds what is NOT
+  // wanted, so that everything is exported until somebody says otherwise.
+  let EX = null;
+  const exportChoices = pid => ({pid, from:'', to:'', tags:'', tagKind:'artifact', history:true, format:'xlsx',
+    off:{subjects:new Set(), types:new Set(), roles:new Set(), vars:new Set(), tables:new Set()}});
+
+  // everything of the project the choices are made from, before any of them
+  function exportScope(pid){
+    const sc=projectScope(pid), of=(kind,id)=>entityVariables(kind,id).map(v=>v.name), vars=new Set();
+    of('project',pid).forEach(n=>vars.add(n));
+    sc.subjects.forEach(m=>of('subject',m.s.subject_id).forEach(n=>vars.add(n)));
+    sc.sessions.forEach(s=>of('session',s.session_id).forEach(n=>vars.add(n)));
+    sc.events.forEach(e=>of('event',e.event_id).forEach(n=>vars.add(n)));
+    sc.artifacts.forEach(a=>of('artifact',a.artifact_id).forEach(n=>vars.add(n)));
+    const count=(rows,key)=>{ const m=new Map(); rows.forEach(r=>{ const k=key(r); m.set(k,(m.get(k)||0)+1); }); return m; };
+    return {sc, types:count(sc.events,e=>e.event_type), roles:count(sc.artifacts,a=>a.role||''),
+      vars:[...vars].sort((a,b)=>varLabel(a).localeCompare(varLabel(b)) || cmpText(a,b))};
+  }
+
+  // The rows that pass the choices. Each table is judged on its own: a session
+  // by its start, an event by when it happened, a file by the event that made
+  // it (artifactWhen, as the dashboard's own date filter), by the viewer's
+  // calendar day, both ends included. A subject, a document and a form have no
+  // date of that kind and stay.
+  function exportSelect(O, X){
+    const sc=X.sc, dated=!!(O.from||O.to), left={sessions:0};
+    const inDates=iso=>{ if(!dated) return true; if(!iso) return false; const d=localDay(iso); return !(O.from && d<O.from) && !(O.to && d>O.to); };
+    const tq=parseTagFilter(O.tags), tagged=(kind,id)=>{
+      if(O.tagKind!==kind || !(tq.all.length||tq.none.length)) return true;
+      const tags=entityTags(kind,id);
+      return tq.all.every(t=>tagHit(tags,t)) && !tq.none.some(t=>tagHit(tags,t)); };
+    const subjects=sc.subjects.filter(m=>!O.off.subjects.has(m.s.subject_id) && tagged('subject',m.s.subject_id));
+    const ids=new Set(subjects.map(m=>m.s.subject_id));
+    const byTime=(when,id)=>(a,b)=>cmpText(tsKey(when(a)),tsKey(when(b))) || cmpText(String(id(a)),String(id(b)));
+    const sessions=sc.sessions.filter(s=>{
+      if(!ids.has(s.subject_id) || !tagged('session',s.session_id)) return false;
+      if(dated && !s.started_at){ left.sessions++; return false; }
+      return inDates(s.started_at); }).sort(byTime(s=>s.started_at,s=>s.session_id));
+    const events=sc.events.filter(e=>ids.has(e.subject_id) && !O.off.types.has(e.event_type) && (O.history||isEventActive(e)) &&
+      tagged('event',e.event_id) && inDates(e.occurred_at)).sort(byTime(e=>e.occurred_at,e=>e.event_id));
+    const files=sc.artifacts.filter(a=>ids.has(a.subject_id) && !O.off.roles.has(a.role||'') && (O.history||isArtifactActive(a)) &&
+      tagged('artifact',a.artifact_id) && inDates(artifactWhen(a))).sort(byTime(artifactWhen,a=>a.relative_path+'\u0000'+a.artifact_id));
+    const forms=sc.forms.filter(f=>ids.has(f.subject_id)).sort((a,b)=>cmpText(a.form_name,b.form_name)||cmpText(a.subject_id,b.subject_id));
+    const protocols=D.protocolAssignments.filter(r=>ids.has(r.subject_id) && (O.history||r.is_current))
+      .sort((a,b)=>cmpText(a.subject_id,b.subject_id)||a.assignment_id-b.assignment_id);
+    const eids=new Set(events.map(e=>e.event_id));
+    const inputs=D.eventInputs.filter(i=>eids.has(i.event_id));
+    // the entities whose variables and tags belong to the export
+    const entities=[['project',O.pid,null]].concat(subjects.map(m=>['subject',m.s.subject_id,m.s.subject_id]), sessions.map(s=>['session',s.session_id,s.subject_id]),
+      events.map(e=>['event',e.event_id,e.subject_id]), files.map(a=>['artifact',a.artifact_id,a.subject_id]));
+    const vars=(kind,id)=>currentVariables(kind,id).filter(v=>!O.off.vars.has(v.name));
+    const values=[], past=[], tags=[];
+    entities.forEach(([kind,id,sid])=>{
+      entityVariables(kind,id).forEach(v=>{ if(O.off.vars.has(v.name)) return;
+        if(v.current) values.push({kind,id,sid,name:v.name,row:v.current});
+        if(O.history) v.rows.forEach(r=>past.push({kind,id,sid,name:v.name,row:r})); });
+      entityTags(kind,id).forEach(t=>tags.push({kind,id,sid,tag:t,row:latestTagRow.get(tagKey(kind,id)+'|'+t)})); });
+    past.sort((a,b)=>a.row.value_id-b.row.value_id);
+    const defs=[...new Set(values.map(v=>v.name).concat(past.map(v=>v.name)))].sort(cmpText);
+    return {subjects, sessions, events, files, forms, protocols, inputs, values, past, tags, defs, vars, left, dated};
+  }
+  // the rows each choice of EXPORT_TABLES would write (details: every event has one)
+  const exportCounts = (O,S) => ({project:1, members:(membersByProject.get(O.pid)||[]).length, documents:(docsByProject.get(O.pid)||[]).length,
+    subjects:S.subjects.length, sessions:S.sessions.length, events:S.events.length, details:S.events.length, files:S.files.length, inputs:S.inputs.length,
+    forms:S.forms.length, protocols:S.protocols.length, variables:S.values.length, definitions:S.defs.length, tags:S.tags.length, history:S.past.length});
+  const exportWants = (O,key) => !O.off.tables.has(key) && !(key==='history' && !O.history);
+
+  // A timestamp in the viewer's time zone with its offset, whole seconds; the
+  // column beside it holds the stored one (UTC, with its fraction).
+  function localStamp(iso){
+    if(!iso) return ''; const d=parseTs(iso); if(isNaN(d)) return '';
+    const o=-d.getTimezoneOffset(), a=Math.abs(o);
+    return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}${o<0?'-':'+'}${pad2(Math.floor(a/60))}:${pad2(a%60)}`;
+  }
+  const personText = id => id ? ((personById.get(id)||{}).full_name||id) : '';
+  const probeText = id => { const p=id&&probeById.get(id); return p ? [p.manufacturer,p.model].filter(Boolean).join(' ') : ''; };
+  // the summary shown on the page, as plain text (its markup taken out, its escapes undone)
+  const summaryText = e => stripTags(eventSummary(e)).replace(/&(amp|lt|gt|quot|#39);/g,(m,k)=>({amp:'&',lt:'<',gt:'>',quot:'"','#39':"'"})[k]).replace(/\s+/g,' ').trim();
+  const tagList = (kind,id) => entityTags(kind,id).map(displayTag).join(' ');
+  const varHead = name => { const u=varUnits(name); return `variable: ${name}${u?` (${u})`:''}`; };
+
+  // The chosen tables as {key, title, cols, rows}; a row is an object by column.
+  function exportTables(O, S){
+    const out=[], want=k=>exportWants(O,k), withVars=want('variables');
+    // without the tags chosen, no table has their column (a detail row's own field of that name is detail_tags)
+    const add=(key,title,cols,rows)=>out.push({key,title,cols:want('tags')?cols:cols.filter(c=>c!=='tags'),rows});
+    // one column per variable that one of ROWS has; idOf: the entity of a row
+    const wide=(kind,rows,idOf)=>{
+      if(!withVars) return {cols:[], of:()=>({})};
+      const names=new Set(); rows.forEach(r=>S.vars(kind,idOf(r)).forEach(v=>names.add(v.name)));
+      const list=[...names].sort(cmpText);
+      return {cols:list.map(varHead), of:r=>{ const o={}; S.vars(kind,idOf(r)).forEach(v=>{ o[varHead(v.name)]=v.current.value; }); return o; }};
+    };
+    const rootName=id=>(rootById.get(id)||{}).name||'';
+    const sessLabel=id=>(sessionById.get(id)||{}).label||'';
+    const tally=(rows,key)=>{ const m=new Map(); rows.forEach(r=>{ const k=key(r); m.set(k,(m.get(k)||0)+1); }); return m; };
+    // a table whose columns are those of its row maker
+    const table=(key,title,rows,make,w)=>{
+      w=w||{cols:[],of:()=>({})};
+      const made=rows.map(r=>Object.assign(make(r),w.of(r)));
+      add(key,title,Object.keys(make(rows[0]||{})).concat(w.cols),made);
+    };
+    const p=projectById.get(O.pid)||{};
+    const lock=lockByProject.get(O.pid)||{};         // the lock in force; the cells are empty when there is none
+    if(want('project')) table('project','Project',[p],p=>({
+      project_id:p.project_id, name:p.name, description:p.description, started_on:p.started_on, status:p.is_active?'active':'inactive',
+      locked_at:lock.locked_at, locked_local:localStamp(lock.locked_at), locked_by:personText(lock.locked_by), locked_login:lock.locked_login, lock_note:lock.note,
+      created_by:personText(p.created_by), tags:tagList('project',p.project_id)}), wide('project',[p],p=>p.project_id));
+    if(want('members')) table('members','Members',membersByProject.get(O.pid)||[],m=>{ const x=personById.get(m.person_id)||{};
+      return {name:x.full_name||m.person_id, project_role:m.role, email:x.email, lab_role:x.role}; });
+    if(want('documents')) table('documents','Documents',docsByProject.get(O.pid)||[],a=>({
+      title:a.title, kind:a.kind, content_type:a.content_type, uri:a.uri, storage_root:rootName(a.storage_root_id), relative_path:a.relative_path,
+      description:a.description, created_at:a.created_at, created_by:personText(a.created_by)}));
+    const nSess=tally(S.sessions,s=>s.subject_id), nEv=tally(S.events,e=>e.subject_id), nFile=tally(S.files,a=>a.subject_id);
+    if(want('subjects')) table('subjects','Subjects',S.subjects,m=>{
+      const s=m.s||{}, sid=s.subject_id, cur=subjectCurrent.get(sid)||{}, ws=sid?weightStatus(sid):{}, lw=ws.latest, pa=currentAssignment.get(sid);
+      return {subject_id:sid, in_project:m.home?'own project':'subject form: '+(m.forms||[]).map(f=>f.form_name).join(', '),
+        own_project:(projectById.get(s.project_id)||{}).name, species:s.species_code?speciesName(s.species_code):'', sex:s.sex, strain:s.strain, genotype:s.genotype, source:s.source,
+        date_of_birth:s.date_of_birth, status:cur.is_endpointed?'endpointed':'active', endpoint_at:cur.endpoint_at, protocol:pa&&pa.protocol_code,
+        latest_weight:lw&&lw.value, latest_weight_units:lw&&lw.units, latest_weight_at:lw&&lw.e.occurred_at, latest_weight_source:lw&&weightSource(lw),
+        baseline_weight:ws.base&&ws.base.value, percent_of_baseline:ws.pct, weight_not_compared:ws.why,
+        sessions_in_export:nSess.get(sid)||0, events_in_export:nEv.get(sid)||0, files_in_export:nFile.get(sid)||0,
+        created_at:s.created_at, created_by:personText(s.created_by), notes:s.notes, tags:tagList('subject',sid)}; },
+      wide('subject',S.subjects,m=>m.s.subject_id));
+    const evSess=tally(S.events,e=>e.session_id), fileSess=tally(S.files,a=>a.session_id);
+    if(want('sessions')) table('sessions','Sessions',S.sessions,s=>{ const dur=sessionDur(s); return {
+      session_id:s.session_id, session:s.label, subject_id:s.subject_id, started_at:s.started_at, started_local:localStamp(s.started_at),
+      ended_at:s.ended_at, ended_local:localStamp(s.ended_at), duration_s:dur, rig:s.rig,
+      storage_root:rootName(s.storage_root_id), relative_path:s.relative_path,
+      events_in_export:evSess.get(s.session_id)||0, files_in_export:fileSess.get(s.session_id)||0,
+      created_by:personText(s.created_by), notes:s.notes, tags:tagList('session',s.session_id)}; }, wide('session',S.sessions,s=>s.session_id));
+    if(want('events')) table('events','Events',S.events,e=>({
+      event_id:e.event_id, event_type:e.event_type, occurred_at:e.occurred_at, occurred_local:localStamp(e.occurred_at),
+      subject_id:e.subject_id, session_id:e.session_id, session:sessLabel(e.session_id), summary:e.event_type?summaryText(e):'',
+      state:eventState(e), supersedes:e.supersedes, superseded_by:eventSuccessor.get(e.event_id),
+      retraction_reason:(retractionOf('event',e.event_id)||{}).reason,
+      recorded_at:e.recorded_at, recorded_by:personText(e.recorded_by), recorded_login:e.recorded_login, notes:e.notes, tags:tagList('event',e.event_id)}));
+    if(want('details')){
+      const groups=new Map();
+      S.events.forEach(e=>{ const f=(e.detail||{}).form_name, k=e.event_type==='observation'?'form '+f:'type '+e.event_type;
+        if(!groups.has(k)) groups.set(k,{type:e.event_type, form:e.event_type==='observation'?f:null, evs:[]}); groups.get(k).evs.push(e); });
+      const order=t=>{ const i=ETYPES.indexOf(t); return i<0?ETYPES.length:i; };
+      [...groups.values()].sort((a,b)=>order(a.type)-order(b.type)||cmpText(a.type,b.type)||cmpText(a.form||'',b.form||'')).forEach(g=>{
+        const base=e=>({event_id:e.event_id, occurred_at:e.occurred_at, occurred_local:localStamp(e.occurred_at), subject_id:e.subject_id,
+          session:sessLabel(e.session_id), state:eventState(e)});
+        const first=Object.keys(base(g.evs[0])), last=['recorded_by','notes','tags'], keys=[];
+        g.evs.forEach(e=>Object.keys(e.detail||{}).forEach(k=>{ if(!keys.includes(k)) keys.push(k); }));
+        const head=k=>first.includes(k)||last.includes(k)?'detail_'+k:k;
+        const names={surgeon_id:['surgeon',personText], probe_id:['probe',probeText]};      // an id with what it names beside it
+        const w=wide('event',g.evs,e=>e.event_id), cols=first.concat(keys.flatMap(k=>names[k]&&!keys.includes(names[k][0])?[head(k),names[k][0]]:[head(k)]),last,w.cols);
+        add(g.form!=null?'form_'+g.form:'events_'+g.type, g.form!=null?`Form ${g.form}`:`${etName(g.type)} events`, cols, g.evs.map(e=>{
+          const r=base(e), d=e.detail||{};
+          keys.forEach(k=>{ r[head(k)]=typeof d[k]==='object'&&d[k]!==null?JSON.stringify(d[k]):d[k]; if(names[k]&&!keys.includes(names[k][0])) r[names[k][0]]=names[k][1](d[k]); });
+          return Object.assign(r,{recorded_by:personText(e.recorded_by), notes:e.notes, tags:tagList('event',e.event_id)},w.of(e)); }));
+      });
+    }
+    if(want('files')) table('files','Files',S.files,a=>{ const v=a.verification||{}, d=a.artifact_id?dispositionOf(a):null, to=d&&d.successor_artifact_id&&artifactById.get(d.successor_artifact_id);
+      const when=a.artifact_id?artifactWhen(a):null;
+      return {artifact_id:a.artifact_id, storage_root:rootName(a.storage_root_id), relative_path:a.relative_path, folder:a.artifact_id?artifactFolderUri(a):'',
+        role:a.role, format:a.format, size_bytes:a.size_bytes, subject_id:a.subject_id, session_id:a.session_id, session:sessLabel(a.session_id),
+        event_id:a.produced_by_event_id, event_type:(eventById.get(a.produced_by_event_id)||{}).event_type, occurred_at:when, occurred_local:localStamp(when),
+        checksum_algo:a.checksum_algo, checksum:a.checksum, verification:v.status, verified_at:v.verified_at,
+        state:artifactState(a), supersedes:a.supersedes, superseded_by:artifactSuccessor.get(a.artifact_id),
+        retraction_reason:(retractionOf('artifact',a.artifact_id)||{}).reason,
+        file:d?d.disposition:'present', file_note:d&&d.note, file_successor:to?rootName(to.storage_root_id)+':'+to.relative_path:'',
+        created_at:a.created_at, created_by:personText(a.created_by), created_login:a.created_login, tags:tagList('artifact',a.artifact_id)}; },
+      wide('artifact',S.files,a=>a.artifact_id));
+    if(want('inputs')) table('inputs','Event inputs',S.inputs,i=>{ const e=eventById.get(i.event_id)||{}, a=artifactById.get(i.artifact_id)||{}; return {
+      event_id:i.event_id, event_type:e.event_type, occurred_at:e.occurred_at, input_role:i.role, artifact_id:i.artifact_id,
+      storage_root:rootName(a.storage_root_id), relative_path:a.relative_path, input_subject_id:a.subject_id}; });
+    if(want('forms')){ const n=tally(S.events.filter(e=>e.event_type==='observation'),e=>(e.detail||{}).subject_form_id);
+      table('forms','Subject forms',S.forms,f=>({subject_form_id:f.subject_form_id, form_name:f.form_name, form_label:f.form_label, subject_id:f.subject_id,
+        form_version:f.form_version, entries_in_export:n.get(f.subject_form_id)||0, notes:f.notes, retired_at:f.retired_at, created_at:f.created_at, created_by:personText(f.created_by)})); }
+    if(want('protocols')) table('protocols','Protocol assignments',S.protocols,r=>{ const pr=protocolByCode.get(r.protocol_code)||{}; return {
+      assignment_id:r.assignment_id, subject_id:r.subject_id, protocol_code:r.protocol_code, protocol_title:pr.title, protocol_expires_on:pr.expires_on,
+      assigned_on:r.assigned_on, state:r.is_withdrawn?'withdrawn':r.is_current?'current':'earlier', withdrawal_reason:r.withdrawal_reason, withdrawn_at:r.withdrawn_at,
+      note:r.note, assigned_at:r.assigned_at, assigned_by:personText(r.assigned_by), assigned_login:r.assigned_login}; });
+    const entity=v=>({entity_kind:v.kind, entity_id:v.id, entity:v.kind?entityLabel(v.kind,v.id):'', subject_id:v.sid});
+    if(withVars) table('variables','Variables',S.values,v=>{ const r=v.row||{}; return Object.assign(entity(v),{variable:v.name, label:varLabel(v.name), value:r.value, units:varUnits(v.name),
+      set_at:r.set_at, set_by:personText(r.set_by), set_login:r.set_login, note:r.note}); });
+    if(want('definitions')){ const n=tally(S.values,v=>v.name);
+      table('definitions','Variable definitions',S.defs.map(name=>varByName.get(name)||{name}),v=>({variable:v.name, label:v.label, units:v.units, value_type:v.value_type, description:v.description,
+        applies_to:(v.applies_to||[]).join(', '), values_in_export:n.get(v.name)||0, retired_at:v.retired_at, created_at:v.created_at, created_by:personText(v.created_by)})); }
+    if(want('tags')) table('tags','Tags',S.tags,t=>{ const r=t.row||{}; return Object.assign(entity(t),{tag:t.tag?displayTag(t.tag):'', note:r.note, applied_at:r.applied_at, applied_by:personText(r.applied_by), applied_login:r.applied_login}); });
+    if(want('history')) table('history','Variable history',S.past,v=>{ const r=v.row||{}; return Object.assign({value_id:r.value_id},entity(v),{variable:v.name, op:r.op, value:r.value, units:varUnits(v.name),
+      set_at:r.set_at, set_by:personText(r.set_by), set_login:r.set_login, note:r.note}); });
+    return out;
+  }
+
+  // The choices in words: [[what, what was chosen]]. A choice that leaves
+  // nothing out says "all".
+  function exportChoiceRows(O, X, S){
+    const some=(all,off,name)=>{ const on=all.filter(x=>!off.has(x)); return on.length===all.length?'all':on.length?on.map(name).join(', '):'none'; };
+    const kinds={subject:'subjects (with all of their data)', session:'sessions', event:'events', artifact:'files'};
+    return [
+      ['Dates', !S.dated ? 'all' : `${O.from||'the beginning'} to ${O.to||'the end'}, both days included: sessions by their start, events by when they happened, files by the event that produced them`+
+        (S.left.sessions?`; ${plural(S.left.sessions,'session without a start time is','sessions without a start time are')} left out`:'')],
+      ['Subjects', some(X.sc.subjects.map(m=>m.s.subject_id),O.off.subjects,x=>x)],
+      ['Event types', some([...X.types.keys()],O.off.types,etName)],
+      ['File roles', some([...X.roles.keys()],O.off.roles,x=>x||'(no role)')],
+      ['Variables', some(X.vars,O.off.vars,x=>x)],
+      ['Tags', O.tags.trim() ? `${O.tags.trim()} on ${kinds[O.tagKind]}` : 'all'],
+      ['Corrected and withdrawn rows', O.history?'included, marked in the column state (superseded, retracted): leave them out when you count':'left out']
+    ];
+  }
+  // the offline demo's data are made up, and a file made from them says so
+  const EXPORT_DEMO = !document.getElementById('live-status');
+  function exportAbout(O, X, S, tables){
+    const p=projectById.get(O.pid)||{}, now=new Date().toISOString();
+    const lock=lockByProject.get(O.pid);
+    const rows=[['Project',p.name]].concat(lock?[['Project lock',lockText(lock)]]:[], [
+      ['Source',EXPORT_DEMO?'SYNTHETIC SAMPLE DATA of the demo page: no real animals or records':'the lab’s live database'],
+      ['Data as of',localStamp(new Date(NOW).toISOString())], ['Exported at',localStamp(now)],
+      ['Time zone',`${VIEW_TZ}, for the days chosen and the columns ending in _local (whole seconds, a fraction left out); every other time is as stored, in UTC (Z)`]],
+      exportChoiceRows(O,X,S).map(([k,v])=>['Chosen: '+k.toLowerCase(),v]),
+        EXPORT_TABLES.filter(t=>!exportWants(O,t[0])).map(t=>['Table not chosen',t[1]]),
+        tables.map(t=>['Table: '+t.title,plural(t.rows.length,'row','rows')]), [
+        ['Note','The project’s own subjects with all of their data, and the subjects of other projects with a form in this one, with the entries on those forms only. An event or file that names no subject belongs to no project and is not here.'],
+        ['Note','Each table is narrowed on its own, so an id may name a row of another table that was left out.'],
+        ['Note','A subject’s status, protocol, weights and baseline are the current ones, whatever the days chosen.'],
+        ['Note','Variables and tags are the current ones. An empty cell is a value that is not recorded.'],
+        ['Note','Values are as stored: a measurement is text with every digit it was entered with (70.10 stays 70.10).']]
+        .concat(exportWants(O,'project')?[['Note','In the table Project, the lock columns are filled only while the project is locked, as of the time of the data.']]:[])
+        .concat(O.format==='xlsx'?[]:[['Note','In CSV, a text a spreadsheet would run as a formula has one \' in front.']]));
+    return {key:'about', title:'About', cols:['item','value'], rows:rows.map(([item,value])=>({item,value}))};
+  }
+
+  // ---- CSV ----
   // A text a spreadsheet would run as a formula (starts with = @ tab CR, or with + or - and is not a plain number,
   // lab.fn_form_number_ok) gets one apostrophe in front: the rule of lab.fn_formula_problem. Everything else as stored.
   function formulaLike(s){ const c=s.charAt(0); return c==='='||c==='@'||c==='\t'||c==='\r'||((c==='+'||c==='-')&&!plainNumberText(s)); }
   // numeric::text never writes a negative zero ("-0", "-0.0"), so those are not plain numbers
   function plainNumberText(s){ return /^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(s) && !/^-0(\.0+)?$/.test(s); }
   function csvCell(v){ let s=v==null?'':String(v); if(formulaLike(s)) s="'"+s; return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }
-  function tableToCSV(rows){
-    if(!rows.length) return '';
-    const cols=Object.keys(rows[0]);
+  function tableToCSV(rows, cols){
+    if(!rows.length && !cols) return '';
+    cols=cols||Object.keys(rows[0]);
     return [cols.map(csvCell).join(',')].concat(rows.map(r=>cols.map(c=>csvCell(r[c])).join(','))).join('\r\n');
   }
-  function exportProjectCSV(pid){
-    const data=collectProjectExport(pid);
-    const parts=[];
-    Object.keys(data).forEach(name=>{
-      const rows=data[name];
-      parts.push(`# ${titleCase(name)} (${rows.length})`);
-      parts.push(rows.length?tableToCSV(rows):'(none)');
-      parts.push('');
-    });
-    downloadBlob(projectSlug(pid)+'_export.csv','text/csv;charset=utf-8','﻿'+parts.join('\r\n'));
+  const exportCsvOne = tables => '\ufeff'+tables.map(t=>`# ${t.title} (${t.rows.length})\r\n${tableToCSV(t.rows,t.cols)}\r\n`).join('\r\n');
+  function exportCsvZip(tables){
+    const used=new Set(), enc=new TextEncoder();
+    return zipBytes(tables.map(t=>{ const base=t.key.toLowerCase().replace(/[^a-z0-9_-]+/g,'-'); let name=base;
+      for(let i=2; used.has(name); i++) name=base+'-'+i;
+      used.add(name); return {name:name+'.csv', bytes:enc.encode('\ufeff'+tableToCSV(t.rows,t.cols)+'\r\n')}; }));
   }
 
-  // ---- Excel: SpreadsheetML 2003 workbook, one worksheet per table ----
-  function xmlEsc(v){ return String(v==null?'':v).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
-  // No formula guard needed: a formula is only the ss:Formula attribute (never written from data); a String cell starting with "=" is text.
-  function xlsCell(v, href){ const num=typeof v==='number'&&isFinite(v); const h=href?` ss:HRef="${xmlEsc(href)}"`:''; return `<Cell${h}><Data ss:Type="${num?'Number':'String'}">${xmlEsc(v)}</Data></Cell>`; }
-  function xlsSheet(name, rows){
-    const safe=name.replace(/[\[\]:*?\/\\]/g,' ').slice(0,31);
-    let body='';
-    if(rows.length){
-      const cols=Object.keys(rows[0]);
-      body+='<Row>'+cols.map(c=>xlsCell(c)).join('')+'</Row>';
-      // the `folder` column carries a file: URI — emit it as a clickable hyperlink
-      rows.forEach(r=> body+='<Row>'+cols.map(c=>xlsCell(r[c], c==='folder'&&r[c]?r[c]:null)).join('')+'</Row>');
+  // ---- a zip file (no zip64), its entries deflated where the browser can ----
+  const crcTable = (()=>{ const t=new Uint32Array(256); for(let n=0;n<256;n++){ let c=n; for(let k=0;k<8;k++) c=c&1?0xEDB88320^(c>>>1):c>>>1; t[n]=c>>>0; } return t; })();
+  function crc32(b){ let c=0xFFFFFFFF; for(let i=0;i<b.length;i++) c=crcTable[(c^b[i])&255]^(c>>>8); return (c^0xFFFFFFFF)>>>0; }
+  async function deflated(bytes){
+    let cs; try{ cs=new CompressionStream('deflate-raw'); }catch(e){ return null; }      // an older browser: stored as it is
+    return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(cs)).arrayBuffer());
+  }
+  async function zipBytes(entries){
+    const now=new Date(), time=now.getHours()<<11|now.getMinutes()<<5|now.getSeconds()>>1, date=Math.max(0,now.getFullYear()-1980)<<9|(now.getMonth()+1)<<5|now.getDate();
+    const enc=new TextEncoder(), parts=[], central=[]; let at=0;
+    for(const e of entries){
+      const name=enc.encode(e.name), z=await deflated(e.bytes), body=z&&z.length<e.bytes.length?z:e.bytes, crc=crc32(e.bytes);
+      const fields=(v,o)=>{ v.setUint16(o,20,true); v.setUint16(o+2,0x0800,true); v.setUint16(o+4,body===z?8:0,true); v.setUint16(o+6,time,true); v.setUint16(o+8,date,true);
+        v.setUint32(o+10,crc,true); v.setUint32(o+14,body.length,true); v.setUint32(o+18,e.bytes.length,true); v.setUint16(o+22,name.length,true); };
+      const lh=new DataView(new ArrayBuffer(30)); lh.setUint32(0,0x04034b50,true); fields(lh,4);
+      const ch=new DataView(new ArrayBuffer(46)); ch.setUint32(0,0x02014b50,true); ch.setUint16(4,20,true); fields(ch,6); ch.setUint32(42,at,true);
+      parts.push(lh.buffer,name,body); central.push(ch.buffer,name); at+=30+name.length+body.length;
+      if(at>0xFFFFFFFF) throw new Error('The file would be larger than 4 GB. Choose fewer rows or tables.');
     }
-    return `<Worksheet ss:Name="${xmlEsc(safe)}"><Table>${body}</Table></Worksheet>`;
-  }
-  function exportProjectXLS(pid){
-    const data=collectProjectExport(pid);
-    const sheets=Object.keys(data).map(name=>xlsSheet(titleCase(name),data[name])).join('');
-    const wb='<?xml version="1.0"?>\r\n<?mso-application progid="Excel.Sheet"?>\r\n'+
-      '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '+
-      'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'+sheets+'</Workbook>';
-    downloadBlob(projectSlug(pid)+'_export.xls','application/vnd.ms-excel',wb);
+    const size=central.reduce((n,x)=>n+x.byteLength,0), end=new DataView(new ArrayBuffer(22));
+    end.setUint32(0,0x06054b50,true); end.setUint16(8,entries.length,true); end.setUint16(10,entries.length,true); end.setUint32(12,size,true); end.setUint32(16,at,true);
+    return new Blob(parts.concat(central,[end.buffer]));
   }
 
-  // ---- PDF: print-ready report in a new window (browser "Save as PDF") ----
-  function exportProjectPDF(pid){
-    const data=collectProjectExport(pid);
-    const p=projectById.get(pid)||{};
-    const w=window.open('','_blank');
-    if(!w){ alert('Could not open the print view — allow pop-ups for this page to export a PDF.'); return; }
-    const section=(name,rows)=>{
-      if(!rows.length) return `<h2>${xmlEsc(titleCase(name))} <span class="ct">(0)</span></h2><p class="none">None.</p>`;
-      const cols=Object.keys(rows[0]);
-      // the `folder` column carries a file: URI — render it as a clickable link
-      // (only from a page opened from disk: a served page cannot follow file: links)
-      const cell=(c,v)=> (c==='folder'&&v&&CAN_LINK_FILES) ? `<a href="${xmlEsc(v)}">${xmlEsc(v)}</a>` : xmlEsc(v);
-      return `<h2>${xmlEsc(titleCase(name))} <span class="ct">(${rows.length})</span></h2>`+
-        `<table><thead><tr>${cols.map(c=>`<th>${xmlEsc(c)}</th>`).join('')}</tr></thead><tbody>`+
-        rows.map(r=>`<tr>${cols.map(c=>`<td>${cell(c,r[c])}</td>`).join('')}</tr>`).join('')+`</tbody></table>`;
-    };
-    const bodyHtml=Object.keys(data).map(name=>section(name,data[name])).join('');
-    const asof=new Date(NOW).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'});
-    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${xmlEsc(p.name||'Project')} — export</title>
+  // ---- Excel: an Office Open XML workbook, one worksheet per table ----
+  const XL_ROWS=1048576, XL_COLS=16384, XL_TEXT=32767, XL_LINKS=65530;     // Excel's own limits
+  // A text in a worksheet: what XML cannot carry is written _xHHHH_, as Excel does, and a text that looks like that is escaped.
+  const xlText = s => s.replace(/_(?=x[0-9A-Fa-f]{4}_)/g,'_x005F_')
+    .replace(/[\u0000-\u0008\u000B-\u001F\uFFFE\uFFFF]/g,c=>'_x'+c.charCodeAt(0).toString(16).toUpperCase().padStart(4,'0')+'_')
+    .replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const xlCol = i => { let s=''; for(i++; i>0; i=Math.floor((i-1)/26)) s=String.fromCharCode(65+(i-1)%26)+s; return s; };
+  // 1 a heading, 2 text, 3 a link, 4 text that wraps, 5 bold text; 0 a number
+  const XL_STYLES = '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="4"><font><sz val="11"/><name val="Calibri"/></font>'+
+    '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><u/><sz val="11"/><color rgb="FF1A52C4"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'+
+    '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1E2A44"/><bgColor indexed="64"/></patternFill></fill></fills>'+
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'+
+    '<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="49" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>'+
+    '<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="49" fontId="2" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/>'+
+    '<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>'+
+    '<xf numFmtId="49" fontId="3" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyAlignment="1"><alignment vertical="top"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+  // a sheet's name: at most 31 characters, none of []:*?/\ , no ' at an end, unique whatever the case
+  function xlSheetName(title, used){
+    const clean=title.replace(/[\[\]:*?\/\\\u0000-\u001F]/g,'-').replace(/^'+|'+$/g,'').trim()||'Table'; let name=clean.slice(0,31).trim();
+    for(let i=2; used.has(name.toLowerCase()); i++){ const end=` ${i}`; name=clean.slice(0,31-end.length).trim()+end; }
+    used.add(name.toLowerCase()); return name;
+  }
+  function xlSheet(t){
+    const n=t.cols.length, about=t.key==='about', links=new Map(), refs=[], out=[];
+    if(t.rows.length+1>XL_ROWS) throw new Error(`“${t.title}” has ${fmtNum(t.rows.length)} rows, more than an Excel sheet holds (${fmtNum(XL_ROWS-1)}). Choose fewer rows, or CSV.`);
+    if(n>XL_COLS) throw new Error(`“${t.title}” has ${fmtNum(n)} columns, more than an Excel sheet holds (${fmtNum(XL_COLS)}). Choose fewer variables, or CSV.`);
+    const names=t.cols.map((c,i)=>xlCol(i)), width=t.cols.map(c=>c.length);
+    const cell=(v,ci,ri,col)=>{
+      if(v==null||v==='') return '';
+      if(typeof v==='number'&&isFinite(v)){ width[ci]=Math.max(width[ci],String(v).length); return `<c r="${names[ci]}${ri}"><v>${v}</v></c>`; }
+      const s=String(v); if(ri<=1000) width[ci]=Math.max(width[ci],s.length);
+      if(s.length>XL_TEXT) throw new Error(`A value in “${t.title}”, column ${col}, has ${fmtNum(s.length)} characters, more than an Excel cell holds (${fmtNum(XL_TEXT)}). Choose CSV.`);
+      let style=ri===1?1:about?(ci===0?5:4):2;
+      if(col==='folder'&&ri>1&&refs.length<XL_LINKS){ if(!links.has(s)) links.set(s,'rId'+(links.size+1)); refs.push(`<hyperlink ref="${names[ci]}${ri}" r:id="${links.get(s)}"/>`); style=3; }
+      return `<c r="${names[ci]}${ri}" t="inlineStr" s="${style}"><is><t xml:space="preserve">${xlText(s)}</t></is></c>`; };
+    out.push('<row r="1">'+t.cols.map((c,i)=>cell(c,i,1,c)).join('')+'</row>');
+    t.rows.forEach((r,j)=>out.push(`<row r="${j+2}">`+t.cols.map((c,i)=>cell(r[c],i,j+2,c)).join('')+'</row>'));
+    const w=(x,i)=>about?(i===0?32:110):Math.min(60,Math.max(9,x+3));
+    const xml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'+
+      '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>'+
+      `<cols>${width.map((x,i)=>`<col min="${i+1}" max="${i+1}" width="${w(x,i)}" customWidth="1"/>`).join('')}</cols><sheetData>`;
+    const tail='</sheetData>'+(about?'':`<autoFilter ref="A1:${names[n-1]}${t.rows.length+1}"/>`)+(refs.length?`<hyperlinks>${refs.join('')}</hyperlinks>`:'')+'</worksheet>';
+    const rels=links.size?'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+
+      [...links].map(([u,id])=>`<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${xmlEsc(u)}" TargetMode="External"/>`).join('')+'</Relationships>':null;
+    return {parts:[xml].concat(out,[tail]), rels};
+  }
+  async function exportXlsx(tables){
+    const used=new Set(['history']), names=tables.map(t=>xlSheetName(t.title,used)), entries=[];      // "History" is a name Excel keeps
+    const file=async (name,parts)=>entries.push({name, bytes:new Uint8Array(await new Blob(parts).arrayBuffer())});
+    const head='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', OD='http://schemas.openxmlformats.org/officeDocument/2006/relationships', PK='http://schemas.openxmlformats.org/package/2006/';
+    const type=(part,ct)=>`<Override PartName="${part}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.${ct}+xml"/>`;
+    await file('[Content_Types].xml',[head,`<Types xmlns="${PK}content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>`,
+      type('/xl/workbook.xml','sheet.main'),type('/xl/styles.xml','styles'),...tables.map((t,i)=>type(`/xl/worksheets/sheet${i+1}.xml`,'worksheet')),'</Types>']);
+    await file('_rels/.rels',[head,`<Relationships xmlns="${PK}relationships"><Relationship Id="rId1" Type="${OD}/officeDocument" Target="xl/workbook.xml"/></Relationships>`]);
+    await file('xl/workbook.xml',[head,`<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${OD}"><sheets>`,
+      ...names.map((n,i)=>`<sheet name="${xmlEsc(n)}" sheetId="${i+1}" r:id="rId${i+1}"/>`),'</sheets></workbook>']);
+    await file('xl/_rels/workbook.xml.rels',[head,`<Relationships xmlns="${PK}relationships">`,
+      ...names.map((n,i)=>`<Relationship Id="rId${i+1}" Type="${OD}/worksheet" Target="worksheets/sheet${i+1}.xml"/>`),`<Relationship Id="rId${names.length+1}" Type="${OD}/styles" Target="styles.xml"/></Relationships>`]);
+    await file('xl/styles.xml',[head,XL_STYLES]);
+    for(let i=0;i<tables.length;i++){
+      const s=xlSheet(tables[i]);
+      await file(`xl/worksheets/sheet${i+1}.xml`,s.parts);
+      if(s.rels) await file(`xl/worksheets/_rels/sheet${i+1}.xml.rels`,[s.rels]);
+    }
+    return zipBytes(entries);
+  }
+
+  // ---- PDF: a report for reading, printed from a window of its own ----
+  // The same rows as the other formats, in fewer and wider columns: what a
+  // record's detail row, variables and tags say is written in its row. Ids,
+  // checksums and logins are left to the other formats, and the report says so.
+  function xmlEsc(v){ return String(v==null?'':v).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+  function exportReport(O, X, S){
+    const p=projectById.get(O.pid)||{}, lock=lockByProject.get(O.pid), x=xmlEsc, want=k=>exportWants(O,k), secs=[];
+    const when=iso=>iso?x(fmtDateTime(iso)):'', sess=id=>x((sessionById.get(id)||{}).label||'');
+    const pairs=list=>list.map(([k,v])=>`<span class="kvp"><span class="k">${x(k)}</span> ${x(v)}</span>`).join(' ');
+    const vars=(kind,id)=>want('variables')?pairs(S.vars(kind,id).map(v=>[varLabel(v.name),varValueText(v.name,v.current)])):'';
+    const tags=(kind,id)=>want('tags')?entityTags(kind,id).map(t=>`<span class="tag">${x(displayTag(t))}</span>`).join(' '):'';
+    // a detail row's fields; an id is given by what it names, and a time in the report's zone like the others
+    const detail=e=>{ const d=e.detail||{}; return pairs(Object.entries(d).filter(([k,v])=>v!=null&&v!==''&&k!=='subject_form_id'&&!(k==='pipeline_id'&&d.pipeline_name)).map(([k,v])=>
+      k==='surgeon_id'?['surgeon',personText(v)]:k==='probe_id'?['probe',probeText(v)||v]:[k,/_at$/.test(k)?fmtDateTime(v):typeof v==='object'?JSON.stringify(v):v])); };
+    const lines=(...parts)=>parts.filter(Boolean).join('<br>');
+    // cols: [heading, html of a row, class]; a column no row fills is left out
+    const sec=(id,title,rows,cols,cls,note)=>{
+      const made=rows.map(r=>cols.map(c=>c[1](r))), keep=cols.map((c,i)=>made.some(m=>m[i]!==''));
+      secs.push({id,title,n:rows.length,html:`<h2 id="s-${id}">${x(title)} <span class="ct">${fmtNum(rows.length)}</span></h2>`+(note?`<p class="note">${x(note)}</p>`:'')+(!rows.length?'<p class="none">None.</p>':
+        `<table><thead><tr>${cols.map((c,i)=>keep[i]?`<th class="${c[2]||''}">${x(c[0])}</th>`:'').join('')}</tr></thead><tbody>`+
+        made.map((m,j)=>`<tr class="${cls?cls(rows[j]):''}">${m.map((h,i)=>keep[i]?`<td class="${cols[i][2]||''}">${h}</td>`:'').join('')}</tr>`).join('')+'</tbody></table>')}); };
+    const dim=st=>st==='active'?'':'old', mark=st=>st==='active'?'':`<b class="st">${x(st)}</b>`;
+    const nSess=new Map(), nEv=new Map(), nFile=new Map(), inc=(m,k)=>m.set(k,(m.get(k)||0)+1);
+    S.sessions.forEach(s=>inc(nSess,s.subject_id)); S.events.forEach(e=>inc(nEv,e.subject_id)); S.files.forEach(a=>inc(nFile,a.subject_id));
+    if(want('members')) sec('members','Members',membersByProject.get(O.pid)||[],[['Name',m=>x(personText(m.person_id))],['Role',m=>x(m.role)],['E-mail',m=>x((personById.get(m.person_id)||{}).email)]]);
+    if(want('documents')) sec('documents','Documents',docsByProject.get(O.pid)||[],[['Title',a=>x(a.title)],['Kind',a=>x(a.kind)],
+      ['Location',a=>webHref(a.uri)?`<a href="${x(webHref(a.uri))}">${x(a.uri)}</a>`:x(a.uri||`${(rootById.get(a.storage_root_id)||{}).name||''}:${a.relative_path||''}`),'path'],['Description',a=>x(a.description)]]);
+    if(want('subjects')) sec('subjects','Subjects',S.subjects,[['Subject',m=>`<b>${x(m.s.subject_id)}</b>`,'nb'],['In this project',m=>m.home?'':x('via '+m.forms.map(f=>formLabel(f.form_name)).join(', '))],
+      ['Species',m=>x(m.s.species_code?speciesName(m.s.species_code):'')],['Sex',m=>x(m.s.sex)],['Born',m=>x(m.s.date_of_birth),'nb'],['Strain / genotype',m=>x([m.s.strain,m.s.genotype].filter(Boolean).join(' · '))],['Source',m=>x(m.s.source)],
+      ['Status',m=>(subjectCurrent.get(m.s.subject_id)||{}).is_endpointed?'endpointed':'active'],['Protocol',m=>x((currentAssignment.get(m.s.subject_id)||{}).protocol_code),'nb'],
+      ['Latest weight',m=>{ const w=weightStatus(m.s.subject_id); return w.latest?`${weightText(w.latest)}${w.pct?` (${x(w.pct)}% of baseline)`:''}`:''; }],
+      ['Sessions',m=>fmtNum(nSess.get(m.s.subject_id)||0),'num'],['Events',m=>fmtNum(nEv.get(m.s.subject_id)||0),'num'],['Files',m=>fmtNum(nFile.get(m.s.subject_id)||0),'num'],
+      ['Variables',m=>vars('subject',m.s.subject_id),'wide'],['Tags',m=>tags('subject',m.s.subject_id)],['Notes',m=>x(m.s.notes)]],null,
+      'Sessions, events and files count the rows of this report; status, protocol and weight are the current ones.');
+    if(want('sessions')) sec('sessions','Sessions',S.sessions,[['Started',s=>when(s.started_at),'nb'],['Subject',s=>x(s.subject_id),'nb'],['Session',s=>`<b>${x(s.label)}</b>`],['Duration',s=>{ const d=sessionDur(s); return d==null?'':fmtDur(d); },'nb'],['Rig',s=>x(s.rig),'nb'],
+      ['Folder',s=>s.relative_path?x(`${(rootById.get(s.storage_root_id)||{}).name||''}:${s.relative_path}`):'','path'],['Variables',s=>vars('session',s.session_id)],['Tags',s=>tags('session',s.session_id)],['Notes',s=>x(s.notes)]]);
+    if(want('events')||want('details')) sec('events','Events',S.events,[['Occurred',e=>when(e.occurred_at),'nb'],['Type',e=>`<span class="dot" style="background:${x(etColor(e.event_type))}"></span>${x(etName(e.event_type))} ${mark(eventState(e))}`,'type'],
+      ['Subject and session',e=>lines(x(e.subject_id),sess(e.session_id)),'subj'],['Details',e=>want('details')?detail(e):x(summaryText(e)),'details'],['Variables',e=>vars('event',e.event_id),'wide'],
+      ['Recorded by',e=>x(personText(e.recorded_by))],['Tags and notes',e=>{ const r=retractionOf('event',e.event_id); return lines(tags('event',e.event_id),x(e.notes),r?'Withdrawn: '+x(r.reason):''); }]],e=>dim(eventState(e)));
+    if(want('files')) sec('files','Files',S.files,[['Dated',a=>when(artifactWhen(a)),'nb'],['Subject',a=>x(a.subject_id),'nb'],['File',a=>`${x(`${(rootById.get(a.storage_root_id)||{}).name||''}:${a.relative_path}`)} ${mark(artifactState(a))}`,'path'],
+      ['Role',a=>x(a.role)],['Format',a=>x(a.format)],['Size',a=>a.size_bytes==null?'':x(fmtBytes(a.size_bytes)),'num nb'],['Check',a=>x((a.verification||{}).status)],['File is',a=>x((dispositionOf(a)||{}).disposition||'present')],
+      ['Variables',a=>vars('artifact',a.artifact_id)],['Tags',a=>tags('artifact',a.artifact_id)]],a=>dim(artifactState(a)));
+    if(want('inputs')) sec('inputs','Event inputs',S.inputs,[['Event',i=>{ const e=eventById.get(i.event_id)||{}; return `${when(e.occurred_at)} · ${x(etName(e.event_type))} · ${x(e.subject_id)}`; },'nb'],['Role',i=>x(i.role)],
+      ['Made from',i=>{ const a=artifactById.get(i.artifact_id)||{}; return x(`${(rootById.get(a.storage_root_id)||{}).name||''}:${a.relative_path||i.artifact_id}`); },'path']]);
+    if(want('forms')) sec('forms','Subject forms',S.forms,[['Form',f=>x(f.form_label||f.form_name)],['Subject',f=>x(f.subject_id),'nb'],['Version',f=>x(f.form_version),'num'],['In use since',f=>x(fmtDate(f.created_at)),'nb'],['Retired',f=>f.retired_at?x(fmtDate(f.retired_at)):'','nb'],['Notes',f=>x(f.notes)]]);
+    if(want('protocols')) sec('protocols','Protocol assignments',S.protocols,[['Subject',r=>x(r.subject_id),'nb'],['Protocol',r=>x(r.protocol_code),'nb'],['Title',r=>x((protocolByCode.get(r.protocol_code)||{}).title)],['Assigned on',r=>r.assigned_on?x(r.assigned_on):'not recorded','nb'],
+      ['State',r=>r.is_withdrawn?`withdrawn: ${x(r.withdrawal_reason)}`:r.is_current?'current':'earlier'],['Note',r=>x(r.note)]]);
+    // the values and tags of a table that is in the report are in its rows; those of one that is not are listed
+    const shown={project:want('project'), subject:want('subjects'), session:want('sessions'), event:want('events')||want('details'), artifact:want('files')};
+    const kinds={project:'the project', subject:'subjects', session:'sessions', event:'events', artifact:'files'}, on=['project','subject','session','event','artifact'].filter(k=>shown[k]).map(k=>kinds[k]).join(', ');
+    const restV=S.values.filter(v=>!shown[v.kind]), restT=S.tags.filter(t=>!shown[t.kind]), entity=v=>x(`${v.kind==='artifact'?'file':v.kind}: ${entityLabel(v.kind,v.id)}`);
+    if(want('variables') && restV.length) sec('variables','Variables',restV,[['On',entity,'path'],['Variable',v=>x(varLabel(v.name))],['Value',v=>x(varValueText(v.name,v.row))],['Set',v=>when(v.row.set_at),'nb'],['By',v=>x(personText(v.row.set_by))],['Note',v=>x(v.row.note)]],null,on?`Those on ${on} are in the rows above.`:'');
+    if(want('tags') && restT.length) sec('tags','Tags',restT,[['On',entity,'path'],['Tag',t=>x(displayTag(t.tag))],['Applied',t=>when((t.row||{}).applied_at),'nb'],['By',t=>x(personText((t.row||{}).applied_by))]],null,on?`Those on ${on} are in the rows above.`:'');
+    if(want('definitions')) sec('definitions','Variable definitions',S.defs.map(n=>varByName.get(n)||{name:n}),[['Variable',v=>`<b>${x(v.label||v.name)}</b>`],['Name',v=>x(v.name)],['Units',v=>x(v.units)],['Type',v=>x(v.value_type)],['Description',v=>x(v.description)]]);
+    if(want('history')) sec('history','Variable history',S.past,[['Set',v=>when(v.row.set_at),'nb'],['On',entity,'path'],['Variable',v=>x(varLabel(v.name))],['Value',v=>v.row.op==='set'?x(varValueText(v.name,v.row)):'<i>cleared</i>'],['By',v=>x(personText(v.row.set_by))],['Note',v=>x(v.row.note)]]);
+
+    const actE=S.events.filter(isEventActive), actF=S.files.filter(isArtifactActive), byType=new Map(); actE.forEach(e=>inc(byType,e.event_type));
+    const old=S.events.length-actE.length+S.files.length-actF.length;
+    const tile=(v,l,s)=>`<div class="tile"><div class="v">${x(v)}</div><div class="l">${x(l)}</div><div class="s">${x(s||'')}</div></div>`;
+    const span=S.events.length?`${fmtDate(S.events[0].occurred_at)} to ${fmtDate(S.events[S.events.length-1].occurred_at)}`:'';
+    const badge=badgeByProject.get(O.pid);
+    const kvs=rows=>`<dl>${rows.filter(r=>r[1]).map(([k,v])=>`<dt>${x(k)}</dt><dd>${v}</dd>`).join('')}</dl>`;
+    return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${x(p.name||'Project')} — data report</title>
 <style>
+  @page{size:landscape;margin:13mm 12mm 14mm;@bottom-left{content:${JSON.stringify((p.name||'Project')+(EXPORT_DEMO?' — synthetic sample data':'')).replace(/</g,'\\3c ')};font:7.5pt sans-serif;color:#6b7688}@bottom-right{content:counter(page) " / " counter(pages);font:7.5pt sans-serif;color:#6b7688}}
   *{box-sizing:border-box}
-  body{font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1b2432;margin:28px;font-size:11px;line-height:1.45;}
-  h1{font-size:20px;margin:0 0 2px;}
-  .meta{color:#6b7688;font-size:12px;margin-bottom:6px;}
-  .desc{font-size:12px;margin:6px 0 18px;}
-  h2{font-size:13px;margin:22px 0 7px;border-bottom:2px solid #cfd6e2;padding-bottom:3px;page-break-after:avoid;}
-  h2 .ct{color:#6b7688;font-weight:500;font-size:11px;}
-  table{width:100%;border-collapse:collapse;margin-bottom:6px;}
-  th,td{border:1px solid #e3e8f0;padding:4px 6px;text-align:left;vertical-align:top;word-break:break-word;}
-  th{background:#f7f9fc;font-size:9.5px;text-transform:uppercase;letter-spacing:.4px;color:#54617a;}
-  td a{color:#1a52c4;text-decoration:none;word-break:break-all;}
-  tr{page-break-inside:avoid;}
-  .none{color:#6b7688;font-style:italic;margin:0 0 6px;}
-  @media print{body{margin:0;} @page{margin:14mm;}}
+  body{font:8.5pt/1.4 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1b2432;margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  header{display:flex;gap:12px;align-items:center;border-bottom:3px solid #1e2a44;padding-bottom:9px}
+  header img{width:46px;height:46px}
+  h1{font-size:19pt;margin:0;line-height:1.15}
+  .meta{color:#54617a}
+  .demo{background:#fff3cd;border:1px solid #d98c00;padding:5px 9px;margin:9px 0;font-weight:700}
+  .desc{font-size:10pt;margin:9px 0}
+  .tiles{display:flex;gap:9px;margin:12px 0}
+  .tile{flex:1;border:1px solid #cfd6e2;border-top:3px solid #4C72B0;padding:7px 10px}
+  .tile .v{font-size:16pt;font-weight:700;line-height:1.1}.tile .l{font-weight:600}.tile .s{color:#54617a;font-size:7.5pt}
+  .front{display:grid;grid-template-columns:3fr 2fr;gap:0 26px}
+  .front h3{font-size:9.5pt;margin:12px 0 5px}
+  dl{display:grid;grid-template-columns:max-content 1fr;gap:3px 12px;margin:0}
+  dt{color:#54617a}dd{margin:0;overflow-wrap:anywhere}
+  ul{margin:0;padding:0;list-style:none}li{display:flex;justify-content:space-between;border-bottom:1px solid #e3e8f0;padding:2px 0}
+  a{color:#1a52c4;text-decoration:none}
+  h2{font-size:12.5pt;margin:20px 0 5px;break-after:avoid}
+  h2 .ct{color:#54617a;font-weight:500;font-size:9.5pt}
+  table{width:100%;border-collapse:collapse;font-size:7.5pt}
+  thead{display:table-header-group}
+  th{background:#1e2a44;color:#fff;text-align:left;font-weight:600;padding:4px 6px}
+  td{border-bottom:1px solid #dfe5ee;padding:3px 6px;vertical-align:top;overflow-wrap:break-word}
+  tbody tr:nth-child(even) td{background:#f7f9fc}
+  tr{break-inside:avoid}
+  .nb{white-space:nowrap}.num{text-align:right}td.path{font-family:ui-monospace,Consolas,monospace;font-size:7pt;overflow-wrap:anywhere}.path{min-width:55mm}.wide{min-width:30mm}.details{width:38%}.type{min-width:27mm}.subj{min-width:32mm}
+  .old td{color:#6b7688}.st{color:#a33;font-size:6.5pt;text-transform:uppercase}
+  .kvp{display:inline-block;margin-right:7px;overflow-wrap:anywhere}.k{color:#54617a}
+  .tag{display:inline-block;border:1px solid #cfd6e2;border-radius:3px;padding:0 3px}
+  .dot{display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px}
+  .note,.none{color:#54617a;margin:0 0 5px}
+  @media screen{body{max-width:1250px;margin:24px auto;padding:0 20px}}
 </style></head><body>
-  <h1>${xmlEsc(p.name||'Project')}</h1>
-  <div class="meta">${p.is_active?'Active':'Inactive'} project · started ${xmlEsc(p.started_on||'—')} · exported ${xmlEsc(asof)} · Lab Metadata Explorer</div>
-  ${p.description?`<div class="desc">${xmlEsc(p.description)}</div>`:''}
-  ${bodyHtml}
-</body></html>`);
-    w.document.close();
-    w.focus();
-    setTimeout(()=>{ try{ w.print(); }catch(e){} }, 350);
+<header>${badge?`<img alt="" src="${x('data:image/svg+xml;charset=utf-8,'+encodeURIComponent(badge))}">`:''}<div><h1>${x(p.name||'Project')}</h1>
+<div class="meta">${p.is_active?'Active':'Inactive'} project${p.started_on?` · started ${x(p.started_on)}`:''} · data as of ${x(fmtDateTime(new Date(NOW).toISOString()))} · times in ${x(VIEW_TZ)}</div>${lock?`<div class="meta" id="lock">Locked${lock.locked_by?` by ${x(personText(lock.locked_by))}`:''}, ${x(fmtDateTime(lock.locked_at))}${lock.note?`: ${x(lock.note)}`:''}</div>`:''}</div></header>
+${EXPORT_DEMO?'<div class="demo">Synthetic sample data of the demo page: no real animals or records.</div>':''}
+${want('project')&&p.description?`<div class="desc">${x(p.description)}</div>`:''}
+<div class="tiles">${tile(fmtNum(S.subjects.length),'Subjects',`${fmtNum(S.subjects.filter(m=>!(subjectCurrent.get(m.s.subject_id)||{}).is_endpointed).length)} active now`)}${tile(fmtNum(S.sessions.length),'Sessions')}${tile(fmtNum(actE.length),'Events',span)}${tile(fmtNum(actF.length),'Files',fmtBytes(totalBytes(actF)))}</div>
+<div class="front"><div><h3>What was chosen</h3>${kvs(exportChoiceRows(O,X,S).map(([k,v])=>[k,x(v)]))}
+${want('project')?`<h3>The project</h3>${kvs([['Created by',x(personText(p.created_by))],['Variables',vars('project',O.pid)],['Tags',tags('project',O.pid)]])}`:''}
+<h3>Reading this report</h3><p class="note">The figures above count current rows${old?`; ${fmtNum(old)} corrected or withdrawn rows are also listed, in grey and marked`:''}. Ids, checksums and database logins are in the Excel and CSV exports of the same choices. An event or file that names no subject belongs to no project and is not here.</p></div>
+<div><h3>Contents</h3><ul>${secs.map(s=>`<li><a href="#s-${s.id}">${x(s.title)}</a><span>${fmtNum(s.n)}</span></li>`).join('')}</ul>
+${byType.size?`<h3>Current events by type</h3><ul>${[...byType].sort((a,b)=>b[1]-a[1]||cmpText(a[0],b[0])).map(([t,n])=>`<li><span><span class="dot" style="background:${x(etColor(t))}"></span>${x(etName(t))}</span><span>${fmtNum(n)}</span></li>`).join('')}</ul>`:''}</div></div>
+${secs.map(s=>s.html).join('\n')}
+</body></html>`;
+  }
+
+  // ---- the dialog ----
+  const REPORT_LONG = 3000;             // rows from which the dialog says that a printed report is long
+  function openExport(pid){
+    if(!projectById.has(pid)) return;
+    if(!EX || EX.pid!==pid) EX=Object.assign(exportChoices(pid), EX?{format:EX.format}:{});
+    const O=EX, X=exportScope(pid);
+    const pick=(id,title,items,find)=>`<fieldset class="ex-pick" id="ex-${id}"><legend>${title}</legend>
+      <div class="ex-pick-bar">${find?`<input type="search" placeholder="Find…" aria-label="Find in ${title.toLowerCase()}" autocomplete="off" spellcheck="false">`:''}<button type="button" class="ex-mini" data-all="1">All</button><button type="button" class="ex-mini" data-all="">None</button><span class="muted ex-n"></span></div>
+      <div class="ex-list">${items.map(i=>`<label data-find="${esc((i.find||i.label+' '+i.id).toLowerCase())}"><input type="checkbox" value="${esc(i.id)}"${O.off[id].has(i.id)?'':' checked'}> <span>${esc(i.label)}</span>${i.sub?` <span class="muted">${esc(i.sub)}</span>`:''}</label>`).join('')||'<span class="muted">None in this project.</span>'}</div></fieldset>`;
+    const subj=X.sc.subjects.map(m=>{ const s=m.s, st=(subjectCurrent.get(s.subject_id)||{}).is_endpointed?'endpointed':'active';
+      return {id:s.subject_id, label:s.subject_id, sub:[speciesName(s.species_code),s.sex,st,m.home?'':'via form'].filter(Boolean).join(' · '),
+        find:[s.subject_id,speciesName(s.species_code),s.strain,s.genotype,st,m.home?'':'via form'].join(' ')}; });
+    const byName=(m,name)=>[...m].map(([k,n])=>({id:k, label:name(k), sub:fmtNum(n)})).sort((a,b)=>a.label.localeCompare(b.label));
+    const body=`<div class="ex">
+      <div class="act-controls">
+        <label class="act-field">Project <select id="ex-project">${D.projects.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(p=>`<option value="${esc(p.project_id)}"${p.project_id===pid?' selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
+        <label class="act-field">From <input type="date" id="ex-from" value="${esc(O.from)}"></label>
+        <label class="act-field">To <input type="date" id="ex-to" value="${esc(O.to)}"></label>
+        <label class="act-field">Tags on <select id="ex-tagkind">${[['subject','Subjects'],['session','Sessions'],['event','Events'],['artifact','Files']].map(([k,l])=>`<option value="${k}"${k===O.tagKind?' selected':''}>${l}</option>`).join('')}</select></label>
+        <label class="act-field">Tag filter <input type="search" id="ex-tags" value="${esc(O.tags)}" placeholder="e.g. stage:raw -qc:fail" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <div class="muted ex-hint">Days are in ${esc(VIEW_TZ)}, both included; empty for no limit. The dashboard’s own filters do not apply here.</div>
+      <div class="ex-grid">
+        ${pick('subjects','Subjects',subj,true)}
+        ${pick('types','Event types',byName(X.types,etName))}
+        ${pick('roles','File roles',byName(X.roles,r=>r||'(no role)'))}
+        ${pick('vars','Variables',X.vars.map(n=>({id:n, label:varTitle(n), sub:varUnits(n)})),true)}
+      </div>
+      <label class="vp-check ex-history"><input type="checkbox" id="ex-history"${O.history?' checked':''}> Include corrected and withdrawn rows, marked as such</label>
+      <fieldset class="ex-pick ex-tables" id="ex-tables"><legend>Tables</legend><div class="ex-list">${EXPORT_TABLES.map(([k,t,d])=>`<label title="${esc(d)}"><input type="checkbox" value="${k}"${O.off.tables.has(k)?'':' checked'}> <span>${esc(t)}</span> <span class="muted" data-count="${k}"></span></label>`).join('')}</div></fieldset>
+      <fieldset class="ex-pick ex-formats" id="ex-formats"><legend>Format</legend><div class="ex-list">${EXPORT_FORMATS.map(([k,t,d])=>`<label><input type="radio" name="ex-format" value="${k}"${O.format===k?' checked':''}> <span><b>${esc(t)}</b><br><span class="muted">${esc(d)}</span></span></label>`).join('')}</div></fieldset>
+      <div class="ex-foot"><div id="ex-status" role="status"></div><button type="button" class="ex-go" id="ex-go">Export</button></div></div>`;
+    openModal(projectBadge(pid,'pbadge-title')+'Export project data', esc(projectName(pid)), body, null, 'dashboard.export');
+    const $=id=>document.getElementById(id), go=$('ex-go'), status=$('ex-status');
+    let S=null, busy=false;
+    // what stands in the way of an export, or ''
+    const problem=()=>{
+      if($('ex-from').validity.badInput||$('ex-to').validity.badInput) return 'One of the dates is not complete.';
+      if(O.from&&O.to&&O.from>O.to) return 'From is later than To.';
+      return EXPORT_TABLES.some(t=>exportWants(O,t[0])) ? '' : 'No table is chosen.'; };
+    const say=(text,bad)=>{ status.textContent=text; status.classList.toggle('bad',!!bad); };
+    const update=()=>{
+      S=exportSelect(O,X); const n=exportCounts(O,S), why=problem();
+      EXPORT_TABLES.forEach(([k])=>{ const el=document.querySelector(`#ex-tables [data-count="${k}"]`), box=document.querySelector(`#ex-tables input[value="${k}"]`);
+        const off=k==='history'&&!O.history; box.disabled=off; box.closest('label').classList.toggle('off',off); el.textContent=fmtNum(n[k]); });
+      ['subjects','types','roles','vars'].forEach(id=>{ const all=[...$('ex-'+id).querySelectorAll('.ex-list input')]; $('ex-'+id).querySelector('.ex-n').textContent=all.length?`${fmtNum(all.filter(b=>b.checked).length)} of ${fmtNum(all.length)}`:''; });
+      go.disabled=busy||!!why;
+      if(why){ say(why,true); return; }
+      const rows=EXPORT_TABLES.reduce((s,[k])=>s+(exportWants(O,k)&&!(O.format==='pdf'&&(k==='variables'||k==='tags'))?n[k]:0),0);
+      say(`${plural(n.subjects,'subject','subjects')}, ${plural(n.sessions,'session','sessions')}, ${plural(n.events,'event','events')}, ${plural(n.files,'file','files')}`+
+        (S.left.sessions?`. ${plural(S.left.sessions,'session without a start time is','sessions without a start time are')} left out by the dates`:'')+
+        (O.format==='pdf'&&rows>REPORT_LONG?`. The report would list about ${fmtNum(rows)} rows: narrow it, or take Excel or CSV`:'')+'.');
+    };
+    $('ex-project').onchange=e=>openExport(e.target.value);
+    [['ex-from','from'],['ex-to','to']].forEach(([id,k])=>{ $(id).oninput=e=>{ O[k]=e.target.value; update(); }; });
+    $('ex-tagkind').onchange=e=>{ O.tagKind=e.target.value; update(); };
+    $('ex-tags').oninput=e=>{ O.tags=e.target.value; drawLater(e.target,()=>{ if(document.contains(status)) update(); }); };
+    $('ex-history').onchange=e=>{ O.history=e.target.checked; update(); };
+    ['subjects','types','roles','vars','tables'].forEach(id=>{
+      const box=$('ex-'+id), note=b=>O.off[id][b.checked?'delete':'add'](b.value);
+      box.addEventListener('change',e=>{ if(e.target.type==='checkbox'){ note(e.target); update(); } });
+      box.querySelectorAll('[data-all]').forEach(btn=>btn.onclick=()=>{ box.querySelectorAll('.ex-list label:not([hidden]) input').forEach(b=>{ b.checked=!!btn.dataset.all; note(b); }); update(); });
+      const find=box.querySelector('input[type="search"]');
+      if(find) find.oninput=()=>{ const words=find.value.toLowerCase().split(/\s+/).filter(Boolean); box.querySelectorAll('.ex-list label').forEach(l=>{ l.hidden=!words.every(w=>l.dataset.find.includes(w)); }); };
+    });
+    $('ex-formats').addEventListener('change',e=>{ O.format=e.target.value; update(); });
+    go.onclick=async ()=>{
+      if(busy||problem()) return;
+      const name=`${projectSlug(pid)}_export_${localDay(new Date(NOW).toISOString())}`;
+      let w=null;
+      if(O.format==='pdf'){ w=window.open('','_blank'); if(!w){ say('The report could not open: allow pop-ups for this page.',true); return; } }   // only a click may open it
+      busy=true; go.disabled=true; say('Preparing…');
+      await new Promise(r=>setTimeout(r,20));                    // so that the line is drawn first
+      try{
+        S=exportSelect(O,X); const format=O.format;
+        if(w){
+          w.document.write(exportReport(O,X,S)); w.document.close(); w.focus();
+          setTimeout(()=>{ try{ w.print(); }catch(e){} }, 350);
+        } else {
+          const tables=exportTables(O,S); tables.unshift(exportAbout(O,X,S,tables));
+          if(format==='xlsx') downloadBlob(name+'.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',await exportXlsx(tables));
+          else if(format==='zip') downloadBlob(name+'_csv.zip','application/zip',await exportCsvZip(tables));
+          else downloadBlob(name+'.csv','text/csv;charset=utf-8',exportCsvOne(tables));
+        }
+        busy=false; go.disabled=false;
+        say(w?'The report is open in its own window. In the print window choose “Save as PDF”.':'Exported. The first table, About, says what was chosen.');
+      }catch(err){ busy=false; go.disabled=false; if(w) w.close(); say('Not exported. '+(err&&err.message||err),true); }
+    };
+    update();
   }
 
   /* ------------------------------------------------------------- subjects tab */
@@ -5454,15 +5877,11 @@ window.LabHelp = (function(){
     const entries=activeEvs.filter(e=>e.event_type==='observation');
     const nOwn=sc.subjects.filter(m=>m.home).length, nGuest=sc.subjects.length-nOwn;
     const recordings=activeEvs.filter(e=>e.event_type==='recording').length;
-    const icon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>';
     SECTIONS.length=0;
     let h=crumbs([{view:'projects',label:'Projects'},{html:esc(p.name)}]);
     h+=`<div class="card pg-head"><div class="pg-head-top"><div><div class="pg-kind">Project${LabHelp.html('dashboard.project-page')}</div><h2>${projectBadge(pid,'pbadge-page')}${esc(p.name)}${projectLock(pid)}</h2>
       <div class="pg-sub">${p.is_active?'<span class="pill active">active</span>':'<span class="pill superseded">inactive</span>'} · started ${esc(fmtDate(p.started_on))}${p.created_by?' · created by '+esc(personName(p.created_by)):''}${lockByProject.has(pid)?' · '+esc(lockText(lockByProject.get(pid)).replace(/^L/,'l')):''}</div></div>
-      <div class="export-bar pg-export"><span class="export-label">Export all data</span>
-        <button class="btn-export" data-export="csv" title="Download every table of this project as one CSV file">${icon}CSV</button>
-        <button class="btn-export" data-export="xls" title="Download a multi-sheet Excel workbook (one sheet per table)">${icon}Excel</button>
-        <button class="btn-export" data-export="pdf" title="Open a print-ready report — use your browser's Save as PDF">${icon}PDF</button>${LabHelp.html('dashboard.export','Help: export')}</div></div>
+      <div class="export-bar pg-export">${exportButton(pid)}${LabHelp.html('dashboard.export','Help: export')}</div></div>
       ${p.description?`<p class="pg-desc">${esc(p.description)}</p>`:''}
       ${entityTags('project',pid).length?`<div class="pg-tags">${tagChips('project',pid)}</div>`:''}</div>`;
     h+=kpis([
@@ -5559,8 +5978,6 @@ window.LabHelp = (function(){
     h+=section('about','About the project','Description, variables, members and documents.',about);
     root.innerHTML=h;
     document.title=`${p.name} — ${ORIG_TITLE}`;
-    root.querySelectorAll('[data-export]').forEach(el=>el.onclick=()=>{
-      const fmt=el.dataset.export; if(fmt==='csv') exportProjectCSV(pid); else if(fmt==='xls') exportProjectXLS(pid); else exportProjectPDF(pid); });
   }
 
   // ---- the subject page ---------------------------------------------------------
@@ -6669,6 +7086,16 @@ window.LabHelp = (function(){
     refreshSubjectOptions();
   }
   document.getElementById('f-clear').onclick=()=>{ resetFilters(); renderAll(); };
+
+  document.addEventListener('click',ev=>{
+    const b=ev.target.closest && ev.target.closest('[data-export-project]');
+    if(b) openExport(b.dataset.exportProject);
+  });
+  // the project exported last, else the first by name; the dialog has them all
+  document.getElementById('projects-export').onclick=()=>{
+    const first=D.projects.slice().sort((a,b)=>a.name.localeCompare(b.name))[0];
+    if(EX || first) openExport(EX ? EX.pid : first.project_id);
+  };
 
   // A tag chip anywhere (tables, Tags panel, dialogs) appends its tag to the
   // tag filter. Caught in the capture phase so the click does not also open

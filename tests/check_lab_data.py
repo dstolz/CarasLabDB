@@ -140,6 +140,7 @@ ENTITY_KINDS = ("event", "artifact", "subject", "session", "project")
 
 # collection -> {timestamp key: may it be null}
 TIMESTAMPS = {
+    "projectLocks": {"locked_at": False},
     "projectArtifacts": {"created_at": False},
     "subjects": {"created_at": False},
     "sessions": {"started_at": True, "ended_at": True},
@@ -167,11 +168,12 @@ DATES = {
     "protocols": ("approved_on", "expires_on"),
     "protocolAssignments": ("assigned_on",),
 }
-# UTC ISO-8601 with a literal Z, the one form the page compares as text.
+# UTC ISO-8601 with a literal Z, the one form the page compares as text. The
+# summaries' own times may be whole seconds; a row's timestamp keeps its
+# microseconds: the page orders rows by them, and its project export writes
+# them as stored.
 TS = re.compile(r"^\d{4,}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{6})?Z$")
-# These two order rows in the page, so they must keep their microseconds.
 TS_MICRO = re.compile(r"^\d{4,}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
-MICROSECOND_KEYS = {("events", "occurred_at"), ("tagAssignments", "applied_at")}
 # The jsonb columns of the detail tables: each arrives as its JSON text.
 DETAIL_JSON_KEYS = {"hardware_config", "parameters", "environment"}
 
@@ -209,11 +211,9 @@ def check_shape(data, source):
                 value = row[ts_key]
                 if value is None and nullable:
                     continue
-                pattern = TS_MICRO if (name, ts_key) in MICROSECOND_KEYS else TS
-                if not isinstance(value, str) or not pattern.match(value):
-                    bad("%s[%d].%s is %r, not a UTC ISO-8601 '...Z' timestamp%s"
-                        % (name, i, ts_key, value,
-                           " with microseconds" if pattern is TS_MICRO else ""))
+                if not isinstance(value, str) or not TS_MICRO.match(value):
+                    bad("%s[%d].%s is %r, not a UTC ISO-8601 '...Z' timestamp"
+                        " with microseconds" % (name, i, ts_key, value))
 
     for e in data["events"]:
         if not isinstance(e["detail"], dict):
@@ -245,7 +245,7 @@ def check_shape(data, source):
         if (v["status"] == "unverified") != (v["verified_at"] is None):
             bad("artifact %s: status %r with verified_at %r"
                 % (a["artifact_id"], v["status"], v["verified_at"]))
-        if v["verified_at"] is not None and not TS.match(str(v["verified_at"])):
+        if v["verified_at"] is not None and not TS_MICRO.match(str(v["verified_at"])):
             bad("artifact %s verified_at is not UTC ISO-8601" % a["artifact_id"])
     for n in data["tagNamespaces"]:
         if not isinstance(n["applies_to"], list):
@@ -792,7 +792,7 @@ def check_fixture(data, integrity_counts, stored_badges):
     locks = [r for r in data["projectLocks"] if (r["note"] or "").startswith("check_lab_data")]
     if [(r["project_id"], r["note"]) for r in locks] != [(fx_project, 'check_lab_data "locked"')] \
             or not locks[0]["locked_login"] \
-            or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", locks[0]["locked_at"]):
+            or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z", locks[0]["locked_at"]):
         bad("projectLocks is %r" % locks)
     sessions = [s for s in data["sessions"] if s["subject_id"] == FX_SUBJECT]
     if len(sessions) != 1:
@@ -906,7 +906,7 @@ def check_fixture(data, integrity_counts, stored_badges):
         bad("the analysis's output is not exported: %r" % out)
     disp = [(d["disposition"], d["successor_artifact_id"], d["occurred_at"], d["note"])
             for d in data["dispositions"] if d["artifact_id"] == out[0]["artifact_id"]]
-    if disp != [("deleted", None, "2020-01-04T00:00:00Z", "check_lab_data deletion")]:
+    if disp != [("deleted", None, "2020-01-04T00:00:00.000000Z", "check_lab_data deletion")]:
         bad("the fixture's disposition came back as %r" % disp)
 
     # the form entry and its correction: the detail row, and the values as

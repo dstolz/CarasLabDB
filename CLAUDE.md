@@ -127,12 +127,26 @@ data. This repository has these parts (the clients and the app are elsewhere):
   (`decShift`), the variable dialog's range is by exact comparison
   (`decCmp`) and its mean `decMean` with n; *% of baseline* is the forms
   page's exact rule (`percentText`: BigInt, g or no units only, never on the
-  other side of 80 or 85). **Exports** write a cell as stored, except that
+  other side of 80 or 85). **Export of a project** (`openExport`, the "project
+  data export" section of the app script): one dialog for the days, subjects,
+  event types, file roles, variables, tags, history, tables and format. Rules a
+  change must keep: the rows are `projectScope`'s, narrowed only by
+  `exportSelect`, each table on its own (a session by its start, an event by
+  `occurred_at`, a file by `artifactWhen`; the viewer's calendar day, both ends
+  included), and everything is chosen until somebody says otherwise; every
+  choice, table left out and undated session left out is stated in the *About*
+  table and the report; so is the lock of a locked project (its columns in *Project*
+  are empty for another, which is never called unlocked); the offline demo's files say that they are synthetic;
+  the workbook, the zip and the report are written by the page itself (no
+  library, no request); what a format cannot hold is refused with the reason,
+  never cut short; only a number of the payload or a count is a number cell; the
+  report leaves out ids, checksums and logins and says so, and all of its text
+  goes through `xmlEsc`. **Exports** write a cell as stored, except that
   in the CSV a text a spreadsheet would run as a formula (the rule of
   `lab.fn_formula_problem`: a start of `=`, `@`, tab or CR, or `+`/`-`
   that is not a plain number by `fn_form_number_ok`) gets one `'` in front
-  (`csvCell`); the workbook's String cells need no guard, since a formula
-  there is only an `ss:Formula` attribute, never written from data. "On NAS", the storage chart and the Integrity
+  (`csvCell`); the workbook's text cells (`inlineStr`) need no guard, since a
+  formula there is only an `f` element, never written. "On NAS", the storage chart and the Integrity
   tiles count present files (`isArtifactPresent`, each file once) and a
   tile lists exactly the rows it counts; Age is calendar days to the
   viewer's date at `NOW` (`ageDays`). A subject page shows each of its
@@ -1574,7 +1588,7 @@ code:
   change>` is the negative control: the new check must fail with it.
   Layout, and what only MATLAB shows, stay with the manual checklist,
   `design_docs/testing-locally.md` §4.1.
-- **Dashboards' help links and Backups page, in a browser**: `python
+- **Dashboards' help links, Backups page and project export, in a browser**: `python
   tests/check_dashboard_page.py [--channel msedge] [--page F] [--live F]` (no
   database; needs Playwright; `--page` / `--live` serve an earlier file as the
   negative control; prints `check_dashboard_page: OK`).

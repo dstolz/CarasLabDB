@@ -14,12 +14,16 @@ links its help. A subject whose newest entry is on a form version without a
 body-weight field is said to be, where its older weight is judged; two variables
 of one label are told apart in "Variables over time"; and the demo's daily check
 is on two versions. A locked project has a padlock, with who locked it and why,
-beside its name; a project that is not locked has nothing. The Backups page and its line on the Overview: a good word
+beside its name; a project that is not locked has nothing; so in its export. The Backups page and its line on the Overview: a good word
 only for a backup task whose latest run ended ok in time; a failed or overdue
 one is named and loses its word; details of another run are said to be; a set
 with fewer rows is shown as that; what a detail file says is shown as text,
-never as markup; without the status the line says so. Nothing leaves the
-computer.
+never as markup; without the status the line says so. The export of a project (Export data…): the
+rows of each table are the ones worked out here from the same data, with and
+without dates, subjects, event types, roles, variables, tags and history; the
+Excel workbook, the zipped CSV files and the one CSV hold every value as stored;
+what a spreadsheet would run is text; what Excel cannot hold is refused, never cut
+short; the report shows data as text. Nothing leaves the computer.
 
 --page FILE and --live FILE serve FILE in place of the offline and the live
 page (a negative control: the file before a change).
@@ -28,11 +32,16 @@ It needs Playwright (and `playwright install chromium`, or --channel). Prints
 "check_dashboard_page: OK" and exits 0, or what failed and exits 1.
 """
 import argparse
+import csv
+import datetime
+import io
 import json
 import os
 import re
 import sys
 import threading
+import xml.etree.ElementTree as ET
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from playwright.sync_api import expect, sync_playwright
@@ -71,6 +80,288 @@ def serve(pages, api):
     return httpd, "http://127.0.0.1:%d" % httpd.server_address[1]
 
 
+# ---- the export of a project -------------------------------------------------
+ZONE = "Etc/GMT+5"                 # the browser's zone in the export's checks: always UTC-5
+MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+
+def day(iso):
+    """The calendar day of a stored time in ZONE."""
+    return str((datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")) - datetime.timedelta(hours=5)).date())
+
+
+def read_xlsx(raw):
+    """{sheet: [row, ...]}, a row {column: value}: a text as str, a number as int or float."""
+    out = {}
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        check(z.testzip() is None, "the workbook's zip is damaged")
+        for name in z.namelist():
+            ET.fromstring(z.read(name))
+        sheets = ET.fromstring(z.read("xl/workbook.xml")).iter(MAIN + "sheet")
+        for n, sheet in enumerate(sheets, 1):
+            name = sheet.get("name")
+            check(len(name) <= 31 and not re.search(r"[\[\]:*?/\\]", name), "a sheet is called %r" % name)
+            check(name.lower() not in {x.lower() for x in out}, "two sheets are called %r" % name)
+            rows = []
+            for row in ET.fromstring(z.read("xl/worksheets/sheet%d.xml" % n)).iter(MAIN + "row"):
+                got = {}
+                for c in row.iter(MAIN + "c"):
+                    check(c.find(MAIN + "f") is None, "the workbook has a formula")
+                    if c.get("t") == "inlineStr":
+                        value = "".join(x.text or "" for x in c.iter(MAIN + "t"))
+                        value = re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m.group(1), 16)), value)
+                    else:
+                        value = json.loads(c.find(MAIN + "v").text)
+                    got[re.sub(r"\d", "", c.get("r"))] = value
+                rows.append(got)
+            head = rows[0]
+            check(len(set(head.values())) == len(head), "%s has a column twice" % name)
+            out[name] = [{head[k]: r.get(k, "") for k in head} for r in rows[1:]]
+    return out
+
+
+def read_csv(text):
+    return list(csv.DictReader(io.StringIO(text, newline="")))
+
+
+def check_export(browser, open_page, api, data):
+    """The export dialog against the rows worked out here from the same data."""
+    data = json.loads(json.dumps(data))
+    pid = next(f["project_id"] for f in data["subjectForms"]      # a project with a guest subject
+               if next(s for s in data["subjects"] if s["subject_id"] == f["subject_id"])["project_id"] != f["project_id"])
+    own = [s["subject_id"] for s in data["subjects"] if s["project_id"] == pid]
+    form_ids = {f["subject_form_id"] for f in data["subjectForms"] if f["project_id"] == pid}
+    guests = {f["subject_id"] for f in data["subjectForms"] if f["project_id"] == pid} - set(own)
+    mine = [s for s in data["sessions"] if s["subject_id"] in own]
+    events = [e for e in data["events"] if e["subject_id"] in own or e["detail"].get("subject_form_id") in form_ids]
+    files = [a for a in data["artifacts"] if a["subject_id"] in own]
+    # texts and numbers that are easily changed on their way into a file
+    odd = {"formula": '=HYPERLINK("http://x","y")', "minus": "-2+3", "at": "@SUM(1)", "coded": "_x0041_ & <b id=planted>\"q\"</b>",
+           "control": "a\u0001b", "lines": " two\r\nlines, \u03bcV \U0001f42d ", "number": "-1.50"}
+    noted = sorted(events, key=lambda e: e["event_id"])[:len(odd)]
+    for e, text in zip(noted, odd.values()):
+        e["notes"] = text
+    weighed = next(e for e in events if e["event_type"] == "husbandry" and e["detail"].get("weight_g"))
+    weighed["detail"]["weight_g"] = "70.10"
+    recorded = next(e for e in events if e["event_type"] == "recording")
+    recorded["detail"]["sample_rate_hz"] = "24414.0625000000000001"
+    recorded["detail"]["hardware_config"] = '{"gain": 1.50}'
+    mine[0]["started_at"] = None                                      # a session without a start
+    mine[1].update(started_at="2026-03-02T15:00:00.000001Z", ended_at="2026-03-02T15:20:34.500004Z")
+    days = sorted(day(e["occurred_at"]) for e in events)
+    first, last = days[len(days) // 4], days[3 * len(days) // 4]
+    # late in the evening of the last day chosen, which is the next day in UTC
+    late = next(e for e in events if e["event_type"] == "husbandry" and e is not weighed)
+    late["occurred_at"] = str(datetime.date.fromisoformat(last) + datetime.timedelta(days=1)) + "T03:30:00.000000Z"
+    project = next(p for p in data["projects"] if p["project_id"] == pid)
+    project["name"] = 'A/B </style><img src=x id=planted> "study"'
+    old_e = {e["supersedes"] for e in data["events"]} | {r["entity_id"] for r in data["retractions"] if r["entity_kind"] == "event"}
+    old_a = {a["supersedes"] for a in data["artifacts"]} | {r["entity_id"] for r in data["retractions"] if r["entity_kind"] == "artifact"}
+    check(any(e["event_id"] in old_e for e in events), "the demo's project has no corrected or withdrawn event")
+    by_id = {e["event_id"]: e for e in data["events"]}
+    after = {e["supersedes"]: e["event_id"] for e in data["events"] if e["supersedes"]}
+
+    def dated(a):                  # a file is dated by its event, as corrected
+        eid = a["produced_by_event_id"]
+        while eid in after:
+            eid = after[eid]
+        return by_id[eid]["occurred_at"]
+
+    # this project is locked, late in the evening by the viewer's clock, and no other
+    who = data["people"][0]
+    data["projectLocks"] = [{"project_id": pid, "note": '=1+1 <i id=planted>"final"</i>', "locked_at": "2026-06-02T03:04:05.000006Z",
+                             "locked_by": who["person_id"], "locked_login": "a_login"}]
+    api.update(status=200, body=json.dumps(data).encode("utf-8"))
+    ctx, p = open_page(browser, "/live", timezone_id=ZONE)
+    p.locator("#live-status.ok").wait_for()
+    p.evaluate("h => { location.hash = h; }", "page=project:" + pid)
+    p.locator(".pg-export [data-export-project]").click()
+    go, status = p.locator("#ex-go"), p.locator("#ex-status")
+
+    def save(kind):
+        p.locator('#ex-formats input[value="%s"]' % kind).check()
+        with p.expect_download() as got:
+            go.click()
+        with open(got.value.path(), "rb") as fh:
+            raw = fh.read()
+        expect(status).to_contain_text("Exported.")
+        return raw, got.value.suggested_filename
+
+    def ids(rows, key):
+        return sorted(r[key] for r in rows)
+
+    def same(book, sessions, evs, arts, what):
+        for sheet, key, want in (("Sessions", "session_id", sessions), ("Events", "event_id", evs), ("Files", "artifact_id", arts)):
+            check(ids(book[sheet], key) == ids(want, key), "%s: %s has %d rows, not the %d expected" % (
+                what, sheet, len(book[sheet]), len(want)))
+
+    # everything
+    raw, name = save("xlsx")
+    check(re.fullmatch(r"[a-z0-9-]+_export_2026-07-02\.xlsx", name) is not None, "the workbook is called %r" % name)
+    book = read_xlsx(raw)
+    same(book, mine, events, files, "everything")
+    check(ids(book["Subjects"], "subject_id") == sorted(set(own) | guests), "the subjects are not the project's")
+    about = {r["item"]: r["value"] for r in book["About"]}
+    check(about["Source"] == "the lab\u2019s live database" and about["Chosen: dates"] == "all", "About says %r" % about)
+    lock, = data["projectLocks"]
+    row, = book["Project"]
+    check(row["locked_at"] == lock["locked_at"] and row["locked_local"][:19] == "2026-06-01 22:04:05" and row["locked_by"] == who["full_name"]
+          and row["locked_login"] == "a_login" and row["lock_note"] == lock["note"], "the lock is written as %r" % row)
+    check(about["Project lock"].startswith("Locked by " + who["full_name"]) and about["Project lock"].endswith(": " + lock["note"]),
+          "About does not say the lock: %r" % about)
+    rows = {r["event_id"]: r for r in book["Events"]}
+    for e in events:
+        r = rows[e["event_id"]]
+        check(r["occurred_at"] == e["occurred_at"] and r["notes"] == (e["notes"] or "") and r["occurred_local"][:10] == day(e["occurred_at"]),
+              "event %s is written as %r" % (e["event_id"], r))
+        check((r["state"] == "active") == (e["event_id"] not in old_e), "event %s has the state %s" % (e["event_id"], r["state"]))
+    lasts = {r["session_id"]: r for r in book["Sessions"]}
+    for s in mine:
+        check(all(lasts[s["session_id"]][k] == (s[k] or "") for k in ("started_at", "ended_at")),
+              "session %s is written as %r" % (s["session_id"], lasts[s["session_id"]]))
+    check(str(lasts[mine[1]["session_id"]]["duration_s"]) == "1234.500003", "a duration is %r" % lasts[mine[1]["session_id"]]["duration_s"])
+    # each detail field of each event, as stored, in the table of its type or form
+    details = {r["event_id"]: r for sheet, rs in book.items() for r in rs
+               if sheet not in ("Events", "Files", "Event inputs") and "event_id" in r}
+    check(set(details) == set(rows), "an event has no detail row")
+    for e in events:
+        for k, v in e["detail"].items():
+            want = "" if v is None else str(v).lower() if isinstance(v, bool) else v
+            check(details[e["event_id"]][k] == want, "%s of event %s is %r, not %r" % (k, e["event_id"], details[e["event_id"]][k], want))
+    check(details[weighed["event_id"]]["weight_g"] == "70.10", "a weight lost its last digit")
+    for a, r in zip(sorted(files, key=lambda a: a["artifact_id"]), sorted(book["Files"], key=lambda r: r["artifact_id"])):
+        check(all(r[k] == (a[k] if a[k] is not None else "") for k in ("relative_path", "checksum", "size_bytes", "created_at"))
+              and r["occurred_at"] == dated(a), "file %s is written as %r" % (a["artifact_id"], r))
+    # the current values: the newest row per entity and variable, if it sets one
+    newest = {}
+    for v in sorted(data["variableValues"], key=lambda v: v["value_id"]):
+        newest[v["entity_kind"], v["entity_id"], v["variable"]] = v
+    members = {"project": {pid}, "subject": set(own) | guests, "session": {s["session_id"] for s in mine},
+               "event": set(rows), "artifact": {a["artifact_id"] for a in files}}
+    values = {k: v["value"] for k, v in newest.items() if v["op"] == "set" and k[1] in members[k[0]]}
+    got = {(r["entity_kind"], r["entity_id"], r["variable"]): r["value"] for r in book["Variables"]}
+    check(values and got == values, "the variables are not the current values")
+    units = {v["name"]: v["units"] for v in data["variables"]}
+    for (kind, eid, var), value in values.items():                   # and a column each in the entity's own table
+        if kind == "event":
+            col = "variable: " + var + (" (%s)" % units[var] if units[var] else "")
+            check(details[eid][col] == value, "%s of event %s is %r in its row" % (var, eid, details[eid].get(col)))
+    history = [v for v in data["variableValues"] if v["entity_id"] in members[v["entity_kind"]] and v["entity_kind"] in members]
+    check(ids(book["Variable history"], "value_id") == ids(history, "value_id"), "the variable history is not whole")
+
+    # the same tables as CSV files, and in one file
+    raw, name = save("zip")
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        check(z.testzip() is None and "about.csv" in z.namelist(), "the zip holds %r" % z.namelist())
+        flat = {r["event_id"]: r for r in read_csv(z.read("events.csv").decode("utf-8-sig"))}
+        check(set(flat) == set(rows), "events.csv has other events than the workbook")
+        for e, (kind, text) in zip(noted, odd.items()):
+            want = "'" + text if kind in ("formula", "minus", "at") else text
+            check(flat[e["event_id"]]["notes"] == want, "a note is %r in the CSV, not %r" % (flat[e["event_id"]]["notes"], want))
+        husbandry = {r["event_id"]: r for r in read_csv(z.read("events_husbandry.csv").decode("utf-8-sig"))}
+        check(husbandry[weighed["event_id"]]["weight_g"] == "70.10", "a weight is changed in the CSV")
+        row, = read_csv(z.read("project.csv").decode("utf-8-sig"))
+        check(row["locked_at"] == lock["locked_at"] and row["lock_note"] == "'" + lock["note"], "the lock is %r in the CSV" % row)
+    raw, name = save("csv")
+    text = raw.decode("utf-8-sig")
+    check("# Events (%d)\r\n" % len(events) in text and "# Files (%d)\r\n" % len(files) in text, "the one CSV lacks a table")
+
+    # dates, by the viewer's day, both ends included; the session without a start is left out and said to be
+    def within(iso):
+        return iso is not None and first <= day(iso) <= last
+    p.locator("#ex-from").fill(first)
+    p.locator("#ex-to").fill(last)
+    expect(status).to_contain_text("1 session without a start time is left out")
+    book = read_xlsx(save("xlsx")[0])
+    same(book, [s for s in mine if within(s["started_at"])], [e for e in events if within(e["occurred_at"])],
+         [a for a in files if within(dated(a))], "dates")
+    check(first + " to " + last in {r["item"]: r["value"] for r in book["About"]}["Chosen: dates"], "About does not say the dates")
+    check(0 < len(book["Events"]) < len(events), "the dates narrowed nothing")
+    # current rows only
+    p.locator("#ex-history").uncheck()
+    book = read_xlsx(save("xlsx")[0])
+    same(book, [s for s in mine if within(s["started_at"])], [e for e in events if within(e["occurred_at"]) and e["event_id"] not in old_e],
+         [a for a in files if within(dated(a)) and a["artifact_id"] not in old_a], "current rows")
+    check("Variable history" not in book, "the history is exported though it was left out")
+    # dates that make no range
+    p.locator("#ex-to").fill("2001-01-01")
+    expect(status).to_have_text("From is later than To.")
+    expect(go).to_be_disabled()
+    p.locator("#ex-from").fill("")
+    p.locator("#ex-to").fill("")
+    expect(go).to_be_enabled()
+
+    # one subject, one event type, one role, one variable, a tag, fewer tables
+    animal = recorded["subject_id"]
+    p.locator('#ex-subjects [data-all=""]').click()
+    p.locator("#ex-subjects input[type=search]").fill(animal.lower())
+    p.locator('#ex-subjects [data-all="1"]').click()
+    expect(p.locator("#ex-subjects .ex-n")).to_contain_text("1 of ")
+    p.locator('#ex-types [data-all=""]').click()
+    p.locator('#ex-types input[value="recording"]').check()
+    p.locator('#ex-roles [data-all=""]').click()
+    p.locator('#ex-roles input[value="raw"]').check()
+    p.locator('#ex-vars [data-all=""]').click()
+    p.locator('#ex-vars input[value="probe depth"]').check()
+    p.locator('#ex-tables input[value="members"]').uncheck()
+    p.locator('#ex-tables input[value="tags"]').uncheck()
+    p.locator("#ex-tags").fill("-qc:fail")
+    p.locator("#ex-tags").press("Enter")
+    book = read_xlsx(save("xlsx")[0])
+    tagged = {}
+    for r in sorted(data["tagAssignments"], key=lambda r: r["assignment_id"]):
+        tagged[r["entity_id"], r["tag"]] = r["op"]
+    same(book, [s for s in mine if s["subject_id"] == animal],
+         [e for e in events if e["subject_id"] == animal and e["event_type"] == "recording" and e["event_id"] not in old_e],
+         [a for a in files if a["subject_id"] == animal and a["role"] == "raw" and a["artifact_id"] not in old_a
+          and tagged.get((a["artifact_id"], "qc:fail")) != "add"], "one subject")
+    check(ids(book["Subjects"], "subject_id") == [animal], "another subject is exported")
+    check({r["variable"] for r in book["Variables"]} == {"probe depth"}, "another variable is exported")
+    check("Members" not in book and "Tags" not in book and "tags" not in book["Sessions"][0], "a table not chosen is exported")
+    about = {r["item"]: r["value"] for r in book["About"]}
+    check(about["Chosen: subjects"] == animal and about["Chosen: tags"] == "-qc:fail on files", "About says %r" % about)
+    ctx.close()
+
+    # a text longer than an Excel cell is refused, and the CSV has all of it
+    noted[0]["notes"] = "x" * 32768
+    api.update(status=200, body=json.dumps(data).encode("utf-8"))
+    ctx, p = open_page(browser, "/live", timezone_id=ZONE)
+    p.locator("#live-status.ok").wait_for()
+    p.keyboard.press("2")
+    p.locator("#projects-export").click()
+    p.locator("#ex-project").select_option(pid)
+    go, status = p.locator("#ex-go"), p.locator("#ex-status")
+    go.click()
+    expect(status).to_contain_text("Not exported.")
+    expect(status).to_contain_text("32,768 characters")
+    check("x" * 32768 in save("csv")[0].decode("utf-8-sig"), "the CSV cut a text short")
+    # the report: the data as text, never as markup
+    p.locator('#ex-formats input[value="pdf"]').check()
+    ctx.add_init_script("window.print = () => { document.documentElement.dataset.printed = '1'; }")
+    with ctx.expect_page() as new:
+        go.click()
+    r = new.value
+    expect(r.locator("h1")).to_have_text(project["name"])
+    check(r.locator("#planted").count() == 0, "a text of the data became markup in the report")
+    expect(r.locator("#s-events .ct")).to_have_text(format(len(events), ","))
+    expect(r.locator("#s-events + table tbody tr")).to_have_count(len(events))
+    expect(r.locator("#s-files + table tbody tr")).to_have_count(len(files))
+    expect(r.locator("#s-events + table")).to_contain_text("70.10")
+    check(r.locator(".demo").count() == 0, "the live data are called synthetic")
+    expect(r.locator("#lock")).to_contain_text("Locked by " + who["full_name"])
+    expect(r.locator("#lock")).to_contain_text(lock["note"])
+    check("a_login" not in r.locator("#lock").inner_text(), "the report holds a login")
+    # another project, which is not locked: the same columns, empty, and nothing is said of it
+    other = next(q for q in data["projects"] if q["project_id"] != pid)
+    p.locator("#ex-project").select_option(other["project_id"])
+    book = read_xlsx(save("xlsx")[0])
+    row, = book["Project"]
+    check(row["name"] == other["name"] and all(row[k] == "" for k in ("locked_at", "locked_local", "locked_by", "locked_login", "lock_note")),
+          "a project that is not locked is written as %r" % row)
+    check("Project lock" not in {q["item"] for q in book["About"]}, "About speaks of a lock that is not there")
+    ctx.close()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--channel", default="")
@@ -92,8 +383,8 @@ def main():
     httpd, site = serve(pages, api)
     errors = []
 
-    def open_page(browser, path):
-        ctx = browser.new_context()
+    def open_page(browser, path, **context):
+        ctx = browser.new_context(**context)
         ctx.set_default_timeout(10000)
         # nothing leaves the computer: the chart library is refused, the help answered here
         ctx.route("**/*", lambda r: r.continue_() if r.request.url.startswith(site)
@@ -319,6 +610,8 @@ def main():
                 p.keyboard.press("b")
                 expect(p.locator("#entity-page .bk-verdict")).to_contain_text(said)
                 ctx.close()
+
+            check_export(browser, open_page, api, data)
 
             # a form changed during a project: the demo has two versions of the daily check
             entries = [e for e in data["events"] if e["event_type"] == "observation"
